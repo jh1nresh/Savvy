@@ -1465,4 +1465,43 @@ final class SavvyStarterBundleTests: XCTestCase {
             )
         )
     }
+
+    func testMapKitTier3FiltersByFocusBeforeDiversityTruncation() async {
+        // 8 off-focus food places ahead of 6 travel places: filtering MUST run before selectDiverse(limit: 6)
+        // so off-focus MapKit results never starve matching Travel spots.
+        let offFocusFood = (1...8).map { idx in
+            makePlace(id: "mk-food-\(idx)", name: "Local Diner \(idx)", category: "food", lat: 30.267 + Double(idx) * 0.001, lng: -97.743)
+        }
+        let travelSpots: [StarterBundlePlace] = [
+            makePlace(id: "mk-t1", name: "Blanton Museum", category: "attraction", lat: 30.280, lng: -97.737),
+            makePlace(id: "mk-t2", name: "Zilker Park", category: "attraction", lat: 30.266, lng: -97.772),
+            makePlace(id: "mk-t3", name: "South Congress Books", category: "shopping", lat: 30.249, lng: -97.749),
+            makePlace(id: "mk-t4", name: "Hotel San Jose", category: "hotel", lat: 30.250, lng: -97.749),
+            makePlace(id: "mk-t5", name: "Barton Springs", category: "attraction", lat: 30.264, lng: -97.771),
+            makePlace(id: "mk-t6", name: "BookPeople", category: "shopping", lat: 30.271, lng: -97.752),
+        ]
+        let combined = offFocusFood + travelSpots
+
+        let selected = SavvyStarterBundleService.selectMapKitStarterPlaces(combined, limit: 6, focus: .travel)
+        XCTAssertEqual(selected.count, 6, "Must keep all 6 travel spots instead of truncating after 8 leading food spots")
+        XCTAssertTrue(selected.allSatisfy { StarterBundleFocus.travel.matches(rawCategory: $0.category) })
+
+        let service = SavvyStarterBundleService(
+            apiBaseURL: nil,
+            canonicalPlacesProvider: { [] },
+            verifiedSourcesProvider: { _ in nil },
+            mapKitPlacesProvider: { _, _, _, _ in combined }
+        )
+        let bundle = await service.fetchStarterBundle(
+            city: "Austin",
+            latitude: 30.2672,
+            longitude: -97.7431,
+            limit: 6,
+            language: .english,
+            focus: .travel
+        )
+        XCTAssertEqual(bundle.source, .appleMapsNearby)
+        XCTAssertEqual(bundle.places.count, 6)
+        XCTAssertTrue(bundle.places.allSatisfy { StarterBundleFocus.travel.matches(rawCategory: $0.category) })
+    }
 }

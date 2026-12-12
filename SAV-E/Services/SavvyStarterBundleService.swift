@@ -2040,13 +2040,16 @@ final class SavvyStarterBundleService {
                         return (entry.index, [])
                     }
                     var items: [StarterBundlePlace] = []
-                    for item in response.mapItems.prefix(8) {
+                    for item in response.mapItems {
+                        guard items.count < 8 else { break }
                         guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines),
                               !name.isEmpty else { continue }
                         let coord = item.placemark.coordinate
                         guard StarterBundleFilter.isUsableCoordinate(latitude: coord.latitude, longitude: coord.longitude) else {
                             continue
                         }
+                        let category = Self.mapKitCategory(item.pointOfInterestCategory, fallback: entry.fallbackCategory)
+                        guard focus.matches(rawCategory: category) else { continue }
                         let addressParts = [
                             item.placemark.subThoroughfare,
                             item.placemark.thoroughfare,
@@ -2055,7 +2058,6 @@ final class SavvyStarterBundleService {
                         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                         let address = addressParts.isEmpty ? city : addressParts.joined(separator: " ")
-                        let category = Self.mapKitCategory(item.pointOfInterestCategory, fallback: entry.fallbackCategory)
                         let slug = "\(name.lowercased())@\(String(format: "%.4f", coord.latitude)),\(String(format: "%.4f", coord.longitude))"
                         items.append(
                             StarterBundlePlace(
@@ -2086,11 +2088,21 @@ final class SavvyStarterBundleService {
             return gathered
         }
 
-        // Preserve deterministic query order (restaurant -> coffee -> dessert) before diversity selection.
+        // Preserve deterministic query order and filter by focus BEFORE diversity truncation
+        // so off-focus MapKit POIs can never crowd out matching Food/Travel candidates.
         let collected = batches
             .sorted { $0.0 < $1.0 }
             .flatMap(\.1)
-        return StarterBundleFilter.selectDiverse(collected, limit: limit)
+        return Self.selectMapKitStarterPlaces(collected, limit: limit, focus: focus)
+    }
+
+    static func selectMapKitStarterPlaces(
+        _ collected: [StarterBundlePlace],
+        limit: Int,
+        focus: StarterBundleFocus
+    ) -> [StarterBundlePlace] {
+        let filtered = collected.filter { focus.matches(rawCategory: $0.category) }
+        return StarterBundleFilter.selectDiverse(filtered, limit: limit)
     }
 
     private nonisolated static func mapKitCategory(

@@ -169,7 +169,7 @@ nonisolated enum LiveChinaImageProxyPolicy {
 /// Session-scoped 5-minute failover cooldown tracker for Mainland China blocked hosts.
 /// When a blocked-host direct fetch times out/fails, subsequent blocked-host URLs skip
 /// the 2.5s direct wait and route straight to Railway `/v0/places/media` for 5 minutes.
-final class LiveChinaProxyFailoverState: @unchecked Sendable {
+nonisolated final class LiveChinaProxyFailoverState: @unchecked Sendable {
     static let cooldownDuration: TimeInterval = 300
 
     private let lock = NSLock()
@@ -214,7 +214,9 @@ final class LiveChinaProxyFailoverState: @unchecked Sendable {
 
 /// Persistent on-disk image cache (`Caches/SavvyImageCache/<sha256>`) with ~120 MB LRU cap
 /// and `isExcludedFromBackup = true` so loaded photos survive app restarts & VPN-off switches at 0ms.
-final class SavvyPersistentDiskImageCache: @unchecked Sendable {
+/// Explicitly `nonisolated` so `SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor` never runs disk I/O
+/// or LRU directory scans on `@MainActor`.
+nonisolated final class SavvyPersistentDiskImageCache: @unchecked Sendable {
     static let defaultMaxBytes = 120 * 1_024 * 1_024
     static let maxSingleFileBytes = 8 * 1_024 * 1_024
 
@@ -231,10 +233,13 @@ final class SavvyPersistentDiskImageCache: @unchecked Sendable {
             self.directoryURL = caches.appendingPathComponent("SavvyImageCache", isDirectory: true)
         }
         self.maxBytes = max(1_024, maxBytes)
-        Self.ensureDirectory(self.directoryURL)
+        let dir = self.directoryURL
+        queue.async {
+            Self.ensureDirectory(dir)
+        }
     }
 
-    nonisolated static func sha256Hex(for key: String) -> String {
+    static func sha256Hex(for key: String) -> String {
         let digest = SHA256.hash(data: Data(key.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -245,28 +250,32 @@ final class SavvyPersistentDiskImageCache: @unchecked Sendable {
 
     func data(forKey key: String) -> Data? {
         queue.sync {
-            let target = fileURL(forKey: key)
-            guard let data = try? Data(contentsOf: target), !data.isEmpty else { return nil }
-            // Touch mtime for LRU ordering
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
-            return data
+            readLocked(forKey: key)
+        }
+    }
+
+    /// Reads cached bytes asynchronously on the background `.utility` queue (never blocks `@MainActor`).
+    func loadData(forKey key: String) async -> Data? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.readLocked(forKey: key))
+            }
         }
     }
 
     func store(_ data: Data, forKey key: String) {
         guard !data.isEmpty, data.count <= Self.maxSingleFileBytes else { return }
         queue.sync {
-            Self.ensureDirectory(directoryURL)
-            var target = fileURL(forKey: key)
-            do {
-                try data.write(to: target, options: .atomic)
-                var values = URLResourceValues()
-                values.isExcludedFromBackup = true
-                try? target.setResourceValues(values)
-                evictIfNeededLocked()
-            } catch {
-                // Best-effort disk cache; memory cache still serves current session.
-            }
+            writeLocked(data, forKey: key)
+        }
+    }
+
+    /// Persists bytes and runs LRU eviction asynchronously on the background `.utility` queue
+    /// so atomic writes and full-directory scans never hitch `@MainActor` frames.
+    func storeAsync(_ data: Data, forKey key: String) {
+        guard !data.isEmpty, data.count <= Self.maxSingleFileBytes else { return }
+        queue.async {
+            self.writeLocked(data, forKey: key)
         }
     }
 
@@ -277,6 +286,28 @@ final class SavvyPersistentDiskImageCache: @unchecked Sendable {
             for item in items {
                 try? fm.removeItem(at: item)
             }
+        }
+    }
+
+    private func readLocked(forKey key: String) -> Data? {
+        let target = fileURL(forKey: key)
+        guard let data = try? Data(contentsOf: target), !data.isEmpty else { return nil }
+        // Touch mtime for LRU ordering
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
+        return data
+    }
+
+    private func writeLocked(_ data: Data, forKey key: String) {
+        Self.ensureDirectory(directoryURL)
+        var target = fileURL(forKey: key)
+        do {
+            try data.write(to: target, options: .atomic)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? target.setResourceValues(values)
+            evictIfNeededLocked()
+        } catch {
+            // Best-effort disk cache; memory cache still serves current session.
         }
     }
 
@@ -310,12 +341,89 @@ final class SavvyPersistentDiskImageCache: @unchecked Sendable {
         }
     }
 
-    private nonisolated static func ensureDirectory(_ url: URL) {
+    private static func ensureDirectory(_ url: URL) {
         var dir = url
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? dir.setResourceValues(values)
+    }
+}
+
+/// Bounded in-memory cache for bundled and local-file `UIImage` assets so SwiftUI `body`
+/// never synchronously re-decodes PNG/JPEG files on every layout or scroll evaluation.
+@MainActor
+enum SavvyLocalImageCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 32 * 1_024 * 1_024
+        return cache
+    }()
+
+    static func bundledImage(
+        named filename: String,
+        subdirectory: String? = "BundledVenuePhotos",
+        bundle: Bundle = .main
+    ) -> UIImage? {
+        let key = "bundle:\(subdirectory ?? ""):\(filename)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        let resolvedURL: URL? = {
+            if let url = bundle.url(forResource: filename, withExtension: nil, subdirectory: subdirectory) {
+                return url
+            }
+            let stem = (filename as NSString).deletingPathExtension
+            let ext = (filename as NSString).pathExtension
+            guard !ext.isEmpty else { return nil }
+            return bundle.url(forResource: stem, withExtension: ext)
+        }()
+        guard let url = resolvedURL,
+              let image = UIImage(contentsOfFile: url.path) else {
+            return nil
+        }
+        store(image, forKey: key)
+        return image
+    }
+
+    /// Immutable bundled file URL lookup (zero stat calls after first load).
+    static func immutableFileImage(at url: URL) -> UIImage? {
+        guard url.isFileURL else { return nil }
+        let key = "immutable:\(url.path)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        store(image, forKey: key)
+        return image
+    }
+
+    /// Mutable user-owned file URL lookup (invalidates automatically if mtime/size changes).
+    static func mutableFileImage(at url: URL) -> UIImage? {
+        guard url.isFileURL else { return nil }
+        let path = url.path
+        let stamp: String = {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                  let modDate = attrs[.modificationDate] as? Date else {
+                return ""
+            }
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            return "#\(Int64(modDate.timeIntervalSince1970)):\(size)"
+        }()
+        let key = "mutable:\(path)\(stamp)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        guard let image = UIImage(contentsOfFile: path) else { return nil }
+        store(image, forKey: key)
+        return image
+    }
+
+    private static func store(_ image: UIImage, forKey key: NSString) {
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
+            ?? Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+        cache.setObject(image, forKey: key, cost: max(1, cost))
     }
 }
 
@@ -458,7 +566,16 @@ final class CachedImageStore {
         memoryCache.setObject(image, forKey: GooglePlacesPhotoURL.persistableURL(url) as NSURL)
     }
 
-    /// Reads an image from the persistent disk cache and warms memory cache (used by Railway photo loaders too).
+    /// Reads an image from the persistent disk cache off `@MainActor` and warms memory cache.
+    func cachedDiskImageAsync(for url: URL) async -> UIImage? {
+        let cacheURL = GooglePlacesPhotoURL.persistableURL(url)
+        if let mem = memoryCache.object(forKey: cacheURL as NSURL) { return mem }
+        guard let image = await loadAndDecodeFromDisk(forKey: cacheURL.absoluteString) else { return nil }
+        storeInMemory(image, for: cacheURL)
+        return image
+    }
+
+    /// Reads an image from the persistent disk cache and warms memory cache (synchronous convenience).
     func cachedDiskImage(for url: URL) -> UIImage? {
         let cacheURL = GooglePlacesPhotoURL.persistableURL(url)
         if let mem = memoryCache.object(forKey: cacheURL as NSURL) { return mem }
@@ -468,13 +585,21 @@ final class CachedImageStore {
         return image
     }
 
-    /// Persists validated image bytes to disk and decoded UIImage to memory.
+    /// Persists validated image bytes to disk asynchronously (off `@MainActor`) and decoded UIImage to memory.
     func persistImage(_ image: UIImage, rawData: Data, for url: URL) {
         let cacheURL = GooglePlacesPhotoURL.persistableURL(url)
         storeInMemory(image, for: cacheURL)
         if !GooglePlacesPhotoURL.isGooglePlacesPhotoURL(cacheURL) {
-            diskCache.store(rawData, forKey: cacheURL.absoluteString)
+            diskCache.storeAsync(rawData, forKey: cacheURL.absoluteString)
         }
+    }
+
+    private func loadAndDecodeFromDisk(forKey key: String) async -> UIImage? {
+        let cache = diskCache
+        return await Task.detached(priority: .utility) {
+            guard let data = await cache.loadData(forKey: key) else { return nil }
+            return Self.decodeImage(from: data)
+        }.value
     }
 
     func loadImage(for url: URL) async throws -> UIImage {
@@ -485,10 +610,9 @@ final class CachedImageStore {
         }
         if let cached = memoryCache.object(forKey: cacheURL as NSURL) { return cached }
 
-        // 1. Persistent disk cache check (0ms offline & VPN-off recovery across app restarts)
+        // 1. Persistent disk cache check off @MainActor (zero main-thread I/O or decode hitch)
         if !isGooglePlacesPhoto,
-           let diskData = diskCache.data(forKey: cacheURL.absoluteString),
-           let diskImage = Self.decodeImage(from: diskData) {
+           let diskImage = await loadAndDecodeFromDisk(forKey: cacheURL.absoluteString) {
             storeInMemory(diskImage, for: cacheURL)
             return diskImage
         }
@@ -604,7 +728,7 @@ final class CachedImageStore {
             throw URLError(.badServerResponse)
         }
         guard data.count <= Self.maximumDownloadBytes,
-              let image = Self.decodeImage(from: data) else {
+              let image = await Task.detached(priority: .utility, operation: { Self.decodeImage(from: data) }).value else {
             throw URLError(.cannotDecodeContentData)
         }
         return (image, data)
@@ -628,7 +752,7 @@ final class CachedImageStore {
             throw URLError(.badServerResponse)
         }
         guard data.count <= Self.maximumDownloadBytes,
-              let image = Self.decodeImage(from: data) else {
+              let image = await Task.detached(priority: .utility, operation: { Self.decodeImage(from: data) }).value else {
             throw URLError(.cannotDecodeContentData)
         }
         return (image, data)

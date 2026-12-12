@@ -141,17 +141,33 @@ enum LiveSourcePostWebPolicy {
         URL(string: platform == .instagram ? "https://www.instagram.com/" : "https://www.threads.com/")!
     }
 
-    static func embedURL(for source: LiveSourcePostURL) -> URL {
+    static func embedURL(for source: LiveSourcePostURL) -> URL? {
         switch source.platform {
-        case .instagram: return URL(string: source.canonicalURL.absoluteString + "/embed/captioned/")!
-        case .threads: return URL(string: "https://www.threads.com/t/\(source.canonicalURL.lastPathComponent)/embed/")!
+        case .instagram:
+            guard var components = URLComponents(url: source.canonicalURL, resolvingAgainstBaseURL: false) else {
+                return nil
+            }
+            let basePath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
+            components.path = basePath + "/embed/captioned/"
+            components.query = nil
+            components.fragment = nil
+            return components.url
+        case .threads:
+            let postSegment = source.canonicalURL.lastPathComponent
+            guard !postSegment.isEmpty, postSegment != "/" else { return nil }
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "www.threads.com"
+            components.path = "/t/\(postSegment)/embed/"
+            return components.url
         }
     }
 
     static func allowsOriginalEmbed(_ url: URL?, source: LiveSourcePostURL) -> Bool {
         guard let url, allowsNavigation(url, platform: source.platform),
+              let expectedURL = embedURL(for: source),
               let actual = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let expected = URLComponents(url: embedURL(for: source), resolvingAgainstBaseURL: false) else { return false }
+              let expected = URLComponents(url: expectedURL, resolvingAgainstBaseURL: false) else { return false }
         let path = actual.percentEncodedPath
         return path == expected.percentEncodedPath || path + "/" == expected.percentEncodedPath
     }
@@ -261,7 +277,11 @@ struct LiveSourcePostWebView: UIViewRepresentable {
             if loadsThreadsEmbedDirectly {
                 // The tokenless quote can contain only a link card. Visit its exact
                 // publisher embed in this isolated reader to show the original body.
-                mainNavigation = view.load(URLRequest(url: LiveSourcePostWebPolicy.embedURL(for: source)))
+                guard let embedURL = LiveSourcePostWebPolicy.embedURL(for: source) else {
+                    rendererFailed(view)
+                    return
+                }
+                mainNavigation = view.load(URLRequest(url: embedURL))
             } else {
                 mainNavigation = view.loadHTMLString(LiveSourcePostWebPolicy.document(html, platform: source.platform),
                                     baseURL: LiveSourcePostWebPolicy.baseURL(source.platform))

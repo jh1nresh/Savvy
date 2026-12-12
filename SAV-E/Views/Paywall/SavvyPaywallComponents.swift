@@ -46,22 +46,9 @@ enum SavvyPaywallPhotoAsset {
         }
     }
 
+    @MainActor
     private static func loadBundledUIImage(filename: String) -> UIImage? {
-        if let url = Bundle.main.url(
-            forResource: filename,
-            withExtension: nil,
-            subdirectory: "BundledVenuePhotos"
-        ), let image = UIImage(contentsOfFile: url.path) {
-            return image
-        }
-        let stem = (filename as NSString).deletingPathExtension
-        let ext = (filename as NSString).pathExtension
-        if !ext.isEmpty,
-           let url = Bundle.main.url(forResource: stem, withExtension: ext),
-           let image = UIImage(contentsOfFile: url.path) {
-            return image
-        }
-        return nil
+        SavvyLocalImageCache.bundledImage(named: filename, subdirectory: "BundledVenuePhotos")
     }
 }
 

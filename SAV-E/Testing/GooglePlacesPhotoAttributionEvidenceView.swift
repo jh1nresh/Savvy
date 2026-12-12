@@ -219,7 +219,9 @@ struct GooglePlacesPhotoAttributionEvidenceView: View {
                     .foregroundColor(.saveInk)
                     .accessibilityIdentifier("evidence.mapPins")
                 HStack(spacing: 24) {
-                    Image(systemName: "mappin.circle.fill").font(.title)
+                    Image(systemName: "mappin.circle.fill")
+                        .font(.title)
+                        .accessibilityIdentifier("map.pin.saved.\(Self.evidencePlace.id.uuidString)")
                     Image(systemName: "mappin.circle.fill").font(.largeTitle)
                 }
                 .frame(maxWidth: .infinity, minHeight: 80)

@@ -4,7 +4,9 @@ import { readFile } from "node:fs/promises";
 import {
   classifyMonidSourceURL,
   detectAntiShillFlags,
+  MONID_DEFAULT_TIMEOUT_MS,
   MONID_ENDPOINTS,
+  MONID_MAX_TIMEOUT_MS,
   MonidBudgetExceededError,
   MonidClient,
   regionalSocialRouting,
@@ -458,4 +460,10 @@ test("searchMonidCitySocialPosts executes every supplied query per platform and 
 
   assert.deepEqual(seenQueries, ["Taipei best food", "Taipei specialty cafe"]);
   assert.equal(posts.length, 3);
+});
+
+test("Monid timeout defaults stay strictly nested inside client HTTP (50s/55s) and UI (65s) timeouts", () => {
+  assert.ok(MONID_DEFAULT_TIMEOUT_MS <= 40_000, `expected default <= 40s, got ${MONID_DEFAULT_TIMEOUT_MS}`);
+  assert.ok(MONID_MAX_TIMEOUT_MS <= 45_000, `expected max <= 45s, got ${MONID_MAX_TIMEOUT_MS}`);
+  assert.ok(MONID_DEFAULT_TIMEOUT_MS <= MONID_MAX_TIMEOUT_MS);
 });

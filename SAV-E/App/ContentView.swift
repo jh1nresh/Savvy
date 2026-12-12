@@ -384,8 +384,7 @@ struct ContentView: View {
                 LivePlanningMapRoot(
                     mapVM: mapVM, ownerSubject: owner, sessionGeneration: rootAuthGeneration,
                     onOpenAccount: {
-                        guard !usesLiveReviewFixture else { return }
-                        isPassportPresented = true
+                        openPassport()
                     },
                     onSignOut: usesLiveReviewFixture ? nil : {
                         Task { await PrivyAuthService.shared.signOut() }

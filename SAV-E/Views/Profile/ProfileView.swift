@@ -1336,7 +1336,7 @@ private struct ProfileAvatarView: View {
               let url = URL(string: avatarURLString),
               url.isFileURL
         else { return nil }
-        return UIImage(contentsOfFile: url.path)
+        return SavvyLocalImageCache.mutableFileImage(at: url)
     }
 }
 

@@ -1289,13 +1289,16 @@ struct SavvyMoseyHomeView: View {
 
     private func walkerStage(activePlace: Place?) -> some View {
         GeometryReader { geo in
+            let safeWidth = geo.size.width.isFinite ? max(0, geo.size.width) : 0
+            let safeHeight = geo.size.height.isFinite ? max(0, geo.size.height) : 0
             ZStack(alignment: .bottom) {
                 VStack(spacing: 5) {
                     Rectangle()
                         .fill(EditsPalette.ink)
                         .frame(height: 1.5)
                     Path { p in
-                        for x in stride(from: CGFloat(12), to: geo.size.width - 12, by: 26) {
+                        guard safeWidth > 24 else { return }
+                        for x in stride(from: CGFloat(12), to: safeWidth - 12, by: 26) {
                             p.move(to: CGPoint(x: x, y: 0))
                             p.addLine(to: CGPoint(x: x + 10, y: 0))
                         }
@@ -1322,7 +1325,7 @@ struct SavvyMoseyHomeView: View {
                 .frame(maxWidth: .infinity, alignment: .bottom)
                 .offset(y: -6)
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
+            .frame(width: safeWidth, height: safeHeight, alignment: .bottom)
         }
         .frame(height: 178)
     }
@@ -1493,11 +1496,13 @@ struct SavvyMoseyHomeView: View {
                         }
 
                         GeometryReader { geo in
+                            let safeWidth = geo.size.width.isFinite ? max(0, geo.size.width) : 0
+                            let safeProgress = badge.progress.isFinite ? min(1, max(0, badge.progress)) : 0
                             ZStack(alignment: .leading) {
                                 Capsule().fill(EditsPalette.card)
                                 Capsule()
                                     .fill(EditsPalette.ink)
-                                    .frame(width: max(8, geo.size.width * badge.progress))
+                                    .frame(width: max(8, safeWidth * safeProgress))
                             }
                         }
                         .frame(height: 5)
@@ -4672,7 +4677,7 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
     }
 
     private var glassAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.2) : SavvyMoseyHomeView.liquidGlassSpring
+        reduceMotion ? .easeOut(duration: 0.2) : .interpolatingSpring(mass: 0.9, stiffness: 260, damping: 32)
     }
 
     private func copy(
@@ -4713,7 +4718,8 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
 
     private var dockRowContent: some View {
         GeometryReader { geo in
-            let totalWidth = max(240, geo.size.width)
+            let measuredWidth = geo.size.width.isFinite ? geo.size.width : 240
+            let totalWidth = max(240, measuredWidth)
             let circleWidth: CGFloat = 52
             let gap: CGFloat = 6
             let standardWideWidth = max(120, totalWidth - circleWidth * 2 - gap * 2)
@@ -4765,7 +4771,9 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                         glassMorphContainer {
                             HStack(spacing: 0) {
                                 tabsSegment
-                                Spacer().frame(width: hideSecondaryNow ? 0 : gap)
+                                if !hideSecondaryNow {
+                                    Spacer().frame(width: gap)
+                                }
                                 dockSecondarySegment(
                                     circleWidth: circleWidth,
                                     standardWideWidth: standardWideWidth,
@@ -4804,7 +4812,9 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                                 hasStandaloneAvatar: hasStandaloneAvatar
                             )
 
-                            Spacer().frame(width: hideSecondaryNow ? 0 : gap)
+                            if !hideSecondaryNow {
+                                Spacer().frame(width: gap)
+                            }
 
                             dockSecondarySegment(
                                 circleWidth: circleWidth,
@@ -5398,11 +5408,13 @@ struct LiveMoseyUpwardGlassSheet: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     GeometryReader { geo in
+                        let safeWidth = geo.size.width.isFinite ? max(0, geo.size.width) : 0
+                        let safeProgress = badge.progress.isFinite ? min(1, max(0, badge.progress)) : 0
                         ZStack(alignment: .leading) {
                             Capsule().fill(isSelected ? Color.white.opacity(0.24) : EditsPalette.card)
                             Capsule()
                                 .fill(isSelected ? Color.white : EditsPalette.ink)
-                                .frame(width: max(6, geo.size.width * badge.progress))
+                                .frame(width: max(6, safeWidth * safeProgress))
                         }
                     }
                     .frame(height: 4)

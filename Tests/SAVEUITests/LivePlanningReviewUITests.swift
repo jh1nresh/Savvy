@@ -325,6 +325,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["capture.results.next"], in: app)
         XCTAssertTrue(app.staticTexts["Fixture Tea House"].waitForExistence(timeout: stepTimeout))
         tap(app.buttons["capture.results.previous"], in: app)
+        XCTAssertTrue(app.staticTexts["Harbor Oven Pizza"].waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(app.staticTexts["capture.place.title"].label, "Harbor Oven Pizza")
         tap(app.buttons["capture.place.save"], in: app)
         let search = app.descendants(matching: .any)["live.review.search"].firstMatch

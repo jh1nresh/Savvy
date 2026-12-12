@@ -17,6 +17,9 @@ final class CanonicalSocialConsensusStore: ObservableObject {
     static let shared = CanonicalSocialConsensusStore()
 
     @Published private(set) var places: [CanonicalPlaceRecord] = []
+    /// Monotonic revision bumped on every mutation to `places` / `index` so downstream caches
+    /// (such as `SavvyStarterBundleService`'s city index) invalidate in O(1) on any in-place update.
+    private(set) var revision: UInt64 = 0
     @Published private(set) var isRefreshing = false
     @Published private(set) var refreshingPlaceIDs: Set<String> = []
     @Published private(set) var lastUpdatedVersion: String?
@@ -92,6 +95,7 @@ final class CanonicalSocialConsensusStore: ObservableObject {
         if index.resolvedBySavvyID.isEmpty {
             index = built
             places = built.places
+            revision &+= 1
             lastUpdatedVersion = version ?? lastUpdatedVersion
         } else {
             let allLinks = built.linksByPlaceID.values.flatMap { $0 }
@@ -308,6 +312,7 @@ final class CanonicalSocialConsensusStore: ObservableObject {
             authoritativeLinks: authoritativeLinks
         )
         places = index.places
+        revision &+= 1
         lastUpdatedVersion = version ?? lastUpdatedVersion
     }
 

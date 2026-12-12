@@ -23,6 +23,7 @@ struct SaveCaptureFlowView: View {
     var onConfirmSingleCandidate: ((PlaceReviewCandidate) async throws -> Place)? = nil
     var onSavedSinglePlace: ((Place) -> Void)? = nil
     var onDeferSingleCandidate: (([UUID]) -> Void)? = nil
+    var photoLoadTimeoutNanoseconds: UInt64 = SaveCaptureFlowView.defaultPhotoLoadTimeoutNanoseconds
     @State private var sharedText = ""
     @State private var isAnalyzing = false
     @State private var analyzeTask: Task<Void, Never>?
@@ -34,6 +35,8 @@ struct SaveCaptureFlowView: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var isPhotoPickerPresented = false
     @State private var isReadingPhoto = false
+    @State private var photoReadTask: Task<Void, Never>?
+    @State private var activePhotoReadToken: UUID?
     @State private var errorMessage: String?
     @State private var isGoogleMapsListHelperExpanded = false
     @State private var isGoogleTakeoutPresented = false
@@ -84,6 +87,7 @@ struct SaveCaptureFlowView: View {
                 }
             } else {
                 captureStack
+                    .photosPicker(isPresented: $isPhotoPickerPresented, selection: $selectedPhoto, matching: .images)
             }
         }
         .interactiveDismissDisabled(isConfirmingSinglePlace)
@@ -104,13 +108,14 @@ struct SaveCaptureFlowView: View {
         }
         .onDisappear {
             cancelAnalysis()
+            cancelPhotoRead()
         }
         .task {
             await entitlements.refresh()
         }
-        .photosPicker(isPresented: $isPhotoPickerPresented, selection: $selectedPhoto, matching: .images)
-        .task(id: selectedPhoto) {
-            await readSelectedPhoto()
+        .onChange(of: selectedPhoto) { _, newPhoto in
+            guard let newPhoto else { return }
+            startReadingSelectedPhoto(newPhoto)
         }
         .onChange(of: sharedText) { _, draft in
             onDraftChange(draft)
@@ -157,15 +162,31 @@ struct SaveCaptureFlowView: View {
                                 ))
                                     .font(Appearance.body(13))
                                     .foregroundStyle(Appearance.muted)
-                                Spacer(minLength: 0)
+                                Spacer(minLength: 8)
+                                Button {
+                                    SaveHaptics.tap()
+                                    cancelPhotoRead()
+                                } label: {
+                                    Text(localized("Cancel", "取消", "取消", "キャンセル", "취소"))
+                                        .font(Appearance.strong(13))
+                                        .foregroundStyle(Appearance.ink)
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 34)
+                                        .background(Appearance.pill, in: Capsule())
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("capture.cancelPhotoRead")
                             }
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, 6)
                             .background(Appearance.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                                     .stroke(Appearance.border, lineWidth: 0.5)
                             )
+                            .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("capture.readingPhoto")
                         }
 
@@ -672,6 +693,7 @@ struct SaveCaptureFlowView: View {
         Button {
             isInputFocused = false
             detent = .large
+            isPhotoPickerPresented = false
             isGoogleTakeoutPresented = true
         } label: {
             HStack(spacing: 5) {
@@ -892,36 +914,86 @@ struct SaveCaptureFlowView: View {
         return true
     }
 
-    private func readSelectedPhoto() async {
-        guard let photo = selectedPhoto else { return }
+    nonisolated static let defaultPhotoLoadTimeoutNanoseconds: UInt64 = 15_000_000_000
+
+    static func loadAndRecognizePhotoData(
+        timeoutNanoseconds: UInt64 = defaultPhotoLoadTimeoutNanoseconds,
+        loadData: @escaping @MainActor () async throws -> Data?,
+        recognize: @escaping @Sendable (Data) throws -> String = { try SaveCapturePhotoText.recognize($0) }
+    ) async throws -> String {
+        let data = try await SavvyAsyncTimeout.run(
+            nanoseconds: timeoutNanoseconds,
+            operation: loadData
+        )
+        guard let data else {
+            throw SaveCapturePhotoText.Failure.invalidImage
+        }
+        try Task.checkCancellation()
+        return try await SavvyAsyncTimeout.runDetached(
+            nanoseconds: timeoutNanoseconds,
+            priority: .userInitiated
+        ) {
+            try recognize(data)
+        }
+    }
+
+    private func cancelPhotoRead() {
+        activePhotoReadToken = nil
+        photoReadTask?.cancel()
+        photoReadTask = nil
+        isReadingPhoto = false
+        selectedPhoto = nil
+    }
+
+    private func startReadingSelectedPhoto(_ photo: PhotosPickerItem) {
+        photoReadTask?.cancel()
+        let token = UUID()
+        activePhotoReadToken = token
         isReadingPhoto = true
         isInputFocused = false
         errorMessage = nil
-        defer { isReadingPhoto = false }
-        do {
-            guard let data = try await photo.loadTransferable(type: Data.self) else {
-                throw SaveCapturePhotoText.Failure.invalidImage
+        let timeoutNanoseconds = photoLoadTimeoutNanoseconds
+        photoReadTask = Task {
+            defer {
+                if activePhotoReadToken == token {
+                    isReadingPhoto = false
+                    photoReadTask = nil
+                    activePhotoReadToken = nil
+                    selectedPhoto = nil
+                }
             }
-            try Task.checkCancellation()
-            let text = try await Task.detached(priority: .userInitiated) {
-                try SaveCapturePhotoText.recognize(data)
-            }.value
-            try Task.checkCancellation()
-            sharedText = trimmedText.isEmpty ? text : sharedText + "\n" + text
-            detent = .large
-            isInputFocused = true
-        } catch is CancellationError {
-            // Dismissing Capture must not write a late OCR result into the draft.
-        } catch {
-            guard !Task.isCancelled else { return }
-            SaveHaptics.warning()
-            errorMessage = localized(
-                "Could not read place text in this photo. Choose a clear sign or screenshot, or type the place name.",
-                "無法辨識照片中的地點文字。請選擇清晰的招牌或截圖，或輸入地點名稱。",
-                "无法识别照片中的地点文字。请选择清晰的招牌或截图，或输入地点名称。",
-                "この写真から場所のテキストを読み取れませんでした。はっきり写った看板やスクリーンショットを選ぶか、場所名を入力してください。",
-                "이 사진에서 장소 텍스트를 읽을 수 없어요. 선명한 간판이나 스크린샷을 선택하거나 장소 이름을 직접 입력해 주세요."
-            )
+            do {
+                let text = try await Self.loadAndRecognizePhotoData(
+                    timeoutNanoseconds: timeoutNanoseconds,
+                    loadData: { try await photo.loadTransferable(type: Data.self) }
+                )
+                guard activePhotoReadToken == token, !Task.isCancelled else { return }
+                sharedText = trimmedText.isEmpty ? text : sharedText + "\n" + text
+                detent = .large
+                isInputFocused = true
+            } catch is CancellationError {
+                // Cancelling or dismissing Capture must never write late OCR results into the draft.
+            } catch SavvyAsyncTimeoutError.timedOut {
+                guard activePhotoReadToken == token, !Task.isCancelled else { return }
+                SaveHaptics.warning()
+                errorMessage = localized(
+                    "Loading this photo timed out. Try again, choose a downloaded photo, or type the place name.",
+                    "讀取照片逾時。請再試一次、選擇已下載的照片，或直接輸入地點名稱。",
+                    "读取照片超时。请重试、选择已下载的照片，或直接输入地点名称。",
+                    "写真の読み込みがタイムアウトしました。もう一度お試しいただくか、ダウンロード済みの写真を選ぶか、場所名を入力してください。",
+                    "사진을 불러오는 시간이 초과되었어요. 다시 시도하거나 기기에 저장된 사진을 선택하거나 장소 이름을 직접 입력해 주세요."
+                )
+            } catch {
+                guard activePhotoReadToken == token, !Task.isCancelled else { return }
+                SaveHaptics.warning()
+                errorMessage = localized(
+                    "Could not read place text in this photo. Choose a clear sign or screenshot, or type the place name.",
+                    "無法辨識照片中的地點文字。請選擇清晰的招牌或截圖，或輸入地點名稱。",
+                    "无法识别照片中的地点文字。请选择清晰的招牌或截图，或输入地点名称。",
+                    "この写真から場所のテキストを読み取れませんでした。はっきり写った看板やスクリーンショットを選ぶか、場所名を入力してください。",
+                    "이 사진에서 장소 텍스트를 읽을 수 없어요. 선명한 간판이나 스크린샷을 선택하거나 장소 이름을 직접 입력해 주세요."
+                )
+            }
         }
     }
 
@@ -929,66 +1001,13 @@ struct SaveCaptureFlowView: View {
         sharedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private enum CaptureAnalyzeTimeoutError: Error {
-        case timedOut
-    }
-
-    private static let analyzeTimeoutNanoseconds: UInt64 = 45_000_000_000
-
-    private final class AnalyzeRaceBox {
-        var continuation: CheckedContinuation<[UUID], Error>?
-        var importTask: Task<[UUID], Error>?
-        var timeoutTask: Task<Void, Never>?
-
-        func finish(_ result: Result<[UUID], Error>) {
-            guard let continuation else { return }
-            self.continuation = nil
-            timeoutTask?.cancel()
-            timeoutTask = nil
-            continuation.resume(with: result)
-        }
-
-        func cancelAll() {
-            timeoutTask?.cancel()
-            timeoutTask = nil
-            importTask?.cancel()
-            importTask = nil
-            finish(.failure(CancellationError()))
-        }
-    }
+    /// Strict timeout nesting invariant:
+    /// backend inner (<=45s) < client HTTP (50s / 55s) < UI outer analyzeTimeoutNanoseconds (65s).
+    nonisolated static let analyzeTimeoutNanoseconds: UInt64 = 65_000_000_000
 
     private func runImportWithTimeout(_ draft: String) async throws -> [UUID] {
-        let box = AnalyzeRaceBox()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                box.continuation = continuation
-                if Task.isCancelled {
-                    box.finish(.failure(CancellationError()))
-                    return
-                }
-                let importTask = Task {
-                    try await onImport(draft)
-                }
-                box.importTask = importTask
-                box.timeoutTask = Task {
-                    try? await Task.sleep(nanoseconds: Self.analyzeTimeoutNanoseconds)
-                    guard !Task.isCancelled else { return }
-                    importTask.cancel()
-                    box.finish(.failure(CaptureAnalyzeTimeoutError.timedOut))
-                }
-                Task {
-                    do {
-                        let ids = try await importTask.value
-                        box.finish(.success(ids))
-                    } catch {
-                        box.finish(.failure(error))
-                    }
-                }
-            }
-        } onCancel: {
-            Task { @MainActor in
-                box.cancelAll()
-            }
+        try await SavvyAsyncTimeout.run(nanoseconds: Self.analyzeTimeoutNanoseconds) {
+            try await onImport(draft)
         }
     }
 
@@ -1047,7 +1066,7 @@ struct SaveCaptureFlowView: View {
                 return
             } catch let urlError as URLError where urlError.code == .cancelled {
                 return
-            } catch CaptureAnalyzeTimeoutError.timedOut {
+            } catch SavvyAsyncTimeoutError.timedOut {
                 guard activeAnalyzeToken == token else { return }
                 SaveHaptics.warning()
                 errorMessage = localized(

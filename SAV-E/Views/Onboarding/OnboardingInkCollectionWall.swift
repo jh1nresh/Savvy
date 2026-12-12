@@ -604,8 +604,7 @@ private struct OnboardingVerifiedSpotImage: View {
     var body: some View {
         switch source {
         case .bundledVenuePhoto(let fileName):
-            if let url = Bundle.main.url(forResource: fileName, withExtension: nil, subdirectory: "BundledVenuePhotos"),
-               let uiImage = UIImage(contentsOfFile: url.path) {
+            if let uiImage = SavvyLocalImageCache.bundledImage(named: fileName, subdirectory: "BundledVenuePhotos") {
                 Image(uiImage: uiImage)
                     .resizable()
                     .scaledToFill()

@@ -2123,14 +2123,17 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
-        context.coordinator.parent = self
-        context.coordinator.applyCameraIfNeeded(on: mapView)
-        context.coordinator.applyFeatureDeselectIfNeeded(on: mapView)
-        context.coordinator.applyOverlaysIfNeeded(on: mapView)
-        context.coordinator.scheduleAnnotationSync(on: mapView)
+        context.coordinator.performSwiftUIUpdate {
+            context.coordinator.parent = self
+            context.coordinator.applyCameraIfNeeded(on: mapView)
+            context.coordinator.applyFeatureDeselectIfNeeded(on: mapView)
+            context.coordinator.applyOverlaysIfNeeded(on: mapView)
+            context.coordinator.scheduleAnnotationSync(on: mapView)
+        }
     }
 
     static func dismantleUIView(_ mapView: MKMapView, coordinator: Coordinator) {
+        coordinator.cancelDeferredCallbacks()
         mapView.delegate = nil
         coordinator.mapView = nil
     }
@@ -2152,10 +2155,23 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
         private var hasPendingAnnotationSync = false
         private var currentFocusedPinID: String?
         private var lastHapticTime: TimeInterval = 0
+        private var isUpdatingFromSwiftUI = false
+        private var deferredCameraTask: Task<Void, Never>?
 
         init(parent: LiveLoupeMapRepresentable) {
             self.parent = parent
             self.lastFeatureDeselectSerial = parent.featureDeselectSerial
+        }
+
+        func performSwiftUIUpdate(_ body: () -> Void) {
+            isUpdatingFromSwiftUI = true
+            defer { isUpdatingFromSwiftUI = false }
+            body()
+        }
+
+        func cancelDeferredCallbacks() {
+            deferredCameraTask?.cancel()
+            deferredCameraTask = nil
         }
 
         private func regionSignature(_ r: MKCoordinateRegion) -> String? {
@@ -2564,7 +2580,20 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
             }
             let distance = max(1, mapView.camera.centerCoordinateDistance)
             let swiftUICamera = MapCamera(centerCoordinate: region.center, distance: distance)
-            parent.onCameraSettled(swiftUICamera, region)
+            if isUpdatingFromSwiftUI {
+                // MKMapView.setRegion(..., animated: false) invokes regionDidChangeAnimated synchronously
+                // inside updateUIView. Defer SwiftUI state propagation to the next MainActor turn so we
+                // never mutate @State during a SwiftUI view update pass.
+                deferredCameraTask?.cancel()
+                deferredCameraTask = Task { @MainActor [weak self, weak mapView] in
+                    guard let self, let mapView, self.mapView === mapView, !Task.isCancelled else { return }
+                    self.parent.onCameraSettled(swiftUICamera, region)
+                }
+            } else {
+                deferredCameraTask?.cancel()
+                deferredCameraTask = nil
+                parent.onCameraSettled(swiftUICamera, region)
+            }
         }
 
         func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
@@ -2596,6 +2625,7 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, didDeselect view: MKAnnotationView) {
+            guard !isUpdatingFromSwiftUI else { return }
             if view.annotation is MKMapFeatureAnnotation {
                 parent.onDeselectFeatureAnnotation()
             }

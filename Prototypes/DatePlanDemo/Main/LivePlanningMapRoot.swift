@@ -82,6 +82,8 @@ struct LivePlanningMapRoot: View {
     @State private var tripsAIDays: Int = 2
     @State private var tripsAIPacing: LiveTripAIPacing = .foodie
     @State private var tripsLaunchPlan: LiveTripDayPlanLaunch? = nil
+    @State private var pendingTripsLaunchPlace: Place? = nil
+    @State private var pendingTripsLaunchCaptureURL: String? = nil
     @AccessibilityFocusState private var focusedDestination: DemoDestination?
     @State private var hasOpenedMap = false
     @State private var appliedWeatherArea: PocketCityForecast.Area?
@@ -455,10 +457,31 @@ struct LivePlanningMapRoot: View {
                 .presentationDragIndicator(.visible)
                 .modifier(LivePlaceSheetMaterial())
             }
+            .sheet(item: $tripsLaunchPlan, onDismiss: finishTripsLaunchDismissal) { launch in
+                LiveCityDayPlannerSheet(
+                    city: launch.city,
+                    places: mapVM.places,
+                    onOpenPlace: { place in
+                        pendingTripsLaunchPlace = place
+                        tripsLaunchPlan = nil
+                    },
+                    onClose: { tripsLaunchPlan = nil },
+                    onCaptureURL: onCaptureLink != nil ? { url in
+                        pendingTripsLaunchCaptureURL = url
+                        tripsLaunchPlan = nil
+                    } : nil,
+                    initialSelectedDays: launch.dayCount,
+                    initialPacing: launch.pacing
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
     }
 
     private var rootCanvasView: some View {
         GeometryReader { geometry in
+            let canvasWidth = geometry.size.width.isFinite ? max(0, geometry.size.width) : 0
+            let canvasHeight = geometry.size.height.isFinite ? max(0, geometry.size.height) : 0
             ZStack {
                 EditsPalette.canvas.ignoresSafeArea()
 
@@ -466,29 +489,29 @@ struct LivePlanningMapRoot: View {
                 savedPage
                     .id([ownerSubject, String(sessionGeneration)])
                     .padding(.top, 8)
-                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+                    .frame(width: canvasWidth, height: canvasHeight, alignment: .top)
                     .background(EditsPalette.canvas.ignoresSafeArea())
                     .blur(radius: (isCanvasBlurred && destination == .saved) ? 3.0 : 0)
-                    .offset(x: pageOffset(for: .saved, width: geometry.size.width))
+                    .offset(x: pageOffset(for: .saved, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting(destination == .saved && isCanvasInteractive)
                     .accessibilityHidden(destination != .saved)
 
                 // Tab 2: Map (full-bleed 2D canvas, zero top-left clutter)
                 if hasOpenedMap || destination == .map {
-                    mapPage(height: geometry.size.height)
+                    mapPage(height: canvasHeight)
                         .transition(reduceMotion ? .identity : .opacity)
                         .blur(radius: (isCanvasBlurred && destination == .map) ? 3.0 : 0)
-                        .offset(x: pageOffset(for: .map, width: geometry.size.width))
+                        .offset(x: pageOffset(for: .map, width: canvasWidth))
                         .opacity(destination == .passport ? 0 : 1)
                         .allowsHitTesting(destination == .map && isCanvasInteractive)
                         .accessibilityHidden(destination != .map)
                 }
 
                 // Tab 3: Unified Journey & Memory Hub (zero header switch — controlled cleanly from bottom List Menu)
-                unifiedJourneyPage(width: geometry.size.width, height: geometry.size.height)
+                unifiedJourneyPage(width: canvasWidth, height: canvasHeight)
                     .blur(radius: (isCanvasBlurred && (destination == .trips || destination == .mosey)) ? 3.0 : 0)
-                    .offset(x: pageOffset(for: .trips, width: geometry.size.width))
+                    .offset(x: pageOffset(for: .trips, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting((destination == .trips || destination == .mosey) && isCanvasInteractive)
                     .accessibilityHidden(destination != .trips && destination != .mosey)
@@ -601,7 +624,7 @@ struct LivePlanningMapRoot: View {
                     )
                 }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
+            .frame(width: canvasWidth, height: canvasHeight)
             .foregroundStyle(EditsPalette.ink)
         }
         .statusBarHidden(destination != .passport)
@@ -786,6 +809,8 @@ struct LivePlanningMapRoot: View {
         moseySelectedBadgeID = nil
         moseySegment = .timeline
         tripsLaunchPlan = nil
+        pendingTripsLaunchPlace = nil
+        pendingTripsLaunchCaptureURL = nil
         exploreState.reset()
         reviewInboxPresented = false
         pendingReviewCandidateID = nil
@@ -1048,12 +1073,37 @@ struct LivePlanningMapRoot: View {
             isUnifiedAISheetPresented = false
             assistantPresented = false
             tripsLaunchPlan = nil
+            pendingTripsLaunchPlace = nil
+            pendingTripsLaunchCaptureURL = nil
             starterBundlePresented = false
         }
     }
 
     private func finishSiblingSheetDismissal() {
         _ = flushPendingProPaywallIfReady()
+    }
+
+    private func finishTripsLaunchDismissal() {
+        if flushPendingProPaywallIfReady() {
+            pendingTripsLaunchPlace = nil
+            pendingTripsLaunchCaptureURL = nil
+            return
+        }
+        if let link = pendingTripsLaunchCaptureURL {
+            pendingTripsLaunchCaptureURL = nil
+            pendingTripsLaunchPlace = nil
+            guard sessionIsCurrent, scenePhase == .active else { return }
+            if let onCaptureLink {
+                onCaptureLink(link)
+            } else {
+                onCapture()
+            }
+            return
+        }
+        guard let place = pendingTripsLaunchPlace else { return }
+        pendingTripsLaunchPlace = nil
+        guard sessionIsCurrent, scenePhase == .active else { return }
+        selected = LiveMapPlace.savedDetail(place)
     }
 
     @discardableResult
@@ -1082,6 +1132,7 @@ struct LivePlanningMapRoot: View {
         starterPackTask?.cancel(); starterPackTask = nil; isImportingStarterPack = false
         starterBundlePresented = false
         assistantPresented = false; pendingAssistantPlaceID = nil; pendingOpenCaptureFromAssistant = false
+        tripsLaunchPlan = nil; pendingTripsLaunchPlace = nil; pendingTripsLaunchCaptureURL = nil
     }
 
     private func performOutingAction(_ action: @escaping @MainActor () async -> Void,
@@ -1681,22 +1732,6 @@ struct LivePlanningMapRoot: View {
             isSearchVisible: $tripsSearchVisible,
             searchQuery: $tripsQuery
         )
-        .sheet(item: $tripsLaunchPlan, onDismiss: finishSiblingSheetDismissal) { launch in
-            LiveCityDayPlannerSheet(
-                city: launch.city,
-                places: mapVM.places,
-                onOpenPlace: { place in
-                    tripsLaunchPlan = nil
-                    selected = LiveMapPlace.savedDetail(place)
-                },
-                onClose: { tripsLaunchPlan = nil },
-                onCaptureURL: onCaptureLink,
-                initialSelectedDays: launch.dayCount,
-                initialPacing: launch.pacing
-            )
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-        }
     }
 
     private var savedPage: some View {
@@ -1721,22 +1756,6 @@ struct LivePlanningMapRoot: View {
             onImportStarterPack: importStarterPack,
             isImportingStarterPack: isImportingStarterPack
         )
-        .sheet(item: $tripsLaunchPlan, onDismiss: finishSiblingSheetDismissal) { launch in
-            LiveCityDayPlannerSheet(
-                city: launch.city,
-                places: mapVM.places,
-                onOpenPlace: { place in
-                    tripsLaunchPlan = nil
-                    selected = LiveMapPlace.savedDetail(place)
-                },
-                onClose: { tripsLaunchPlan = nil },
-                onCaptureURL: onCaptureLink,
-                initialSelectedDays: launch.dayCount,
-                initialPacing: launch.pacing
-            )
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
-        }
     }
 
     private func importStarterPack() {
@@ -2542,6 +2561,10 @@ struct LivePlanningMapRoot: View {
                         onOpenReviewInbox: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             reviewInboxPresented = true
+                        },
+                        onImportStarterPack: {
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                            importStarterPack()
                         }
                     )
                 } else if destination == .map {

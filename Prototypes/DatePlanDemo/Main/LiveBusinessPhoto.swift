@@ -565,7 +565,7 @@ enum LiveRailwayPlacePhotoClient {
         let base = apiBaseURL ?? defaultAPIBaseURL
         if isProxyPhotoURL(url, apiBaseURL: base) {
             if let hit = proxiedMemoryCache.object(forKey: url as NSURL) { return hit }
-            if let diskHit = CachedImageStore.shared.cachedDiskImage(for: url) {
+            if let diskHit = await CachedImageStore.shared.cachedDiskImageAsync(for: url) {
                 let cost = diskHit.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
                 proxiedMemoryCache.setObject(diskHit, forKey: url as NSURL, cost: cost)
                 return diskHit
@@ -585,14 +585,17 @@ enum LiveRailwayPlacePhotoClient {
                       let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode),
                       data.count <= maximumImageBytes,
-                      let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-                      let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 960
-                      ] as CFDictionary) else { return nil }
-                let image = UIImage(cgImage: cgImage)
-                proxiedMemoryCache.setObject(image, forKey: url as NSURL, cost: cgImage.bytesPerRow * cgImage.height)
+                      let image = await Task.detached(priority: .utility, operation: { () -> UIImage? in
+                          guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                                let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                  kCGImageSourceCreateThumbnailWithTransform: true,
+                                  kCGImageSourceThumbnailMaxPixelSize: 960
+                                ] as CFDictionary) else { return nil }
+                          return UIImage(cgImage: cgImage)
+                      }).value else { return nil }
+                let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+                proxiedMemoryCache.setObject(image, forKey: url as NSURL, cost: cost)
                 CachedImageStore.shared.persistImage(image, rawData: data, for: url)
                 return image
             } catch {
@@ -911,22 +914,24 @@ struct LiveAuthenticatedPhotoView: View {
         let displayImage: UIImage? = (loadedURL == url ? image : nil)
             ?? LiveRailwayPlacePhotoClient.cachedProxiedImage(for: url)
         GeometryReader { proxy in
+            let safeW = proxy.size.width.isFinite ? max(0, proxy.size.width) : 0
+            let safeH = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
             Group {
                 if let displayImage {
                     Image(uiImage: displayImage).resizable().scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .frame(width: safeW, height: safeH)
                         .clipped()
                         .accessibilityLabel(accessibilityLabelText)
                 } else {
                     Image(systemName: fallbackCategory.iconName)
                         .font(.system(.title2, design: .rounded, weight: .medium))
                         .foregroundStyle(Color(hex: "6E6E73"))
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .frame(width: safeW, height: safeH)
                         .background(Color(hex: "F2F2F5"))
                         .accessibilityLabel(accessibilityLabelText)
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: safeW, height: safeH)
             .clipped()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -971,7 +976,10 @@ struct LiveSavedPlaceCover: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let size = proxy.size
+            let size = CGSize(
+                width: proxy.size.width.isFinite ? max(0, proxy.size.width) : 0,
+                height: proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
+            )
             let useHydratedFallback: Bool = {
                 if case .savedSource(let url) = directSource, failedSourceURL == url {
                     return true
@@ -1224,10 +1232,12 @@ struct LiveSocialPostPhoto<Fallback: View>: View {
         let candidates = originals.filter { $0.isVisible(at: now) && LiveReviewedOriginals.preview(in: [$0]) != nil }
         let identity = candidates.map(\.id).joined(separator: "|")
         return GeometryReader { proxy in
+            let safeW = proxy.size.width.isFinite ? max(0, proxy.size.width) : 0
+            let safeH = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
             Group {
                 if let result, candidates.contains(where: { $0.id == result.id }), phase == .active {
                     Image(uiImage: result.image).resizable().scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .frame(width: safeW, height: safeH)
                         .clipped()
                         .accessibilityLabel(language.localized(
                             english: "Original post preview image",
@@ -1239,7 +1249,7 @@ struct LiveSocialPostPhoto<Fallback: View>: View {
                         .accessibilityIdentifier("live.post.preview." + result.id)
                 } else { fallback() }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: safeW, height: safeH)
             .clipped()
         }
         .accessibilityElement(children: .contain)
@@ -1269,6 +1279,8 @@ struct LiveBusinessPhoto: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let safeW = proxy.size.width.isFinite ? max(0, proxy.size.width) : 0
+            let safeH = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
             Group {
                 switch LiveBusinessPhotoSource.resolve(place) {
                 case .available(let url):
@@ -1276,7 +1288,7 @@ struct LiveBusinessPhoto: View {
                         switch phase {
                         case .success(let image):
                             image.resizable().scaledToFill()
-                                .frame(width: proxy.size.width, height: proxy.size.height)
+                                .frame(width: safeW, height: safeH)
                                 .clipped()
                                 .accessibilityLabel(copy("Place photo", "地點照片", "地点照片", "場所の写真", "장소 사진"))
                         case .failure:
@@ -1290,7 +1302,7 @@ struct LiveBusinessPhoto: View {
                 case .bundled(let photo):
                     if let image = LiveBundledPhotoImage.image(photo) {
                         Image(uiImage: image).resizable().scaledToFill()
-                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .frame(width: safeW, height: safeH)
                             .clipped()
                             .accessibilityLabel(photo.alt)
                     } else {
@@ -1304,7 +1316,7 @@ struct LiveBusinessPhoto: View {
                     fallback(copy("No supported business photo", "尚無適用的商家照片", "暂无可用的商家照片", "対応する店舗写真がありません", "지원되는 매장 사진이 없어요"))
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: safeW, height: safeH)
             .clipped()
             .background(Color(hex: "F3F3F6"))
         }
@@ -2306,8 +2318,8 @@ final class LiveMapPinImageStore: ObservableObject {
             return LiveMapPinPhotoSource.isMapKitSafeRemoteURL(url)
         }
         guard !Task.isCancelled, isAllowed else { return nil }
-        // Check persistent disk cache first for instant 0ms zero-VPN pin rendering
-        if let cached = await MainActor.run(body: { CachedImageStore.shared.cachedDiskImage(for: url) }) {
+        // Check persistent disk cache off @MainActor for instant zero-VPN pin rendering
+        if let cached = await CachedImageStore.shared.cachedDiskImageAsync(for: url) {
             return cached
         }
         let isGoogleWrapped = LiveChinaImageProxyPolicy.isGoogleOrGoogleWrappedProxyURL(url)

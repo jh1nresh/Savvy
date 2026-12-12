@@ -89,10 +89,79 @@ struct StarterBundlePlace: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+nonisolated enum StarterBundleFocus: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case all
+    case food
+    case travel
+
+    var id: String { rawValue }
+
+    func title(language: AppLanguage) -> String {
+        switch self {
+        case .all:
+            return language.localized(
+                english: "All",
+                traditionalChinese: "全部精選",
+                simplifiedChinese: "全部精选",
+                japanese: "すべて",
+                korean: "전체"
+            )
+        case .food:
+            return language.localized(
+                english: "Food",
+                traditionalChinese: "美食包",
+                simplifiedChinese: "美食包",
+                japanese: "グルメ",
+                korean: "맛집"
+            )
+        case .travel:
+            return language.localized(
+                english: "Travel",
+                traditionalChinese: "旅遊包",
+                simplifiedChinese: "旅游包",
+                japanese: "観光",
+                korean: "여행"
+            )
+        }
+    }
+
+    func matches(rawCategory: String?) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .food:
+            let normalized = StarterBundleFilter.normalizeCategory(rawCategory)
+            return normalized == "food"
+                || normalized == "cafe"
+                || normalized == "dessert"
+                || normalized == "bar"
+                || normalized == "night_market"
+        case .travel:
+            let normalized = StarterBundleFilter.normalizeCategory(rawCategory)
+            return normalized == "attraction"
+                || normalized == "shopping"
+                || normalized == "hotel"
+        }
+    }
+}
+
 struct StarterBundle: Equatable, Sendable {
     let cityLabel: String
     let source: StarterBundleSource
     let places: [StarterBundlePlace]
+    let focus: StarterBundleFocus
+
+    init(
+        cityLabel: String,
+        source: StarterBundleSource,
+        places: [StarterBundlePlace],
+        focus: StarterBundleFocus = .all
+    ) {
+        self.cityLabel = cityLabel
+        self.source = source
+        self.places = places
+        self.focus = focus
+    }
 }
 
 struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
@@ -809,6 +878,61 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         return String(folded.filter { $0.isLetter || $0.isNumber })
     }
 
+    /// Picks a smart preview-only default city from `cities` based on locale region first,
+    /// then app language, falling back to Taipei / Tokyo / first available covered city.
+    /// Preview-only: callers must never auto-save places without explicit user confirmation.
+    static func defaultRegionPreset(
+        in cities: [StarterBundleCityPreset],
+        locale: Locale = .current,
+        language: AppLanguage
+    ) -> StarterBundleCityPreset? {
+        guard !cities.isEmpty else { return nil }
+        var byID: [String: StarterBundleCityPreset] = [:]
+        byID.reserveCapacity(cities.count)
+        for city in cities where byID[city.id] == nil {
+            byID[city.id] = city
+        }
+
+        let regionCode = locale.region?.identifier.uppercased()
+        let regionCandidates: [String]
+        switch regionCode {
+        case "TW":
+            regionCandidates = ["taipei", "tokyo"]
+        case "HK", "MO":
+            regionCandidates = ["hong_kong", "macau", "taipei"]
+        case "CN":
+            regionCandidates = ["shanghai", "beijing", "taipei"]
+        case "JP":
+            regionCandidates = ["tokyo", "osaka", "taipei"]
+        case "KR":
+            regionCandidates = ["seoul", "busan", "taipei"]
+        default:
+            regionCandidates = []
+        }
+        for slug in regionCandidates {
+            if let match = byID[slug] { return match }
+        }
+
+        let languageCandidates: [String]
+        switch language {
+        case .traditionalChinese:
+            languageCandidates = ["taipei", "hong_kong", "tokyo"]
+        case .simplifiedChinese:
+            languageCandidates = ["shanghai", "taipei", "tokyo"]
+        case .japanese:
+            languageCandidates = ["tokyo", "osaka", "taipei"]
+        case .korean:
+            languageCandidates = ["seoul", "busan", "taipei"]
+        case .english:
+            languageCandidates = ["taipei", "tokyo"]
+        }
+        for slug in languageCandidates {
+            if let match = byID[slug] { return match }
+        }
+
+        return cities.first
+    }
+
     private static func median(_ values: [Double]) -> Double {
         let sorted = values.sorted()
         let mid = sorted.count / 2
@@ -1059,7 +1183,21 @@ nonisolated enum StarterBundleFilter {
         {
             return "bar"
         }
-        if value.contains("attraction") || value.contains("museum") || value.contains("park") || value.contains("gallery") {
+        if value.contains("night_market") || value.contains("night market") {
+            return "night_market"
+        }
+        if value.contains("attraction")
+            || value.contains("street_walk")
+            || value.contains("street walk")
+            || value.contains("museum")
+            || value.contains("park")
+            || value.contains("gallery")
+            || value.contains("landmark")
+            || value.contains("temple")
+            || value.contains("shrine")
+            || value.contains("viewpoint")
+            || value.contains("sightseeing")
+        {
             return "attraction"
         }
         if value.contains("shop") || value.contains("market") || value.contains("book") {
@@ -1308,23 +1446,36 @@ final class SavvyStarterBundleService {
 
     static let backendStarterPackPath = "/public/v0/starter-pack"
 
+    private enum CanonicalIndexFingerprint: Equatable {
+        case storeRevision(UInt64)
+        case contentDigest(count: Int, digest: Int)
+    }
+
+    private struct CanonicalCityIndex {
+        let fingerprint: CanonicalIndexFingerprint
+        let bySlug: [String: [CanonicalPlaceRecord]]
+        let validCoordinateRecords: [CanonicalPlaceRecord]
+    }
+
     private let apiBaseURL: String?
     private let session: URLSession
     private let canonicalPlacesProvider: @MainActor () -> [CanonicalPlaceRecord]
+    private let canonicalRevisionProvider: (@MainActor () -> UInt64)?
     private let verifiedSourcesProvider: @MainActor (String) -> [PlaceSocialSource]?
-    private let mapKitPlacesProvider: (String, Double, Double, Int) async -> [StarterBundlePlace]
+    private let mapKitPlacesProvider: (String, Double, Double, Int, StarterBundleFocus) async -> [StarterBundlePlace]
     private var bundleCache: [String: StarterBundle] = [:]
     private var bundleCacheOrder: [String] = []
-    private static let maxCachedCities = 24
+    private var canonicalIndex: CanonicalCityIndex?
+    private var lastBundleCacheFingerprint: CanonicalIndexFingerprint?
+    private static let maxCachedCities = 36
     static let bundledCitySlugMaxDistanceMeters: Double = 100_000.0
     static let bundledCoordinateFallbackMaxDistanceMeters: Double = 24_000.0
 
     init(
         apiBaseURL: String? = SAVEProductionConfig.URLConfigValue(for: ["SAVE_API_URL", "WANDERLY_API_URL"]),
         session: URLSession = .shared,
-        canonicalPlacesProvider: @escaping @MainActor () -> [CanonicalPlaceRecord] = {
-            CanonicalSocialConsensusStore.shared.places
-        },
+        canonicalPlacesProvider: (@MainActor () -> [CanonicalPlaceRecord])? = nil,
+        canonicalRevisionProvider: (@MainActor () -> UInt64)? = nil,
         verifiedSourcesProvider: @escaping @MainActor (String) -> [PlaceSocialSource]? = { savvyPlaceID in
             CanonicalSocialConsensusStore.shared.resolvedPlace(bySavvyID: savvyPlaceID)?.verifiedSources
         },
@@ -1332,15 +1483,29 @@ final class SavvyStarterBundleService {
     ) {
         self.apiBaseURL = apiBaseURL
         self.session = session
-        self.canonicalPlacesProvider = canonicalPlacesProvider
+        if let canonicalPlacesProvider {
+            self.canonicalPlacesProvider = canonicalPlacesProvider
+            self.canonicalRevisionProvider = canonicalRevisionProvider
+        } else {
+            self.canonicalPlacesProvider = { CanonicalSocialConsensusStore.shared.places }
+            self.canonicalRevisionProvider = canonicalRevisionProvider ?? { CanonicalSocialConsensusStore.shared.revision }
+        }
         self.verifiedSourcesProvider = verifiedSourcesProvider
-        self.mapKitPlacesProvider = mapKitPlacesProvider ?? { city, latitude, longitude, limit in
-            await Self.searchAppleMapKitStarterPlaces(
-                city: city,
-                latitude: latitude,
-                longitude: longitude,
-                limit: limit
-            )
+        if let customProvider = mapKitPlacesProvider {
+            self.mapKitPlacesProvider = { city, latitude, longitude, limit, focus in
+                let results = await customProvider(city, latitude, longitude, limit)
+                return results.filter { focus.matches(rawCategory: $0.category) }
+            }
+        } else {
+            self.mapKitPlacesProvider = { city, latitude, longitude, limit, focus in
+                await Self.searchAppleMapKitStarterPlaces(
+                    city: city,
+                    latitude: latitude,
+                    longitude: longitude,
+                    limit: limit,
+                    focus: focus
+                )
+            }
         }
     }
 
@@ -1353,7 +1518,8 @@ final class SavvyStarterBundleService {
         latitude: Double?,
         longitude: Double?,
         limit: Int,
-        language: AppLanguage = .english
+        language: AppLanguage = .english,
+        focus: StarterBundleFocus = .all
     ) -> String {
         let slug = city
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1361,13 +1527,14 @@ final class SavvyStarterBundleService {
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
         let langTag = language.rawValue
+        let focusSuffix = focus == .all ? "" : ":f\(focus.rawValue)"
         if let latitude, let longitude,
            StarterBundleFilter.isUsableCoordinate(latitude: latitude, longitude: longitude) {
             let latBucket = String(format: "%.1f", (latitude * 5).rounded() / 5)
             let lngBucket = String(format: "%.1f", (longitude * 5).rounded() / 5)
-            return "\(slug)@\(latBucket),\(lngBucket):\(langTag):l\(limit)"
+            return "\(slug)@\(latBucket),\(lngBucket):\(langTag):l\(limit)\(focusSuffix)"
         }
-        return "\(slug):\(langTag):l\(limit)"
+        return "\(slug):\(langTag):l\(limit)\(focusSuffix)"
     }
 
     /// Resolves a location-aware Starter Bundle via 3 tiers with in-memory city caching:
@@ -1381,7 +1548,8 @@ final class SavvyStarterBundleService {
         longitude: Double?,
         limit: Int = 6,
         language: AppLanguage = .english,
-        displayCityLabel: String? = nil
+        displayCityLabel: String? = nil,
+        focus: StarterBundleFocus = .all
     ) async -> StarterBundle {
         let clampedLimit = Self.clampedLimit(limit)
         let trimmedCity = city.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1393,14 +1561,22 @@ final class SavvyStarterBundleService {
             latitude: latitude,
             longitude: longitude,
             limit: clampedLimit,
-            language: language
+            language: language,
+            focus: focus
         )
+
+        invalidateCachesIfCanonicalDataChanged()
 
         if let cached = bundleCache[key] {
             if cached.cityLabel == resolvedDisplayCity {
                 return cached
             }
-            return StarterBundle(cityLabel: resolvedDisplayCity, source: cached.source, places: cached.places)
+            return StarterBundle(
+                cityLabel: resolvedDisplayCity,
+                source: cached.source,
+                places: cached.places,
+                focus: cached.focus
+            )
         }
 
         // Tier 1: Backend `/public/v0/starter-pack` (canonical consensus + cached Google local favorites)
@@ -1408,30 +1584,56 @@ final class SavvyStarterBundleService {
             city: queryCity,
             latitude: latitude,
             longitude: longitude,
-            limit: clampedLimit
+            limit: clampedLimit,
+            focus: focus
         ), !remote.places.isEmpty {
+            // Protect against legacy/un-deployed servers that ignore `?focus=food|travel` and return a
+            // mixed pack that starves down to 1–2 places after client-side focus filtering.
+            if focus != .all, remote.places.count < clampedLimit {
+                let bundledCanonical = buildBundledCanonicalPlaces(
+                    city: queryCity,
+                    latitude: latitude,
+                    longitude: longitude,
+                    limit: clampedLimit,
+                    language: language,
+                    focus: focus
+                )
+                if bundledCanonical.count > remote.places.count {
+                    let result = StarterBundle(
+                        cityLabel: resolvedDisplayCity,
+                        source: .savvyConsensus,
+                        places: bundledCanonical,
+                        focus: focus
+                    )
+                    storeInCache(key: key, bundle: result)
+                    return result
+                }
+            }
             let result = StarterBundle(
                 cityLabel: (trimmedDisplay?.isEmpty == false) ? resolvedDisplayCity : remote.cityLabel,
                 source: remote.source,
-                places: remote.places
+                places: remote.places,
+                focus: focus
             )
             storeInCache(key: key, bundle: result)
             return result
         }
 
-        // Tier 2: Bundled on-device Savvy canonical places for covered cities
+        // Tier 2: Bundled on-device Savvy canonical places for covered cities (O(1) city-slug index)
         let bundledCanonical = buildBundledCanonicalPlaces(
             city: queryCity,
             latitude: latitude,
             longitude: longitude,
             limit: clampedLimit,
-            language: language
+            language: language,
+            focus: focus
         )
         if !bundledCanonical.isEmpty {
             let result = StarterBundle(
                 cityLabel: resolvedDisplayCity,
                 source: .savvyConsensus,
-                places: bundledCanonical
+                places: bundledCanonical,
+                focus: focus
             )
             storeInCache(key: key, bundle: result)
             return result
@@ -1440,32 +1642,115 @@ final class SavvyStarterBundleService {
         // Tier 3: Parallel on-device Apple MapKit search around the user's coordinate/city
         if let lat = latitude, let lng = longitude,
            StarterBundleFilter.isUsableCoordinate(latitude: lat, longitude: lng) {
-            let mapKitPlaces = await mapKitPlacesProvider(queryCity, lat, lng, clampedLimit)
-            let diverse = StarterBundleFilter.selectDiverse(mapKitPlaces, limit: clampedLimit)
+            let mapKitPlaces = await mapKitPlacesProvider(queryCity, lat, lng, clampedLimit, focus)
+            let filtered = mapKitPlaces.filter { focus.matches(rawCategory: $0.category) }
+            let diverse = StarterBundleFilter.selectDiverse(filtered, limit: clampedLimit)
             if !diverse.isEmpty {
                 let result = StarterBundle(
                     cityLabel: resolvedDisplayCity,
                     source: .appleMapsNearby,
-                    places: diverse
+                    places: diverse,
+                    focus: focus
                 )
                 storeInCache(key: key, bundle: result)
                 return result
             }
         }
 
-        return StarterBundle(cityLabel: resolvedDisplayCity, source: .localFavorites, places: [])
+        return StarterBundle(cityLabel: resolvedDisplayCity, source: .localFavorites, places: [], focus: focus)
     }
 
-    private func buildBundledCanonicalPlaces(
+    private static func contentFingerprint(for records: [CanonicalPlaceRecord]) -> CanonicalIndexFingerprint {
+        var hasher = Hasher()
+        hasher.combine(records.count)
+        for record in records {
+            hasher.combine(record.savvyPlaceId)
+            hasher.combine(record.canonicalName)
+            hasher.combine(record.category)
+            hasher.combine(record.city)
+            hasher.combine(record.packVersion)
+            hasher.combine(record.updatedAt)
+            hasher.combine(record.canonicalWgs84.lat.bitPattern)
+            hasher.combine(record.canonicalWgs84.lng.bitPattern)
+            hasher.combine(record.unbiasedConsensus.sourceCount)
+            hasher.combine(record.unbiasedConsensus.summary)
+            hasher.combine(record.unbiasedConsensus.summaryEn)
+        }
+        return .contentDigest(count: records.count, digest: hasher.finalize())
+    }
+
+    private func currentCanonicalFingerprint(records: [CanonicalPlaceRecord]? = nil) -> CanonicalIndexFingerprint {
+        if let canonicalRevisionProvider {
+            return .storeRevision(canonicalRevisionProvider())
+        }
+        return Self.contentFingerprint(for: records ?? canonicalPlacesProvider())
+    }
+
+    private func invalidateCachesIfCanonicalDataChanged() {
+        let fingerprint = currentCanonicalFingerprint()
+        guard lastBundleCacheFingerprint != fingerprint else { return }
+        lastBundleCacheFingerprint = fingerprint
+        canonicalIndex = nil
+        bundleCache.removeAll()
+        bundleCacheOrder.removeAll()
+    }
+
+    private func resolvedCanonicalIndex(from allCanonical: [CanonicalPlaceRecord]) -> CanonicalCityIndex {
+        let count = allCanonical.count
+        let fingerprint = currentCanonicalFingerprint(records: allCanonical)
+        if let existing = canonicalIndex, existing.fingerprint == fingerprint {
+            return existing
+        }
+
+        var grouped: [String: [CanonicalPlaceRecord]] = [:]
+        var validCoordinateRecords: [CanonicalPlaceRecord] = []
+        validCoordinateRecords.reserveCapacity(count)
+
+        for record in allCanonical {
+            let slug = StarterBundleCityPreset.normalizeCitySlug(record.city)
+            if !slug.isEmpty {
+                grouped[slug, default: []].append(record)
+            }
+            if StarterBundleFilter.isUsableCoordinate(
+                latitude: record.canonicalWgs84.lat,
+                longitude: record.canonicalWgs84.lng
+            ) {
+                validCoordinateRecords.append(record)
+            }
+        }
+
+        let rankOrder: (CanonicalPlaceRecord, CanonicalPlaceRecord) -> Bool = { lhs, rhs in
+            if lhs.unbiasedConsensus.sourceCount != rhs.unbiasedConsensus.sourceCount {
+                return lhs.unbiasedConsensus.sourceCount > rhs.unbiasedConsensus.sourceCount
+            }
+            return lhs.savvyPlaceId < rhs.savvyPlaceId
+        }
+        for slug in grouped.keys {
+            grouped[slug]?.sort(by: rankOrder)
+        }
+        validCoordinateRecords.sort(by: rankOrder)
+
+        let built = CanonicalCityIndex(
+            fingerprint: fingerprint,
+            bySlug: grouped,
+            validCoordinateRecords: validCoordinateRecords
+        )
+        canonicalIndex = built
+        return built
+    }
+
+    func buildBundledCanonicalPlaces(
         city: String,
         latitude: Double?,
         longitude: Double?,
         limit: Int,
-        language: AppLanguage
+        language: AppLanguage,
+        focus: StarterBundleFocus = .all
     ) -> [StarterBundlePlace] {
         let allCanonical = canonicalPlacesProvider()
         guard !allCanonical.isEmpty else { return [] }
 
+        let index = resolvedCanonicalIndex(from: allCanonical)
         let targetSlug = StarterBundleCityPreset.normalizeCitySlug(city)
         let validQueryCoordinate: (lat: Double, lng: Double)? = {
             guard let lat = latitude, let lng = longitude,
@@ -1474,16 +1759,13 @@ final class SavvyStarterBundleService {
             }
             return (lat, lng)
         }()
-        var matching: [CanonicalPlaceRecord] = []
+        var rankedMatches: [CanonicalPlaceRecord] = []
 
-        if !targetSlug.isEmpty {
-            let slugMatches = allCanonical.filter {
-                StarterBundleCityPreset.normalizeCitySlug($0.city) == targetSlug
-            }
+        if !targetSlug.isEmpty, let slugMatches = index.bySlug[targetSlug], !slugMatches.isEmpty {
             if let coord = validQueryCoordinate {
                 // Constrain name matches geographically when valid coordinates are supplied
                 // so homonym cities (e.g. Portland, ME vs bundled Portland, OR) fall through to MapKit.
-                matching = slugMatches.filter { record in
+                rankedMatches = slugMatches.filter { record in
                     StarterBundleFilter.isUsableCoordinate(
                         latitude: record.canonicalWgs84.lat,
                         longitude: record.canonicalWgs84.lng
@@ -1496,37 +1778,56 @@ final class SavvyStarterBundleService {
                         ) <= Self.bundledCitySlugMaxDistanceMeters
                 }
             } else if StarterBundleCityPreset.matchesGeographicQualifiers(query: city, forCitySlug: targetSlug) {
-                matching = slugMatches
+                rankedMatches = slugMatches
             }
         }
 
-        if matching.isEmpty, let coord = validQueryCoordinate {
-            matching = allCanonical.filter { record in
-                StarterBundleFilter.isUsableCoordinate(
-                    latitude: record.canonicalWgs84.lat,
-                    longitude: record.canonicalWgs84.lng
-                )
-                    && CanonicalSocialConsensusStore.metersDistance(
-                        lat1: coord.lat,
-                        lng1: coord.lng,
-                        lat2: record.canonicalWgs84.lat,
-                        lng2: record.canonicalWgs84.lng
-                    ) <= Self.bundledCoordinateFallbackMaxDistanceMeters
+        if rankedMatches.isEmpty, let coord = validQueryCoordinate {
+            rankedMatches = index.validCoordinateRecords.filter { record in
+                CanonicalSocialConsensusStore.metersDistance(
+                    lat1: coord.lat,
+                    lng1: coord.lng,
+                    lat2: record.canonicalWgs84.lat,
+                    lng2: record.canonicalWgs84.lng
+                ) <= Self.bundledCoordinateFallbackMaxDistanceMeters
             }
         }
 
-        guard !matching.isEmpty else { return [] }
+        guard !rankedMatches.isEmpty else { return [] }
 
         let preferChinese = language.isChinese
-        let ranked = matching.sorted { lhs, rhs in
-            if lhs.unbiasedConsensus.sourceCount != rhs.unbiasedConsensus.sourceCount {
-                return lhs.unbiasedConsensus.sourceCount > rhs.unbiasedConsensus.sourceCount
-            }
-            return lhs.savvyPlaceId < rhs.savvyPlaceId
+        let clampedLimit = max(1, min(limit, 10))
+        // Prune before expensive source-link & string mapping: selectDiverse can pick at most
+        // `clampedLimit` unique non-chain items per normalized category.
+        var seenNames: Set<String> = []
+        var perCategoryCount: [String: Int] = [:]
+        var prunedRecords: [(record: CanonicalPlaceRecord, displayName: String, normalizedCategory: String)] = []
+        prunedRecords.reserveCapacity(min(rankedMatches.count, clampedLimit * 6))
+
+        for record in rankedMatches {
+            let normalizedCategory = StarterBundleFilter.normalizeCategory(record.category)
+            guard focus.matches(rawCategory: normalizedCategory) else { continue }
+            guard (perCategoryCount[normalizedCategory] ?? 0) < clampedLimit else { continue }
+            guard StarterBundleFilter.isUsableCoordinate(
+                latitude: record.canonicalWgs84.lat,
+                longitude: record.canonicalWgs84.lng
+            ) else { continue }
+            let name = record.displayName(language: language)
+            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty, !StarterBundleFilter.isExcludedChain(cleanName) else { continue }
+            let nameKey = cleanName
+                .lowercased()
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+            guard seenNames.insert(nameKey).inserted else { continue }
+            perCategoryCount[normalizedCategory, default: 0] += 1
+            prunedRecords.append((record, name, normalizedCategory))
         }
 
-        let mapped = ranked.map { record -> StarterBundlePlace in
-            let name = record.displayName(language: language)
+        guard !prunedRecords.isEmpty else { return [] }
+
+        let mapped = prunedRecords.map { entry -> StarterBundlePlace in
+            let record = entry.record
             let address: String = {
                 if let addr = record.address?.trimmingCharacters(in: .whitespacesAndNewlines), !addr.isEmpty {
                     return addr
@@ -1549,10 +1850,10 @@ final class SavvyStarterBundleService {
                 id: "savvy:\(record.savvyPlaceId)",
                 savvyPlaceID: record.savvyPlaceId,
                 googlePlaceID: record.externalRefs.googlePlaceId,
-                name: name,
+                name: entry.displayName,
                 address: address,
                 city: record.formattedCityName.isEmpty ? city : record.formattedCityName,
-                category: StarterBundleFilter.normalizeCategory(record.category),
+                category: entry.normalizedCategory,
                 latitude: record.canonicalWgs84.lat,
                 longitude: record.canonicalWgs84.lng,
                 summary: trimmedSummary.isEmpty ? nil : trimmedSummary,
@@ -1562,7 +1863,7 @@ final class SavvyStarterBundleService {
                 isZeroAdConsensus: record.unbiasedConsensus.antiAdBadge.zeroPaidAds
             )
         }
-        return StarterBundleFilter.selectDiverse(mapped, limit: limit)
+        return StarterBundleFilter.selectDiverse(mapped, limit: clampedLimit)
     }
 
     private func storeInCache(key: String, bundle: StarterBundle) {
@@ -1621,7 +1922,8 @@ final class SavvyStarterBundleService {
         city: String,
         latitude: Double?,
         longitude: Double?,
-        limit: Int
+        limit: Int,
+        focus: StarterBundleFocus = .all
     ) async -> StarterBundle? {
         guard let rawBase = apiBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawBase.isEmpty else {
@@ -1635,6 +1937,9 @@ final class SavvyStarterBundleService {
             URLQueryItem(name: "city", value: city),
             URLQueryItem(name: "limit", value: String(limit)),
         ]
+        if focus != .all {
+            items.append(URLQueryItem(name: "focus", value: focus.rawValue))
+        }
         if let latitude, let longitude,
            StarterBundleFilter.isUsableCoordinate(latitude: latitude, longitude: longitude) {
             items.append(URLQueryItem(name: "lat", value: String(format: "%.5f", latitude)))
@@ -1654,15 +1959,17 @@ final class SavvyStarterBundleService {
             return nil
         }
 
-        let mapped = decoded.places.map { item in
-            StarterBundlePlace(
+        let mapped = decoded.places.compactMap { item -> StarterBundlePlace? in
+            let normalizedCategory = StarterBundleFilter.normalizeCategory(item.category)
+            guard focus.matches(rawCategory: normalizedCategory) else { return nil }
+            return StarterBundlePlace(
                 id: item.id,
                 savvyPlaceID: item.savvyPlaceId,
                 googlePlaceID: item.googlePlaceId,
                 name: item.name,
                 address: item.address,
                 city: item.city,
-                category: StarterBundleFilter.normalizeCategory(item.category),
+                category: normalizedCategory,
                 latitude: item.latitude,
                 longitude: item.longitude,
                 summary: item.summary,
@@ -1679,7 +1986,8 @@ final class SavvyStarterBundleService {
         return StarterBundle(
             cityLabel: decoded.city.isEmpty ? city : decoded.city,
             source: source,
-            places: diverse
+            places: diverse,
+            focus: focus
         )
     }
 
@@ -1687,7 +1995,8 @@ final class SavvyStarterBundleService {
         city: String,
         latitude: Double,
         longitude: Double,
-        limit: Int
+        limit: Int,
+        focus: StarterBundleFocus = .all
     ) async -> [StarterBundlePlace] {
         let center = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
         let region = MKCoordinateRegion(
@@ -1696,11 +2005,27 @@ final class SavvyStarterBundleService {
             longitudinalMeters: 16_000
         )
 
-        let queries: [(index: Int, query: String, fallbackCategory: String)] = [
-            (0, "local restaurant", "food"),
-            (1, "specialty coffee", "cafe"),
-            (2, "bakery dessert", "dessert"),
-        ]
+        let queries: [(index: Int, query: String, fallbackCategory: String)]
+        switch focus {
+        case .all:
+            queries = [
+                (0, "local restaurant", "food"),
+                (1, "specialty coffee", "cafe"),
+                (2, "tourist attraction", "attraction"),
+            ]
+        case .food:
+            queries = [
+                (0, "local restaurant", "food"),
+                (1, "specialty coffee", "cafe"),
+                (2, "bakery dessert", "dessert"),
+            ]
+        case .travel:
+            queries = [
+                (0, "tourist attraction", "attraction"),
+                (1, "museum park", "attraction"),
+                (2, "local shopping", "shopping"),
+            ]
+        }
 
         // Run all 3 MapKit category queries concurrently (~3x lower cold-start latency).
         let batches: [(Int, [StarterBundlePlace])] = await withTaskGroup(of: (Int, [StarterBundlePlace]).self) { group in
@@ -1715,13 +2040,16 @@ final class SavvyStarterBundleService {
                         return (entry.index, [])
                     }
                     var items: [StarterBundlePlace] = []
-                    for item in response.mapItems.prefix(8) {
+                    for item in response.mapItems {
+                        guard items.count < 8 else { break }
                         guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines),
                               !name.isEmpty else { continue }
                         let coord = item.placemark.coordinate
                         guard StarterBundleFilter.isUsableCoordinate(latitude: coord.latitude, longitude: coord.longitude) else {
                             continue
                         }
+                        let category = Self.mapKitCategory(item.pointOfInterestCategory, fallback: entry.fallbackCategory)
+                        guard focus.matches(rawCategory: category) else { continue }
                         let addressParts = [
                             item.placemark.subThoroughfare,
                             item.placemark.thoroughfare,
@@ -1730,7 +2058,6 @@ final class SavvyStarterBundleService {
                         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                         let address = addressParts.isEmpty ? city : addressParts.joined(separator: " ")
-                        let category = Self.mapKitCategory(item.pointOfInterestCategory, fallback: entry.fallbackCategory)
                         let slug = "\(name.lowercased())@\(String(format: "%.4f", coord.latitude)),\(String(format: "%.4f", coord.longitude))"
                         items.append(
                             StarterBundlePlace(
@@ -1761,11 +2088,21 @@ final class SavvyStarterBundleService {
             return gathered
         }
 
-        // Preserve deterministic query order (restaurant -> coffee -> dessert) before diversity selection.
+        // Preserve deterministic query order and filter by focus BEFORE diversity truncation
+        // so off-focus MapKit POIs can never crowd out matching Food/Travel candidates.
         let collected = batches
             .sorted { $0.0 < $1.0 }
             .flatMap(\.1)
-        return StarterBundleFilter.selectDiverse(collected, limit: limit)
+        return Self.selectMapKitStarterPlaces(collected, limit: limit, focus: focus)
+    }
+
+    static func selectMapKitStarterPlaces(
+        _ collected: [StarterBundlePlace],
+        limit: Int,
+        focus: StarterBundleFocus
+    ) -> [StarterBundlePlace] {
+        let filtered = collected.filter { focus.matches(rawCategory: $0.category) }
+        return StarterBundleFilter.selectDiverse(filtered, limit: limit)
     }
 
     private nonisolated static func mapKitCategory(

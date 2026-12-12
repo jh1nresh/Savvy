@@ -376,3 +376,158 @@ nonisolated enum SaveActiveOwnerResolver {
         return SaveActiveOwnerSnapshot(ownerSubject: liveOwner, generation: generation)
     }
 }
+
+/// Shared error thrown when an async operation exceeds its bounded wall-clock timeout.
+nonisolated enum SavvyAsyncTimeoutError: Error, Equatable, Sendable {
+    case timedOut
+}
+
+/// Shared one-shot continuation race that bounds any async operation with a wall-clock timeout
+/// while propagating caller cancellation and guaranteeing the continuation resumes at most once.
+nonisolated enum SavvyAsyncTimeout {
+    private final class OneShotGate<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+        private var pendingResult: Result<T, Error>?
+        private var finished = false
+        private var workTask: Task<Void, Never>?
+        private var timeoutTask: Task<Void, Never>?
+
+        func cancelBeforeLaunch(continuation: CheckedContinuation<T, Error>) {
+            let result: Result<T, Error> = lock.withLock {
+                if finished {
+                    return pendingResult ?? .failure(CancellationError())
+                }
+                finished = true
+                return .failure(CancellationError())
+            }
+            continuation.resume(with: result)
+        }
+
+        func attach(
+            continuation: CheckedContinuation<T, Error>,
+            workTask: Task<Void, Never>,
+            timeoutTask: Task<Void, Never>
+        ) {
+            let immediate: (CheckedContinuation<T, Error>, Result<T, Error>)? = lock.withLock {
+                if finished {
+                    workTask.cancel()
+                    timeoutTask.cancel()
+                    return pendingResult.map { (continuation, $0) }
+                }
+                self.continuation = continuation
+                self.workTask = workTask
+                self.timeoutTask = timeoutTask
+                return nil
+            }
+            if let (cont, result) = immediate {
+                cont.resume(with: result)
+            }
+        }
+
+        func finish(_ result: Result<T, Error>) {
+            let toResume: (CheckedContinuation<T, Error>?, Task<Void, Never>?, Task<Void, Never>?)? = lock.withLock {
+                guard !finished else { return nil }
+                finished = true
+                let cont = continuation
+                let work = workTask
+                let timeout = timeoutTask
+                continuation = nil
+                workTask = nil
+                timeoutTask = nil
+                if cont == nil {
+                    pendingResult = result
+                }
+                return (cont, work, timeout)
+            }
+            guard let (cont, work, timeout) = toResume else { return }
+            work?.cancel()
+            timeout?.cancel()
+            cont?.resume(with: result)
+        }
+    }
+
+    /// Runs a `@MainActor` async operation bounded by `nanoseconds`.
+    /// Passing `0` bypasses the timer and runs `operation` directly.
+    @MainActor
+    static func run<T: Sendable>(
+        nanoseconds: UInt64,
+        operation: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard nanoseconds > 0 else {
+            return try await operation()
+        }
+        let gate = OneShotGate<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    gate.cancelBeforeLaunch(continuation: continuation)
+                    return
+                }
+                let workTask = Task { @MainActor in
+                    do {
+                        let value = try await operation()
+                        gate.finish(.success(value))
+                    } catch {
+                        gate.finish(.failure(error))
+                    }
+                }
+                let timeoutTask = Task.detached(priority: .utility) {
+                    do {
+                        try await Task.sleep(nanoseconds: nanoseconds)
+                    } catch {
+                        return
+                    }
+                    gate.finish(.failure(SavvyAsyncTimeoutError.timedOut))
+                }
+                gate.attach(continuation: continuation, workTask: workTask, timeoutTask: timeoutTask)
+            }
+        } onCancel: {
+            gate.finish(.failure(CancellationError()))
+        }
+    }
+
+    /// Runs an off-MainActor `@Sendable` async operation bounded by `nanoseconds`.
+    /// Passing `0` runs `operation` in a detached task without a timeout timer.
+    static func runDetached<T: Sendable>(
+        nanoseconds: UInt64,
+        priority: TaskPriority = .userInitiated,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard nanoseconds > 0 else {
+            return try await Task.detached(priority: priority) {
+                try await operation()
+            }.value
+        }
+        let gate = OneShotGate<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    gate.cancelBeforeLaunch(continuation: continuation)
+                    return
+                }
+                let workTask = Task.detached(priority: priority) {
+                    do {
+                        let value = try await operation()
+                        gate.finish(.success(value))
+                    } catch {
+                        gate.finish(.failure(error))
+                    }
+                }
+                let timeoutTask = Task.detached(priority: .utility) {
+                    do {
+                        try await Task.sleep(nanoseconds: nanoseconds)
+                    } catch {
+                        return
+                    }
+                    gate.finish(.failure(SavvyAsyncTimeoutError.timedOut))
+                }
+                gate.attach(continuation: continuation, workTask: workTask, timeoutTask: timeoutTask)
+            }
+        } onCancel: {
+            gate.finish(.failure(CancellationError()))
+        }
+    }
+}

@@ -74,7 +74,9 @@ export type ClassifiedMonidURL = {
 const MAX_URL_LENGTH = 2048;
 const MAX_RESPONSE_BYTES = 1_500_000;
 const DEFAULT_BASE_URL = "https://api.monid.ai";
-const DEFAULT_TIMEOUT_MS = 50_000;
+// Nested strictly inside client HTTP (50s/55s) and UI outer (65s) timeouts.
+export const MONID_DEFAULT_TIMEOUT_MS = 40_000;
+export const MONID_MAX_TIMEOUT_MS = 45_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_MAX_POLL_ATTEMPTS = 10;
 const MAX_CAPTION_CHARS = 18_000;
@@ -358,7 +360,7 @@ export class MonidClient {
     this.apiKey = key;
     this.baseURL = parsedBase.toString().replace(/\/+$/, "");
     this.fetchImpl = config.fetchImpl ?? fetch;
-    this.timeoutMs = Math.max(1_000, Math.min(60_000, config.timeoutMs ?? DEFAULT_TIMEOUT_MS));
+    this.timeoutMs = Math.max(1_000, Math.min(MONID_MAX_TIMEOUT_MS, config.timeoutMs ?? MONID_DEFAULT_TIMEOUT_MS));
     this.pollIntervalMs = Math.max(10, Math.min(10_000, config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
     this.maxPollAttempts = Math.max(1, Math.min(30, config.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS));
     this.maxBudgetMicros = config.maxBudgetMicros;

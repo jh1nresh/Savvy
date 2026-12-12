@@ -1050,7 +1050,7 @@ struct LivePlaceDetail: View {
         Group {
             switch item.kind {
             case .bundled(let photo):
-                if let url = photo.fileURL, let uiImage = UIImage(contentsOfFile: url.path) {
+                if let url = photo.fileURL, let uiImage = SavvyLocalImageCache.immutableFileImage(at: url) {
                     Image(uiImage: uiImage).resizable().scaledToFill()
                 } else {
                     galleryPlaceholder

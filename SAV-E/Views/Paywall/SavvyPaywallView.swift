@@ -40,8 +40,11 @@ struct SavvyPaywallView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let viewportWidth = proxy.size.width
-            let fullHeight = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
+            let viewportWidth = proxy.size.width.isFinite ? max(0, proxy.size.width) : 0
+            let viewportHeight = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
+            let safeTop = proxy.safeAreaInsets.top.isFinite ? max(0, proxy.safeAreaInsets.top) : 0
+            let safeBottom = proxy.safeAreaInsets.bottom.isFinite ? max(0, proxy.safeAreaInsets.bottom) : 0
+            let fullHeight = viewportHeight + safeTop + safeBottom
             let heroHeight = min(max(fullHeight * 0.34, 248), 316)
 
             ZStack(alignment: .topTrailing) {
@@ -76,7 +79,7 @@ struct SavvyPaywallView: View {
                         }
                         .padding(.horizontal, SaveLayout.screenMargin)
                         .padding(.top, -10)
-                        .padding(.bottom, max(proxy.safeAreaInsets.bottom, SaveSpace.md))
+                        .padding(.bottom, max(safeBottom, SaveSpace.md))
                         .frame(width: viewportWidth, alignment: .leading)
                     }
                     .frame(width: viewportWidth, alignment: .leading)
@@ -95,7 +98,7 @@ struct SavvyPaywallView: View {
                 .padding(.trailing, SaveSpace.md)
                 .padding(.top, SaveSpace.xs)
             }
-            .frame(width: viewportWidth, height: proxy.size.height)
+            .frame(width: viewportWidth, height: viewportHeight)
         }
         .foregroundStyle(Color(hex: "111111"))
         .presentationBackground(Color.white)

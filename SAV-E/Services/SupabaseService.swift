@@ -153,6 +153,11 @@ extension SupabaseServiceProtocol {
 final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProviding, AccountStatusProviding, AccountDeletionProviding {
     static let shared = SupabaseService()
 
+    /// Strict timeout nesting invariant:
+    /// backend inner (<=45s) < client HTTP (50s / 55s) < UI outer (65s).
+    nonisolated static let extractPlaceCluesTimeoutSeconds: TimeInterval = 50
+    nonisolated static let searchRecoveryTimeoutSeconds: TimeInterval = 55
+
     private let apiBaseURL: String?
     private let session: URLSession
     private let accessTokenProvider: (() async throws -> String)?
@@ -1427,10 +1432,15 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
         if isSocialRequest || isAssistantRequest || isGoogleMapsListImport { request.cachePolicy = .reloadIgnoringLocalCacheData }
         request.httpMethod = method
         if isAssistantRequest || isGoogleMapsListImport { request.timeoutInterval = 25 }
-        if path.hasPrefix("/v0/analysis") { request.timeoutInterval = path.hasSuffix("/extract-place-clues") ? 35 : 8 }
-        // Keep social recovery bounded so capture stays responsive under slow networks.
+        if path.hasPrefix("/v0/analysis") {
+            request.timeoutInterval = path.hasSuffix("/extract-place-clues")
+                ? Self.extractPlaceCluesTimeoutSeconds
+                : 8
+        }
+        // Strict timeout nesting invariant:
+        // backend inner (<=45s) < client HTTP (50s / 55s) < UI outer (65s).
         if path.hasPrefix("/memory/captures/"), path.hasSuffix("/search-recovery") {
-            request.timeoutInterval = 45
+            request.timeoutInterval = Self.searchRecoveryTimeoutSeconds
         }
         request.setValue(SAVEAnalysisScope.current?.id.uuidString, forHTTPHeaderField: "x-save-analysis-id")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

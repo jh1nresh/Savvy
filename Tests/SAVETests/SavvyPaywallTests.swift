@@ -815,6 +815,89 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertEqual(events.filter { $0 == "trial_or_purchase_started" }.count, 2)
     }
 
+    @MainActor
+    func testStoreKitProductFetchTimeoutTransitionsPaywallToUnavailableAndRecoversOnRetry() async {
+        // 1. Even an uncooperative fetch that never finishes must time out promptly without hanging.
+        var uncooperativeAttempts = 0
+        do {
+            let _: [String] = try await SaveStoreKitService.fetchProductsWithSingleRetry(
+                delayNanoseconds: 1_000_000,
+                attemptTimeoutNanoseconds: 40_000_000
+            ) {
+                uncooperativeAttempts += 1
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                return ["savvy.pro.annual"]
+            }
+            XCTFail("Expected SaveStoreKitProductLoadError.timedOut")
+        } catch let error as SaveStoreKitProductLoadError {
+            XCTAssertEqual(error, .timedOut)
+            XCTAssertEqual(uncooperativeAttempts, 1, "Timeout on attempt 1 must fail fast without a second hang")
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        // 2. End-to-end SaveStoreKitService -> LiveSavvyPaywallStoreClient -> SavvyPaywallViewModel:
+        //    stalled StoreKit transitions cleanly from .loading to .unavailable and releases isLoadingProducts.
+        var storeKitAttempts = 0
+        let stalledStoreKit = SaveStoreKitService(
+            observeUpdates: false,
+            fetchStoreProducts: {
+                storeKitAttempts += 1
+                try await Task.sleep(nanoseconds: 10_000_000_000)
+                return []
+            },
+            productFetchTimeoutNanoseconds: 40_000_000
+        )
+        let entitlements = SaveEntitlementStore(
+            storeKit: stalledStoreKit,
+            currentSession: { SaveEntitlementSession(generation: 1, owner: "qa-timeout-user") },
+            loadQuota: { throw URLError(.notConnectedToInternet) }
+        )
+        let liveClient = LiveSavvyPaywallStoreClient(
+            storeKit: stalledStoreKit,
+            entitlements: entitlements
+        )
+        let liveVM = SavvyPaywallViewModel(trigger: .onboardingOffer, client: liveClient)
+        await liveVM.load()
+
+        XCTAssertFalse(stalledStoreKit.isLoadingProducts, "Timed-out loadProducts() must clear isLoadingProducts so Try again works")
+        XCTAssertNotNil(stalledStoreKit.lastError)
+        XCTAssertEqual(storeKitAttempts, 1)
+        if case .unavailable(let message) = liveVM.state {
+            XCTAssertFalse(message.isEmpty)
+        } else {
+            XCTFail("Expected .unavailable after StoreKit timeout, got \(liveVM.state)")
+        }
+
+        // 3. Retrying after a timeout recovers cleanly when the next fetch returns products.
+        var retryPhaseAttempts = 0
+        let annual = Self.makeAnnualPlan()
+        let monthly = Self.makeMonthlyPlan()
+        let recoveryClient = TimeoutThenRecoverPaywallStoreClient(
+            timeoutNanoseconds: 30_000_000,
+            onAttempt: { attempt in
+                retryPhaseAttempts = attempt
+                if attempt == 1 {
+                    try await Task.sleep(nanoseconds: 10_000_000_000)
+                }
+                return [monthly, annual]
+            }
+        )
+        let recoveryVM = SavvyPaywallViewModel(trigger: .passport, client: recoveryClient)
+        await recoveryVM.load()
+        if case .unavailable = recoveryVM.state {
+            // Expected after initial timeout
+        } else {
+            XCTFail("Expected .unavailable after first timed-out attempt, got \(recoveryVM.state)")
+        }
+        await recoveryVM.retry()
+        XCTAssertEqual(retryPhaseAttempts, 2)
+        XCTAssertEqual(
+            recoveryVM.state,
+            .loaded(plans: [annual, monthly], selectedPlanID: annual.id)
+        )
+    }
+
     // MARK: - Helpers
 
     private static func makeAnnualPlan() -> SavvyPaywallPlan {
@@ -899,4 +982,39 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
         restoreCalls += 1
         return restoreOutcome
     }
+}
+
+@MainActor
+private final class TimeoutThenRecoverPaywallStoreClient: SavvyPaywallStoreClient {
+    let currentTier: SaveProTier = .free
+    let isPurchasingAvailable = true
+    private let timeoutNanoseconds: UInt64
+    private let onAttempt: @MainActor (Int) async throws -> [SavvyPaywallPlan]
+    private var attempts = 0
+
+    init(
+        timeoutNanoseconds: UInt64,
+        onAttempt: @escaping @MainActor (Int) async throws -> [SavvyPaywallPlan]
+    ) {
+        self.timeoutNanoseconds = timeoutNanoseconds
+        self.onAttempt = onAttempt
+    }
+
+    func loadPlans() async throws -> [SavvyPaywallPlan] {
+        attempts += 1
+        let currentAttempt = attempts
+        do {
+            return try await SaveStoreKitService.fetchProductsWithSingleRetry(
+                delayNanoseconds: 1_000_000,
+                attemptTimeoutNanoseconds: timeoutNanoseconds
+            ) {
+                try await self.onAttempt(currentAttempt)
+            }
+        } catch SaveStoreKitProductLoadError.timedOut {
+            throw SavvyPaywallLoadError.storeUnavailable("Loading subscription options timed out.")
+        }
+    }
+
+    func purchase(productID: String) async -> SaveStoreKitService.PurchaseOutcome { .userCancelled }
+    func restorePurchases() async -> SaveStoreKitService.PurchaseOutcome { .unavailable }
 }

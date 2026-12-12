@@ -27,6 +27,10 @@ nonisolated enum SaveSubscriptionRegistrationError: Error {
     }
 }
 
+nonisolated enum SaveStoreKitProductLoadError: Error, Equatable, Sendable {
+    case timedOut
+}
+
 /// Only constructed from locally verified StoreKit results in production.
 nonisolated struct SaveStoreTransaction: Sendable {
     let productID: String
@@ -104,8 +108,12 @@ final class SaveStoreKitService {
     private let loadAccountToken: () async throws -> UUID
     private let userDefaults: UserDefaults
     private let onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)?
+    private let fetchStoreProducts: @MainActor () async throws -> [Product]
+    private let productFetchTimeoutNanoseconds: UInt64
     private var stateSession: SaveEntitlementSession?
     private var updatesTask: Task<Void, Never>?
+
+    nonisolated static let defaultProductFetchTimeoutNanoseconds: UInt64 = 8_000_000_000
 
     private static let pendingProductsDefaultsPrefix = "savvy.storekit.pending_purchase_products.v1."
     private static let trackedTransactionIDsDefaultsKey = "savvy.storekit.tracked_purchase_tx_ids.v1"
@@ -141,7 +149,11 @@ final class SaveStoreKitService {
             try await SupabaseService.shared.fetchPurchaseAccountToken()
         },
         userDefaults: UserDefaults = .standard,
-        onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)? = nil
+        onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)? = nil,
+        fetchStoreProducts: @escaping @MainActor () async throws -> [Product] = {
+            try await Product.products(for: SAVEProAccessPolicy.ProductID.all)
+        },
+        productFetchTimeoutNanoseconds: UInt64 = SaveStoreKitService.defaultProductFetchTimeoutNanoseconds
     ) {
         self.registerTransaction = registerTransaction
         self.currentSession = currentSession
@@ -152,6 +164,8 @@ final class SaveStoreKitService {
         self.now = now
         self.userDefaults = userDefaults
         self.onPurchaseCompletedAnalytics = onPurchaseCompletedAnalytics
+        self.fetchStoreProducts = fetchStoreProducts
+        self.productFetchTimeoutNanoseconds = productFetchTimeoutNanoseconds
         // Transaction updates must be observed for the whole app lifetime,
         // including renewals and purchases made on another device. This is a
         // singleton that outlives every screen, so the task is never cancelled;
@@ -168,19 +182,28 @@ final class SaveStoreKitService {
     // MARK: - Products
 
     /// Fetches StoreKit products with a single 350ms retry when the first call returns empty
-    /// (prevents the iOS StoreKit 2 cold-start empty-array race without hiding real failures).
-    static func fetchProductsWithSingleRetry<T>(
+    /// (prevents the iOS StoreKit 2 cold-start empty-array race without hiding real failures)
+    /// and bounds each attempt with a timeout so offline/stalled StoreKit never hangs forever.
+    static func fetchProductsWithSingleRetry<T: Sendable>(
         delayNanoseconds: UInt64 = 350_000_000,
-        fetch: () async throws -> [T]
+        attemptTimeoutNanoseconds: UInt64 = SaveStoreKitService.defaultProductFetchTimeoutNanoseconds,
+        fetch: @escaping @MainActor () async throws -> [T]
     ) async throws -> [T] {
-        let first = try await fetch()
+        func runAttempt() async throws -> [T] {
+            do {
+                return try await SavvyAsyncTimeout.run(nanoseconds: attemptTimeoutNanoseconds, operation: fetch)
+            } catch SavvyAsyncTimeoutError.timedOut {
+                throw SaveStoreKitProductLoadError.timedOut
+            }
+        }
+        let first = try await runAttempt()
         if !first.isEmpty {
             return first
         }
         if delayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: delayNanoseconds)
         }
-        return try await fetch()
+        return try await runAttempt()
     }
 
     func loadProducts() async {
@@ -189,14 +212,18 @@ final class SaveStoreKitService {
         defer { isLoadingProducts = false }
 
         do {
-            let loaded = try await Self.fetchProductsWithSingleRetry {
-                try await Product.products(for: SAVEProAccessPolicy.ProductID.all)
-            }
+            let loaded = try await Self.fetchProductsWithSingleRetry(
+                attemptTimeoutNanoseconds: productFetchTimeoutNanoseconds,
+                fetch: fetchStoreProducts
+            )
             // Keep the annual offer first; it is the primary hypothesis.
             products = loaded.sorted { lhs, rhs in
                 lhs.id == SAVEProAccessPolicy.ProductID.annual && rhs.id != SAVEProAccessPolicy.ProductID.annual
             }
             lastError = nil
+        } catch SaveStoreKitProductLoadError.timedOut {
+            products = []
+            lastError = "Loading subscription options timed out."
         } catch {
             products = []
             lastError = "Could not load subscription options."

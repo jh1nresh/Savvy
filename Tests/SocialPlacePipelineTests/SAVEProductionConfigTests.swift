@@ -7687,7 +7687,7 @@ final class SAVEAnalysisTransportTests: XCTestCase {
             // Mirrors the backend's strict optional-string contract.
             XCTAssertFalse(body["ocrText"] is NSNull)
             if body["ocrText"] != nil { XCTAssertEqual(body["ocrText"] as? String, "cover text") }
-            XCTAssertEqual(request.timeoutInterval, 35)
+            XCTAssertEqual(request.timeoutInterval, SupabaseService.extractPlaceCluesTimeoutSeconds)
             return (200, #"{"status":"no_place_evidence","venues":[]}"#)
         }
         let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })

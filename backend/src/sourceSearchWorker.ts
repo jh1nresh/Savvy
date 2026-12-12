@@ -2664,7 +2664,7 @@ async function extractASRTranscript(videoData: Uint8Array): Promise<string | und
       "txt",
       "--output_dir",
       dir,
-    ], { timeout: 60_000, maxBuffer: 1_000_000 }));
+    ], { timeout: 40_000, maxBuffer: 1_000_000 }));
     const text = cleanText(await readFile(join(dir, "input.txt"), "utf8"));
     return text.length >= 2 ? text.slice(0, 4_000) : undefined;
   } catch (error) {

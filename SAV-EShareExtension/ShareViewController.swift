@@ -992,9 +992,12 @@ struct ShareExtensionView: View {
                     .padding(.horizontal, 18)
                     .frame(maxHeight: .infinity)
                     .accessibilityIdentifier("share.capture.error")
-                } else if socialSelection != nil {
+                } else if let currentSelection = socialSelection {
                     socialPlanToReviewSheet(
-                        selection: Binding(get: { socialSelection! }, set: { socialSelection = $0 })
+                        selection: Binding(
+                            get: { socialSelection ?? currentSelection },
+                            set: { socialSelection = $0 }
+                        )
                     )
                 } else if !reviewCandidates.isEmpty {
                     reviewCandidatesPreview(reviewCandidates)
@@ -3480,30 +3483,33 @@ struct ShareExtensionView: View {
         return imageURL
     }
 
-    private func sharedImageData(from provider: NSItemProvider) async -> Data? {
-        if let item = try? await provider.loadItem(forTypeIdentifier: UTType.image.identifier) {
-            if let data = item as? Data {
-                return boundedSharedImageData(data)
-            }
-            if let image = item as? UIImage,
-               let data = image.jpegData(compressionQuality: 0.88) {
-                return boundedSharedImageData(data)
-            }
-            if let url = item as? URL,
-               let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
-                return boundedSharedImageData(data)
-            }
-            if let url = item as? NSURL,
-               let data = try? Data(contentsOf: url as URL, options: .mappedIfSafe) {
-                return boundedSharedImageData(data)
-            }
-        }
+    private nonisolated static let sharedImageLoadTimeoutNanoseconds: UInt64 = 15_000_000_000
 
-        return await withCheckedContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                continuation.resume(returning: data.flatMap(boundedSharedImageData))
+    private func sharedImageData(from provider: NSItemProvider) async -> Data? {
+        (try? await SavvyAsyncTimeout.run(nanoseconds: Self.sharedImageLoadTimeoutNanoseconds) {
+            if let item = try? await provider.loadItem(forTypeIdentifier: UTType.image.identifier) {
+                if let data = item as? Data {
+                    return boundedSharedImageData(data)
+                }
+                if let image = item as? UIImage,
+                   let data = image.jpegData(compressionQuality: 0.88) {
+                    return boundedSharedImageData(data)
+                }
+                if let url = (item as? URL) ?? (item as? NSURL).map({ $0 as URL }) {
+                    let loaded = await Task.detached(priority: .userInitiated) {
+                        (try? Data(contentsOf: url, options: .mappedIfSafe)).flatMap(boundedSharedImageData)
+                    }.value
+                    if let loaded { return loaded }
+                }
             }
-        }
+
+            try Task.checkCancellation()
+            return await withCheckedContinuation { continuation in
+                _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    continuation.resume(returning: data.flatMap(boundedSharedImageData))
+                }
+            }
+        }) ?? nil
     }
 
     private func metadataValue(in html: String, keys: [String]) -> String? {
@@ -3704,32 +3710,40 @@ struct ShareExtensionView: View {
     }
 
     private func recognizedTextLines(from imageData: Data) async -> [String] {
-        guard let cgImage = downsampledCGImage(from: imageData) else {
+        (try? await SavvyAsyncTimeout.runDetached(
+            nanoseconds: Self.sharedImageLoadTimeoutNanoseconds,
+            priority: .userInitiated
+        ) {
+            Self.performOfflineOCR(imageData: imageData)
+        }) ?? []
+    }
+
+    private nonisolated static func performOfflineOCR(
+        imageData: Data,
+        maxPixelSize: CGFloat = 1_024
+    ) -> [String] {
+        guard let cgImage = downsampledCGImage(from: imageData, maxPixelSize: maxPixelSize) else {
             return []
         }
 
-        return await withCheckedContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, _ in
-                let observations = request.results as? [VNRecognizedTextObservation] ?? []
-                let lines = observations
-                    .compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                continuation.resume(returning: lines)
-            }
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["zh-Hant", "zh-Hans", "ja-JP", "ko-KR", "en-US"]
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["zh-Hant", "zh-Hans", "ja-JP", "ko-KR", "en-US"]
 
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(returning: [])
-            }
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+            let observations = request.results ?? []
+            return observations
+                .compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        } catch {
+            return []
         }
     }
 
-    private func downsampledCGImage(from imageData: Data, maxPixelSize: CGFloat = 1_024) -> CGImage? {
+    private nonisolated static func downsampledCGImage(from imageData: Data, maxPixelSize: CGFloat = 1_024) -> CGImage? {
         let sourceOptions = [
             kCGImageSourceShouldCache: false
         ] as CFDictionary

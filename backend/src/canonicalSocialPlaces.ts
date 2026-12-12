@@ -251,6 +251,7 @@ export type CanonicalPlaceListQuery = {
   city?: string;
   jurisdiction?: RegionJurisdiction;
   category?: CanonicalPlaceCategory;
+  categories?: readonly CanonicalPlaceCategory[];
   q?: string;
   bbox?: BoundingBox;
   socialOnly?: boolean;
@@ -1035,6 +1036,7 @@ type NormalizedListQuery = {
   city: string | undefined;
   jurisdiction: RegionJurisdiction | undefined;
   category: CanonicalPlaceCategory | undefined;
+  categories: CanonicalPlaceCategory[] | undefined;
   q: string | undefined;
   bbox: BoundingBox | undefined;
   socialOnly: boolean;
@@ -1051,6 +1053,7 @@ function normalizeListQuery(query: CanonicalPlaceListQuery): NormalizedListQuery
     city: normalizeOptionalSlug(query.city, "city"),
     jurisdiction: normalizeOptionalJurisdiction(query.jurisdiction),
     category: normalizeOptionalCategory(query.category),
+    categories: normalizeOptionalCategories(query.categories),
     q: normalizeOptionalSearch(query.q),
     bbox: normalizeOptionalBbox(query.bbox),
     socialOnly: Boolean(query.socialOnly),
@@ -1212,6 +1215,7 @@ export class FileCanonicalSocialPlacesStore implements CanonicalSocialPlacesStor
       city,
       jurisdiction,
       category,
+      categories,
       q,
       bbox,
       socialOnly,
@@ -1239,7 +1243,7 @@ export class FileCanonicalSocialPlacesStore implements CanonicalSocialPlacesStor
     }
 
     const hasFilters = Boolean(
-      creator || city || jurisdiction || category || q || bbox || socialOnly || googlePlaceId || amapId || appleMuid,
+      creator || city || jurisdiction || category || categories || q || bbox || socialOnly || googlePlaceId || amapId || appleMuid,
     );
 
     let total: number;
@@ -1251,6 +1255,7 @@ export class FileCanonicalSocialPlacesStore implements CanonicalSocialPlacesStor
     } else {
       const normalizedQ = q ? normalizePlaceMatchText(q) : undefined;
       const searchBlobs = normalizedQ ? ensureSearchIndex(indexed).searchBlobById : undefined;
+      const categoryAllowSet = categories ? new Set<CanonicalPlaceCategory>(categories) : undefined;
       const pageEnd = offset + limit;
       total = 0;
       page = [];
@@ -1260,6 +1265,7 @@ export class FileCanonicalSocialPlacesStore implements CanonicalSocialPlacesStor
         if (city && payload.city !== city) continue;
         if (jurisdiction && payload.region_jurisdiction !== jurisdiction) continue;
         if (category && payload.category !== category) continue;
+        if (categoryAllowSet && !categoryAllowSet.has(payload.category)) continue;
         if (
           bbox &&
           (payload.canonical_wgs84.lat < bbox.minLat ||
@@ -1721,6 +1727,7 @@ export class PgCanonicalSocialPlacesStore implements CanonicalSocialPlacesStore 
       city,
       jurisdiction,
       category,
+      categories,
       q,
       bbox,
       socialOnly,
@@ -1741,6 +1748,9 @@ export class PgCanonicalSocialPlacesStore implements CanonicalSocialPlacesStore 
     if (city) conditions.push(`cp.city = ${addParam(city)}`);
     if (jurisdiction) conditions.push(`cp.region_jurisdiction = ${addParam(jurisdiction)}`);
     if (category) conditions.push(`cp.category = ${addParam(category)}`);
+    if (categories && categories.length > 0) {
+      conditions.push(`cp.category = any(${addParam(categories)}::text[])`);
+    }
     if (bbox) {
       const pMinLat = addParam(bbox.minLat);
       const pMaxLat = addParam(bbox.maxLat);
@@ -2569,6 +2579,22 @@ function normalizeOptionalJurisdiction(raw: string | undefined): RegionJurisdict
 
 function normalizeOptionalCategory(raw: string | undefined): CanonicalPlaceCategory | undefined {
   return normalizeOptionalEnum(raw, categorySet, "lower", "category");
+}
+
+function normalizeOptionalCategories(
+  raw: readonly CanonicalPlaceCategory[] | undefined,
+): CanonicalPlaceCategory[] | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  const deduped: CanonicalPlaceCategory[] = [];
+  const seen = new Set<CanonicalPlaceCategory>();
+  for (const item of raw) {
+    const normalized = normalizeOptionalEnum(item, categorySet, "lower", "categories");
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      deduped.push(normalized);
+    }
+  }
+  return deduped.length > 0 ? deduped : undefined;
 }
 
 function normalizeOptionalSearch(raw: string | undefined): string | undefined {

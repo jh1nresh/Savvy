@@ -1601,13 +1601,14 @@ struct AuthLoadingView: View {
 
     @ViewBuilder var body: some View {
         GeometryReader { proxy in
+            let safeMinHeight = proxy.size.height.isFinite ? max(380, proxy.size.height) : 380
             if showsOpeningAnimation {
                 SavvyOneLineOpeningView()
-                    .frame(maxWidth: .infinity, minHeight: max(380, proxy.size.height))
+                    .frame(maxWidth: .infinity, minHeight: safeMinHeight)
                     .accessibilityIdentifier("opening.loading")
             } else {
                 SavvyMinimalLaunchView()
-                    .frame(maxWidth: .infinity, minHeight: max(380, proxy.size.height))
+                    .frame(maxWidth: .infinity, minHeight: safeMinHeight)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(languageSettings.text(.opening))
                     .accessibilityIdentifier("opening.loading")
@@ -1667,7 +1668,8 @@ struct SavvyMinimalLaunchView: View {
                     return CGFloat(elapsed / Self.cycleDuration)
                 }()
                 let span = Self.indeterminateSpan(progress: progress, reduceMotion: reduceMotion)
-                let fillWidth = max(0, (span.end - span.start) * Self.railWidth)
+                let rawFillWidth = (span.end - span.start) * Self.railWidth
+                let fillWidth = rawFillWidth.isFinite ? max(0, rawFillWidth) : 0
 
                 ZStack(alignment: .leading) {
                     Capsule()
@@ -1869,8 +1871,8 @@ struct SavvyOneLineOpeningView: View {
 
             VStack(spacing: 0) {
                 GeometryReader { geo in
-                    let w = geo.size.width
-                    let h = geo.size.height
+                    let w = geo.size.width.isFinite ? max(0, geo.size.width) : 0
+                    let h = geo.size.height.isFinite ? max(0, geo.size.height) : 0
 
                     ZStack {
                         // Continuous single hand-drawn `#111111` ink line (softens on welcome completion)
@@ -2161,12 +2163,7 @@ struct SavvyCutoutPhotoSticker: View {
     }
 
     private static func loadBundledPhoto(named filename: String) -> UIImage? {
-        guard let url = Bundle.main.url(
-            forResource: filename,
-            withExtension: nil,
-            subdirectory: "BundledVenuePhotos"
-        ) else { return nil }
-        return UIImage(contentsOfFile: url.path)
+        SavvyLocalImageCache.bundledImage(named: filename, subdirectory: "BundledVenuePhotos")
     }
 }
 
@@ -2211,7 +2208,8 @@ struct SignInView: View {
     var body: some View {
         ScrollViewReader { scrollProxy in
             GeometryReader { proxy in
-                let compact = proxy.size.height < 710
+                let safeHeight = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
+                let compact = safeHeight < 710
                 ScrollView {
                     VStack(spacing: 0) {
                         if !collapsesHeroStage {
@@ -2313,7 +2311,7 @@ struct SignInView: View {
                         .padding(.top, collapsesHeroStage ? 20 : 0)
                         .padding(.bottom, 28)
                     }
-                    .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: collapsesHeroStage ? .top : .center)
+                    .frame(maxWidth: .infinity, minHeight: safeHeight, alignment: collapsesHeroStage ? .top : .center)
                 }
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)

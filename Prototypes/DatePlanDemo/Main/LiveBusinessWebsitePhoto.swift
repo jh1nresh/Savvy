@@ -338,8 +338,8 @@ final class LiveSocialPreviewStore {
         guard LiveSourcePostURL.parse(source.originalURL) == source else { return nil }
         let key = source.canonicalURL.absoluteString as NSString
         if let hit = cache.object(forKey: key), hit.expiry > Date() { return hit.image }
-        // Persistent SHA-256 disk cache hit: 0ms across app restarts & Mainland China VPN-off switches.
-        if let diskImage = CachedImageStore.shared.cachedDiskImage(for: source.canonicalURL) {
+        // Persistent SHA-256 disk cache hit off @MainActor: instant across app restarts & Mainland China VPN-off switches.
+        if let diskImage = await CachedImageStore.shared.cachedDiskImageAsync(for: source.canonicalURL) {
             let cost = (diskImage.cgImage?.bytesPerRow ?? 0) * (diskImage.cgImage?.height ?? 0)
             cache.setObject(Entry(diskImage), forKey: key, cost: cost)
             return diskImage
@@ -359,13 +359,16 @@ final class LiveSocialPreviewStore {
                 try await reader.read(source)
             } onCancel: { Task { @MainActor in reader.cancel() } }
             guard !Task.isCancelled, let bytes,
-                  let cg = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-                  let image = CGImageSourceCreateThumbnailAtIndex(cg, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 960] as CFDictionary) else { return nil }
-            let result = UIImage(cgImage: image)
-            cache.setObject(Entry(result), forKey: key, cost: image.bytesPerRow * image.height)
+                  let result = await Task.detached(priority: .utility, operation: { () -> UIImage? in
+                      guard let cg = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                            let image = CGImageSourceCreateThumbnailAtIndex(cg, 0, [
+                              kCGImageSourceCreateThumbnailFromImageAlways: true,
+                              kCGImageSourceCreateThumbnailWithTransform: true,
+                              kCGImageSourceThumbnailMaxPixelSize: 960] as CFDictionary) else { return nil }
+                      return UIImage(cgImage: image)
+                  }).value else { return nil }
+            let cost = (result.cgImage?.bytesPerRow ?? 0) * (result.cgImage?.height ?? 0)
+            cache.setObject(Entry(result), forKey: key, cost: cost)
             CachedImageStore.shared.persistImage(result, rawData: bytes, for: source.canonicalURL)
             return result
         } catch { return nil }

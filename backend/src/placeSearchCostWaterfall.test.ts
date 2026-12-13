@@ -7,7 +7,7 @@ import {
 } from "./canonicalSocialPlaces.js";
 import { fileURLToPath } from "node:url";
 import { gcj02ToWgs84, wgs84ToGcj02 } from "./publicDiscovery.js";
-import { analyzeSocialCaption, resolveGooglePlaceId } from "./socialSemanticExtraction.js";
+import { addressesAgree, analyzeSocialCaption, resolveGooglePlaceId } from "./socialSemanticExtraction.js";
 import {
   buildSourceSearchCandidatePersistenceBody,
   runSourceSearchRecovery,
@@ -1092,4 +1092,112 @@ test("Codex P2 (PRRT_kwDOTYZUp87Dfafq): ambiguous multi-record catalog queries p
     const hits = await search(tc.query);
     assert.deepEqual(hits.map((h) => h.id), tc.expectedIds, tc.label);
   }
+});
+
+test("Codex P2 (PRRT_kwDOTYZUp87Dfxaq): zh-Hans/zh-Hant address corroboration matches in L1a and non-corroborating catalog addresses fall back cleanly to Amap/Google", async () => {
+  // 1. Parameterized Simplified <-> Traditional address agreement table + strict negative counterexamples.
+  for (const [expected, actual, shouldAgree] of [
+    ["上海市徐汇区肇嘉浜路407号", "上海市徐匯區肇嘉浜路407號", true],
+    ["台北市大安区信义路二段194号", "106台北市大安區信義路二段194號", true],
+    ["台北市信义区松寿路20号二楼", "110台灣臺北市信義區西村里松壽路20號二樓", true],
+    ["广州市天河区体育东路100号", "廣州市天河區體育東路100號", true],
+    ["重庆市渝中区陕西路22号", "重慶市渝中區陝西路22號", true],
+    // Strict negative counterexamples: wrong door number, unit, or street MUST NOT match.
+    ["上海市徐汇区肇嘉浜路408号", "上海市徐匯區肇嘉浜路407號", false],
+    ["上海市徐汇区肇嘉浜路407号之1", "上海市徐匯區肇嘉浜路407號", false],
+    ["上海市徐汇区东安路407号", "上海市徐匯區肇嘉浜路407號", false],
+    ["重庆市渝中区陕西路22号", "No.22 Shaanxi Road, Yuzhong Distric", false],
+  ] as const) {
+    assert.equal(addressesAgree(expected, actual), shouldAgree, `addressesAgree(${expected}, ${actual})`);
+  }
+
+  // 2. Exact checked-in pack repro: Simplified Chinese address matches Traditional Chinese catalog record cleanly at $0.00.
+  const packPath = fileURLToPath(new URL("../data/canonical-social-pack.json", import.meta.url));
+  const realPackStore = new FileCanonicalSocialPlacesStore(packPath);
+  const zhHansStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const zhHansSearch = createCostOptimizedPlaceSearch({
+    canonicalStore: realPackStore,
+    chinaResolver: async () => { throw new Error("L1b Amap must not run when L1a catalog corroborates Simplified address"); },
+    googleSearch: async () => { throw new Error("L3 Google must not run when L1a catalog corroborates Simplified address"); },
+    stats: zhHansStats,
+  });
+
+  const zhHansResult = await analyzeSocialCaption(
+    { caption: "Ren He Guan (Zhaojiabang Rd)\n上海市徐汇区肇嘉浜路407号" },
+    {
+      extract: async () => ({
+        venues: [
+          {
+            name: { value: "Ren He Guan (Zhaojiabang Rd)", quote: "Ren He Guan (Zhaojiabang Rd)", source: "caption" },
+            branch: null,
+            address: { value: "上海市徐汇区肇嘉浜路407号", quote: "上海市徐汇区肇嘉浜路407号", source: "caption" },
+            transport: null,
+          },
+        ],
+      }),
+      search: zhHansSearch,
+    },
+  );
+  assert.equal(zhHansResult.status, "ready");
+  assert.equal(zhHansResult.venues[0]?.mapStatus, "matched", "Simplified address must corroborate Traditional catalog address");
+  assert.equal(zhHansResult.venues[0]?.matches.length, 1);
+  assert.equal(zhHansResult.venues[0]?.matches[0]?.address, "上海市徐匯區肇嘉浜路407號");
+  assert.equal(zhHansStats.l1CatalogHits, 1);
+  assert.equal(zhHansStats.l1ChinaAmapHits, 0);
+  assert.equal(zhHansStats.l3GooglePlacesCalls, 0);
+
+  // 3. Cross-language / non-corroborating catalog address MUST NOT short-circuit to dead-end conflict; falls through to L1b Amap.
+  const fallbackStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const fallbackSearch = createCostOptimizedPlaceSearch({
+    canonicalStore: realPackStore,
+    chinaResolver: async () => [
+      {
+        provider: "amap",
+        id: "B0FF_HONGYA_22",
+        name: "洪崖洞",
+        address: "重庆市渝中区陕西路22号",
+        pname: "重庆市",
+        cityname: "重庆市",
+        latitude: 29.562578,
+        longitude: 106.585983,
+        rating: null,
+        reviewCount: null,
+        priceLevel: null,
+        types: ["风景名胜"],
+        coordinateSystem: "WGS84",
+        mapURL: "https://uri.amap.com/marker?position=106.585983,29.562578",
+        photoUrls: [],
+      },
+    ],
+    googleSearch: async () => { throw new Error("L3 Google must not run when L1b Amap resolves fallback"); },
+    stats: fallbackStats,
+  });
+
+  const fallbackResult = await analyzeSocialCaption(
+    { caption: "洪崖洞\n重庆市渝中区陕西路22号" },
+    {
+      extract: async () => ({
+        venues: [
+          {
+            name: { value: "洪崖洞", quote: "洪崖洞", source: "caption" },
+            branch: null,
+            address: { value: "重庆市渝中区陕西路22号", quote: "重庆市渝中区陕西路22号", source: "caption" },
+            transport: null,
+          },
+        ],
+      }),
+      search: fallbackSearch,
+    },
+  );
+  assert.equal(fallbackResult.status, "ready");
+  assert.equal(fallbackResult.venues[0]?.mapStatus, "matched", "non-corroborating English catalog address must fall through to Amap instead of conflict");
+  assert.equal(fallbackResult.venues[0]?.matches[0]?.provider, "amap");
+  assert.equal(fallbackResult.venues[0]?.matches[0]?.latitude, 29.562578);
+  assert.equal(fallbackStats.l1CatalogHits, 0);
+  assert.equal(fallbackStats.l1ChinaAmapHits, 1);
+  assert.equal(fallbackStats.l3GooglePlacesCalls, 0);
 });

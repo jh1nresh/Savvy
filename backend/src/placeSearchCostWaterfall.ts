@@ -7,7 +7,7 @@ import {
 import { resolveChinaPlace, type ChinaPlaceMatch, type ChinaPlaceResolverConfig } from "./chinaPlaceResolver.js";
 import { isValidGooglePlaceId } from "./mapsExperienceTools.js";
 import { gcj02ToWgs84 } from "./publicDiscovery.js";
-import type { SemanticMapPlace } from "./socialSemanticExtraction.js";
+import { addressesAgree, type SemanticMapPlace } from "./socialSemanticExtraction.js";
 
 const BURST_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min ephemeral in-memory dedup
 const BURST_CACHE_MAX_ENTRIES = 1_000;
@@ -90,7 +90,9 @@ export interface CostOptimizedPlaceSearchOptions {
 const STREET_NUM_RE = /(?<!\d)(\d{1,5})\s*(?:號|号)/g;
 const BRANCH_TOKEN_RE = /([\u4E00-\u9FFF]{1,6}(?:店|分店|總店|总店|本店|門市|门店))/g;
 const TRAILING_ADDRESS_RE =
-  /\s+(?:(?:\d{3,5})?(?:台|臺)?(?:北|中|南|東|西|新北|桃園|高雄|上海|北京|深圳|廣州|成都|杭州)[^\s]*|\d{1,5}\s*(?:號|号).*|no\.?\s*\d+.*|[^\s]{1,8}(?:區|区|路|街|大道|段|巷|弄).*)$/i;
+  /\s+(?:(?:\d{3,5})?(?:台|臺)?(?:北|中|南|東|西|新北|桃園|桃园|高雄|上海|北京|深圳|廣州|广州|成都|杭州|重慶|重庆|南京|武漢|武汉|蘇州|苏州|西安|廈門|厦门|長沙|长沙|青島|青岛|哈爾濱|哈尔滨)[^\s]*|\d{1,5}\s*(?:號|号).*|no\.?\s*\d+.*|\d{1,5}\s+[A-Za-z][^\n]*(?:st|street|rd|road|ave|avenue|blvd|boulevard|dr|drive|ln|lane|way)\b.*|[^\s]{1,8}(?:區|区|路|街|大道|段|巷|弄).*)$/i;
+const EXPLICIT_STREET_ADDRESS_RE =
+  /(?:路|街|大道|段|巷|弄|號|号|no\.?\s*\d|\b\d{1,5}\s+[A-Za-z])/i;
 
 function hasExactDoorNumber(address: string, num: string): boolean {
   const escaped = num.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -102,6 +104,16 @@ export function extractPrimaryVenueName(query: string): string {
   const stripped = trimmed.replace(TRAILING_ADDRESS_RE, "").trim();
   if (stripped.length >= 2 && stripped !== trimmed) return stripped;
   return trimmed;
+}
+
+export function extractTrailingStreetAddress(query: string): string | undefined {
+  const trimmed = query.trim();
+  const match = TRAILING_ADDRESS_RE.exec(trimmed);
+  if (!match) return undefined;
+  const primary = trimmed.slice(0, match.index).trim();
+  if (primary.length < 2) return undefined;
+  const candidate = match[0].trim();
+  return EXPLICIT_STREET_ADDRESS_RE.test(candidate) ? candidate : undefined;
 }
 
 function isValidCoordinate(lat: unknown, lng: unknown): lat is number {
@@ -164,6 +176,14 @@ export function catalogMatchSupportsQuery(
   for (const m of query.matchAll(BRANCH_TOKEN_RE)) {
     const branchNorm = normalizePlaceMatchText(m[1]);
     if (branchNorm && !combinedPlaceNorm.includes(branchNorm)) return false;
+  }
+
+  // Ensure any explicit street address in the query satisfies downstream corroboration
+  // before L1a short-circuits Amap/Google (prevents dead-end conflict when catalog
+  // addresses differ in language, street, or unmapped script).
+  const trailingStreetAddress = extractTrailingStreetAddress(query);
+  if (trailingStreetAddress && !addressesAgree(trailingStreetAddress, address)) {
+    return false;
   }
 
   return true;

@@ -83,7 +83,7 @@ function writeShareRouteFallbacks() {
 }
 
 function writeAppClipSmartBanner() {
-  const bannerMeta = `<meta name="apple-itunes-app" content="app-id=${appStoreId}, app-clip-bundle-id=${smartBannerAppClipBundleId}">`;
+  const bannerMeta = `<meta name="apple-itunes-app" content="app-id=${appStoreId}, app-clip-bundle-id=${smartBannerAppClipBundleId}, app-clip-display=card">`;
   const htmlPaths = [
     path.join(distRoot, "index.html"),
     ...["p", "trip", "list", "r", "u", "my"].map((route) => path.join(distRoot, route, "index.html")),

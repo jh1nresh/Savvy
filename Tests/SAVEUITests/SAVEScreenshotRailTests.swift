@@ -760,7 +760,9 @@ final class SAVEScreenshotRailTests: SAVEUITestCase {
             attach(app, name: "ink-signin-\(language)-\(size)")
             XCTAssertTrue(scrollUntilHittable(email, in: app.scrollViews.firstMatch, maxSwipes: 8))
             typeText("appreview@wanderly.app", into: email)
-            XCTAssertFalse(app.buttons["signin.google"].exists)
+            XCTAssertTrue(app.buttons["signin.apple"].exists)
+            XCTAssertTrue(app.buttons["signin.google"].exists)
+            XCTAssertTrue(app.buttons["signin.expandEmail"].exists)
             XCTAssertTrue(app.keyboards.firstMatch.exists)
             XCTAssertTrue(app.buttons["signin.keyboardDone"].waitForExistence(timeout: stepTimeout))
             let send = app.buttons["signin.sendCode"]

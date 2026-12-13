@@ -8,6 +8,7 @@ final class ProfileViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var isSaving = false
     @Published var isDeletingAccount = false
+    @Published var isSwitchingAccount = false
     @Published private(set) var hasPendingAccountDeletion = false
     @Published var errorMessage: String?
     @Published private(set) var localAvatarData: Data?
@@ -313,8 +314,68 @@ final class ProfileViewModel: ObservableObject {
         resetForCurrentSession()
     }
 
+    @discardableResult
+    func switchAccount() async -> Bool {
+        guard !isSwitchingAccount, !isDeletingAccount else { return false }
+        isSwitchingAccount = true
+        errorMessage = nil
+        defer { isSwitchingAccount = false }
+
+        let switchingOwner = currentUserIDProvider()
+        let isDemo = reviewerDemoProvider()
+        let previousRef: String?
+        let previousConfirmedOwner = verifiedOwnerStore.confirmedOwner()
+        let previousOfflineRevoked = verifiedOwnerStore.isOfflineEligibilityRevoked()
+
+        if !isDemo {
+            previousRef = try? accountReferenceStore.load()
+            do {
+                try accountReferenceStore.clear()
+                verifiedOwnerStore.clear()
+            } catch {
+                errorMessage = localized(
+                    english: "Couldn’t unlink this phone right now. Please try again.",
+                    traditionalChinese: "目前無法解除這支手機的帳號連結，請再試一次。",
+                    simplifiedChinese: "目前无法解除这部手机的账号关联，请再试一次。",
+                    japanese: "この端末のアカウント連携を解除できませんでした。もう一度お試しください。",
+                    korean: "지금은 이 기기의 계정 연결을 해제할 수 없습니다. 다시 시도해 주세요."
+                )
+                return false
+            }
+        } else {
+            previousRef = nil
+        }
+
+        await authService.signOut()
+
+        // If signOut aborted (e.g. SDK owner mismatch) and the same session is
+        // still active, restore the cleared device binding so the accidental
+        // wrong-account safety guard remains intact.
+        if !isDemo, let switchingOwner, currentUserIDProvider() == switchingOwner {
+            if let previousRef {
+                try? accountReferenceStore.save(previousRef)
+            }
+            if previousOfflineRevoked {
+                verifiedOwnerStore.revokeOfflineEligibility()
+            } else if let previousConfirmedOwner {
+                verifiedOwnerStore.saveConfirmedOwner(previousConfirmedOwner)
+            }
+            errorMessage = localized(
+                english: "Couldn’t sign out to switch accounts. Please try again.",
+                traditionalChinese: "目前無法登出以切換帳號，請再試一次。",
+                simplifiedChinese: "目前无法退出登录以切换账号，请再试一次。",
+                japanese: "アカウント切り替えのためのサインアウトに失敗しました。もう一度お試しください。",
+                korean: "계정 전환을 위해 로그아웃할 수 없습니다. 다시 시도해 주세요."
+            )
+            return false
+        }
+
+        resetForCurrentSession()
+        return true
+    }
+
     func deleteAccount() async -> Bool {
-        guard !isDeletingAccount, !reviewerDemoProvider() else { return false }
+        guard !isDeletingAccount, !isSwitchingAccount, !reviewerDemoProvider() else { return false }
         isDeletingAccount = true
         errorMessage = nil
         var activeIntentID: UUID?

@@ -688,20 +688,62 @@ final class SavvyPaywallTests: XCTestCase {
             XCTAssertNotEqual(timeline, SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english))
         }
 
-        // Guideline 3.1.2: 7-day trial disclosure must state the 24-hour cancellation window in all 5 locales.
-        let expected24hTokens: [AppLanguage: String] = [
+        // Guideline 3.1.2: both trial (across durations) and non-trial disclosures must state
+        // the 24-hour cancellation window in all 5 locales.
+        let expectedTrial24hTokens: [AppLanguage: String] = [
             .english: "24 hours",
             .traditionalChinese: "24 小時",
             .simplifiedChinese: "24 小时",
             .japanese: "24時間",
             .korean: "24시간",
         ]
-        for (language, token) in expected24hTokens {
-            let disclosure = SavvyPaywallRenewalCopy.disclosure(for: annual, language: language)
-            XCTAssertTrue(
-                disclosure.contains(token),
-                "7-day trial disclosure must mention 24h cancellation window (\(token)) for \(language); got: \(disclosure)"
+        let expectedNonTrial24hTokens: [AppLanguage: String] = [
+            .english: "24h",
+            .traditionalChinese: "24 小時",
+            .simplifiedChinese: "24 小时",
+            .japanese: "24時間",
+            .korean: "24시간",
+        ]
+        let format = Decimal.FormatStyle.Currency(code: "USD", locale: Locale(identifier: "en_US"))
+        for trialDays in [1, 3, 7, 14] {
+            let trialPlan = SavvyPaywallPlan.make(
+                id: SAVEProAccessPolicy.ProductID.annual,
+                price: Decimal(string: "39.99")!,
+                displayPrice: Decimal(string: "39.99")!.formatted(format),
+                formatStyle: format,
+                renewalPeriodCount: 1,
+                renewalPeriodUnit: .year,
+                freeTrialDays: trialDays,
+                monthlyReferencePrice: Decimal(string: "6.99")!
             )
+            for (language, token) in expectedTrial24hTokens {
+                let disclosure = SavvyPaywallRenewalCopy.disclosure(for: trialPlan, language: language)
+                XCTAssertTrue(
+                    disclosure.contains(token),
+                    "\(trialDays)d trial disclosure must mention 24h cancellation window (\(token)) for \(language); got: \(disclosure)"
+                )
+                XCTAssertTrue(disclosure.contains(trialPlan.displayPrice))
+            }
+        }
+        for zeroOrNilTrial in [nil, 0] as [Int?] {
+            let directPlan = SavvyPaywallPlan.make(
+                id: SAVEProAccessPolicy.ProductID.monthly,
+                price: Decimal(string: "6.99")!,
+                displayPrice: Decimal(string: "6.99")!.formatted(format),
+                formatStyle: format,
+                renewalPeriodCount: 1,
+                renewalPeriodUnit: .month,
+                freeTrialDays: zeroOrNilTrial,
+                monthlyReferencePrice: Decimal(string: "6.99")!
+            )
+            for (language, token) in expectedNonTrial24hTokens {
+                let disclosure = SavvyPaywallRenewalCopy.disclosure(for: directPlan, language: language)
+                XCTAssertTrue(
+                    disclosure.contains(token),
+                    "Non-trial disclosure must mention 24h cancellation window (\(token)) for \(language); got: \(disclosure)"
+                )
+                XCTAssertTrue(disclosure.contains(directPlan.displayPrice))
+            }
         }
     }
 
@@ -730,16 +772,69 @@ final class SavvyPaywallTests: XCTestCase {
             )
         }
 
-        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "zh-TW"), "zh-Hant")
-        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "zh_CN"), "zh-Hans")
-        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "en_US"), "en")
-        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "ja-JP"), "ja")
-        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "ko_KR"), "ko")
-        XCTAssertNil(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: nil))
+        // Table-driven normalization boundary matrix (mixed case, underscores, aliases, whitespace, invalid inputs).
+        let normalizationCases: [(String?, String?)] = [
+            ("zh-Hant", "zh-Hant"),
+            ("  zh-Hant  ", "zh-Hant"),
+            ("zh-TW", "zh-Hant"),
+            ("zh_HK", "zh-Hant"),
+            ("zh-MO", "zh-Hant"),
+            ("zh-Hant-TW", "zh-Hant"),
+            ("zh-Hans", "zh-Hans"),
+            ("zh_CN", "zh-Hans"),
+            ("zh-SG", "zh-Hans"),
+            ("zh", "zh-Hans"),
+            ("en", "en"),
+            ("en_US", "en"),
+            ("EN-gb", "en"),
+            ("ja", "ja"),
+            ("ja-JP", "ja"),
+            ("jp", "ja"),
+            ("ko", "ko"),
+            ("ko_KR", "ko"),
+            ("kr", "ko"),
+            (nil, nil),
+            ("", nil),
+            ("   ", nil),
+            ("fr-FR", nil),
+            ("en<script>", nil),
+        ]
+        for (raw, expected) in normalizationCases {
+            XCTAssertEqual(
+                SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: raw),
+                expected,
+                "Unexpected canonical code for \(String(describing: raw))"
+            )
+        }
+
+        // Preserve existing query params + fragments, replace case-insensitive duplicate `lang`, and remain idempotent.
+        let withParams = try XCTUnwrap(
+            SAVEProAccessPolicy.Legal.localizedURL(
+                "https://savvy.jeezlabs.io/privacy?ref=ios&LANG=en#deletion",
+                languageCode: "zh-TW"
+            )
+        )
+        XCTAssertEqual(withParams.absoluteString, "https://savvy.jeezlabs.io/privacy?ref=ios&lang=zh-Hant#deletion")
+        let idempotent = SAVEProAccessPolicy.Legal.localizedURL(withParams.absoluteString, languageCode: "zh-Hant")
+        XCTAssertEqual(idempotent, withParams)
+
+        // Unknown/nil language preserves base URL without dangling `?`.
         XCTAssertEqual(
             SAVEProAccessPolicy.Legal.privacyURL(languageCode: nil)?.absoluteString,
             "https://savvy.jeezlabs.io/privacy"
         )
+        XCTAssertEqual(
+            SAVEProAccessPolicy.Legal.privacyURL(languageCode: "fr")?.absoluteString,
+            "https://savvy.jeezlabs.io/privacy"
+        )
+
+        // Reject empty, relative, or non-HTTP(S) base URLs.
+        for invalidBase in ["", "   ", "/privacy", "javascript:alert(1)", "file:///etc/passwd"] {
+            XCTAssertNil(
+                SAVEProAccessPolicy.Legal.localizedURL(invalidBase, languageCode: "en"),
+                "Invalid base URL must return nil: \(invalidBase)"
+            )
+        }
     }
 
     func testPrivacyInfoManifestsDeclareAnalyticsPhotosAndAudio() throws {

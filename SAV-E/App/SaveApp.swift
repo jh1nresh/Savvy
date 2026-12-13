@@ -2213,6 +2213,7 @@ private struct SavvyGoogleGMark: View {
     var body: some View {
         Canvas { context, canvasSize in
             let scale = min(canvasSize.width, canvasSize.height) / 24.0
+            guard scale > 0 else { return }
             let xOffset = (canvasSize.width - 24.0 * scale) / 2.0
             let yOffset = (canvasSize.height - 24.0 * scale) / 2.0
 

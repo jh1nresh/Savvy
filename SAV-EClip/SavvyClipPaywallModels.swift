@@ -148,9 +148,16 @@ nonisolated struct SavvyClipPolicyConfig: Equatable, Sendable {
     }
 
     private static func appendingLanguage(_ code: String, to rawURL: String) -> URL? {
-        guard var components = URLComponents(string: rawURL) else { return nil }
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = components.host,
+              !host.isEmpty else {
+            return nil
+        }
         var queryItems = components.queryItems ?? []
-        queryItems.removeAll { $0.name == "lang" }
+        queryItems.removeAll { $0.name.caseInsensitiveCompare("lang") == .orderedSame }
         queryItems.append(URLQueryItem(name: "lang", value: code))
         components.queryItems = queryItems
         return components.url

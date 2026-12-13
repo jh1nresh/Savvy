@@ -70,21 +70,10 @@ enum SAVEProAccessPolicy {
         nonisolated static let manageSubscriptionsURL =
             "https://apps.apple.com/account/subscriptions"
 
-        nonisolated static let canonicalWebLanguageCodes: Set<String> = [
-            "zh-Hant",
-            "zh-Hans",
-            "en",
-            "ja",
-            "ko",
-        ]
-
         nonisolated static func canonicalWebLanguageCode(for rawCode: String?) -> String? {
             guard let raw = rawCode?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else {
                 return nil
-            }
-            if canonicalWebLanguageCodes.contains(raw) {
-                return raw
             }
             let normalized = raw.replacingOccurrences(of: "_", with: "-").lowercased()
             if normalized == "zh-hant" || normalized.hasPrefix("zh-hant-")
@@ -98,20 +87,27 @@ enum SAVEProAccessPolicy {
             if normalized == "en" || normalized.hasPrefix("en-") {
                 return "en"
             }
-            if normalized == "ja" || normalized.hasPrefix("ja-") {
+            if normalized == "ja" || normalized.hasPrefix("ja-") || normalized == "jp" {
                 return "ja"
             }
-            if normalized == "ko" || normalized.hasPrefix("ko-") {
+            if normalized == "ko" || normalized.hasPrefix("ko-") || normalized == "kr" {
                 return "ko"
             }
             return nil
         }
 
         nonisolated static func localizedURL(_ baseURLString: String, languageCode: String?) -> URL? {
-            guard var components = URLComponents(string: baseURLString) else { return nil }
+            let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard var components = URLComponents(string: trimmed),
+                  let scheme = components.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http",
+                  let host = components.host,
+                  !host.isEmpty else {
+                return nil
+            }
             if let canonical = canonicalWebLanguageCode(for: languageCode) {
                 var queryItems = components.queryItems ?? []
-                queryItems.removeAll { $0.name == "lang" }
+                queryItems.removeAll { $0.name.caseInsensitiveCompare("lang") == .orderedSame }
                 queryItems.append(URLQueryItem(name: "lang", value: canonical))
                 components.queryItems = queryItems
             }
@@ -128,10 +124,6 @@ enum SAVEProAccessPolicy {
 
         nonisolated static func supportURL(languageCode: String?) -> URL? {
             localizedURL(supportURL, languageCode: languageCode)
-        }
-
-        nonisolated static var manageSubscriptionsDestinationURL: URL? {
-            URL(string: manageSubscriptionsURL)
         }
     }
 }

@@ -463,12 +463,43 @@ class AgentContractLintTests(unittest.TestCase):
         )
 
     def test_privacy_manifests_and_legal_links_contracts(self):
-        main_plist = plistlib.loads((ROOT / "SAV-E/Resources/PrivacyInfo.xcprivacy").read_bytes())
-        self.assertIs(main_plist.get("NSPrivacyTracking"), False)
-        main_by_type = {
-            item["NSPrivacyCollectedDataType"]: item
-            for item in main_plist.get("NSPrivacyCollectedDataTypes", [])
+        official_data_types = {
+            "NSPrivacyCollectedDataTypeEmailAddress",
+            "NSPrivacyCollectedDataTypeUserID",
+            "NSPrivacyCollectedDataTypePreciseLocation",
+            "NSPrivacyCollectedDataTypeOtherUserContent",
+            "NSPrivacyCollectedDataTypeProductInteraction",
+            "NSPrivacyCollectedDataTypePhotosorVideos",
+            "NSPrivacyCollectedDataTypeAudioData",
         }
+        official_purposes = {
+            "NSPrivacyCollectedDataTypePurposeAppFunctionality",
+            "NSPrivacyCollectedDataTypePurposeAnalytics",
+        }
+        manifest_paths = (
+            ROOT / "SAV-E/Resources/PrivacyInfo.xcprivacy",
+            ROOT / "SAV-EShareExtension/PrivacyInfo.xcprivacy",
+            ROOT / "SAV-EClip/PrivacyInfo.xcprivacy",
+        )
+        loaded = {}
+        for path in manifest_paths:
+            plist = plistlib.loads(path.read_bytes())
+            self.assertIs(plist.get("NSPrivacyTracking"), False, f"{path} must keep NSPrivacyTracking = false")
+            self.assertEqual(plist.get("NSPrivacyTrackingDomains"), [], f"{path} must keep empty tracking domains")
+            entries = plist.get("NSPrivacyCollectedDataTypes", [])
+            for item in entries:
+                dtype = item["NSPrivacyCollectedDataType"]
+                self.assertIn(dtype, official_data_types, f"{path} uses unknown/misspelled Apple key: {dtype}")
+                self.assertIs(item["NSPrivacyCollectedDataTypeTracking"], False, f"{path}:{dtype} must never track")
+                purposes = item.get("NSPrivacyCollectedDataTypePurposes", [])
+                self.assertTrue(purposes, f"{path}:{dtype} must declare at least one purpose")
+                for purpose in purposes:
+                    self.assertIn(purpose, official_purposes, f"{path}:{dtype} unknown purpose: {purpose}")
+            loaded[path.relative_to(ROOT).as_posix()] = {
+                item["NSPrivacyCollectedDataType"]: item for item in entries
+            }
+
+        main_by_type = loaded["SAV-E/Resources/PrivacyInfo.xcprivacy"]
         self.assertIn("NSPrivacyCollectedDataTypeProductInteraction", main_by_type)
         self.assertIs(main_by_type["NSPrivacyCollectedDataTypeProductInteraction"]["NSPrivacyCollectedDataTypeLinked"], False)
         self.assertEqual(
@@ -478,15 +509,8 @@ class AgentContractLintTests(unittest.TestCase):
         self.assertIn("NSPrivacyCollectedDataTypePhotosorVideos", main_by_type)
         self.assertIn("NSPrivacyCollectedDataTypeAudioData", main_by_type)
 
-        share_plist = plistlib.loads((ROOT / "SAV-EShareExtension/PrivacyInfo.xcprivacy").read_bytes())
-        share_types = {
-            item["NSPrivacyCollectedDataType"]
-            for item in share_plist.get("NSPrivacyCollectedDataTypes", [])
-        }
-        self.assertIn("NSPrivacyCollectedDataTypePhotosorVideos", share_types)
-
-        clip_plist = plistlib.loads((ROOT / "SAV-EClip/PrivacyInfo.xcprivacy").read_bytes())
-        self.assertIs(clip_plist.get("NSPrivacyTracking"), False)
+        share_by_type = loaded["SAV-EShareExtension/PrivacyInfo.xcprivacy"]
+        self.assertIn("NSPrivacyCollectedDataTypePhotosorVideos", share_by_type)
 
         policy = (ROOT / "SAV-EShared/SAVEProAccessPolicy.swift").read_text(encoding="utf-8")
         self.assertIn('termsURL = "https://savvy.jeezlabs.io/terms"', policy)
@@ -501,6 +525,13 @@ class AgentContractLintTests(unittest.TestCase):
             "profile.termsOfUse",
         ):
             self.assertIn(f'"{ident}"', profile)
+
+        save_app = (ROOT / "SAV-E/App/SaveApp.swift").read_text(encoding="utf-8")
+        self.assertNotIn("SavvyCutoutPhotoSticker", save_app, "Retired circular sticker must stay removed")
+        self.assertIn("if isLoading {", save_app, "SignInView loading row must stay conditional to prevent idle gap")
+        self.assertIn("SavvyGoogleGMark", save_app)
+        self.assertIn('.accessibilityIdentifier("signin.legal")', save_app)
+        self.assertIn('.accessibilityIdentifier("signin.loading")', save_app)
 
         stale_privacy = (ROOT / "save-rn/public/privacy/index.html").read_text(encoding="utf-8")
         self.assertIn("https://savvy.jeezlabs.io/privacy", stale_privacy)

@@ -2129,41 +2129,149 @@ enum SavvyCutoutEditorialPalette {
     static let enterAnimation = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)
 }
 
-/// Loads bundled venue photography (`BundledVenuePhotos/*.jpg`) into a tactile
-/// die-cut photo sticker for `SignInView`'s editorial brand stage.
-struct SavvyCutoutPhotoSticker: View {
-    let filename: String
+private enum SavvySignInHeroPhotoSource {
+    case catalog(String)
+    case bundledVenue(String)
+}
+
+/// Renders bundled venue or asset-catalog photography as a tactile Polaroid-style
+/// editorial place card for `SignInView`'s hero cluster.
+private struct SavvyCutoutPhotoCard: View {
+    let source: SavvySignInHeroPhotoSource
     let fallbackSymbol: String
-    let diameter: CGFloat
-    var rimWidth: CGFloat = 4.5
+    let width: CGFloat
+    let height: CGFloat
     var rotationDegrees: Double = 0
+    var isFocal: Bool = false
 
     var body: some View {
+        let photoInset: CGFloat = isFocal ? 4 : 3.5
+        let bottomChin: CGFloat = isFocal ? 11 : 9
+        let innerRadius: CGFloat = isFocal ? 10 : 9
+        let outerRadius: CGFloat = innerRadius + photoInset
+        let photoWidth = max(1, width - photoInset * 2)
+        let photoHeight = max(1, height - photoInset - bottomChin)
+
         Group {
-            if let image = Self.loadBundledPhoto(named: filename) {
-                Image(uiImage: image)
+            switch source {
+            case .catalog(let name):
+                Image(name)
                     .resizable()
                     .scaledToFill()
-            } else {
-                ZStack {
-                    SavvyCutoutEditorialPalette.surface
-                    Image(systemName: fallbackSymbol)
-                        .font(.system(size: diameter * 0.34, weight: .semibold))
-                        .foregroundStyle(SavvyCutoutEditorialPalette.ink)
+            case .bundledVenue(let filename):
+                if let image = Self.loadBundledPhoto(named: filename) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    fallbackView
                 }
             }
         }
-        .frame(width: diameter, height: diameter)
+        .frame(width: photoWidth, height: photoHeight)
         .clipped()
-        .clipShape(Circle())
-        .overlay(Circle().stroke(Color.white, lineWidth: rimWidth))
-        .shadow(color: Color.black.opacity(0.11), radius: 10, y: 4)
+        .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
+        .padding(.top, photoInset)
+        .padding(.horizontal, photoInset)
+        .padding(.bottom, bottomChin)
+        .frame(width: width, height: height, alignment: .top)
+        .background(
+            SavvyCutoutEditorialPalette.canvas,
+            in: RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                .stroke(Color.black.opacity(0.06), lineWidth: 0.5)
+        )
+        .shadow(
+            color: Color.black.opacity(isFocal ? 0.14 : 0.10),
+            radius: isFocal ? 12 : 9,
+            y: isFocal ? 6 : 4
+        )
         .rotationEffect(.degrees(rotationDegrees))
         .accessibilityHidden(true)
     }
 
+    private var fallbackView: some View {
+        ZStack {
+            SavvyCutoutEditorialPalette.surface
+            Image(systemName: fallbackSymbol)
+                .font(.system(size: width * 0.30, weight: .semibold))
+                .foregroundStyle(SavvyCutoutEditorialPalette.ink)
+        }
+    }
+
     private static func loadBundledPhoto(named filename: String) -> UIImage? {
         SavvyLocalImageCache.bundledImage(named: filename, subdirectory: "BundledVenuePhotos")
+    }
+}
+
+/// Crisp vector 4-color Google "G" mark rendered from the standard 24×24 identity geometry.
+private struct SavvyGoogleGMark: View {
+    var size: CGFloat = 18
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let scale = min(canvasSize.width, canvasSize.height) / 24.0
+            guard scale > 0 else { return }
+            let xOffset = (canvasSize.width - 24.0 * scale) / 2.0
+            let yOffset = (canvasSize.height - 24.0 * scale) / 2.0
+
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: xOffset + x * scale, y: yOffset + y * scale)
+            }
+
+            var green = Path()
+            green.move(to: p(12, 23))
+            green.addCurve(to: p(19.28, 20.34), control1: p(14.97, 23), control2: p(17.46, 22.02))
+            green.addLine(to: p(15.71, 17.57))
+            green.addCurve(to: p(12, 18.63), control1: p(14.73, 18.23), control2: p(13.48, 18.63))
+            green.addCurve(to: p(5.84, 14.10), control1: p(9.14, 18.63), control2: p(6.71, 16.70))
+            green.addLine(to: p(2.18, 14.10))
+            green.addLine(to: p(2.18, 16.94))
+            green.addCurve(to: p(12, 23), control1: p(3.99, 20.53), control2: p(7.70, 23))
+            green.closeSubpath()
+            context.fill(green, with: .color(Color(hex: "34A853")))
+
+            var yellow = Path()
+            yellow.move(to: p(5.84, 14.09))
+            yellow.addCurve(to: p(5.49, 12), control1: p(5.62, 13.43), control2: p(5.49, 12.73))
+            yellow.addCurve(to: p(5.84, 9.91), control1: p(5.49, 11.27), control2: p(5.62, 10.57))
+            yellow.addLine(to: p(5.84, 7.07))
+            yellow.addLine(to: p(2.18, 7.07))
+            yellow.addCurve(to: p(1, 12), control1: p(1.43, 8.55), control2: p(1, 10.22))
+            yellow.addCurve(to: p(2.18, 16.93), control1: p(1, 13.78), control2: p(1.43, 15.45))
+            yellow.addLine(to: p(5.03, 14.71))
+            yellow.addLine(to: p(5.84, 14.09))
+            yellow.closeSubpath()
+            context.fill(yellow, with: .color(Color(hex: "FBBC05")))
+
+            var red = Path()
+            red.move(to: p(12, 5.38))
+            red.addCurve(to: p(16.21, 7.02), control1: p(13.62, 5.38), control2: p(15.06, 5.94))
+            red.addLine(to: p(19.36, 3.87))
+            red.addCurve(to: p(12, 1), control1: p(17.45, 2.09), control2: p(14.97, 1))
+            red.addCurve(to: p(2.18, 7.07), control1: p(7.70, 1), control2: p(3.99, 3.47))
+            red.addLine(to: p(5.84, 9.91))
+            red.addCurve(to: p(12, 5.38), control1: p(6.71, 7.31), control2: p(9.14, 5.38))
+            red.closeSubpath()
+            context.fill(red, with: .color(Color(hex: "EA4335")))
+
+            var blue = Path()
+            blue.move(to: p(22.56, 12.25))
+            blue.addCurve(to: p(22.36, 10), control1: p(22.56, 11.47), control2: p(22.49, 10.72))
+            blue.addLine(to: p(12, 10))
+            blue.addLine(to: p(12, 14.26))
+            blue.addLine(to: p(17.92, 14.26))
+            blue.addCurve(to: p(15.71, 17.57), control1: p(17.66, 15.63), control2: p(16.88, 16.79))
+            blue.addLine(to: p(15.71, 20.34))
+            blue.addLine(to: p(19.28, 20.34))
+            blue.addCurve(to: p(22.56, 12.25), control1: p(21.36, 18.42), control2: p(22.56, 15.60))
+            blue.closeSubpath()
+            context.fill(blue, with: .color(Color(hex: "4285F4")))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
@@ -2266,9 +2374,11 @@ struct SignInView: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         if !collapsesHeroStage {
+                            Spacer(minLength: compact ? 58 : 66)
+
                             editorialBrandStage(compact: compact)
-                                .padding(.top, compact ? 18 : 34)
-                                .padding(.bottom, compact ? 20 : 28)
+                                .padding(.top, compact ? 4 : 8)
+                                .padding(.bottom, compact ? 18 : 26)
                                 .transition(
                                     reduceMotion
                                         ? .identity
@@ -2276,7 +2386,7 @@ struct SignInView: View {
                                 )
                         }
 
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
                             if collapsesHeroStage {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(languageSettings.localized(
@@ -2302,6 +2412,7 @@ struct SignInView: View {
                                 ) {
                                     appleSignInButton
                                     googleSignInButton
+                                    socialEmailDivider
                                 }
                                 emailSignInSection
                             }
@@ -2332,19 +2443,21 @@ struct SignInView: View {
                                 .accessibilityIdentifier("signin.backToOptions")
                             }
 
-                            HStack(spacing: 10) {
-                                ProgressView().tint(SavvyCutoutEditorialPalette.ink)
-                                Text(signingInLabel)
-                                    .font(.system(size: 14))
+                            if isLoading {
+                                HStack(spacing: 10) {
+                                    ProgressView().tint(SavvyCutoutEditorialPalette.ink)
+                                    Text(signingInLabel)
+                                        .font(.system(size: 14, weight: .medium))
+                                }
+                                .foregroundStyle(SavvyCutoutEditorialPalette.muted)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 2)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("signin.loading")
+                                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
                             }
-                            .foregroundStyle(SavvyCutoutEditorialPalette.muted)
-                            .frame(height: 22)
-                            .opacity(isLoading ? 1 : 0)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityHidden(!isLoading)
-                            .accessibilityIdentifier("signin.loading")
                         }
-                        .padding(20)
+                        .padding(compact ? 18 : 20)
                         .frame(maxWidth: 420, alignment: .leading)
                         .background(
                             SavvyCutoutEditorialPalette.canvas,
@@ -2352,12 +2465,19 @@ struct SignInView: View {
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.5)
+                                .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.75)
                         )
                         .shadow(color: Color.black.opacity(0.05), radius: 14, y: 4)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isLoading)
                         .padding(.horizontal, 20)
                         .padding(.top, collapsesHeroStage ? 20 : 0)
-                        .padding(.bottom, 28)
+                        .padding(.bottom, collapsesHeroStage ? 24 : 0)
+
+                        if !collapsesHeroStage {
+                            Spacer(minLength: compact ? 12 : 20)
+                            legalFooter
+                                .padding(.bottom, compact ? 10 : 16)
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: safeHeight, alignment: collapsesHeroStage ? .top : .center)
                 }
@@ -2408,36 +2528,55 @@ struct SignInView: View {
             }
             .ignoresSafeArea(.keyboard)
         }
-        .overlay(alignment: .topLeading) {
-            if let onBack, !collapsesHeroStage {
-                Button {
-                    SaveHaptics.tap()
-                    focusedField = nil
-                    onBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(SavvyCutoutEditorialPalette.ink)
-                        .frame(width: 44, height: 44)
-                        .background(SavvyCutoutEditorialPalette.canvas, in: Circle())
-                        .overlay(
-                            Circle()
-                                .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
-                        .contentShape(Circle())
+        .overlay(alignment: .top) {
+            if !collapsesHeroStage {
+                ZStack {
+                    Image("SavvyWordmark")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: 23)
+                        .foregroundStyle(SavvyCutoutEditorialPalette.ink.opacity(0.92))
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Savvy")
+                        .accessibilityAddTraits(.isHeader)
+
+                    HStack {
+                        if let onBack {
+                            Button {
+                                SaveHaptics.tap()
+                                focusedField = nil
+                                onBack()
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(SavvyCutoutEditorialPalette.ink)
+                                    .frame(width: 44, height: 44)
+                                    .background(SavvyCutoutEditorialPalette.canvas, in: Circle())
+                                    .overlay(
+                                        Circle()
+                                            .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.75)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(SignInCutoutPressStyle(reduceMotion: reduceMotion))
+                            .accessibilityLabel(languageSettings.localized(
+                                english: "Back",
+                                traditionalChinese: "返回",
+                                simplifiedChinese: "返回",
+                                japanese: "戻る",
+                                korean: "뒤로"
+                            ))
+                            .accessibilityIdentifier("signin.back")
+                        }
+                        Spacer()
+                    }
                 }
-                .buttonStyle(SignInCutoutPressStyle(reduceMotion: reduceMotion))
-                .padding(.leading, 20)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .padding(.horizontal, 20)
                 .padding(.top, 8)
-                .accessibilityLabel(languageSettings.localized(
-                    english: "Back",
-                    traditionalChinese: "返回",
-                    simplifiedChinese: "返回",
-                    japanese: "戻る",
-                    korean: "뒤로"
-                ))
-                .accessibilityIdentifier("signin.back")
             }
         }
         .preferredColorScheme(.light)
@@ -2467,50 +2606,49 @@ struct SignInView: View {
     }
 
     private func editorialBrandStage(compact: Bool) -> some View {
-        let sideSticker: CGFloat = compact ? 58 : 66
-        let centerSticker: CGFloat = compact ? 68 : 76
+        let sideWidth: CGFloat = compact ? 58 : 66
+        let sideHeight: CGFloat = compact ? 70 : 80
+        let centerWidth: CGFloat = compact ? 68 : 78
+        let centerHeight: CGFloat = compact ? 82 : 94
+        let sideOffset: CGFloat = compact ? 54 : 62
 
-        return VStack(spacing: compact ? 14 : 18) {
-            // Compact horizontal die-cut photo sticker arc continuing directly from Onboarding.
+        return VStack(spacing: compact ? 16 : 20) {
+            // Fanned Polaroid-style saved place cards echoing Savvy's editorial gallery language.
             ZStack {
-                SavvyCutoutPhotoSticker(
-                    filename: "fu-hang-soy-milk.jpg",
-                    fallbackSymbol: "cup.and.saucer.fill",
-                    diameter: sideSticker,
-                    rimWidth: 4,
+                SavvyCutoutPhotoCard(
+                    source: .catalog("OnboardingExampleNanxiang"),
+                    fallbackSymbol: "fork.knife",
+                    width: sideWidth,
+                    height: sideHeight,
                     rotationDegrees: -9
                 )
-                .offset(x: compact ? -66 : -74, y: 8)
+                .offset(x: -sideOffset, y: 7)
+                .zIndex(1)
 
-                SavvyCutoutPhotoSticker(
-                    filename: "fubon-museum.jpg",
-                    fallbackSymbol: "building.columns.fill",
-                    diameter: sideSticker,
-                    rimWidth: 4,
-                    rotationDegrees: 8
+                SavvyCutoutPhotoCard(
+                    source: .bundledVenue("fu-hang-soy-milk.jpg"),
+                    fallbackSymbol: "cup.and.saucer.fill",
+                    width: sideWidth,
+                    height: sideHeight,
+                    rotationDegrees: 9
                 )
-                .offset(x: compact ? 66 : 74, y: 8)
+                .offset(x: sideOffset, y: 7)
+                .zIndex(1)
 
-                SavvyCutoutPhotoSticker(
-                    filename: "yong-kang.jpg",
-                    fallbackSymbol: "fork.knife",
-                    diameter: centerSticker,
-                    rimWidth: 4.5,
-                    rotationDegrees: -2
+                SavvyCutoutPhotoCard(
+                    source: .catalog("OnboardingNightCafe"),
+                    fallbackSymbol: "mappin.and.ellipse",
+                    width: centerWidth,
+                    height: centerHeight,
+                    rotationDegrees: 0,
+                    isFocal: true
                 )
-                .offset(y: -4)
+                .offset(y: -3)
+                .zIndex(2)
             }
-            .frame(height: compact ? 86 : 98)
+            .frame(height: compact ? 92 : 106)
 
-            Image("SavvyWordmark")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(height: compact ? 26 : 30)
-                .foregroundStyle(SavvyCutoutEditorialPalette.ink)
-                .accessibilityLabel("Savvy")
-
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 Text(languageSettings.localized(
                     english: "Keep every spot worth going back to",
                     traditionalChinese: "存下每一間不想忘記的好店",
@@ -2518,7 +2656,7 @@ struct SignInView: View {
                     japanese: "また行きたい場所を、ぜんぶ残そう",
                     korean: "다시 가고 싶은 모든 장소를 남겨 두세요"
                 ))
-                .font(.system(size: compact ? 23 : 26, weight: .bold))
+                .font(.system(size: compact ? 22 : 25, weight: .bold))
                 .tracking(-0.4)
                 .foregroundStyle(SavvyCutoutEditorialPalette.ink)
                 .multilineTextAlignment(.center)
@@ -2526,21 +2664,103 @@ struct SignInView: View {
                 .accessibilityIdentifier("signin.title")
 
                 Text(languageSettings.localized(
-                    english: "Your saved places, check-ins, and trips — synced across your devices.",
-                    traditionalChinese: "你的收藏好店、到店打卡與城市行程，跨裝置同步帶著走。",
-                    simplifiedChinese: "你的收藏好店、到店打卡与城市行程，跨设备同步带着走。",
-                    japanese: "保存した場所、チェックイン、旅の予定をすべてのデバイスで同期します。",
-                    korean: "저장한 장소, 체크인, 여행 일정을 모든 기기에서 동기화하세요."
+                    english: "Saved places, check-ins, and trips — synced across devices.",
+                    traditionalChinese: "收藏好店、到店打卡與城市行程，跨裝置帶著走。",
+                    simplifiedChinese: "收藏好店、到店打卡与城市行程，跨设备带着走。",
+                    japanese: "保存した場所・チェックイン・旅を全端末で同期。",
+                    korean: "저장한 장소, 체크인, 여행을 기기 간 동기화해요."
                 ))
-                .font(.system(size: 14, weight: .regular))
+                .font(.system(size: compact ? 13.5 : 14, weight: .regular))
                 .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                 .multilineTextAlignment(.center)
+                .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 24)
         }
         .scaleEffect(stageAppeared ? 1 : 0.95)
         .opacity(stageAppeared ? 1 : 0)
+    }
+
+    private var socialEmailDivider: some View {
+        HStack(spacing: 12) {
+            Rectangle()
+                .fill(SavvyCutoutEditorialPalette.hairline)
+                .frame(height: 0.75)
+            Text(languageSettings.localized(
+                english: "or",
+                traditionalChinese: "或",
+                simplifiedChinese: "或",
+                japanese: "または",
+                korean: "또는"
+            ))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(SavvyCutoutEditorialPalette.struck)
+            Rectangle()
+                .fill(SavvyCutoutEditorialPalette.hairline)
+                .frame(height: 0.75)
+        }
+        .padding(.vertical, 2)
+        .accessibilityHidden(true)
+    }
+
+    private var legalFooter: some View {
+        Text(legalFooterAttributedText)
+            .font(.system(size: 12, weight: .regular))
+            .foregroundStyle(SavvyCutoutEditorialPalette.struck)
+            .tint(SavvyCutoutEditorialPalette.muted)
+            .multilineTextAlignment(.center)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 6)
+            .accessibilityIdentifier("signin.legal")
+    }
+
+    private var legalFooterAttributedText: AttributedString {
+        let termsTitle = languageSettings.localized(
+            english: "Terms",
+            traditionalChinese: "使用條款",
+            simplifiedChinese: "使用条款",
+            japanese: "利用規約",
+            korean: "이용약관"
+        )
+        let privacyTitle = languageSettings.localized(
+            english: "Privacy Policy",
+            traditionalChinese: "隱私政策",
+            simplifiedChinese: "隐私政策",
+            japanese: "プライバシーポリシー",
+            korean: "개인정보 처리방침"
+        )
+        let fullText: String
+        switch languageSettings.language {
+        case .english:
+            fullText = "By continuing, you agree to our \(termsTitle) and \(privacyTitle)."
+        case .traditionalChinese:
+            fullText = "繼續即表示同意\(termsTitle)與\(privacyTitle)。"
+        case .simplifiedChinese:
+            fullText = "继续即表示同意\(termsTitle)与\(privacyTitle)。"
+        case .japanese:
+            fullText = "続行すると、\(termsTitle)と\(privacyTitle)に同意したことになります。"
+        case .korean:
+            fullText = "계속하면 \(termsTitle) 및 \(privacyTitle)에 동의하게 됩니다."
+        }
+
+        var attributed = AttributedString(fullText)
+        let languageCode = languageSettings.language.rawValue
+        if let termsURL = SAVEProAccessPolicy.Legal.termsURL(languageCode: languageCode),
+           let range = attributed.range(of: termsTitle) {
+            attributed[range].link = termsURL
+            attributed[range].foregroundColor = SavvyCutoutEditorialPalette.muted
+            attributed[range].underlineStyle = .single
+        }
+        if let privacyURL = SAVEProAccessPolicy.Legal.privacyURL(languageCode: languageCode),
+           let range = attributed.range(of: privacyTitle) {
+            attributed[range].link = privacyURL
+            attributed[range].foregroundColor = SavvyCutoutEditorialPalette.muted
+            attributed[range].underlineStyle = .single
+        }
+        return attributed
     }
 
     private func presentAuthError(_ error: Error) {
@@ -2599,9 +2819,7 @@ struct SignInView: View {
             }
         }) {
             HStack(spacing: 10) {
-                Image(systemName: "g.circle.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(SavvyCutoutEditorialPalette.ink)
+                SavvyGoogleGMark(size: 18)
                 Text(languageSettings.text(.continueWithGoogle))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2610,11 +2828,11 @@ struct SignInView: View {
             .foregroundStyle(SavvyCutoutEditorialPalette.ink)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 50)
+            .frame(maxWidth: .infinity, minHeight: 52)
             .background(SavvyCutoutEditorialPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.5)
+                    .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.75)
             )
         }
         .buttonStyle(SignInCutoutPressStyle(reduceMotion: reduceMotion))
@@ -2636,9 +2854,9 @@ struct SignInView: View {
                         isEmailExpanded.toggle()
                     }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         Image(systemName: "envelope")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                         Text(languageSettings.localized(
                             english: "Continue with Email",
@@ -2647,22 +2865,22 @@ struct SignInView: View {
                             japanese: "メールで続ける",
                             korean: "이메일로 계속하기"
                         ))
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(SavvyCutoutEditorialPalette.ink)
                         Spacer(minLength: 8)
                         Image(systemName: isEmailExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                     }
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: 48)
                     .background(
                         SavvyCutoutEditorialPalette.canvas,
                         in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.75)
+                            .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 1)
                     )
                     .contentShape(Rectangle())
                 }

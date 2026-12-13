@@ -623,7 +623,9 @@ struct SaveProPaywallView: View {
                 .accessibilityIdentifier("paywall.restore")
 
                 footerDot
-                if let terms = URL(string: SAVEProAccessPolicy.Legal.termsURL) {
+                if let terms = SAVEProAccessPolicy.Legal.termsURL(
+                    languageCode: languageSettings.language.rawValue
+                ) {
                     Link(languageSettings.localized(
                         english: "Terms",
                         traditionalChinese: "使用條款",
@@ -634,7 +636,9 @@ struct SaveProPaywallView: View {
                         .accessibilityIdentifier("paywall.terms")
                 }
                 footerDot
-                if let privacy = URL(string: SAVEProAccessPolicy.Legal.privacyURL) {
+                if let privacy = SAVEProAccessPolicy.Legal.privacyURL(
+                    languageCode: languageSettings.language.rawValue
+                ) {
                     Link(languageSettings.localized(
                         english: "Privacy",
                         traditionalChinese: "隱私政策",

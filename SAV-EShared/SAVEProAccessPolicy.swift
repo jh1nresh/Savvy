@@ -60,12 +60,71 @@ enum SAVEProAccessPolicy {
         nonisolated static let all = [annual, monthly]
     }
 
-    /// Required on any subscription paywall for App Store review.
+    /// Required on any subscription paywall and legal surfaces for App Store review.
     enum Legal {
-        nonisolated static let termsURL = "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/"
+        nonisolated static let termsURL = "https://savvy.jeezlabs.io/terms"
+        nonisolated static let appleStandardEULAURL =
+            "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/"
         nonisolated static let privacyURL = "https://savvy.jeezlabs.io/privacy"
+        nonisolated static let supportURL = "https://savvy.jeezlabs.io/support"
         nonisolated static let manageSubscriptionsURL =
             "https://apps.apple.com/account/subscriptions"
+
+        nonisolated static func canonicalWebLanguageCode(for rawCode: String?) -> String? {
+            guard let raw = rawCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else {
+                return nil
+            }
+            let normalized = raw.replacingOccurrences(of: "_", with: "-").lowercased()
+            if normalized == "zh-hant" || normalized.hasPrefix("zh-hant-")
+                || normalized == "zh-tw" || normalized == "zh-hk" || normalized == "zh-mo" {
+                return "zh-Hant"
+            }
+            if normalized == "zh-hans" || normalized.hasPrefix("zh-hans-")
+                || normalized == "zh-cn" || normalized == "zh-sg" || normalized == "zh" {
+                return "zh-Hans"
+            }
+            if normalized == "en" || normalized.hasPrefix("en-") {
+                return "en"
+            }
+            if normalized == "ja" || normalized.hasPrefix("ja-") || normalized == "jp" {
+                return "ja"
+            }
+            if normalized == "ko" || normalized.hasPrefix("ko-") || normalized == "kr" {
+                return "ko"
+            }
+            return nil
+        }
+
+        nonisolated static func localizedURL(_ baseURLString: String, languageCode: String?) -> URL? {
+            let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard var components = URLComponents(string: trimmed),
+                  let scheme = components.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http",
+                  let host = components.host,
+                  !host.isEmpty else {
+                return nil
+            }
+            if let canonical = canonicalWebLanguageCode(for: languageCode) {
+                var queryItems = components.queryItems ?? []
+                queryItems.removeAll { $0.name.caseInsensitiveCompare("lang") == .orderedSame }
+                queryItems.append(URLQueryItem(name: "lang", value: canonical))
+                components.queryItems = queryItems
+            }
+            return components.url
+        }
+
+        nonisolated static func termsURL(languageCode: String?) -> URL? {
+            localizedURL(termsURL, languageCode: languageCode)
+        }
+
+        nonisolated static func privacyURL(languageCode: String?) -> URL? {
+            localizedURL(privacyURL, languageCode: languageCode)
+        }
+
+        nonisolated static func supportURL(languageCode: String?) -> URL? {
+            localizedURL(supportURL, languageCode: languageCode)
+        }
     }
 }
 

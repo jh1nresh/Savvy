@@ -299,6 +299,7 @@ private enum OfflineVaultLoadState: Equatable {
 
 struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.appLanguageSettings) private var languageSettings
     @StateObject private var viewModel = ProfileViewModel()
     @State private var showEditProfile = false
@@ -365,6 +366,8 @@ struct ProfileView: View {
                 }
 
                 compactProAndVaultCard
+
+                compactLegalAndSupportCard
 
                 compactPreferencesAndAccountCard
             }
@@ -643,6 +646,91 @@ struct ProfileView: View {
         .compactProfileCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.proAndVaultCard")
+    }
+
+    private var compactLegalAndSupportCard: some View {
+        let languageCode = languageSettings.language.rawValue
+        let rows: [(id: String, icon: String, title: String, url: URL)] = [
+            (
+                "profile.manageSubscription",
+                "creditcard",
+                languageSettings.localized(
+                    english: "Manage Subscription",
+                    traditionalChinese: "管理訂閱",
+                    simplifiedChinese: "管理订阅",
+                    japanese: "サブスクリプション管理",
+                    korean: "구독 관리"
+                ),
+                URL(string: SAVEProAccessPolicy.Legal.manageSubscriptionsURL)
+            ),
+            (
+                "profile.support",
+                "questionmark.circle",
+                languageSettings.localized(
+                    english: "Support",
+                    traditionalChinese: "幫助與支援",
+                    simplifiedChinese: "帮助与支持",
+                    japanese: "サポート",
+                    korean: "고객 지원"
+                ),
+                SAVEProAccessPolicy.Legal.supportURL(languageCode: languageCode)
+            ),
+            (
+                "profile.privacyPolicy",
+                "hand.raised",
+                languageSettings.localized(
+                    english: "Privacy Policy",
+                    traditionalChinese: "隱私政策",
+                    simplifiedChinese: "隐私政策",
+                    japanese: "プライバシーポリシー",
+                    korean: "개인정보 처리방침"
+                ),
+                SAVEProAccessPolicy.Legal.privacyURL(languageCode: languageCode)
+            ),
+            (
+                "profile.termsOfUse",
+                "doc.text",
+                languageSettings.localized(
+                    english: "Terms of Use",
+                    traditionalChinese: "使用條款",
+                    simplifiedChinese: "使用条款",
+                    japanese: "利用規約",
+                    korean: "이용약관"
+                ),
+                SAVEProAccessPolicy.Legal.termsURL(languageCode: languageCode)
+            ),
+        ].compactMap { item in
+            guard let url = item.3 else { return nil }
+            return (item.0, item.1, item.2, url)
+        }
+
+        return VStack(alignment: .leading, spacing: 4) {
+            compactHeading(
+                languageSettings.localized(
+                    english: "Support & Legal",
+                    traditionalChinese: "支援與法律條款",
+                    simplifiedChinese: "支持与法律条款",
+                    japanese: "サポートと規約",
+                    korean: "지원 및 법적 고지"
+                )
+            )
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 {
+                    Divider().overlay(ProfileEditsPalette.hairline)
+                }
+                compactButton(
+                    icon: row.icon,
+                    title: row.title,
+                    accessibilityIdentifier: row.id
+                ) {
+                    SaveHaptics.tap()
+                    openURL(row.url)
+                }
+            }
+        }
+        .compactProfileCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("profile.legalAndSupportCard")
     }
 
     private var compactPreferencesAndAccountCard: some View {

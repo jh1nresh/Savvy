@@ -17,14 +17,30 @@ export interface SemanticPlaceDetails {
   googleMapsUri?: string;
   businessStatus?: string;
 }
+export type SemanticMapPlaceProvider = "google" | "amap" | "catalog";
+
 export interface SemanticMapPlace {
   id: string;
+  provider?: SemanticMapPlaceProvider;
+  googlePlaceId?: string;
   name: string;
   address: string;
   latitude: number;
   longitude: number;
   types?: string[];
   details?: SemanticPlaceDetails;
+}
+
+export function resolveGooglePlaceId(
+  place: Pick<SemanticMapPlace, "id" | "provider" | "googlePlaceId">,
+): string | undefined {
+  const explicit = typeof place.googlePlaceId === "string" ? place.googlePlaceId.trim() : "";
+  if (explicit) return explicit;
+  if (place.provider === undefined || place.provider === "google") {
+    const fallback = typeof place.id === "string" ? place.id.trim() : "";
+    return fallback || undefined;
+  }
+  return undefined;
 }
 export interface SemanticVenue {
   name: SemanticField; branch: SemanticField | null; address: SemanticField | null; transport: SemanticField | null;
@@ -403,8 +419,11 @@ async function defaultSearch(query: string): Promise<SemanticMapPlace[]> {
       const rawPlaces = Array.isArray(body.places) ? body.places : [];
       return rawPlaces.slice(0, 20).map((item: any) => {
         const details = placesV1Details(item);
+        const placeId = typeof item?.id === "string" ? item.id : undefined;
         return {
           id: item?.id,
+          provider: "google" as const,
+          ...(placeId ? { googlePlaceId: placeId } : {}),
           name: item?.displayName?.text,
           address: item?.formattedAddress,
           latitude: item?.location?.latitude,
@@ -466,10 +485,21 @@ export async function analyzeSocialCaption(input: Input, deps: Dependencies = {}
       if (!Array.isArray(results)) throw failure();
       const seen = new Set<string>();
       const places = results.slice(0, 20).filter(validPlace).filter(place => !seen.has(place.id) && !!seen.add(place.id))
-        .map(({ id, name, address, latitude, longitude, types, details }) => {
+        .map(({ id, provider, googlePlaceId, name, address, latitude, longitude, types, details }) => {
           const cleanDetails = sanitizePlaceDetails(details);
+          const cleanProvider: SemanticMapPlaceProvider | undefined =
+            provider === "google" || provider === "amap" || provider === "catalog" ? provider : undefined;
+          const trimmedGooglePlaceId = typeof googlePlaceId === "string" ? googlePlaceId.trim() : "";
+          const cleanGooglePlaceId =
+            trimmedGooglePlaceId.length > 0
+            && trimmedGooglePlaceId.length <= 300
+            && !/[\u0000-\u001f\u007f]/.test(trimmedGooglePlaceId)
+              ? trimmedGooglePlaceId
+              : undefined;
           return {
             id, name, address, latitude, longitude,
+            ...(cleanProvider === undefined ? {} : { provider: cleanProvider }),
+            ...(cleanGooglePlaceId === undefined ? {} : { googlePlaceId: cleanGooglePlaceId }),
             ...(types === undefined ? {} : { types: providerTypes(types) }),
             ...(cleanDetails === undefined ? {} : { details: cleanDetails }),
           };

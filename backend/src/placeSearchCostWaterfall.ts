@@ -5,6 +5,7 @@ import {
   type CanonicalSocialPlacesStore,
 } from "./canonicalSocialPlaces.js";
 import { resolveChinaPlace, type ChinaPlaceMatch, type ChinaPlaceResolverConfig } from "./chinaPlaceResolver.js";
+import { isValidGooglePlaceId } from "./mapsExperienceTools.js";
 import type { SemanticMapPlace } from "./socialSemanticExtraction.js";
 
 const BURST_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min ephemeral in-memory dedup
@@ -102,6 +103,18 @@ export function extractPrimaryVenueName(query: string): string {
   return trimmed;
 }
 
+function isValidCoordinate(lat: unknown, lng: unknown): lat is number {
+  return (
+    typeof lat === "number"
+    && typeof lng === "number"
+    && Number.isFinite(lat)
+    && Number.isFinite(lng)
+    && Math.abs(lat) <= 90
+    && Math.abs(lng) <= 180
+    && !(lat === 0 && lng === 0)
+  );
+}
+
 export function catalogMatchSupportsQuery(
   query: string,
   detail: CanonicalPlaceDetailResponse,
@@ -109,13 +122,7 @@ export function catalogMatchSupportsQuery(
   const place = detail.place;
   const lat = place.canonical_wgs84?.lat;
   const lng = place.canonical_wgs84?.lng;
-  if (
-    typeof lat !== "number"
-    || typeof lng !== "number"
-    || !Number.isFinite(lat)
-    || !Number.isFinite(lng)
-    || (lat === 0 && lng === 0)
-  ) {
+  if (!isValidCoordinate(lat, lng)) {
     return false;
   }
   const address = (place.address ?? "").trim();
@@ -163,12 +170,18 @@ export function catalogMatchSupportsQuery(
 
 function canonicalDetailToSemanticPlace(detail: CanonicalPlaceDetailResponse): SemanticMapPlace {
   const place = detail.place;
+  const rawGooglePlaceId = place.external_refs?.google_place_id?.trim();
+  const googlePlaceId = rawGooglePlaceId && isValidGooglePlaceId(rawGooglePlaceId)
+    ? rawGooglePlaceId
+    : undefined;
   const id =
-    place.external_refs?.google_place_id?.trim()
+    googlePlaceId
     || place.external_refs?.amap_id?.trim()
     || place.savvy_place_id;
   return {
     id,
+    provider: "catalog",
+    ...(googlePlaceId ? { googlePlaceId } : {}),
     name: place.canonical_name,
     address: place.address ?? "",
     latitude: place.canonical_wgs84.lat,
@@ -180,6 +193,7 @@ function canonicalDetailToSemanticPlace(detail: CanonicalPlaceDetailResponse): S
 function chinaMatchToSemanticPlace(match: ChinaPlaceMatch): SemanticMapPlace {
   return {
     id: match.id,
+    provider: "amap",
     name: match.name,
     address: match.address,
     latitude: match.latitude,
@@ -205,28 +219,35 @@ export function createCostOptimizedPlaceSearch(
     googleSearch,
     stats,
   } = options;
-  const burstTtlMs = Math.max(10_000, options.burstCacheTtlMs ?? BURST_CACHE_TTL_MS);
-  const burstMaxEntries = Math.max(16, options.burstCacheMaxEntries ?? BURST_CACHE_MAX_ENTRIES);
+  const rawTtlMs = options.burstCacheTtlMs;
+  const burstTtlMs = typeof rawTtlMs === "number" && Number.isFinite(rawTtlMs)
+    ? Math.max(10_000, rawTtlMs)
+    : BURST_CACHE_TTL_MS;
+  const rawMaxEntries = options.burstCacheMaxEntries;
+  const burstMaxEntries = typeof rawMaxEntries === "number" && Number.isFinite(rawMaxEntries)
+    ? Math.max(16, Math.floor(rawMaxEntries))
+    : BURST_CACHE_MAX_ENTRIES;
   const now = options.now ?? (() => Date.now());
   const burstCache = new Map<string, { places: SemanticMapPlace[]; expiresAtMs: number }>();
   const inFlight = new Map<string, Promise<SemanticMapPlace[]>>();
 
   const defaultChinaResolver = async (query: string): Promise<ChinaPlaceMatch[]> => {
+    if (chinaConfig?.usageAuthorized !== true) return [];
     const hasKey = Boolean(
-      chinaConfig?.internationalApiKey?.trim()
-      || chinaConfig?.domesticApiKey?.trim()
-      || process.env.AMAP_INTERNATIONAL_API_KEY?.trim()
-      || process.env.AMAP_API_KEY?.trim()
-      || process.env.AMAP_WEB_SERVICE_KEY?.trim(),
+      chinaConfig.internationalApiKey?.trim()
+      || chinaConfig.domesticApiKey?.trim(),
     );
     if (!hasKey) return [];
-    const res = await resolveChinaPlace({ query, provider: "china" }, chinaConfig ?? {});
+    const res = await resolveChinaPlace({ query, provider: "china" }, chinaConfig);
     return res.matches;
   };
 
-  const resolveUncached = async (cleanQuery: string, burstKey: string): Promise<SemanticMapPlace[]> => {
-    const nowMs = now();
+  const cacheResult = (burstKey: string | undefined, places: SemanticMapPlace[]): void => {
+    if (!burstKey || places.length === 0) return;
+    lruSet(burstCache, burstKey, { places: structuredClone(places), expiresAtMs: now() + burstTtlMs }, burstMaxEntries);
+  };
 
+  const resolveUncached = async (cleanQuery: string, burstKey: string | undefined): Promise<SemanticMapPlace[]> => {
     // L1a: Savvy 50K Canonical Place Catalog ($0.00)
     if (canonicalStore) {
       try {
@@ -238,7 +259,7 @@ export function createCostOptimizedPlaceSearch(
         }
         if (detail && catalogMatchSupportsQuery(cleanQuery, detail)) {
           const hit = [canonicalDetailToSemanticPlace(detail)];
-          lruSet(burstCache, burstKey, { places: hit, expiresAtMs: nowMs + burstTtlMs }, burstMaxEntries);
+          cacheResult(burstKey, hit);
           if (stats) stats.l1CatalogHits += 1;
           return hit;
         }
@@ -254,9 +275,14 @@ export function createCostOptimizedPlaceSearch(
         const chinaMatches = await resolver(cleanQuery);
         const mapped = chinaMatches
           .map(chinaMatchToSemanticPlace)
-          .filter((p) => Boolean(p.id && p.name && Number.isFinite(p.latitude) && Number.isFinite(p.longitude)));
+          .filter((p) => Boolean(
+            p.id.trim()
+            && p.name.trim()
+            && p.address.trim()
+            && isValidCoordinate(p.latitude, p.longitude),
+          ));
         if (mapped.length > 0) {
-          lruSet(burstCache, burstKey, { places: mapped, expiresAtMs: nowMs + burstTtlMs }, burstMaxEntries);
+          cacheResult(burstKey, mapped);
           if (stats) stats.l1ChinaAmapHits += 1;
           return mapped;
         }
@@ -269,7 +295,7 @@ export function createCostOptimizedPlaceSearch(
     if (stats) stats.l3GooglePlacesCalls += 1;
     const places = await googleSearch(cleanQuery);
     if (Array.isArray(places) && places.length > 0) {
-      lruSet(burstCache, burstKey, { places: structuredClone(places), expiresAtMs: now() + burstTtlMs }, burstMaxEntries);
+      cacheResult(burstKey, places);
     }
     return places;
   };
@@ -279,6 +305,10 @@ export function createCostOptimizedPlaceSearch(
     if (!cleanQuery) return [];
 
     const burstKey = normalizePlaceMatchText(cleanQuery);
+    if (!burstKey) {
+      return structuredClone(await resolveUncached(cleanQuery, undefined));
+    }
+
     const nowMs = now();
     const cached = burstCache.get(burstKey);
     if (cached) {
@@ -297,7 +327,9 @@ export function createCostOptimizedPlaceSearch(
     }
 
     const flight = resolveUncached(cleanQuery, burstKey).finally(() => {
-      inFlight.delete(burstKey);
+      if (inFlight.get(burstKey) === flight) {
+        inFlight.delete(burstKey);
+      }
     });
     inFlight.set(burstKey, flight);
     return structuredClone(await flight);

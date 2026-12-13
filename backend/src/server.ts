@@ -360,6 +360,11 @@ const canonicalSocialPlacesStore = createCanonicalSocialPlacesStore({
 const publicUrlExtractionCache = new PublicUrlExtractionCache({ pool });
 const costOptimizedPlaceSearch = createCostOptimizedPlaceSearch({
   canonicalStore: canonicalSocialPlacesStore,
+  chinaConfig: {
+    usageAuthorized: process.env.AMAP_USAGE_AUTHORIZED === "true",
+    internationalApiKey: process.env.AMAP_INTERNATIONAL_WEB_SERVICE_KEY,
+    domesticApiKey: process.env.AMAP_WEB_SERVICE_KEY,
+  },
   googleSearch: defaultGooglePlaceSearch,
 });
 const onDemandReviewRefresher = createOnDemandReviewRefresher({

@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AnalysisControlError } from "./analysisUsage.js";
 import type { CanonicalPlaceDetailResponse } from "./canonicalSocialPlaces.js";
+import { analyzeSocialCaption, resolveGooglePlaceId } from "./socialSemanticExtraction.js";
+import {
+  buildSourceSearchCandidatePersistenceBody,
+  runSourceSearchRecovery,
+  semanticRecoveryCandidates,
+} from "./sourceSearchWorker.js";
 import {
   catalogMatchSupportsQuery,
   createCostOptimizedPlaceSearch,
@@ -109,6 +115,8 @@ test("L1a Catalog waterfall saves Google Places on exact match and rejects branc
 
   const hit = await search("鼎泰豐 信義本店 信義路二段194號");
   assert.equal(hit[0]?.id, "ChIJ_dtf_xinyi");
+  assert.equal(hit[0]?.provider, "catalog");
+  assert.equal(hit[0]?.googlePlaceId, "ChIJ_dtf_xinyi");
   assert.equal(stats.l1CatalogHits, 1);
   assert.equal(stats.l3GooglePlacesCalls, 0);
 
@@ -178,8 +186,335 @@ test("L1b Mainland China Amap router: strict CN vs TW/HK/JP/Chinatown boundary t
 
   const shanghaiResult = await search("上海 萊萊小籠 天津路506號");
   assert.equal(shanghaiResult[0]?.id, "B0FF_SH_001");
+  assert.equal(shanghaiResult[0]?.provider, "amap");
+  assert.equal(shanghaiResult[0]?.googlePlaceId, undefined);
   assert.equal(stats.l1ChinaAmapHits, 1);
   assert.equal(stats.l3GooglePlacesCalls, 0);
+});
+
+test("Codex P1 #1: defaultChinaResolver enforces usageAuthorized and real chinaConfig keys without env leakage", async (t) => {
+  const originalEnv = process.env;
+  process.env = {
+    ...originalEnv,
+    // Legacy/wrong env names must never authorize or trigger Amap on their own.
+    AMAP_INTERNATIONAL_API_KEY: "wrong-env-intl",
+    AMAP_API_KEY: "wrong-env-key",
+    AMAP_WEB_SERVICE_KEY: "env-dom-key",
+  };
+  t.after(() => {
+    process.env = originalEnv;
+  });
+
+  const amapResponse = () =>
+    Response.json({
+      status: "1",
+      pois: [
+        {
+          id: "B0FF_SH_REAL",
+          name: "莱莱小笼(天津路店)",
+          address: "黄浦区天津路506号",
+          pname: "上海市",
+          cityname: "上海市",
+          location: "121.477,31.236",
+          type: "餐饮服务;中餐厅",
+        },
+      ],
+    });
+
+  // Parameterized rejection cases: unauthorized or missing/blank keys must NEVER hit Amap fetcher.
+  const unauthorizedCases = [
+    { label: "omitted chinaConfig", chinaConfig: undefined },
+    { label: "usageAuthorized=false with domestic key", chinaConfig: { usageAuthorized: false, domesticApiKey: "dom-key" } },
+    { label: "usageAuthorized=false with intl key", chinaConfig: { usageAuthorized: false, internationalApiKey: "intl-key" } },
+    { label: "usageAuthorized=true without keys", chinaConfig: { usageAuthorized: true } },
+    { label: "usageAuthorized=true with whitespace keys", chinaConfig: { usageAuthorized: true, domesticApiKey: "   ", internationalApiKey: "" } },
+  ];
+
+  for (const tc of unauthorizedCases) {
+    let fetchCalls = 0;
+    const stats: PlaceSearchWaterfallStats = {
+      l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+    };
+    const search = createCostOptimizedPlaceSearch({
+      chinaConfig: tc.chinaConfig
+        ? { ...tc.chinaConfig, fetcher: async () => { fetchCalls += 1; return amapResponse(); } }
+        : undefined,
+      googleSearch: async (q) => [{ id: "ChIJ_fallback", provider: "google", googlePlaceId: "ChIJ_fallback", name: q, address: "上海市黄浦区天津路506号", latitude: 31.236, longitude: 121.477 }],
+      stats,
+    });
+    const result = await search("上海 萊萊小籠 天津路506號");
+    assert.equal(fetchCalls, 0, `${tc.label} must not call Amap fetcher`);
+    assert.equal(stats.l1ChinaAmapHits, 0, `${tc.label} must not count Amap hit`);
+    assert.equal(stats.l3GooglePlacesCalls, 1, `${tc.label} must fall back to L3 Google`);
+    assert.equal(result[0]?.id, "ChIJ_fallback");
+  }
+
+  // Parameterized authorized cases: both internationalApiKey and domesticApiKey execute L1b Amap cleanly.
+  const authorizedCases = [
+    { label: "internationalApiKey", config: { usageAuthorized: true, internationalApiKey: "intl-real-key" }, expectedHost: "sg-restapi.opnavi.com" },
+    { label: "domesticApiKey", config: { usageAuthorized: true, domesticApiKey: "dom-real-key" }, expectedHost: "restapi.amap.com" },
+  ];
+
+  for (const tc of authorizedCases) {
+    const requestedUrls: string[] = [];
+    const stats: PlaceSearchWaterfallStats = {
+      l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+    };
+    const search = createCostOptimizedPlaceSearch({
+      chinaConfig: {
+        ...tc.config,
+        fetcher: async (url) => {
+          requestedUrls.push(String(url));
+          return amapResponse();
+        },
+      },
+      googleSearch: async () => {
+        throw new Error(`L3 Google must not run when ${tc.label} resolves Mainland China query`);
+      },
+      stats,
+    });
+    const result = await search("上海 萊萊小籠 天津路506號");
+    assert.equal(requestedUrls.length, 1, `${tc.label} should execute Amap once`);
+    assert.ok(requestedUrls[0]!.includes(tc.expectedHost), `${tc.label} should hit ${tc.expectedHost}`);
+    assert.equal(result[0]?.id, "B0FF_SH_REAL");
+    assert.equal(result[0]?.provider, "amap");
+    assert.equal(result[0]?.googlePlaceId, undefined);
+    assert.equal(stats.l1ChinaAmapHits, 1);
+    assert.equal(stats.l3GooglePlacesCalls, 0);
+  }
+});
+
+test("Codex P1 #2: non-Google IDs (catalog savvy_place_id/amap_id & Amap POI IDs) never leak into Google-only slots", async () => {
+  // Unit table for resolveGooglePlaceId
+  assert.equal(resolveGooglePlaceId({ id: "ChIJ_1", provider: "google", googlePlaceId: "ChIJ_1" }), "ChIJ_1");
+  assert.equal(resolveGooglePlaceId({ id: "ChIJ_legacy" }), "ChIJ_legacy");
+  assert.equal(resolveGooglePlaceId({ id: "ChIJ_cat", provider: "catalog", googlePlaceId: "ChIJ_cat" }), "ChIJ_cat");
+  assert.equal(resolveGooglePlaceId({ id: "savvy_001", provider: "catalog" }), undefined);
+  assert.equal(resolveGooglePlaceId({ id: "B0FF_001", provider: "catalog" }), undefined);
+  assert.equal(resolveGooglePlaceId({ id: "B0FF_001", provider: "amap" }), undefined);
+  assert.equal(resolveGooglePlaceId({ id: "B0FF_001", provider: "amap", googlePlaceId: "   " }), undefined);
+
+  const scenarios = [
+    {
+      label: "L1a catalog with savvy_place_id only (no google_place_id)",
+      caption: "📍鼎泰豐 信義本店\n📍台北市大安區信義路二段194號",
+      venueName: "鼎泰豐",
+      branch: "信義本店",
+      address: "台北市大安區信義路二段194號",
+      search: createCostOptimizedPlaceSearch({
+        canonicalStore: {
+          matchPlace: async () =>
+            makeCatalogDetail({
+              id: "savvy_dtf_001",
+              googlePlaceId: null,
+              amapId: null,
+              name: "鼎泰豐 信義本店",
+              address: "106台北市大安區信義路二段194號",
+              city: "taipei",
+              district: "大安區",
+            }),
+        },
+        googleSearch: async () => { throw new Error("L3 must not run"); },
+      }),
+      expectGoogleId: undefined,
+      expectProvider: "catalog" as const,
+      expectProviderPlaceId: "savvy_dtf_001",
+      expectEvidenceLine: "Catalog Place ID: savvy_dtf_001",
+    },
+    {
+      label: "L1a catalog with amap_id fallback only (no google_place_id)",
+      caption: "📍萊萊小籠\n📍上海市黃浦區天津路506號",
+      venueName: "萊萊小籠",
+      branch: null,
+      address: "上海市黃浦區天津路506號",
+      search: createCostOptimizedPlaceSearch({
+        canonicalStore: {
+          matchPlace: async () =>
+            makeCatalogDetail({
+              id: "savvy_sh_001",
+              googlePlaceId: null,
+              amapId: "B0FF_CAT_506",
+              name: "萊萊小籠",
+              address: "上海市黃浦區天津路506號",
+              city: "shanghai",
+              lat: 31.236,
+              lng: 121.477,
+            }),
+        },
+        googleSearch: async () => { throw new Error("L3 must not run"); },
+      }),
+      expectGoogleId: undefined,
+      expectProvider: "catalog" as const,
+      expectProviderPlaceId: "B0FF_CAT_506",
+      expectEvidenceLine: "Catalog Place ID: B0FF_CAT_506",
+    },
+    {
+      label: "L1a catalog WITH valid google_place_id",
+      caption: "📍鼎泰豐 信義本店\n📍台北市大安區信義路二段194號",
+      venueName: "鼎泰豐",
+      branch: "信義本店",
+      address: "台北市大安區信義路二段194號",
+      search: createCostOptimizedPlaceSearch({
+        canonicalStore: {
+          matchPlace: async () =>
+            makeCatalogDetail({
+              id: "savvy_dtf_002",
+              googlePlaceId: "ChIJ_dtf_xinyi",
+              name: "鼎泰豐 信義本店",
+              address: "106台北市大安區信義路二段194號",
+              city: "taipei",
+              district: "大安區",
+            }),
+        },
+        googleSearch: async () => { throw new Error("L3 must not run"); },
+      }),
+      expectGoogleId: "ChIJ_dtf_xinyi",
+      expectProvider: "catalog" as const,
+      expectProviderPlaceId: undefined,
+      expectEvidenceLine: "Google Place ID: ChIJ_dtf_xinyi",
+    },
+    {
+      label: "L1b Mainland China Amap hit",
+      caption: "📍萊萊小籠\n📍上海市黃浦區天津路506號",
+      venueName: "萊萊小籠",
+      branch: null,
+      address: "上海市黃浦區天津路506號",
+      search: createCostOptimizedPlaceSearch({
+        chinaResolver: async () => [
+          {
+            provider: "amap",
+            id: "B0FF_AMAP_506",
+            name: "萊萊小籠",
+            address: "上海市黃浦區天津路506號",
+            pname: "上海市",
+            cityname: "上海市",
+            latitude: 31.236,
+            longitude: 121.477,
+            rating: null,
+            reviewCount: null,
+            priceLevel: null,
+            types: ["餐饮服务"],
+            coordinateSystem: "WGS84",
+            mapURL: "https://uri.amap.com/marker?position=121.477,31.236",
+            photoUrls: [],
+          },
+        ],
+        googleSearch: async () => { throw new Error("L3 must not run"); },
+      }),
+      expectGoogleId: undefined,
+      expectProvider: "amap" as const,
+      expectProviderPlaceId: "B0FF_AMAP_506",
+      expectEvidenceLine: "Amap Place ID: B0FF_AMAP_506",
+    },
+  ];
+
+  for (const sc of scenarios) {
+    const semantic = await analyzeSocialCaption(
+      { caption: sc.caption },
+      {
+        extract: async () => ({
+          venues: [
+            {
+              name: { value: sc.venueName, quote: sc.venueName, source: "caption" },
+              branch: sc.branch ? { value: sc.branch, quote: sc.branch, source: "caption" } : null,
+              address: { value: sc.address, quote: sc.address, source: "caption" },
+              transport: null,
+            },
+          ],
+        }),
+        search: sc.search,
+      },
+    );
+    assert.equal(semantic.status, "ready", sc.label);
+    assert.equal(semantic.venues[0]?.mapStatus, "matched", sc.label);
+    assert.equal(semantic.venues[0]?.matches[0]?.provider, sc.expectProvider, sc.label);
+
+    const candidates = semanticRecoveryCandidates(semantic, "https://www.threads.com/@foodie/post/1");
+    assert.equal(candidates.length, 1, sc.label);
+    const candidate = candidates[0]!;
+    assert.equal(typeof candidate.latitude, "number", `${sc.label}: latitude must be preserved`);
+    assert.equal(typeof candidate.longitude, "number", `${sc.label}: longitude must be preserved`);
+    assert.equal(candidate.confidence, 0.85, `${sc.label}: matched confidence preserved`);
+    assert.equal(candidate.placeId, sc.expectGoogleId, `${sc.label}: placeId mismatch`);
+    assert.equal(candidate.placeProvider, sc.expectProvider, `${sc.label}: placeProvider mismatch`);
+    assert.equal(candidate.providerPlaceId, sc.expectProviderPlaceId, `${sc.label}: providerPlaceId mismatch`);
+    assert.ok(candidate.evidence.includes(sc.expectEvidenceLine), `${sc.label}: missing ${sc.expectEvidenceLine}`);
+
+    const persisted = buildSourceSearchCandidatePersistenceBody(candidate, "cap-1") as { evidence: Array<Record<string, unknown>> };
+    const persistedGoogleEvidence = persisted.evidence.find((e) => "google_place_id" in e);
+
+    if (sc.expectGoogleId) {
+      assert.equal(
+        candidate.quickFacts?.mapsUrl,
+        `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(sc.expectGoogleId)}`,
+        `${sc.label}: valid Google Maps URL expected`,
+      );
+      assert.equal(persistedGoogleEvidence?.google_place_id, sc.expectGoogleId, `${sc.label}: DB google_place_id expected`);
+    } else {
+      assert.equal(
+        candidate.evidence.some((line) => line.startsWith("Google Place ID:")),
+        false,
+        `${sc.label}: must NEVER emit Google Place ID evidence`,
+      );
+      assert.equal(candidate.quickFacts?.mapsUrl, undefined, `${sc.label}: must NEVER fabricate Google place_id URL`);
+      assert.equal(persistedGoogleEvidence, undefined, `${sc.label}: must NEVER persist non-Google ID as google_place_id`);
+    }
+  }
+
+  // End-to-end runSourceSearchRecovery: Amap candidates must skip Google Maps Tools lookup.
+  let mapsToolsCalls = 0;
+  const recovery = await runSourceSearchRecovery(
+    { sourceUrl: "https://www.instagram.com/p/amap-test/", rawText: "📍萊萊小籠\n📍上海市黃浦區天津路506號" },
+    async () => "",
+    async () => [],
+    {
+      includeMediaEvidence: false,
+      mapsNameResolver: async () => {
+        mapsToolsCalls += 1;
+        return [{ input: "x", placeId: "ChIJ_wrong_google" }];
+      },
+      semanticAnalyzer: (source) =>
+        analyzeSocialCaption(source, {
+          extract: async () => ({
+            venues: [
+              {
+                name: { value: "萊萊小籠", quote: "萊萊小籠", source: "caption" },
+                branch: null,
+                address: { value: "上海市黃浦區天津路506號", quote: "上海市黃浦區天津路506號", source: "caption" },
+                transport: null,
+              },
+            ],
+          }),
+          search: createCostOptimizedPlaceSearch({
+            chinaResolver: async () => [
+              {
+                provider: "amap",
+                id: "B0FF_AMAP_E2E",
+                name: "萊萊小籠",
+                address: "上海市黃浦區天津路506號",
+                pname: "上海市",
+                cityname: "上海市",
+                latitude: 31.236,
+                longitude: 121.477,
+                rating: null,
+                reviewCount: null,
+                priceLevel: null,
+                types: ["餐饮服务"],
+                coordinateSystem: "WGS84",
+                mapURL: "https://uri.amap.com/marker?position=121.477,31.236",
+                photoUrls: [],
+              },
+            ],
+            googleSearch: async () => { throw new Error("L3 must not run"); },
+          }),
+        }),
+    },
+  );
+  assert.equal(mapsToolsCalls, 0, "Amap candidates must not invoke Google Maps Tools");
+  assert.equal(recovery.candidates[0]?.placeId, undefined);
+  assert.equal(recovery.candidates[0]?.placeProvider, "amap");
+  assert.equal(recovery.candidates[0]?.providerPlaceId, "B0FF_AMAP_E2E");
+  assert.equal(recovery.candidates[0]?.latitude, 31.236);
 });
 
 test("100x invariants: AnalysisControlError propagates and 20 concurrent callers coalesce to 1 L3 call", async () => {
@@ -218,4 +553,169 @@ test("100x invariants: AnalysisControlError propagates and 20 concurrent callers
   assert.equal(stats.l1InFlightCoalesced, 19);
   allResults[0][0].name = "MUTATED";
   assert.equal(allResults[1][0].name, "Viral Stampede Noodle Shop");
+});
+
+test("100x & Overlord invariants: punctuation-only burst keys never collide, rejected flights clean up, degenerate coords/options are guarded", async () => {
+  // 1. Punctuation/symbol-only queries normalize to "" and must NEVER collide in burstCache or inFlight.
+  const punctuationStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const punctuationSearch = createCostOptimizedPlaceSearch({
+    googleSearch: async (q) => {
+      await new Promise((r) => setTimeout(r, 10));
+      return [{ id: `id_${q}`, name: q, address: `Addr ${q}`, latitude: 25.03, longitude: 121.52 }];
+    },
+    stats: punctuationStats,
+  });
+
+  // Empty/whitespace returns [] with 0 L3 calls.
+  assert.deepEqual(await punctuationSearch("   "), []);
+  assert.equal(punctuationStats.l3GooglePlacesCalls, 0);
+
+  // Concurrent distinct punctuation-only queries must NOT coalesce onto "".
+  const [p1, p2, p3] = await Promise.all([
+    punctuationSearch("!!!"),
+    punctuationSearch("???"),
+    punctuationSearch("😀🎉"),
+  ]);
+  assert.equal(p1[0]?.name, "!!!");
+  assert.equal(p2[0]?.name, "???");
+  assert.equal(p3[0]?.name, "😀🎉");
+  assert.equal(punctuationStats.l1InFlightCoalesced, 0);
+  assert.equal(punctuationStats.l1BurstCacheHits, 0);
+  assert.equal(punctuationStats.l3GooglePlacesCalls, 3);
+
+  // Sequential punctuation-only query must NOT hit a "" burstCache entry from an earlier symbol query.
+  const p4 = await punctuationSearch("---");
+  assert.equal(p4[0]?.name, "---");
+  assert.equal(punctuationStats.l1BurstCacheHits, 0);
+  assert.equal(punctuationStats.l3GooglePlacesCalls, 4);
+
+  // 2. Concurrent stampede rejection must reject all waiters AND clean up inFlight so subsequent callers recover.
+  let attempt = 0;
+  const flakyStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const flakySearch = createCostOptimizedPlaceSearch({
+    googleSearch: async (q) => {
+      attempt += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      if (attempt === 1) throw new Error("Transient L3 upstream 503");
+      return [{ id: "ChIJ_recovered", name: q, address: "1 Recovery Rd", latitude: 25.03, longitude: 121.52 }];
+    },
+    stats: flakyStats,
+  });
+  const failedBurst = await Promise.allSettled(
+    Array.from({ length: 10 }, () => flakySearch("Flaky Recovery Ramen")),
+  );
+  assert.equal(failedBurst.filter((r) => r.status === "rejected").length, 10);
+  assert.equal(flakyStats.l3GooglePlacesCalls, 1);
+  assert.equal(flakyStats.l1InFlightCoalesced, 9);
+
+  // Next caller must NOT get the stale rejected promise; it triggers a clean retry and caches the recovery.
+  const recovered = await flakySearch("Flaky Recovery Ramen");
+  assert.equal(recovered[0]?.id, "ChIJ_recovered");
+  assert.equal(flakyStats.l3GooglePlacesCalls, 2);
+  const cachedAfterRecovery = await flakySearch("Flaky Recovery Ramen");
+  assert.equal(cachedAfterRecovery[0]?.id, "ChIJ_recovered");
+  assert.equal(flakyStats.l1BurstCacheHits, 1);
+
+  // 3. Degenerate coordinates / empty address in L1a catalog and L1b Amap must be rejected and fall through to L3.
+  for (const [lat, lng] of [[0, 0], [91, 121], [-91, 121], [25, 181], [25, -181], [Number.NaN, 121], [25, Number.POSITIVE_INFINITY]] as const) {
+    const badCatalog = makeCatalogDetail({
+      name: "阿城鵝肉",
+      address: "104台北市中山區吉林路105號",
+      city: "taipei",
+      lat,
+      lng,
+    });
+    assert.equal(catalogMatchSupportsQuery("阿城鵝肉 吉林路105號", badCatalog), false, `coord (${lat},${lng}) must be rejected`);
+  }
+
+  const degenerateAmapStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const degenerateAmapSearch = createCostOptimizedPlaceSearch({
+    chinaResolver: async () => [
+      {
+        provider: "amap",
+        id: "B0FF_ZERO",
+        name: "Null Island Place",
+        address: "上海市黄浦区1号",
+        pname: "上海市",
+        cityname: "上海市",
+        latitude: 0,
+        longitude: 0,
+        rating: null,
+        reviewCount: null,
+        priceLevel: null,
+        types: [],
+        coordinateSystem: "WGS84",
+        mapURL: "https://uri.amap.com/marker",
+        photoUrls: [],
+      },
+      {
+        provider: "amap",
+        id: "B0FF_NO_ADDR",
+        name: "Empty Address Place",
+        address: "   ",
+        pname: "上海市",
+        cityname: "上海市",
+        latitude: 31.236,
+        longitude: 121.477,
+        rating: null,
+        reviewCount: null,
+        priceLevel: null,
+        types: [],
+        coordinateSystem: "WGS84",
+        mapURL: "https://uri.amap.com/marker",
+        photoUrls: [],
+      },
+    ],
+    googleSearch: async (q) => [{ id: "ChIJ_safe_l3", name: q, address: "上海市黄浦区1号", latitude: 31.236, longitude: 121.477 }],
+    stats: degenerateAmapStats,
+  });
+  const safeRes = await degenerateAmapSearch("上海 測試餐廳");
+  assert.equal(safeRes[0]?.id, "ChIJ_safe_l3");
+  assert.equal(degenerateAmapStats.l1ChinaAmapHits, 0);
+  assert.equal(degenerateAmapStats.l3GooglePlacesCalls, 1);
+
+  // 4. Degenerate cache config (NaN TTL, NaN/Infinity maxEntries) stays finite & LRU-bounded.
+  let clock = 1_000_000;
+  const nanStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const nanConfigSearch = createCostOptimizedPlaceSearch({
+    burstCacheTtlMs: Number.NaN,
+    burstCacheMaxEntries: Number.NaN,
+    now: () => clock,
+    googleSearch: async (q) => [{ id: `id_${q}`, name: q, address: "1 Test St", latitude: 25.03, longitude: 121.52 }],
+    stats: nanStats,
+  });
+  await nanConfigSearch("NaN Guard Cafe");
+  await nanConfigSearch("NaN Guard Cafe");
+  assert.equal(nanStats.l3GooglePlacesCalls, 1);
+  assert.equal(nanStats.l1BurstCacheHits, 1);
+  clock += 16 * 60 * 1000; // past default 15 min TTL
+  await nanConfigSearch("NaN Guard Cafe");
+  assert.equal(nanStats.l3GooglePlacesCalls, 2);
+
+  // LRU eviction bound test (min bound = 16).
+  const lruStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const lruSearch = createCostOptimizedPlaceSearch({
+    burstCacheMaxEntries: 16,
+    googleSearch: async (q) => [{ id: `id_${q}`, name: q, address: "1 Test St", latitude: 25.03, longitude: 121.52 }],
+    stats: lruStats,
+  });
+  for (let i = 0; i < 17; i += 1) {
+    await lruSearch(`Bounded Shop ${i}`);
+  }
+  assert.equal(lruStats.l3GooglePlacesCalls, 17);
+  // Shop 0 was evicted by Shop 16; Shop 16 is still cached.
+  await lruSearch("Bounded Shop 16");
+  assert.equal(lruStats.l1BurstCacheHits, 1);
+  await lruSearch("Bounded Shop 0");
+  assert.equal(lruStats.l3GooglePlacesCalls, 18);
 });

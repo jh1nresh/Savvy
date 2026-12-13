@@ -79,6 +79,171 @@ def _strip_swift_preview_blocks(text: str) -> str:
     return "".join(out)
 
 
+def _strip_swift_comments(text: str) -> str:
+    """Strip Swift line (`//`) and nested block (`/* ... */`) comments while preserving string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    escaped = False
+    block_depth = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        elif in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+        else:
+            if ch == '"':
+                in_str = True
+                out.append(ch)
+                i += 1
+            elif ch == "/" and nxt == "/":
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+            elif ch == "/" and nxt == "*":
+                block_depth = 1
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def _shipping_swift_code(text: str) -> str:
+    return _strip_swift_comments(_strip_swift_preview_blocks(text))
+
+
+ROUNDED_FONT_RE = re.compile(r"\bdesign\s*:\s*\.rounded\b")
+ROUNDED_FONT_GRANDFATHERED = frozenset({
+    # Legacy fallback glyph symbols in LiveBusinessPhoto (no new rounded fonts permitted anywhere else).
+    "Prototypes/DatePlanDemo/Main/LiveBusinessPhoto.swift",
+    # UI-test-only legacy paywall harness.
+    "SAV-E/Views/Profile/SaveProPaywallView.swift",
+})
+
+
+def find_rounded_font_violations(sources: dict[str, str]) -> list[str]:
+    violations: list[str] = []
+    for rel, text in sorted(sources.items()):
+        if rel in ROUNDED_FONT_GRANDFATHERED:
+            continue
+        if ROUNDED_FONT_RE.search(_shipping_swift_code(text)):
+            violations.append(rel)
+    return violations
+
+
+BANNED_UI_STRING_PATTERNS = (
+    ("sparkles emoji", re.compile(r'"[^"\n]*✨[^"\n]*"')),
+    ("leaked Source URL: label", re.compile(r'"Source URL:[^"\n]*"')),
+    ("leaked Venue name: label", re.compile(r'"Venue name:[^"\n]*"')),
+    ("leaked Highlight: label", re.compile(r'"Highlight:[^"\n]*"')),
+)
+
+
+def find_banned_ui_copy_violations(sources: dict[str, str]) -> list[str]:
+    violations: list[str] = []
+    for rel, text in sorted(sources.items()):
+        code = _shipping_swift_code(text)
+        hits = [label for label, pat in BANNED_UI_STRING_PATTERNS if pat.search(code)]
+        if hits:
+            violations.append(f"{rel}: {hits}")
+    return violations
+
+
+CLIP_GOOGLE_URL_RE = re.compile(
+    r"https?://(?:maps\.googleapis\.com|lh3\.googleusercontent\.com|places\.googleapis\.com)\b",
+    re.IGNORECASE,
+)
+CLIP_MUTATING_HTTP_RE = re.compile(r'\.httpMethod\s*=\s*"(POST|PUT|PATCH|DELETE)"')
+CLIP_FORBIDDEN_WRITE_ENDPOINT_RE = re.compile(
+    r'"[^"\n]*(?:/places|/trips|/lists|/auth|clip-apple-session)[^"\n]*"'
+)
+
+
+def find_app_clip_boundary_violations(sources: dict[str, str]) -> list[str]:
+    """Enforce SAV-EClip hard boundaries: no Privy auth, no place-mutation HTTP writes, no Google photo URLs."""
+    violations: list[str] = []
+    for rel, text in sorted(sources.items()):
+        code = _shipping_swift_code(text)
+        if re.search(r"\bPrivyAuthService\b", code):
+            violations.append(f"{rel}: references PrivyAuthService")
+        if CLIP_GOOGLE_URL_RE.search(code):
+            violations.append(f"{rel}: contains hardcoded Google photo/API URL")
+        for match in CLIP_MUTATING_HTTP_RE.finditer(code):
+            method = match.group(1)
+            # Only read-only App Clip telemetry POST to /v0/shared-place-links/<id>/events in SharedTripData is allowed.
+            if method != "POST":
+                violations.append(f"{rel}: forbidden HTTP {method}")
+                continue
+            window_start = max(0, match.start() - 600)
+            window_end = min(len(code), match.end() + 200)
+            context = code[window_start:window_end]
+            is_allowed_telemetry = (
+                rel == "SAV-EClip/SharedTripData.swift"
+                and "/v0/shared-place-links/" in context
+                and "/events" in context
+                and not CLIP_FORBIDDEN_WRITE_ENDPOINT_RE.search(context)
+            )
+            if not is_allowed_telemetry:
+                violations.append(f"{rel}: forbidden HTTP POST outside App Clip event telemetry")
+    return violations
+
+
+PRO_TIER_GRANT_RE = re.compile(
+    r"(?:\bSaveProTier\.pro\b|(?<![=!<>])=\s*\.pro\b|\breturn\s+\.pro\b)"
+)
+AUTHORIZED_PRO_TIER_FILES = frozenset({
+    "SAV-E/Services/SaveEntitlementStore.swift",
+    "SAV-E/Services/SaveStoreKitService.swift",
+    "SAV-E/Views/Paywall/SavvyPaywallModels.swift",
+    "SAV-EShared/SAVEProAccessPolicy.swift",
+})
+
+
+def find_client_pro_grant_violations(sources: dict[str, str]) -> list[str]:
+    """Ensure SaveProTier.pro is never granted client-side outside authorized entitlement/StoreKit sync files."""
+    violations: list[str] = []
+    for rel, text in sorted(sources.items()):
+        if rel in AUTHORIZED_PRO_TIER_FILES:
+            continue
+        if PRO_TIER_GRANT_RE.search(_shipping_swift_code(text)):
+            violations.append(rel)
+    return violations
+
+
+APP_CLIP_UNCOMPRESSED_BUDGET_BYTES = 15 * 1024 * 1024
+
+
+def check_app_clip_budget_bytes(
+    shipped_bytes: int,
+    threshold_bytes: int = APP_CLIP_UNCOMPRESSED_BUDGET_BYTES,
+) -> list[str]:
+    if shipped_bytes >= threshold_bytes:
+        return [
+            f"App Clip shipped source assets ({shipped_bytes:,} B) exceed/meet 15 MB budget ({threshold_bytes:,} B)"
+        ]
+    return []
+
+
 class AgentContractLintTests(unittest.TestCase):
     def test_no_hardcoded_pro_price_in_production_swift(self):
         scan_roots = [
@@ -460,6 +625,129 @@ class AgentContractLintTests(unittest.TestCase):
             photo,
             "Raw MKLookAroundSceneRequest captured in @Sendable onCancel fails Swift 6 compilation on Xcode 26.6",
         )
+
+    def _collect_swift_sources(self, roots: tuple[Path, ...]) -> dict[str, str]:
+        sources: dict[str, str] = {}
+        for item in roots:
+            if not item.exists():
+                continue
+            files = [item] if item.is_file() else sorted(item.rglob("*.swift"))
+            for path in files:
+                if "Legacy" in path.parts or "Tests" in path.parts:
+                    continue
+                sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8", errors="ignore")
+        return sources
+
+    def test_sf_pro_everywhere_no_rounded_font_in_active_edits_surfaces(self):
+        sources = self._collect_swift_sources((
+            ROOT / "SAV-E/App",
+            ROOT / "SAV-E/Views/Profile",
+            ROOT / "SAV-E/Views/Paywall",
+            ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EClip/ClipContentView.swift",
+            ROOT / "SAV-EClip/ClipDoodleTheme.swift",
+            ROOT / "Prototypes/DatePlanDemo/Main",
+        ))
+        self.assertEqual(
+            find_rounded_font_violations(sources),
+            [],
+            "Active shipping Edits surfaces must obey SF Pro Everywhere (no design: .rounded)",
+        )
+        # Negative proof: synthetic violation is caught; comment/#Preview is ignored.
+        self.assertEqual(
+            find_rounded_font_violations({
+                "SAV-E/App/Synthetic.swift": 'Text("Hi").font(.system(size: 16, weight: .bold, design: .rounded))',
+                "SAV-E/App/CommentOnly.swift": '// .font(.system(.body, design: .rounded))\n#Preview { Text("x").font(.system(.body, design: .rounded)) }',
+            }),
+            ["SAV-E/App/Synthetic.swift"],
+        )
+
+    def test_no_sparkles_or_leaked_machine_metadata_in_shipping_ui(self):
+        sources = self._collect_swift_sources((
+            ROOT / "SAV-E/App",
+            ROOT / "SAV-E/Views/Paywall",
+            ROOT / "SAV-E/Views/Profile",
+            ROOT / "SAV-EClip/ClipContentView.swift",
+            ROOT / "Prototypes/DatePlanDemo/Main",
+        ))
+        self.assertEqual(
+            find_banned_ui_copy_violations(sources),
+            [],
+            "Shipping UI must not contain sparkles emoji (✨) or leaked machine metadata labels",
+        )
+        # Negative proof: catches real UI string literals while ignoring comments.
+        synthetic = find_banned_ui_copy_violations({
+            "SAV-E/App/Sparkles.swift": 'Text("✨ Ask Savvy")',
+            "SAV-E/App/Leaked.swift": 'Text("Source URL: https://example.com")',
+            "SAV-E/App/DocComment.swift": '/// ✨ Source URL: ignored in comment\nText("Clean")',
+        })
+        self.assertEqual(len(synthetic), 2)
+        self.assertTrue(any("SAV-E/App/Sparkles.swift" in v for v in synthetic))
+        self.assertTrue(any("SAV-E/App/Leaked.swift" in v for v in synthetic))
+
+    def test_app_clip_hard_boundaries_no_privy_writes_or_google_photo_urls(self):
+        sources = self._collect_swift_sources((ROOT / "SAV-EClip",))
+        self.assertEqual(
+            find_app_clip_boundary_violations(sources),
+            [],
+            "SAV-EClip violated App Clip privacy/write/auth boundaries",
+        )
+        # Negative proof: catches Privy reference, mutating HTTP, and hardcoded Google photo URL.
+        synthetic = find_app_clip_boundary_violations({
+            "SAV-EClip/BadPrivy.swift": "let auth = PrivyAuthService.shared",
+            "SAV-EClip/BadWrite.swift": 'var req = URLRequest(url: URL(string: "https://api.example/places")!)\nreq.httpMethod = "POST"',
+            "SAV-EClip/BadDelete.swift": 'req.httpMethod = "DELETE"',
+            "SAV-EClip/BadPhoto.swift": 'let url = "https://maps.googleapis.com/maps/api/place/photo?photoreference=abc"',
+        })
+        self.assertEqual(len(synthetic), 4, f"Expected 4 synthetic App Clip violations, got: {synthetic}")
+
+    def test_no_client_side_pro_tier_grant_outside_entitlement_sync(self):
+        sources = self._collect_swift_sources((
+            ROOT / "SAV-E",
+            ROOT / "SAV-EClip",
+            ROOT / "SAV-EShareExtension",
+            ROOT / "Prototypes/DatePlanDemo/Main",
+        ))
+        self.assertEqual(
+            find_client_pro_grant_violations(sources),
+            [],
+            "SaveProTier.pro must only be granted via server-authoritative entitlement / StoreKit sync",
+        )
+        # Negative proof: catches unauthorized Pro assignment and ignores authorized file / equality check.
+        self.assertEqual(
+            find_client_pro_grant_violations({
+                "SAV-E/Views/Profile/ProfileView.swift": "var tier: SaveProTier = .pro",
+                "SAV-E/ViewModels/MapViewModel.swift": "func unlocked() -> SaveProTier { return .pro }",
+                "SAV-E/Views/Profile/SafeCheck.swift": "if currentTier == .pro { print(1) }",
+                "SAV-E/Services/SaveEntitlementStore.swift": "confirmedTier = .pro",
+            }),
+            [
+                "SAV-E/ViewModels/MapViewModel.swift",
+                "SAV-E/Views/Profile/ProfileView.swift",
+            ],
+        )
+
+    def test_app_clip_size_inventory_enforces_15mb_budget(self):
+        script_path = ROOT / "scripts/appclip-size-inventory.py"
+        self.assertTrue(script_path.exists(), "scripts/appclip-size-inventory.py must exist")
+        script_text = script_path.read_text(encoding="utf-8")
+        self.assertIn("THRESHOLD = 15 * 1024 * 1024", script_text)
+        self.assertIn("Iansui-ClipTitles.ttf", script_text)
+        self.assertIn("SAV-EClip", script_text)
+
+        def _dir_bytes(path: Path) -> int:
+            if path.is_file():
+                return path.stat().st_size
+            return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+
+        shipped = (
+            _dir_bytes(ROOT / "SAV-EClip/Assets.xcassets")
+            + _dir_bytes(ROOT / "SAV-E/Resources/DisplayFont/Caveat-SemiBold.ttf")
+            + _dir_bytes(ROOT / "SAV-E/Resources/DisplayFont/Iansui-ClipTitles.ttf")
+        )
+        self.assertEqual(check_app_clip_budget_bytes(shipped), [])
+        # Negative proof: synthetic 16 MB payload fails the 15 MB ceiling.
+        self.assertTrue(check_app_clip_budget_bytes(16 * 1024 * 1024))
 
 
 if __name__ == "__main__":

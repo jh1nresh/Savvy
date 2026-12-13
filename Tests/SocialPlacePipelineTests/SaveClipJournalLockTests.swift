@@ -547,7 +547,29 @@ final class SaveClipJournalLockTests: XCTestCase {
         XCTAssertTrue(entitlements.contains("com.apple.developer.parent-application-identifiers"))
         XCTAssertTrue(entitlements.contains("com.apple.developer.applesignin"))
         XCTAssertTrue(project.contains("PRODUCT_BUNDLE_IDENTIFIER = com.wanderly.app.Clip;"))
-        XCTAssertTrue(project.contains("INFOPLIST_KEY_LSApplicationQueriesSchemes"))
+        XCTAssertTrue(project.contains("INFOPLIST_FILE = \"SAV-EClip/Info.plist\";"))
+        XCTAssertFalse(project.contains("INFOPLIST_KEY_NSAppClip"))
+        XCTAssertFalse(project.contains("INFOPLIST_KEY_LSApplicationQueriesSchemes"))
+        XCTAssertFalse(project.contains("INFOPLIST_KEY_UIAppFonts"))
+
+        let projectSpec = try source(at: "project.yml")
+        XCTAssertTrue(projectSpec.contains("INFOPLIST_FILE: SAV-EClip/Info.plist"))
+        XCTAssertFalse(projectSpec.contains("INFOPLIST_KEY_NSAppClip"))
+        XCTAssertFalse(projectSpec.contains("INFOPLIST_KEY_LSApplicationQueriesSchemes"))
+        XCTAssertFalse(projectSpec.contains("INFOPLIST_KEY_UIAppFonts"))
+
+        let clipInfoData = try Data(contentsOf: repositoryRoot.appendingPathComponent("SAV-EClip/Info.plist"))
+        let clipInfo = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: clipInfoData, format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(clipInfo["CFBundleDisplayName"] as? String, "Savvy")
+        let appClipConfig = try XCTUnwrap(clipInfo["NSAppClip"] as? [String: Any])
+        XCTAssertEqual(appClipConfig["NSAppClipRequestLocationConfirmation"] as? Bool, false)
+        XCTAssertEqual(appClipConfig["NSAppClipRequestEphemeralUserNotification"] as? Bool, false)
+        let querySchemes = try XCTUnwrap(clipInfo["LSApplicationQueriesSchemes"] as? [String])
+        XCTAssertTrue(querySchemes.contains("savvy"))
+        let appFonts = try XCTUnwrap(clipInfo["UIAppFonts"] as? [String])
+        XCTAssertEqual(appFonts, ["Caveat-SemiBold.ttf", "Iansui-ClipTitles.ttf"])
     }
 
     func testClipSaveOutcomeParserMatches293AndFriendShare() {

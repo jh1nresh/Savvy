@@ -4,7 +4,10 @@ import {
   resolveGooglePlaceId,
   type SemanticAnalysisResult,
   type SemanticMapPlaceProvider,
+  type SocialSemanticAnalysisInput,
 } from "./socialSemanticExtraction.js";
+import { canonicalSourceURL as canonicalPublicSourceURL } from "./linkPlaceIntelligence.js";
+import type { ExtractionCacheProvenance } from "./publicUrlExtractionCache.js";
 import {
   buildCandidateQuickFacts,
   buildSuggestedActions,
@@ -171,13 +174,20 @@ type SourceDocumentFetchResult = {
 type PlacesCorroborator = (candidate: SourceSearchCandidate) => Promise<PlacesCorroboration | undefined>;
 type EvidenceRubricEvaluator = (input: EvidenceRubricInput) => EvidenceRubricVerdict | Promise<EvidenceRubricVerdict>;
 
+export type SemanticAnalyzerContext = {
+  readonly provenance: ExtractionCacheProvenance;
+};
+
 export type SourceSearchWorkerOptions = {
   placesCorroborator?: PlacesCorroborator;
   rubricEvaluator?: EvidenceRubricEvaluator;
   sourceDocumentResolver?: SourceDocumentResolver;
   persistedSourceResolution?: unknown;
   includeMediaEvidence?: boolean;
-  semanticAnalyzer?: typeof analyzeSocialCaption;
+  semanticAnalyzer?: (
+    input: SocialSemanticAnalysisInput,
+    context?: SemanticAnalyzerContext,
+  ) => Promise<SemanticAnalysisResult>;
   videoVenueRecovery?: (sourceURL: string) => Promise<VideoVenueEvidence[]>;
   monidSocialResolver?: (sourceURL: string) => Promise<MonidResolvedSocialPost | undefined>;
   mapsUrlResolver?: (urls: readonly string[]) => Promise<MapsToolsResolvedPlace[] | null>;
@@ -244,8 +254,22 @@ export async function runSourceSearchRecovery(
   const capturedCaption = typeof captured === "string" && (!url || safeURL(captured.trim())?.href !== url.href) ? captured : undefined;
   const caption = unique([capturedCaption, metadata?.description, hasUsableSourceTitle(metadata?.title?.trim()) ? metadata?.title : undefined]
     .filter((value): value is string => typeof value === "string" && value.trim().length > 0)).join("\n\n");
-  const analyze = options.semanticAnalyzer ?? analyzeSocialCaption;
   const initialOcrText = typeof input.ocrText === "string" && input.ocrText.trim().length > 0 ? input.ocrText : undefined;
+  const hasClientSuppliedCaption = typeof capturedCaption === "string" && capturedCaption.trim().length > 0;
+  const hasClientSuppliedOcr = initialOcrText !== undefined;
+  const verifiedPublicSourceUrl = !hasClientSuppliedCaption
+    && !hasClientSuppliedOcr
+    && Boolean(url)
+    && document?.resolution.status === "resolved"
+    ? canonicalPublicSourceURL(document.resolution.resolvedURL)
+    : undefined;
+  const semanticProvenance: ExtractionCacheProvenance = verifiedPublicSourceUrl
+    ? { kind: "verified_public_fetch", verifiedSourceUrl: verifiedPublicSourceUrl }
+    : { kind: "owner_private" };
+  const analyze = (source: SocialSemanticAnalysisInput): Promise<SemanticAnalysisResult> =>
+    options.semanticAnalyzer
+      ? options.semanticAnalyzer(source, { provenance: semanticProvenance })
+      : analyzeSocialCaption(source);
   let effectiveOcrText = initialOcrText;
   const sourceUnavailable = !caption.trim() && !effectiveOcrText && Boolean(url) && document?.resolution.status !== "resolved";
   let result: SemanticAnalysisResult = caption.trim() || effectiveOcrText

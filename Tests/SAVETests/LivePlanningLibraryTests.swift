@@ -1,6 +1,8 @@
 #if DEBUG && SAVVY_MAIN_APP && SAVVY_DATE_PLAN_PHONE_PREVIEW
 import Foundation
 import MapKit
+import SwiftUI
+import UIKit
 import XCTest
 @testable import SAVE
 
@@ -1698,6 +1700,57 @@ final class LivePlanningLibraryTests: XCTestCase {
         )
         XCTAssertEqual(PlaceSearchMatchRanker.rank([sbux, xover], for: "COFFEE XOVER 咖啡", near: nil).map(\.id), ["xover"])
         XCTAssertEqual(PlaceSearchMatchRanker.rank([sbux, wagyuBranch1], for: "牛", near: nil).map(\.id), ["ws-1"])
+    }
+
+    func testSavedToolsUpwardSheetModePickerRemainsCompactAcrossContainerHeightsAndDynamicType() {
+        let suiteName = "live-saved-tools-layout.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let language = AppLanguageSettings(userDefaults: defaults, preferredLanguages: { ["zh-Hant"] })
+
+        let dynamicTypes: [(DynamicTypeSize, CGFloat)] = [
+            (.large, 480),
+            (.xxLarge, 520),
+            (.accessibility5, 680),
+        ]
+
+        for mode in LiveSavedViewMode.allCases {
+            for (dynamicType, maxExpectedSheetHeight) in dynamicTypes {
+                let sheet = LiveSavedV2ToolsUpwardSheet(
+                    selectedCity: .all,
+                    selectedStatus: nil,
+                    selectedCategory: nil,
+                    pendingReviewCount: 84,
+                    onSelectCity: { _ in },
+                    onSelectStatus: { _ in },
+                    onSelectCategory: { _ in },
+                    onResetFilters: {},
+                    onPasteLinkFromClipboard: {},
+                    onCapturePhotoOrManual: {},
+                    onOpenReviewInbox: {},
+                    overrideViewMode: mode
+                )
+                .environment(\.appLanguageSettings, language)
+                .environment(\.dynamicTypeSize, dynamicType)
+
+                let host = UIHostingController(rootView: sheet)
+                let compactProposal = host.sizeThatFits(in: CGSize(width: 365, height: 700))
+                let tallProposal = host.sizeThatFits(in: CGSize(width: 365, height: 1400))
+
+                XCTAssertGreaterThan(compactProposal.height, 200, "Sheet should render all tool rows (\(mode), \(dynamicType))")
+                XCTAssertEqual(
+                    compactProposal.height,
+                    tallProposal.height,
+                    accuracy: 1.0,
+                    "Sheet height must not stretch with taller container proposals (\(mode), \(dynamicType)): 700pt->\(compactProposal.height), 1400pt->\(tallProposal.height)"
+                )
+                XCTAssertLessThanOrEqual(
+                    tallProposal.height,
+                    maxExpectedSheetHeight,
+                    "Sheet height exploded vertically (\(mode), \(dynamicType)): \(tallProposal.height)"
+                )
+            }
+        }
     }
 
     private func savedPlace(name: String, address: String, lat: Double, lon: Double,

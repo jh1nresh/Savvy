@@ -89,9 +89,9 @@ const project = fs.readFileSync(path.join(workspaceRoot, "project.yml"), "utf8")
 assert.match(project, /PRODUCT_BUNDLE_IDENTIFIER: com\.wanderly\.app\.Clip/);
 assert.equal(
   smartAppBannerContent,
-  "app-id=6769216556, app-clip-bundle-id=com.wanderly.app.Clip",
+  "app-id=6769216556, app-clip-bundle-id=com.wanderly.app.Clip, app-clip-display=card",
 );
-assert.doesNotMatch(smartAppBannerContent, /app-clip-display/);
+assert.match(smartAppBannerContent, /app-clip-display=card/);
 
 const patch = fs.readFileSync(path.join(repoRoot, "scripts/patch-web-bundle.js"), "utf8");
 assert.match(patch, /app-clip-bundle-id=\$\{smartBannerAppClipBundleId\}/);
@@ -112,7 +112,7 @@ vm.runInNewContext(`${routeWriter}\nwriteShareRouteFallbacks();`, {
 });
 assert.ok(copiedRoutes.some(([source, destination]) =>
   source === "/fixture-export/index.html" && destination === "/fixture-export/p/index.html"));
-assert.doesNotMatch(patch, /app-clip-display=card/);
+assert.match(patch, /app-clip-display=card/);
 
 const fallback = fs.readFileSync(path.join(repoRoot, "src/ShareClipFallback.tsx"), "utf8");
 assert.match(fallback, /testID="web.clip.fallback"/);

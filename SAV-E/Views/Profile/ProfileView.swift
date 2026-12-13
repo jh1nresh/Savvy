@@ -305,6 +305,7 @@ struct ProfileView: View {
     @State private var showLanguageSettings = false
     @State private var showProPaywall = false
     @State private var showSignOutConfirmation = false
+    @State private var showSwitchAccountConfirmation = false
     @State private var showDeleteAccountConfirmation = false
     @State private var draftDisplayName = ""
     @State private var draftAvatarData: Data?
@@ -671,6 +672,32 @@ struct ProfileView: View {
                 showLanguageSettings = true
             }
             Divider().overlay(ProfileEditsPalette.hairline)
+            if !PrivyAuthService.shared.isReviewerDemo {
+                compactButton(
+                    icon: "arrow.left.arrow.right",
+                    title: languageSettings.localized(
+                        english: "Switch Account",
+                        traditionalChinese: "切換帳號",
+                        simplifiedChinese: "切换账号",
+                        japanese: "アカウントを切り替え",
+                        korean: "계정 전환"
+                    ),
+                    detail: languageSettings.localized(
+                        english: "Sign out and unlink this phone to sign in to another account",
+                        traditionalChinese: "登出並解除這支手機的帳號連結，以登入其他帳號",
+                        simplifiedChinese: "退出登录并解除这部手机的账号关联，以登录其他账号",
+                        japanese: "サインアウトしてこの端末の連携を解除し、別アカウントでサインイン",
+                        korean: "로그아웃 후 이 기기의 계정 연결을 해제하고 다른 계정으로 로그인"
+                    ),
+                    accessibilityIdentifier: "profile.switchAccount",
+                    isBusy: viewModel.isSwitchingAccount
+                ) {
+                    SaveHaptics.tap()
+                    showSwitchAccountConfirmation = true
+                }
+                .disabled(viewModel.isSwitchingAccount || viewModel.isDeletingAccount)
+                Divider().overlay(ProfileEditsPalette.hairline)
+            }
             compactButton(
                 icon: "arrow.right.square",
                 title: languageSettings.text(.signOut),
@@ -680,6 +707,7 @@ struct ProfileView: View {
                 SaveHaptics.tap()
                 showSignOutConfirmation = true
             }
+            .disabled(viewModel.isSwitchingAccount || viewModel.isDeletingAccount)
             if !PrivyAuthService.shared.isReviewerDemo {
                 Divider().overlay(ProfileEditsPalette.hairline)
                 compactButton(
@@ -704,7 +732,7 @@ struct ProfileView: View {
                 ) {
                     SaveHaptics.tap()
                     showDeleteAccountConfirmation = true
-                }.disabled(viewModel.isDeletingAccount)
+                }.disabled(viewModel.isDeletingAccount || viewModel.isSwitchingAccount)
             }
         }
         .compactProfileCard()
@@ -1038,6 +1066,7 @@ struct ProfileView: View {
             viewModel.resetForCurrentSession()
             draftAvatarData = nil
             showEditProfile = false
+            showSwitchAccountConfirmation = false
             localSavedPlaces = savedPlaces
             refreshOfflineVaultSnapshot()
             await viewModel.loadProfile()
@@ -1067,6 +1096,45 @@ struct ProfileView: View {
         .fullScreenCover(isPresented: $showProPaywall) {
             SavvyPaywallView(trigger: .passport)
                 .environment(\.appLanguageSettings, languageSettings)
+        }
+        .confirmationDialog(
+            languageSettings.localized(
+                english: "Switch to another account?",
+                traditionalChinese: "要切換到其他帳號嗎？",
+                simplifiedChinese: "要切换到其他账号吗？",
+                japanese: "別のアカウントに切り替えますか？",
+                korean: "다른 계정으로 전환할까요?"
+            ),
+            isPresented: $showSwitchAccountConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(
+                languageSettings.localized(
+                    english: "Switch Account",
+                    traditionalChinese: "切換帳號",
+                    simplifiedChinese: "切换账号",
+                    japanese: "アカウントを切り替え",
+                    korean: "계정 전환"
+                )
+            ) {
+                Task { _ = await viewModel.switchAccount() }
+            }
+            .accessibilityIdentifier("profile.switchAccount.confirm")
+            Button(languageSettings.localized(
+                english: "Cancel",
+                traditionalChinese: "取消",
+                simplifiedChinese: "取消",
+                japanese: "キャンセル",
+                korean: "취소"
+            ), role: .cancel) {}
+        } message: {
+            Text(languageSettings.localized(
+                english: "Savvy will sign out and unlink this phone from your current account so you can sign in to another account cleanly. Your saved places remain safe in your account and on this device.",
+                traditionalChinese: "Savvy 會登出並解除這支手機與目前帳號的連結，讓你可以順利登入其他帳號。你原本帳號裡的雲端與本機收藏資料都不會被刪除。",
+                simplifiedChinese: "Savvy 会退出登录并解除这部手机与当前账号的关联，让你可以顺利登录其他账号。你原账号里的云端和本地收藏数据都不会被删除。",
+                japanese: "サインアウトしてこの端末と現在のアカウントの連携を解除し、別のアカウントでそのままサインインできるようにします。元のアカウントのクラウドデータや端末内データは削除されません。",
+                korean: "로그아웃 후 이 기기와 현재 계정의 연결을 해제하여 다른 계정으로 바로 로그인할 수 있습니다. 기존 계정의 클라우드 및 기기 저장 데이터는 삭제되지 않습니다."
+            ))
         }
         .confirmationDialog(
             languageSettings.localized(

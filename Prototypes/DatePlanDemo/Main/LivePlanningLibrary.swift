@@ -724,7 +724,6 @@ struct LivePlanningLibraryView: View {
     @AppStorage(LiveSavedViewMode.storageKey) private var savedViewModeRaw: String = LiveSavedViewMode.gallery.rawValue
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var viewModeNS
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
     @State private var query = ""
@@ -8984,32 +8983,36 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                         savedViewModeRaw = mode.rawValue
                     }
                 } label: {
-                    ZStack {
+                    HStack(spacing: 5) {
+                        Image(systemName: isSelected ? mode.selectedIconName : mode.iconName)
+                            .font(.caption.weight(isSelected ? .bold : .medium))
+                        Text(mode.title(language: language.language))
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(isSelected ? Color.white : EditsPalette.ink)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background {
                         if isSelected {
                             Capsule()
                                 .fill(EditsPalette.ink)
                                 .matchedGeometryEffect(id: "savedViewModePill", in: viewModeNS)
                         }
-                        HStack(spacing: 5) {
-                            Image(systemName: isSelected ? mode.selectedIconName : mode.iconName)
-                                .font(.caption.weight(isSelected ? .bold : .medium))
-                            Text(mode.title(language: language.language))
-                                .font(.caption.weight(.bold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .foregroundStyle(isSelected ? Color.white : EditsPalette.ink)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Capsule())
                 }
                 .savvyPressFeedback(prominent: isSelected)
                 .accessibilityIdentifier(mode.accessibilityIdentifier)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(3)
         .background(EditsPalette.card, in: Capsule())
         .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.saved.viewMode.picker")
     }

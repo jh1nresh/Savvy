@@ -2550,6 +2550,12 @@ final class MapViewModel: ObservableObject {
             if let providerPlaceId = candidate.resolvedProviderPlaceId {
                 place.providerPlaceId = providerPlaceId
             }
+            if place.priceRange == nil {
+                place.priceRange = Self.evidenceValue(prefix: "Price:", in: candidate.evidence)
+            }
+            if place.openingHours == nil {
+                place.openingHours = Self.evidenceValue(prefix: "Hours:", in: candidate.evidence)
+            }
 
             if let match = existingSavedPlace(matching: place) {
                 if let exactResolution {
@@ -4250,6 +4256,10 @@ final class MapViewModel: ObservableObject {
         focusSavedPlace(first, extraCount: importedPlaces.count - 1)
         syncSavedPlaceLimitCache()
         recordFirstPlaceSavedFunnelEventIfNeeded(source: source)
+        SaveAppStoreReviewPrompt.shared.requestIfEligible(
+            for: .confirmedMapStamp(totalConfirmedPlaces: places.count),
+            isReviewerDemo: authService.isReviewerDemo
+        )
     }
 
     private func recordFirstPlaceSavedFunnelEventIfNeeded(source: String) {
@@ -5487,6 +5497,16 @@ final class MapViewModel: ObservableObject {
             return String(format: "%.1f km away", meters / 1_000)
         }
         return "\(Int(meters.rounded())) m away"
+    }
+
+    private static func evidenceValue(prefix: String, in evidence: [String]) -> String? {
+        for raw in evidence {
+            let line = SavvyGeneratedLine.unmarked(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let range = line.range(of: prefix, options: [.anchored, .caseInsensitive]) else { continue }
+            let value = String(line[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty { return value }
+        }
+        return nil
     }
 
     private func enrichSelectedMapCandidateAfterSelection(_ candidate: SaveMapCandidate) {

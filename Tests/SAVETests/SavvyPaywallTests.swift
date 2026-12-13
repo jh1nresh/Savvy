@@ -857,29 +857,40 @@ final class SavvyPaywallTests: XCTestCase {
             }
         )
 
-        let interaction = try XCTUnwrap(mainByType["NSPrivacyCollectedDataTypeProductInteraction"])
-        XCTAssertEqual(interaction["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
-        XCTAssertEqual(interaction["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
+        let expectedMainManifestTable: [(type: String, linked: Bool, purposes: [String])] = [
+            ("NSPrivacyCollectedDataTypeEmailAddress", true, ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]),
+            ("NSPrivacyCollectedDataTypeUserID", true, ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]),
+            ("NSPrivacyCollectedDataTypePreciseLocation", true, ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]),
+            ("NSPrivacyCollectedDataTypeOtherUserContent", true, ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]),
+            // Uploaded place-post photos are stored in friend_restaurant_ratings.photo_data
+            // alongside the authenticated user_id, so Apple's privacy manifest requires Linked = true.
+            ("NSPrivacyCollectedDataTypePhotosorVideos", true, ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]),
+            ("NSPrivacyCollectedDataTypeProductInteraction", false, ["NSPrivacyCollectedDataTypePurposeAnalytics"]),
+            ("NSPrivacyCollectedDataTypeAudioData", false, ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]),
+        ]
         XCTAssertEqual(
-            interaction["NSPrivacyCollectedDataTypePurposes"] as? [String],
-            ["NSPrivacyCollectedDataTypePurposeAnalytics"]
+            Set(mainByType.keys),
+            Set(expectedMainManifestTable.map(\.type)),
+            "Main app PrivacyInfo.xcprivacy collected data types must stay in sync with expected manifest table"
         )
-
-        let photos = try XCTUnwrap(mainByType["NSPrivacyCollectedDataTypePhotosorVideos"])
-        XCTAssertEqual(photos["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
-        XCTAssertEqual(photos["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
-        XCTAssertEqual(
-            photos["NSPrivacyCollectedDataTypePurposes"] as? [String],
-            ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]
-        )
-
-        let audio = try XCTUnwrap(mainByType["NSPrivacyCollectedDataTypeAudioData"])
-        XCTAssertEqual(audio["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
-        XCTAssertEqual(audio["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
-        XCTAssertEqual(
-            audio["NSPrivacyCollectedDataTypePurposes"] as? [String],
-            ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]
-        )
+        for expected in expectedMainManifestTable {
+            let entry = try XCTUnwrap(mainByType[expected.type], "Missing \(expected.type) in main PrivacyInfo.xcprivacy")
+            XCTAssertEqual(
+                entry["NSPrivacyCollectedDataTypeLinked"] as? Bool,
+                expected.linked,
+                "\(expected.type) Linked flag mismatch"
+            )
+            XCTAssertEqual(
+                entry["NSPrivacyCollectedDataTypeTracking"] as? Bool,
+                false,
+                "\(expected.type) must never track"
+            )
+            XCTAssertEqual(
+                entry["NSPrivacyCollectedDataTypePurposes"] as? [String],
+                expected.purposes,
+                "\(expected.type) purposes mismatch"
+            )
+        }
 
         let shareManifestURL = iosRoot.appendingPathComponent("SAV-EShareExtension/PrivacyInfo.xcprivacy")
         let shareData = try Data(contentsOf: shareManifestURL)

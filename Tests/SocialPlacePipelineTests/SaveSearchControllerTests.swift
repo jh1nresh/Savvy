@@ -5131,6 +5131,82 @@ final class SaveSearchControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testNewSavesFromGooglePlacesAndSocialCandidatesNeverPolluteNoteWithDebugMetadata() throws {
+        // 1. Google Places search save without sourceURL (exact Image 3 evidence lines) must leave note nil.
+        let controller = SaveSearchController()
+        let googleDraft = SavePlaceDraft(
+            title: "雞soup",
+            address: "台北市中正區羅斯福路3段280號1樓",
+            latitude: 25.0159,
+            longitude: 121.5332,
+            category: .food,
+            sourceURL: nil,
+            sourcePlatform: .googleMaps,
+            evidence: [
+                "Google Places result",
+                "Coordinate system: WGS84",
+                "Search: 雞 soup",
+                "Distance: 4.3 km away",
+                "Price: $$",
+                "Hours: 星期一: 11:30 – 14:00, 17:30 – 20:00",
+                "External reviews: 262",
+            ],
+            externalRating: 4.5,
+            externalReviewCount: 262
+        )
+
+        let googlePlace = try controller.makeSavedPlace(from: googleDraft)
+        XCTAssertNil(googlePlace.note, "Provider/search metadata must never pollute Place.note on new saves")
+        XCTAssertNil(googlePlace.cleanMemoryNote)
+
+        // 2. Social link candidate save without sourceURL (exact Image 1/2 evidence lines + Intent + User note)
+        // keeps ONLY the user's real note cleanly unwrapped and strips all pipeline diagnostics.
+        let candidate = PlaceReviewCandidate(
+            id: UUID(),
+            captureId: nil,
+            name: "鮑福記鮑魚雞湯火鍋",
+            address: "臺北市中正區金山南路一段8號",
+            city: "台北市",
+            latitude: 25.0423534,
+            longitude: 121.5292885,
+            evidence: [
+                "Address clue: 臺北市中正區金山南路一段8號",
+                "Category clue: Evidence tier: likely",
+                "Category clue: Evidence tier: weakCandidate",
+                "Location clue: 臺北市中正區金山南路一段8號",
+                "Analysis pipeline: collected metadata/caption/OCR anchors, scored candidate evidence, and kept unresolved fields for review",
+                "Evidence tier: likely",
+                "Google Places refined match: 鮑福記鮑魚雞湯火鍋",
+                "Google Places address: 100023台灣臺北市中正區金山南路一段8號",
+                "Google Places coordinates: 25.0423534, 121.5292885",
+                "Intent: visited",
+                "User note: 週末記得先訂位",
+            ],
+            confidence: 0.9,
+            missingInfo: [],
+            status: "review",
+            createdAt: Date(),
+            googlePlaceId: "gp-baofuji",
+            category: .food
+        )
+
+        let socialPlace = Place.from(candidate)
+        XCTAssertEqual(socialPlace.status, .visited)
+        XCTAssertEqual(socialPlace.note, "週末記得先訂位")
+        XCTAssertEqual(socialPlace.cleanMemoryNote, "週末記得先訂位")
+        for forbidden in [
+            "Address clue:", "Category clue:", "Location clue:",
+            "Analysis pipeline:", "Evidence tier:", "Google Places",
+            "Intent:", "User note:"
+        ] {
+            XCTAssertFalse(
+                (socialPlace.note ?? "").contains(forbidden),
+                "New social candidate save leaked '\(forbidden)' into Place.note"
+            )
+        }
+    }
+
+    @MainActor
     func testSavedMapCandidateSearchesFromYourSaveAfterSave() async throws {
         let controller = SaveSearchController()
         let draft = SavePlaceDraft(

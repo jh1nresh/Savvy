@@ -200,36 +200,16 @@ targets:
         DEVELOPMENT_TEAM: JC6858UYM9
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: Apple Development
-        INFOPLIST_GENERATION_MODE: GeneratedFile
         PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.app.Clip
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-        INFOPLIST_KEY_LSApplicationQueriesSchemes:
-          - savvy
         MARKETING_VERSION: "1.0.1"
         CURRENT_PROJECT_VERSION: "253"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: SAV-EClip/SAV-EClip.entitlements
         GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_FILE: SAV-EClip/Info.plist
         INFOPLIST_KEY_CFBundleIconName: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Savvy
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
-        INFOPLIST_KEY_UILaunchScreen_Generation: true
-        INFOPLIST_KEY_UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_NSAppClip:
-          NSAppClipRequestEphemeralUserNotification: false
-          NSAppClipRequestLocationConfirmation: false
-        INFOPLIST_KEY_UIAppFonts:
-          - Caveat-SemiBold.ttf
-          - Iansui-ClipTitles.ttf
   SAVEClipUITests:
     type: bundle.ui-testing
     platform: iOS

@@ -181,7 +181,49 @@ struct LiveInteractiveMapSurface: View {
     static let detailLabelMaxLatitudeDelta: CLLocationDegrees = 0.015
     static let clusteringSpanMultiplier: Double = 1.45
     static let heatZoneMinOverviewLatitudeDelta: CLLocationDegrees = 0.022
-    static let heatZoneZoomSpan: CLLocationDegrees = 0.012
+    static let heatZoneZoomSpan: CLLocationDegrees = 0.009
+    /// Portrait iPhones fit longitude across the narrow screen width (~2.17:1),
+    /// expanding square spans vertically by ~1.8x-2.17x. Keeping requested
+    /// longitudeDelta <= 45% of target latitudeDelta prevents MapKit from
+    /// inflating a zoom-in region back above overview thresholds.
+    static let portraitZoomLongitudeRatio: Double = 0.45
+    private static let minProgrammaticZoomLatitudeDelta: CLLocationDegrees = 0.0001
+    private static let minProgrammaticZoomLongitudeDelta: CLLocationDegrees = 0.00005
+
+    static func heatZoneZoomRegion(
+        for zone: LiveMapHeatZone,
+        currentSpan: MKCoordinateSpan
+    ) -> MKCoordinateRegion {
+        let curLat = (currentSpan.latitudeDelta.isFinite && currentSpan.latitudeDelta > 0)
+            ? min(currentSpan.latitudeDelta, 180.0)
+            : 0.07
+        let curLon = (currentSpan.longitudeDelta.isFinite && currentSpan.longitudeDelta > 0)
+            ? min(currentSpan.longitudeDelta, 360.0)
+            : 0.07
+        let targetLat = min(Self.heatZoneZoomSpan, max(Self.minProgrammaticZoomLatitudeDelta, curLat * 0.45))
+        let targetLon = min(
+            targetLat * Self.portraitZoomLongitudeRatio,
+            max(Self.minProgrammaticZoomLongitudeDelta, curLon * 0.45)
+        )
+        return MKCoordinateRegion(
+            center: zone.center,
+            span: MKCoordinateSpan(latitudeDelta: targetLat, longitudeDelta: targetLon)
+        )
+    }
+
+    static func clusterZoomRegion(
+        for group: LiveExplorePinGroup,
+        currentSpan: MKCoordinateSpan
+    ) -> MKCoordinateRegion? {
+        guard let raw = group.zoomRegion(currentSpan: currentSpan) else { return nil }
+        let curLat = min(currentSpan.latitudeDelta, 180.0)
+        let maxPortraitLon = max(Self.minProgrammaticZoomLongitudeDelta, curLat * Self.portraitZoomLongitudeRatio * 0.65)
+        let targetLon = min(raw.span.longitudeDelta, maxPortraitLon)
+        return MKCoordinateRegion(
+            center: raw.center,
+            span: MKCoordinateSpan(latitudeDelta: raw.span.latitudeDelta, longitudeDelta: targetLon)
+        )
+    }
 
     static func shouldShowHeatZoneOverlay(visibleSpan: MKCoordinateSpan) -> Bool {
         guard visibleSpan.latitudeDelta.isFinite, visibleSpan.latitudeDelta > 0 else { return false }
@@ -462,34 +504,28 @@ struct LiveInteractiveMapSurface: View {
         .accessibilityIdentifier("live.map")
     }
 
+    private func zoom(to nextRegion: MKCoordinateRegion, duration: Double) {
+        visibleSpan = nextRegion.span
+        visibleRegion = nextRegion
+        withAnimation(reduceMotion ? nil : .easeOut(duration: duration)) {
+            position = .region(nextRegion)
+        }
+    }
+
     private func handleHeatZoneTap(_ zone: LiveMapHeatZone) {
         guard isMounted, isInteractive, sessionIsCurrent else { return }
         SaveHaptics.tap()
         cancelRequest(clearSelection: true)
-        let nextRegion = MKCoordinateRegion(
-            center: zone.center,
-            span: MKCoordinateSpan(latitudeDelta: Self.heatZoneZoomSpan, longitudeDelta: Self.heatZoneZoomSpan)
-        )
-        visibleSpan = nextRegion.span
-        visibleRegion = nextRegion
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
-            position = .region(nextRegion)
-        }
-        let distance = Self.heatZoneZoomSpan * 111_000 * 2.2
-        onCameraSettled(MapCamera(centerCoordinate: nextRegion.center, distance: distance), nextRegion)
+        let nextRegion = Self.heatZoneZoomRegion(for: zone, currentSpan: visibleSpan)
+        zoom(to: nextRegion, duration: 0.28)
     }
 
     private func handleGroupSelection(_ group: LiveExplorePinGroup) {
         guard isMounted, isInteractive, sessionIsCurrent else { return }
         SaveHaptics.tap()
         cancelRequest(clearSelection: true)
-        if let nextRegion = group.zoomRegion(currentSpan: visibleSpan) {
-            visibleSpan = nextRegion.span
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
-                position = .region(nextRegion)
-            }
-            let distance = max(nextRegion.span.latitudeDelta, nextRegion.span.longitudeDelta) * 111_000 * 2.2
-            onCameraSettled(MapCamera(centerCoordinate: nextRegion.center, distance: distance), nextRegion)
+        if let nextRegion = Self.clusterZoomRegion(for: group, currentSpan: visibleSpan) {
+            zoom(to: nextRegion, duration: 0.24)
         } else {
             pinGroupSelection = group
         }
@@ -619,7 +655,7 @@ struct LiveInteractiveMapSurface: View {
                     return copy("\(group.pins.count) places in this area", "這一帶有 \(group.pins.count) 個地點", "这一带有 \(group.pins.count) 个地点", "このエリアに場所が \(group.pins.count) 件", "이 지역에 장소 \(group.pins.count)곳")
                 }
             }()
-            let hint = group.zoomRegion(currentSpan: visibleSpan) != nil
+            let hint = Self.clusterZoomRegion(for: group, currentSpan: visibleSpan) != nil
                 ? copy("Zooms in to expand cluster", "放大地圖以展開地點群組", "放大地图以展开地点群组", "マップを拡大してグループを展開", "지도를 확대하여 그룹 펼치기")
                 : copy("Shows places at this spot", "查看這個位置的地點清單", "查看此位置的地点列表", "この場所のスポット一覧を表示", "이 위치의 장소 목록 보기")
             result.append(LiveLoupeGroupDescriptor(

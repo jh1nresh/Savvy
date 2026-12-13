@@ -2320,11 +2320,11 @@ struct SignInView: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         if !collapsesHeroStage {
-                            Spacer(minLength: compact ? 8 : 16)
+                            Spacer(minLength: compact ? 58 : 66)
 
                             editorialBrandStage(compact: compact)
-                                .padding(.top, compact ? 10 : 18)
-                                .padding(.bottom, compact ? 18 : 24)
+                                .padding(.top, compact ? 4 : 8)
+                                .padding(.bottom, compact ? 18 : 26)
                                 .transition(
                                     reduceMotion
                                         ? .identity
@@ -2450,35 +2450,54 @@ struct SignInView: View {
             }
         }
         .background(SavvyCutoutEditorialPalette.paper.ignoresSafeArea())
-        .overlay(alignment: .topLeading) {
-            if let onBack, !collapsesHeroStage {
-                Button {
-                    SaveHaptics.tap()
-                    onBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(SavvyCutoutEditorialPalette.ink)
-                        .frame(width: 44, height: 44)
-                        .background(SavvyCutoutEditorialPalette.canvas, in: Circle())
-                        .overlay(
-                            Circle()
-                                .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
-                        .contentShape(Circle())
+        .overlay(alignment: .top) {
+            if !collapsesHeroStage {
+                ZStack {
+                    Image("SavvyWordmark")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: 23)
+                        .foregroundStyle(SavvyCutoutEditorialPalette.ink.opacity(0.92))
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("Savvy")
+                        .accessibilityAddTraits(.isHeader)
+
+                    HStack {
+                        if let onBack {
+                            Button {
+                                SaveHaptics.tap()
+                                onBack()
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(SavvyCutoutEditorialPalette.ink)
+                                    .frame(width: 44, height: 44)
+                                    .background(SavvyCutoutEditorialPalette.canvas, in: Circle())
+                                    .overlay(
+                                        Circle()
+                                            .stroke(SavvyCutoutEditorialPalette.hairline, lineWidth: 0.75)
+                                    )
+                                    .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(SignInCutoutPressStyle(reduceMotion: reduceMotion))
+                            .accessibilityLabel(languageSettings.localized(
+                                english: "Back",
+                                traditionalChinese: "返回",
+                                simplifiedChinese: "返回",
+                                japanese: "戻る",
+                                korean: "뒤로"
+                            ))
+                            .accessibilityIdentifier("signin.back")
+                        }
+                        Spacer()
+                    }
                 }
-                .buttonStyle(SignInCutoutPressStyle(reduceMotion: reduceMotion))
-                .padding(.leading, 20)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .padding(.horizontal, 20)
                 .padding(.top, 8)
-                .accessibilityLabel(languageSettings.localized(
-                    english: "Back",
-                    traditionalChinese: "返回",
-                    simplifiedChinese: "返回",
-                    japanese: "戻る",
-                    korean: "뒤로"
-                ))
-                .accessibilityIdentifier("signin.back")
             }
         }
         .preferredColorScheme(.light)
@@ -2514,7 +2533,7 @@ struct SignInView: View {
         let centerHeight: CGFloat = compact ? 82 : 94
         let sideOffset: CGFloat = compact ? 54 : 62
 
-        return VStack(spacing: compact ? 12 : 16) {
+        return VStack(spacing: compact ? 16 : 20) {
             // Fanned Polaroid-style saved place cards echoing Savvy's editorial gallery language.
             ZStack {
                 SavvyCutoutPhotoCard(
@@ -2550,15 +2569,7 @@ struct SignInView: View {
             }
             .frame(height: compact ? 92 : 106)
 
-            Image("SavvyWordmark")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(height: compact ? 25 : 29)
-                .foregroundStyle(SavvyCutoutEditorialPalette.ink)
-                .accessibilityLabel("Savvy")
-
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 Text(languageSettings.localized(
                     english: "Keep every spot worth going back to",
                     traditionalChinese: "存下每一間不想忘記的好店",

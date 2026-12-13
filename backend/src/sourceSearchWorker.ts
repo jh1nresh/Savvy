@@ -1,7 +1,9 @@
 import {
   analyzeSocialCaption,
   preserveGroundedSemanticResult,
+  resolveGooglePlaceId,
   type SemanticAnalysisResult,
+  type SemanticMapPlaceProvider,
   type SocialSemanticAnalysisInput,
 } from "./socialSemanticExtraction.js";
 import { canonicalSourceURL as canonicalPublicSourceURL } from "./linkPlaceIntelligence.js";
@@ -86,6 +88,8 @@ export type SourceSearchCandidate = {
   longitude?: number;
   placeId?: string;
   googlePlaceId?: string;
+  placeProvider?: SemanticMapPlaceProvider;
+  providerPlaceId?: string;
   mapUrl?: string;
   types?: string[];
   semanticSource?: { name: string; branch?: string | null; address: string };
@@ -369,21 +373,30 @@ export function semanticRecoveryCandidates(
       .filter(field => field != null).map(field => `Source ${field.source} quote: ${field.quote}`)];
     const options = (venue.mapStatus === "matched" || (semanticSource && venue.mapStatus === "ambiguous")) ? venue.matches : [];
     if (options.length) return options.map(match => {
+      const googlePlaceId = resolveGooglePlaceId(match);
       const quickFacts = buildCandidateQuickFacts({
         venueName: match.name,
         matchedPlace: match,
-        verifiedPlaceId: match.id,
+        verifiedPlaceId: googlePlaceId,
         textPrice,
         captionBookingUrl,
       });
       const suggestedActions = quickFacts
         ? buildSuggestedActions({ hasCandidates: true, quickFacts })
         : undefined;
+      const providerEvidence = googlePlaceId
+        ? `Google Place ID: ${googlePlaceId}`
+        : match.provider === "amap"
+          ? `Amap Place ID: ${match.id}`
+          : `Catalog Place ID: ${match.id}`;
       return {
         name: match.name, address: match.address, semanticSource,
-        latitude: match.latitude, longitude: match.longitude, placeId: match.id,
+        latitude: match.latitude, longitude: match.longitude,
+        ...(googlePlaceId ? { placeId: googlePlaceId } : {}),
+        ...(match.provider ? { placeProvider: match.provider } : {}),
+        ...(!googlePlaceId && match.id.trim() ? { providerPlaceId: match.id.trim() } : {}),
         ...(match.types === undefined ? {} : { types: match.types }),
-        evidence: [...quotes, `Extracted venue: ${name}`, `Map identity: ${venue.mapStatus}`, `Google Place ID: ${match.id}`],
+        evidence: [...quotes, `Extracted venue: ${name}`, `Map identity: ${venue.mapStatus}`, providerEvidence],
         confidence: venue.mapStatus === "matched" ? 0.85 : 0.6,
         missingInfo: ["User confirmation before saving as Map Stamp", ...(venue.mapStatus === "ambiguous" ? ["Choose the correct map candidate"] : [])],
         ...(quickFacts ? { quickFacts } : {}),
@@ -439,6 +452,7 @@ async function enrichCandidatesWithMapsToolsNames(
 
   for (let idx = 0; idx < candidates.length; idx += 1) {
     const candidate = candidates[idx]!;
+    if (candidate.placeProvider === "amap") continue;
     const existingId = candidate.placeId?.trim() || candidate.googlePlaceId?.trim();
     if (existingId && isValidGooglePlaceId(existingId)) continue;
     // Never promote a no-address social candidate to verified placeId/coordinates.

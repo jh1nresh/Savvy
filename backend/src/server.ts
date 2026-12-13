@@ -1,10 +1,11 @@
 import { LinkPlaceIntelligence, placePopularity } from "./linkPlaceIntelligence.js";
 import { createFunnelAnalyticsHandler } from "./funnelAnalytics.js";
-import { analyzeSocialCaption } from "./socialSemanticExtraction.js";
+import { analyzeSocialCaption, defaultGooglePlaceSearch } from "./socialSemanticExtraction.js";
 import {
   PublicUrlExtractionCache,
   composeLayeredExtractionCache,
 } from "./publicUrlExtractionCache.js";
+import { createCostOptimizedPlaceSearch } from "./placeSearchCostWaterfall.js";
 import { capturedSourceTexts, recordCapturedSourceText, completeEmptySourceAnalysis, prepareCandidate, reconcileSavedCandidates, reuseCapture, supersedeSourceOnlyCandidates, duplicateCandidateGroups, supersededCandidateID, externalCandidateEvidence, sameCandidateIdentity, isGenericSourceOnlyCandidate, supersededCandidateIDs } from "./memoryStorage.js";
 import { AnalysisControlError, AnalysisUsageStore, analysisID, analysisLimits, analysisPrices, geminiTokens, normalizeGeminiGenerationConfig, trackAnalysisOperation, withAnalysisUsage } from "./analysisUsage.js";
 import { runAnalysisRecovery } from "./analysisRecovery.js";
@@ -357,6 +358,15 @@ const canonicalSocialPlacesStore = createCanonicalSocialPlacesStore({
   packFilePath: resolveDefaultCanonicalPackPath(process.env),
 });
 const publicUrlExtractionCache = new PublicUrlExtractionCache({ pool });
+const costOptimizedPlaceSearch = createCostOptimizedPlaceSearch({
+  canonicalStore: canonicalSocialPlacesStore,
+  chinaConfig: {
+    usageAuthorized: process.env.AMAP_USAGE_AUTHORIZED === "true",
+    internationalApiKey: process.env.AMAP_INTERNATIONAL_WEB_SERVICE_KEY,
+    domesticApiKey: process.env.AMAP_WEB_SERVICE_KEY,
+  },
+  googleSearch: defaultGooglePlaceSearch,
+});
 const onDemandReviewRefresher = createOnDemandReviewRefresher({
   pool,
   getPlace: (id) => canonicalSocialPlacesStore.getPlace(id),
@@ -2626,6 +2636,7 @@ async function handleShareExtension(
                 publicCache: publicUrlExtractionCache,
                 provenance: context?.provenance ?? { kind: "owner_private" },
               }),
+              search: costOptimizedPlaceSearch,
             }),
           }));
         const providerFailed = recovery.receipt.failureReason?.kind === "provider_failure";
@@ -4793,8 +4804,11 @@ async function handleCaptureSearchRecovery(
               publicCache: publicUrlExtractionCache,
               provenance: context?.provenance ?? { kind: "owner_private" },
             });
-            const semantic = await analyzeSocialCaption(source, { cache: layeredCache,
-              onCacheUsage: event => { if (event.status === "hit") extractionCacheHits += 1; } });
+            const semantic = await analyzeSocialCaption(source, {
+              cache: layeredCache,
+              search: costOptimizedPlaceSearch,
+              onCacheUsage: event => { if (event.status === "hit") extractionCacheHits += 1; },
+            });
             if (semantic.status === "analysis_pending") return semantic;
             const feedback = await intelligence.feedback(semantic).catch(() => ({result:semantic,applied:0}));
             correctionsApplied += feedback.applied;

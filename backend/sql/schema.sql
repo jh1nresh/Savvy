@@ -56,6 +56,7 @@ declare
         'place_visibility',
         'places',
         'profiles',
+        'public_url_extraction_cache',
         'recommendation_analysis_receipts',
         'recommendation_items',
         'recommendation_outcomes',
@@ -2201,6 +2202,18 @@ drop trigger if exists update_editorial_place_social_links_updated_at on editori
 create trigger update_editorial_place_social_links_updated_at before update on editorial_place_social_links
     for each row execute procedure update_updated_at();
 
+create table if not exists public_url_extraction_cache (
+    source_key text not null check (source_key ~ '^[a-f0-9]{64}$'),
+    input_key text not null check (input_key ~ '^[a-f0-9]{64}$'),
+    extracted jsonb not null check (octet_length(extracted::text) <= 65536),
+    expires_at timestamptz not null,
+    created_at timestamptz not null default clock_timestamp(),
+    primary key (source_key, input_key)
+);
+
+create index if not exists idx_public_url_extraction_cache_expires
+    on public_url_extraction_cache (expires_at);
+
 -- Backend-owned table privacy boundary
 -- Explicit source-owned allowlist: never blanket-revoke existing public tables.
 -- Apply in the intended schema as its backend table creator/owner. Browser
@@ -2274,6 +2287,7 @@ declare
         'place_visibility',
         'places',
         'profiles',
+        'public_url_extraction_cache',
         'recommendation_analysis_receipts',
         'recommendation_items',
         'recommendation_outcomes',

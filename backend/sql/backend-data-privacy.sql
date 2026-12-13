@@ -79,6 +79,7 @@ declare
         'place_visibility',
         'places',
         'profiles',
+        'public_url_extraction_cache',
         'recommendation_analysis_receipts',
         'recommendation_items',
         'recommendation_outcomes',

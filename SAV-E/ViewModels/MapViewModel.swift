@@ -4256,6 +4256,10 @@ final class MapViewModel: ObservableObject {
         focusSavedPlace(first, extraCount: importedPlaces.count - 1)
         syncSavedPlaceLimitCache()
         recordFirstPlaceSavedFunnelEventIfNeeded(source: source)
+        SaveAppStoreReviewPrompt.shared.requestIfEligible(
+            for: .confirmedMapStamp(totalConfirmedPlaces: places.count),
+            isReviewerDemo: authService.isReviewerDemo
+        )
     }
 
     private func recordFirstPlaceSavedFunnelEventIfNeeded(source: String) {

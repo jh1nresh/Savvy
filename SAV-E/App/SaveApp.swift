@@ -2668,13 +2668,14 @@ struct SignInView: View {
         }
 
         var attributed = AttributedString(fullText)
-        if let termsURL = URL(string: SAVEProAccessPolicy.Legal.termsURL),
+        let languageCode = languageSettings.language.rawValue
+        if let termsURL = SAVEProAccessPolicy.Legal.termsURL(languageCode: languageCode),
            let range = attributed.range(of: termsTitle) {
             attributed[range].link = termsURL
             attributed[range].foregroundColor = SavvyCutoutEditorialPalette.muted
             attributed[range].underlineStyle = .single
         }
-        if let privacyURL = URL(string: SAVEProAccessPolicy.Legal.privacyURL),
+        if let privacyURL = SAVEProAccessPolicy.Legal.privacyURL(languageCode: languageCode),
            let range = attributed.range(of: privacyTitle) {
             attributed[range].link = privacyURL
             attributed[range].foregroundColor = SavvyCutoutEditorialPalette.muted

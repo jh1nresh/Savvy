@@ -135,9 +135,26 @@ nonisolated struct SavvyClipPolicyConfig: Equatable, Sendable {
         freeSavedPlaceLimit: 15,
         freeTrialDays: 7,
         showsAutomaticLaunchPaywall: false,
-        termsURL: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/",
+        termsURL: "https://savvy.jeezlabs.io/terms",
         privacyURL: "https://savvy.jeezlabs.io/privacy"
     )
+
+    func localizedTermsURL(language: SavvyClipLanguage) -> URL? {
+        Self.appendingLanguage(language.rawValue, to: termsURL)
+    }
+
+    func localizedPrivacyURL(language: SavvyClipLanguage) -> URL? {
+        Self.appendingLanguage(language.rawValue, to: privacyURL)
+    }
+
+    private static func appendingLanguage(_ code: String, to rawURL: String) -> URL? {
+        guard var components = URLComponents(string: rawURL) else { return nil }
+        var queryItems = components.queryItems ?? []
+        queryItems.removeAll { $0.name == "lang" }
+        queryItems.append(URLQueryItem(name: "lang", value: code))
+        components.queryItems = queryItems
+        return components.url
+    }
 }
 
 // MARK: - Instant Shared Place Model (0-Step Apple HIG App Clip)

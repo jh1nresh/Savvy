@@ -687,6 +687,115 @@ final class SavvyPaywallTests: XCTestCase {
             XCTAssertNotNil(timeline)
             XCTAssertNotEqual(timeline, SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english))
         }
+
+        // Guideline 3.1.2: 7-day trial disclosure must state the 24-hour cancellation window in all 5 locales.
+        let expected24hTokens: [AppLanguage: String] = [
+            .english: "24 hours",
+            .traditionalChinese: "24 小時",
+            .simplifiedChinese: "24 小时",
+            .japanese: "24時間",
+            .korean: "24시간",
+        ]
+        for (language, token) in expected24hTokens {
+            let disclosure = SavvyPaywallRenewalCopy.disclosure(for: annual, language: language)
+            XCTAssertTrue(
+                disclosure.contains(token),
+                "7-day trial disclosure must mention 24h cancellation window (\(token)) for \(language); got: \(disclosure)"
+            )
+        }
+    }
+
+    func testLegalURLsAndLocaleSyncQueryParameters() throws {
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.termsURL, "https://savvy.jeezlabs.io/terms")
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.privacyURL, "https://savvy.jeezlabs.io/privacy")
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.supportURL, "https://savvy.jeezlabs.io/support")
+        XCTAssertEqual(
+            SAVEProAccessPolicy.Legal.appleStandardEULAURL,
+            "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/"
+        )
+
+        for language in AppLanguage.allCases {
+            let expected = language.rawValue
+            XCTAssertEqual(
+                SAVEProAccessPolicy.Legal.termsURL(languageCode: expected)?.absoluteString,
+                "https://savvy.jeezlabs.io/terms?lang=\(expected)"
+            )
+            XCTAssertEqual(
+                SAVEProAccessPolicy.Legal.privacyURL(languageCode: expected)?.absoluteString,
+                "https://savvy.jeezlabs.io/privacy?lang=\(expected)"
+            )
+            XCTAssertEqual(
+                SAVEProAccessPolicy.Legal.supportURL(languageCode: expected)?.absoluteString,
+                "https://savvy.jeezlabs.io/support?lang=\(expected)"
+            )
+        }
+
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "zh-TW"), "zh-Hant")
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "zh_CN"), "zh-Hans")
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "en_US"), "en")
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "ja-JP"), "ja")
+        XCTAssertEqual(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: "ko_KR"), "ko")
+        XCTAssertNil(SAVEProAccessPolicy.Legal.canonicalWebLanguageCode(for: nil))
+        XCTAssertEqual(
+            SAVEProAccessPolicy.Legal.privacyURL(languageCode: nil)?.absoluteString,
+            "https://savvy.jeezlabs.io/privacy"
+        )
+    }
+
+    func testPrivacyInfoManifestsDeclareAnalyticsPhotosAndAudio() throws {
+        let iosRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let mainManifestURL = iosRoot.appendingPathComponent("SAV-E/Resources/PrivacyInfo.xcprivacy")
+        let mainData = try Data(contentsOf: mainManifestURL)
+        let mainPlist = try XCTUnwrap(
+            try PropertyListSerialization.propertyList(from: mainData, format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(mainPlist["NSPrivacyTracking"] as? Bool, false)
+        let mainTypes = try XCTUnwrap(mainPlist["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+        let mainByType = Dictionary(
+            uniqueKeysWithValues: mainTypes.compactMap { entry -> (String, [String: Any])? in
+                guard let name = entry["NSPrivacyCollectedDataType"] as? String else { return nil }
+                return (name, entry)
+            }
+        )
+
+        let interaction = try XCTUnwrap(mainByType["NSPrivacyCollectedDataTypeProductInteraction"])
+        XCTAssertEqual(interaction["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
+        XCTAssertEqual(interaction["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
+        XCTAssertEqual(
+            interaction["NSPrivacyCollectedDataTypePurposes"] as? [String],
+            ["NSPrivacyCollectedDataTypePurposeAnalytics"]
+        )
+
+        let photos = try XCTUnwrap(mainByType["NSPrivacyCollectedDataTypePhotosorVideos"])
+        XCTAssertEqual(photos["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
+        XCTAssertEqual(photos["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
+        XCTAssertEqual(
+            photos["NSPrivacyCollectedDataTypePurposes"] as? [String],
+            ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]
+        )
+
+        let audio = try XCTUnwrap(mainByType["NSPrivacyCollectedDataTypeAudioData"])
+        XCTAssertEqual(audio["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
+        XCTAssertEqual(audio["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
+        XCTAssertEqual(
+            audio["NSPrivacyCollectedDataTypePurposes"] as? [String],
+            ["NSPrivacyCollectedDataTypePurposeAppFunctionality"]
+        )
+
+        let shareManifestURL = iosRoot.appendingPathComponent("SAV-EShareExtension/PrivacyInfo.xcprivacy")
+        let shareData = try Data(contentsOf: shareManifestURL)
+        let sharePlist = try XCTUnwrap(
+            try PropertyListSerialization.propertyList(from: shareData, format: nil) as? [String: Any]
+        )
+        let shareTypes = try XCTUnwrap(sharePlist["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+        XCTAssertTrue(
+            shareTypes.contains { ($0["NSPrivacyCollectedDataType"] as? String) == "NSPrivacyCollectedDataTypePhotosorVideos" },
+            "SAV-EShareExtension PrivacyInfo.xcprivacy must declare PhotosorVideos for shared screenshots"
+        )
     }
 
     @MainActor

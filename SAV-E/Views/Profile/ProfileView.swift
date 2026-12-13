@@ -299,6 +299,7 @@ private enum OfflineVaultLoadState: Equatable {
 
 struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.appLanguageSettings) private var languageSettings
     @StateObject private var viewModel = ProfileViewModel()
     @State private var showEditProfile = false
@@ -364,6 +365,8 @@ struct ProfileView: View {
                 }
 
                 compactProAndVaultCard
+
+                compactLegalAndSupportCard
 
                 compactPreferencesAndAccountCard
             }
@@ -642,6 +645,91 @@ struct ProfileView: View {
         .compactProfileCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.proAndVaultCard")
+    }
+
+    private var compactLegalAndSupportCard: some View {
+        let languageCode = languageSettings.language.rawValue
+        return VStack(alignment: .leading, spacing: 4) {
+            compactHeading(
+                languageSettings.localized(
+                    english: "Support & Legal",
+                    traditionalChinese: "支援與法律條款",
+                    simplifiedChinese: "支持与法律条款",
+                    japanese: "サポートと規約",
+                    korean: "지원 및 법적 고지"
+                )
+            )
+            if let manageURL = SAVEProAccessPolicy.Legal.manageSubscriptionsDestinationURL {
+                compactButton(
+                    icon: "creditcard",
+                    title: languageSettings.localized(
+                        english: "Manage Subscription",
+                        traditionalChinese: "管理訂閱",
+                        simplifiedChinese: "管理订阅",
+                        japanese: "サブスクリプション管理",
+                        korean: "구독 관리"
+                    ),
+                    accessibilityIdentifier: "profile.manageSubscription"
+                ) {
+                    SaveHaptics.tap()
+                    openURL(manageURL)
+                }
+                Divider().overlay(ProfileEditsPalette.hairline)
+            }
+            if let supportURL = SAVEProAccessPolicy.Legal.supportURL(languageCode: languageCode) {
+                compactButton(
+                    icon: "questionmark.circle",
+                    title: languageSettings.localized(
+                        english: "Support",
+                        traditionalChinese: "幫助與支援",
+                        simplifiedChinese: "帮助与支持",
+                        japanese: "サポート",
+                        korean: "고객 지원"
+                    ),
+                    accessibilityIdentifier: "profile.support"
+                ) {
+                    SaveHaptics.tap()
+                    openURL(supportURL)
+                }
+                Divider().overlay(ProfileEditsPalette.hairline)
+            }
+            if let privacyURL = SAVEProAccessPolicy.Legal.privacyURL(languageCode: languageCode) {
+                compactButton(
+                    icon: "hand.raised",
+                    title: languageSettings.localized(
+                        english: "Privacy Policy",
+                        traditionalChinese: "隱私政策",
+                        simplifiedChinese: "隐私政策",
+                        japanese: "プライバシーポリシー",
+                        korean: "개인정보 처리방침"
+                    ),
+                    accessibilityIdentifier: "profile.privacyPolicy"
+                ) {
+                    SaveHaptics.tap()
+                    openURL(privacyURL)
+                }
+                Divider().overlay(ProfileEditsPalette.hairline)
+            }
+            if let termsURL = SAVEProAccessPolicy.Legal.termsURL(languageCode: languageCode) {
+                compactButton(
+                    icon: "doc.text",
+                    title: languageSettings.localized(
+                        english: "Terms of Use",
+                        traditionalChinese: "使用條款",
+                        simplifiedChinese: "使用条款",
+                        japanese: "利用規約",
+                        korean: "이용약관"
+                    ),
+                    accessibilityIdentifier: "profile.termsOfUse"
+                ) {
+                    SaveHaptics.tap()
+                    openURL(termsURL)
+                }
+            }
+        }
+        .compactProfileCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("profile.legalAndSupportCard")
     }
 
     private var compactPreferencesAndAccountCard: some View {

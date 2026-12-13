@@ -14,6 +14,14 @@ final class SavvyClipOnboardingPaywallTests: XCTestCase {
         XCTAssertEqual(clipPolicy.showsAutomaticLaunchPaywall, SAVEProAccessPolicy.showsAutomaticLaunchPaywall)
         XCTAssertEqual(clipPolicy.termsURL, SAVEProAccessPolicy.Legal.termsURL)
         XCTAssertEqual(clipPolicy.privacyURL, SAVEProAccessPolicy.Legal.privacyURL)
+        XCTAssertEqual(
+            clipPolicy.localizedTermsURL(language: .traditionalChinese)?.absoluteString,
+            "https://savvy.jeezlabs.io/terms?lang=zh-Hant"
+        )
+        XCTAssertEqual(
+            clipPolicy.localizedPrivacyURL(language: .japanese)?.absoluteString,
+            "https://savvy.jeezlabs.io/privacy?lang=ja"
+        )
     }
 
     // MARK: - Language Resolution

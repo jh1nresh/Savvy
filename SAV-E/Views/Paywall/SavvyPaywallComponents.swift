@@ -633,11 +633,11 @@ enum SavvyPaywallRenewalCopy {
 
         if let trialDays = plan.freeTrialDays, trialDays > 0 {
             return language.localized(
-                english: "Free for \(trialDays) days, then \(plan.displayPrice)/\(englishPeriod). Auto-renews; cancel anytime in Settings.",
-                traditionalChinese: "免費試用 \(trialDays) 天，之後每 \(zhHantPeriod) \(plan.displayPrice)。自動續訂，可隨時於「設定」取消。",
-                simplifiedChinese: "免费试用 \(trialDays) 天，之后每 \(zhHansPeriod) \(plan.displayPrice)。自动续订，可随时在“设置”中取消。",
-                japanese: "\(trialDays)日間無料、その後は \(jaPeriod) ごとに \(plan.displayPrice)。自動更新・「設定」からいつでもキャンセル可能。",
-                korean: "\(trialDays)일 무료 체험 후 \(koPeriod)마다 \(plan.displayPrice). 자동 갱신되며 ‘설정’에서 언제든 취소할 수 있습니다."
+                english: "Free for \(trialDays) days, then \(plan.displayPrice)/\(englishPeriod). Auto-renews unless cancelled at least 24 hours before renewal in Settings.",
+                traditionalChinese: "免費試用 \(trialDays) 天，之後每 \(zhHantPeriod) \(plan.displayPrice)。自動續訂，除非於續訂前至少 24 小時在「設定」取消。",
+                simplifiedChinese: "免费试用 \(trialDays) 天，之后每 \(zhHansPeriod) \(plan.displayPrice)。自动续订，除非在续订前至少 24 小时于“设置”中取消。",
+                japanese: "\(trialDays)日間無料、その後は \(jaPeriod) ごとに \(plan.displayPrice)。更新の24時間前までに「設定」でキャンセルしない限り自動更新されます。",
+                korean: "\(trialDays)일 무료 체험 후 \(koPeriod)마다 \(plan.displayPrice). 갱신 최소 24시간 전까지 ‘설정’에서 취소하지 않으면 자동 갱신됩니다."
             )
         }
         return language.localized(
@@ -868,7 +868,9 @@ struct SavvyPaywallLegalFooter: View {
 
             footerDot
 
-            if let termsURL = URL(string: SAVEProAccessPolicy.Legal.termsURL) {
+            if let termsURL = SAVEProAccessPolicy.Legal.termsURL(
+                languageCode: languageSettings.language.rawValue
+            ) {
                 Link(destination: termsURL) {
                     Text(languageSettings.localized(
                         english: "Terms",
@@ -887,7 +889,9 @@ struct SavvyPaywallLegalFooter: View {
 
             footerDot
 
-            if let privacyURL = URL(string: SAVEProAccessPolicy.Legal.privacyURL) {
+            if let privacyURL = SAVEProAccessPolicy.Legal.privacyURL(
+                languageCode: languageSettings.language.rawValue
+            ) {
                 Link(destination: privacyURL) {
                     Text(languageSettings.localized(
                         english: "Privacy",

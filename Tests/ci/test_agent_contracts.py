@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Executable contract lints replacing prose rules from AGENTS.md and DESIGN*.md."""
 
+import plistlib
 import re
 import unittest
 from pathlib import Path
@@ -460,6 +461,50 @@ class AgentContractLintTests(unittest.TestCase):
             photo,
             "Raw MKLookAroundSceneRequest captured in @Sendable onCancel fails Swift 6 compilation on Xcode 26.6",
         )
+
+    def test_privacy_manifests_and_legal_links_contracts(self):
+        main_plist = plistlib.loads((ROOT / "SAV-E/Resources/PrivacyInfo.xcprivacy").read_bytes())
+        self.assertIs(main_plist.get("NSPrivacyTracking"), False)
+        main_by_type = {
+            item["NSPrivacyCollectedDataType"]: item
+            for item in main_plist.get("NSPrivacyCollectedDataTypes", [])
+        }
+        self.assertIn("NSPrivacyCollectedDataTypeProductInteraction", main_by_type)
+        self.assertIs(main_by_type["NSPrivacyCollectedDataTypeProductInteraction"]["NSPrivacyCollectedDataTypeLinked"], False)
+        self.assertEqual(
+            main_by_type["NSPrivacyCollectedDataTypeProductInteraction"]["NSPrivacyCollectedDataTypePurposes"],
+            ["NSPrivacyCollectedDataTypePurposeAnalytics"],
+        )
+        self.assertIn("NSPrivacyCollectedDataTypePhotosorVideos", main_by_type)
+        self.assertIn("NSPrivacyCollectedDataTypeAudioData", main_by_type)
+
+        share_plist = plistlib.loads((ROOT / "SAV-EShareExtension/PrivacyInfo.xcprivacy").read_bytes())
+        share_types = {
+            item["NSPrivacyCollectedDataType"]
+            for item in share_plist.get("NSPrivacyCollectedDataTypes", [])
+        }
+        self.assertIn("NSPrivacyCollectedDataTypePhotosorVideos", share_types)
+
+        clip_plist = plistlib.loads((ROOT / "SAV-EClip/PrivacyInfo.xcprivacy").read_bytes())
+        self.assertIs(clip_plist.get("NSPrivacyTracking"), False)
+
+        policy = (ROOT / "SAV-EShared/SAVEProAccessPolicy.swift").read_text(encoding="utf-8")
+        self.assertIn('termsURL = "https://savvy.jeezlabs.io/terms"', policy)
+        self.assertIn('privacyURL = "https://savvy.jeezlabs.io/privacy"', policy)
+        self.assertIn('supportURL = "https://savvy.jeezlabs.io/support"', policy)
+
+        profile = (ROOT / "SAV-E/Views/Profile/ProfileView.swift").read_text(encoding="utf-8")
+        for ident in (
+            "profile.manageSubscription",
+            "profile.support",
+            "profile.privacyPolicy",
+            "profile.termsOfUse",
+        ):
+            self.assertIn(f'"{ident}"', profile)
+
+        stale_privacy = (ROOT / "save-rn/public/privacy/index.html").read_text(encoding="utf-8")
+        self.assertIn("https://savvy.jeezlabs.io/privacy", stale_privacy)
+        self.assertNotIn("June 25, 2026", stale_privacy)
 
 
 if __name__ == "__main__":

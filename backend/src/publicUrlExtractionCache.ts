@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import type { Pool } from "pg";
 import { canonicalSourceURL } from "./linkPlaceIntelligence.js";
 import type { SemanticExtractionCache } from "./socialSemanticExtraction.js";
 
-type Queryable = Pick<Pool, "query">;
+type Queryable = {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
+};
 
 const HEX_64 = /^[a-f0-9]{64}$/;
 const PUBLIC_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -11,6 +12,23 @@ const PUBLIC_CACHE_MAX_BYTES = 64_000;
 const PUBLIC_CACHE_MAX_MEM_ENTRIES = 1_000;
 
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+
+/**
+ * Explicit provenance token required before touching the cross-user L0 cache.
+ *
+ * Only `verified_public_fetch` (where the server fetched the public page from an
+ * allowlisted URL and zero client-supplied caption/OCR/private text entered the
+ * extraction input) may read from or write to `public_url_extraction_cache`.
+ * All client-supplied, mixed, or unresolved inputs MUST use `owner_private`.
+ */
+export type ExtractionCacheProvenance =
+  | { readonly kind: "verified_public_fetch"; readonly verifiedSourceUrl: string }
+  | { readonly kind: "owner_private" };
+
+function resolveVerifiedPublicUrl(provenance: ExtractionCacheProvenance | undefined): string | undefined {
+  if (!provenance || provenance.kind !== "verified_public_fetch") return undefined;
+  return canonicalSourceURL(provenance.verifiedSourceUrl);
+}
 
 function isUndefinedTableError(error: unknown): boolean {
   return (
@@ -30,7 +48,7 @@ function lruSet<V>(map: Map<string, V>, key: string, value: V, maxEntries: numbe
   }
 }
 
-function parseAndSerializeExtraction(raw: unknown): { parsed: unknown; serialized: string } | undefined {
+function validateAndSerializeExtraction(raw: unknown): string | undefined {
   let parsed: unknown;
   let serialized: string;
   try {
@@ -48,7 +66,7 @@ function parseAndSerializeExtraction(raw: unknown): { parsed: unknown; serialize
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
   if (!Array.isArray((parsed as { venues?: unknown }).venues)) return undefined;
-  return { parsed, serialized };
+  return serialized;
 }
 
 export interface PublicUrlExtractionCacheOptions {
@@ -61,12 +79,13 @@ export interface PublicUrlExtractionCacheOptions {
 /**
  * L0 Cross-User Public Social URL Extraction Cache (30-day TTL).
  *
- * Privacy invariant:
- *   - Requires BOTH a verified public social URL (`canonicalSourceURL`) AND an exact
- *     64-hex `inputKey` (which hashes model + full prompt text).
- *   - Two users hit the same entry ONLY when they share the exact same public URL
- *     and identical fetched public post text. Private notes / non-URL text never cross.
- *   - Gracefully falls back to bounded in-memory LRU if the optional DB table does not exist.
+ * Privacy invariants:
+ *   - Requires explicit `verified_public_fetch` provenance with an allowlisted
+ *     server-resolved `verifiedSourceUrl` AND an exact 64-hex `inputKey`.
+ *   - Client-supplied caption/OCR or mixed private evidence is rejected at the
+ *     type and runtime boundary and never read from or written to this cache.
+ *   - Gracefully falls back to bounded in-memory LRU if the optional DB table
+ *     is not yet migrated (PG 42P01), without tripping on transient DB errors.
  */
 export class PublicUrlExtractionCache {
   private readonly pool?: Queryable;
@@ -78,13 +97,19 @@ export class PublicUrlExtractionCache {
 
   constructor(options: PublicUrlExtractionCacheOptions = {}) {
     this.pool = options.pool;
-    this.ttlMs = Math.max(60_000, options.ttlMs ?? PUBLIC_CACHE_TTL_MS);
-    this.maxMemEntries = Math.max(16, options.maxMemEntries ?? PUBLIC_CACHE_MAX_MEM_ENTRIES);
+    const rawTtl = options.ttlMs;
+    this.ttlMs = typeof rawTtl === "number" && Number.isFinite(rawTtl)
+      ? Math.max(60_000, rawTtl)
+      : PUBLIC_CACHE_TTL_MS;
+    const rawMax = options.maxMemEntries;
+    this.maxMemEntries = typeof rawMax === "number" && Number.isFinite(rawMax)
+      ? Math.max(16, Math.floor(rawMax))
+      : PUBLIC_CACHE_MAX_MEM_ENTRIES;
     this.now = options.now ?? (() => Date.now());
   }
 
-  async load(sourceUrl: unknown, inputKey: string): Promise<unknown | undefined> {
-    const canonical = canonicalSourceURL(sourceUrl);
+  async load(provenance: ExtractionCacheProvenance, inputKey: string): Promise<unknown | undefined> {
+    const canonical = resolveVerifiedPublicUrl(provenance);
     if (!canonical || !HEX_64.test(inputKey)) return undefined;
     const sourceKey = sha256(canonical);
     const ck = `${sourceKey}:${inputKey}`;
@@ -109,26 +134,29 @@ export class PublicUrlExtractionCache {
       );
       const row = rows[0];
       if (!row || row.extracted === undefined) return undefined;
-      const serialized = JSON.stringify(row.extracted);
-      const expiresAtMs = Number(row.expires_ms) || nowMs + this.ttlMs;
+      const rawExpires = Number(row.expires_ms);
+      const expiresAtMs = Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : nowMs + this.ttlMs;
+      if (expiresAtMs <= nowMs) return undefined;
+      const serialized = validateAndSerializeExtraction(row.extracted);
+      if (!serialized) return undefined;
       lruSet(this.mem, ck, { serialized, expiresAtMs }, this.maxMemEntries);
-      return JSON.parse(serialized);
+      return typeof row.extracted === "string" ? JSON.parse(serialized) : row.extracted;
     } catch (error) {
       if (isUndefinedTableError(error)) this.dbTableMissing = true;
       return undefined;
     }
   }
 
-  async save(sourceUrl: unknown, inputKey: string, raw: unknown): Promise<void> {
-    const canonical = canonicalSourceURL(sourceUrl);
+  async save(provenance: ExtractionCacheProvenance, inputKey: string, raw: unknown): Promise<void> {
+    const canonical = resolveVerifiedPublicUrl(provenance);
     if (!canonical || !HEX_64.test(inputKey)) return;
-    const validated = parseAndSerializeExtraction(raw);
-    if (!validated) return;
+    const serialized = validateAndSerializeExtraction(raw);
+    if (!serialized) return;
     const sourceKey = sha256(canonical);
     const ck = `${sourceKey}:${inputKey}`;
     const expiresAtMs = this.now() + this.ttlMs;
 
-    lruSet(this.mem, ck, { serialized: validated.serialized, expiresAtMs }, this.maxMemEntries);
+    lruSet(this.mem, ck, { serialized, expiresAtMs }, this.maxMemEntries);
 
     if (!this.pool || this.dbTableMissing) return;
     try {
@@ -140,7 +168,7 @@ export class PublicUrlExtractionCache {
            extracted = excluded.extracted,
            expires_at = excluded.expires_at,
            created_at = clock_timestamp()`,
-        [sourceKey, inputKey, validated.serialized, String(ttlSeconds)],
+        [sourceKey, inputKey, serialized, String(ttlSeconds)],
       );
     } catch (error) {
       if (isUndefinedTableError(error)) this.dbTableMissing = true;
@@ -158,14 +186,43 @@ export interface LayeredExtractionCacheStats {
 /**
  * Composes owner-private cache with L0 cross-user public URL cache without
  * modifying or weakening owner-private isolation.
+ *
+ * When `provenance` is not a verified public fetch (or its URL is not allowlisted),
+ * the shared L0 cache is strictly bypassed for both reads and writes.
  */
 export function composeLayeredExtractionCache(options: {
   ownerCache: SemanticExtractionCache;
   publicCache: PublicUrlExtractionCache;
-  sourceUrl: unknown;
+  provenance: ExtractionCacheProvenance;
   stats?: LayeredExtractionCacheStats;
 }): SemanticExtractionCache {
-  const { ownerCache, publicCache, sourceUrl, stats } = options;
+  const { ownerCache, publicCache, provenance, stats } = options;
+  const verifiedUrl = resolveVerifiedPublicUrl(provenance);
+
+  if (!verifiedUrl) {
+    if (!stats) return ownerCache;
+    return {
+      load: async (key: string) => {
+        const own = await ownerCache.load(key);
+        if (own !== undefined) {
+          stats.ownerHits += 1;
+          return own;
+        }
+        stats.misses += 1;
+        return undefined;
+      },
+      save: async (key: string, raw: unknown) => {
+        stats.saves += 1;
+        await ownerCache.save(key, raw);
+      },
+    };
+  }
+
+  const verifiedProvenance: ExtractionCacheProvenance = {
+    kind: "verified_public_fetch",
+    verifiedSourceUrl: verifiedUrl,
+  };
+
   return {
     load: async (key: string) => {
       const own = await ownerCache.load(key);
@@ -173,7 +230,7 @@ export function composeLayeredExtractionCache(options: {
         if (stats) stats.ownerHits += 1;
         return own;
       }
-      const shared = await publicCache.load(sourceUrl, key);
+      const shared = await publicCache.load(verifiedProvenance, key);
       if (shared !== undefined) {
         if (stats) stats.l0PublicHits += 1;
         try {
@@ -190,7 +247,7 @@ export function composeLayeredExtractionCache(options: {
       if (stats) stats.saves += 1;
       await ownerCache.save(key, raw);
       try {
-        await publicCache.save(sourceUrl, key, raw);
+        await publicCache.save(verifiedProvenance, key, raw);
       } catch {
         /* public cache errors must never break owner analysis */
       }

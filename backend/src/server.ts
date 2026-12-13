@@ -2613,11 +2613,6 @@ async function handleShareExtension(
         await analysisUsageStore.start(session.ownerId, input.analysisId, false, true);
         usageStarted = true;
         const ownerCache = new LinkPlaceIntelligence(pool).ownerCache(session.ownerId);
-        const layeredCache = composeLayeredExtractionCache({
-          ownerCache,
-          publicCache: publicUrlExtractionCache,
-          sourceUrl: input.sourceUrl,
-        });
         const recovery = await withAnalysisUsage(analysisUsageStore, session.ownerId, input.analysisId, () =>
           runSourceSearchRecovery({
             sourceUrl: input.sourceUrl,
@@ -2625,7 +2620,13 @@ async function handleShareExtension(
             ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
           }, undefined, undefined, {
             includeMediaEvidence: false,
-            semanticAnalyzer: source => analyzeSocialCaption(source, { cache: layeredCache }),
+            semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
+              cache: composeLayeredExtractionCache({
+                ownerCache,
+                publicCache: publicUrlExtractionCache,
+                provenance: context?.provenance ?? { kind: "owner_private" },
+              }),
+            }),
           }));
         const providerFailed = recovery.receipt.failureReason?.kind === "provider_failure";
         await analysisUsageStore.finish(
@@ -4783,15 +4784,15 @@ async function handleCaptureSearchRecovery(
         if(!investigating.rows[0]) throw new ApiError(404,"Capture not found");
         investigatingVersion=investigating.rows[0].version;
         const intelligence = new LinkPlaceIntelligence(pool).extractionCache(userId,captureId,input.sourceUrl,String(capture.intelligence_stamp));
-        const layeredCache = composeLayeredExtractionCache({
-          ownerCache: intelligence.cache,
-          publicCache: publicUrlExtractionCache,
-          sourceUrl: input.sourceUrl,
-        });
         let extractionCacheHits = 0, correctionsApplied = 0;
         const recovery=await runSourceSearchRecovery(input,undefined,undefined,{
           persistedSourceResolution:capture.source_resolution,includeMediaEvidence:input.includeMediaEvidence,
-          semanticAnalyzer: async source => {
+          semanticAnalyzer: async (source, context) => {
+            const layeredCache = composeLayeredExtractionCache({
+              ownerCache: intelligence.cache,
+              publicCache: publicUrlExtractionCache,
+              provenance: context?.provenance ?? { kind: "owner_private" },
+            });
             const semantic = await analyzeSocialCaption(source, { cache: layeredCache,
               onCacheUsage: event => { if (event.status === "hit") extractionCacheHits += 1; } });
             if (semantic.status === "analysis_pending") return semantic;

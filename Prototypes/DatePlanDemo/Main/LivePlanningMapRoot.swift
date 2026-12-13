@@ -3156,6 +3156,10 @@ struct LivePlanningMapRoot: View {
                 guard sessionIsCurrent else { throw ReviewCandidateError.signInRequired }
                 try await mapVM.updatePlace(updated)
                 SaveVisitDateStore.shared.recordVisit(for: updated.id, at: Date(), ownerSubject: ownerSubject)
+                SaveAppStoreReviewPrompt.shared.requestIfEligible(
+                    for: .visitedStamp,
+                    isReviewerDemo: authService.isReviewerDemo
+                )
             } catch {
                 capturedError = error
             }
@@ -3183,6 +3187,10 @@ struct LivePlanningMapRoot: View {
                 try await mapVM.updatePlace(place)
                 if status == .visited {
                     SaveVisitDateStore.shared.recordVisit(for: placeID, at: Date(), ownerSubject: ownerSubject)
+                    SaveAppStoreReviewPrompt.shared.requestIfEligible(
+                        for: .visitedStamp,
+                        isReviewerDemo: authService.isReviewerDemo
+                    )
                 }
                 guard !Task.isCancelled, sessionIsCurrent, selected?.id == pin.id,
                       let saved = mapVM.places.first(where: { $0.id == placeID }) else { return }

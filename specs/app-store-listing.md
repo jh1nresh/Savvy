@@ -114,9 +114,9 @@ Savvy 為了那些你真的想記住、也真的想再找到的地方而生。
 | Secondary category | Lifestyle |
 | Price | Free |
 | Age rating | 4+ (no objectionable content) |
-| Privacy Policy URL | `https://sav-e-app.vercel.app/privacy` |
-| Support URL | `https://sav-e-app.vercel.app/support` |
-| Marketing URL | `https://sav-e-app.vercel.app` *(optional)* |
+| Privacy Policy URL | `https://savvy.jeezlabs.io/privacy` |
+| Support URL | `https://savvy.jeezlabs.io/support` |
+| Marketing URL | `https://savvy.jeezlabs.io/?lang=en` *(US)* / `https://savvy.jeezlabs.io/` *(TW)* |
 | Localizations | English (US), Chinese (Traditional) |
 
 ### App Privacy (nutrition label) — data the app uses
@@ -153,3 +153,10 @@ Savvy Pro is an optional auto-renewing subscription for unlimited saved places a
 • Annual: $39.99 (7-day free trial)
 Payment is charged to your Apple Account. Subscriptions renew automatically unless cancelled at least 24 hours before the period ends. Manage or cancel anytime in Settings. Privacy: https://savvy.jeezlabs.io/privacy  Terms: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
 ```
+
+### Pre-Launch ASC Sync Gate (2026-12-13 Audit)
+
+Before releasing `1.0.1` on `2026-12-21`:
+- [ ] Sync US & TW App Store descriptions above into ASC (`id6769216556`) so `Instagram Reels`, `TikTok`, `Threads`, `小紅書`, and the 15-place Free / 7-day Pro trial terms are live (currently missing from live Pre-Order copy).
+- [ ] Verify Privacy (`https://savvy.jeezlabs.io/privacy`), Support (`https://savvy.jeezlabs.io/support`), and US Marketing URL (`https://savvy.jeezlabs.io/?lang=en`) in ASC.
+- [ ] Confirm ASC release timestamp matches launch communications (live Pre-Order Lookup currently reports `2026-12-22T08:00:00Z` = Dec 22 16:00 UTC+8 vs Dec 21 launch copy).

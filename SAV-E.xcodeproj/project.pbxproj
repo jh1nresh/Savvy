@@ -541,6 +541,7 @@
 		9EC0381352FF23295F3BE120 /* GoogleTakeoutImportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleTakeoutImportService.swift; sourceTree = "<group>"; };
 		9EEFED7EEE50C6459B1398D8 /* SavvyClipOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavvyClipOnboardingView.swift; sourceTree = "<group>"; };
 		A14AB379930D3EC98A3F4E0E /* DebugBridgeUI.framework */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.framework; path = DebugBridgeUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1C0E11F7A2B4C8D9E0F1234 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		A2944C860D352EFB7C3B3793 /* PendingShareStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingShareStore.swift; sourceTree = "<group>"; };
 		A2A9D9E72AE73E970028239A /* SavvyOnboardingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavvyOnboardingTests.swift; sourceTree = "<group>"; };
 		A3BC97FBD160B5D7A128ADB3 /* SaveInkLegacyStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveInkLegacyStorage.swift; sourceTree = "<group>"; };
@@ -683,6 +684,7 @@
 				2F84443B1E0D15312B354D38 /* ClipListSavePlanner.swift */,
 				A98BC8A506920B91410F3E95 /* ClipPreviewFixtures.swift */,
 				B48663C61E720DE4BD4915F3 /* ClipSaveService.swift */,
+				A1C0E11F7A2B4C8D9E0F1234 /* Info.plist */,
 				53F20E2499F30A39DBD865DC /* Localizable.xcstrings */,
 				A2944C860D352EFB7C3B3793 /* PendingShareStore.swift */,
 				94C7FC27BB2A4814C9563706 /* PrivacyInfo.xcprivacy */,
@@ -1983,31 +1985,9 @@
 				CURRENT_PROJECT_VERSION = 253;
 				DEVELOPMENT_TEAM = JC6858UYM9;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_GENERATION_MODE = GeneratedFile;
+				INFOPLIST_FILE = "SAV-EClip/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Savvy;
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
-				INFOPLIST_KEY_LSApplicationQueriesSchemes = (
-					savvy,
-				);
-				INFOPLIST_KEY_NSAppClip = "[\"NSAppClipRequestLocationConfirmation\": false, \"NSAppClipRequestEphemeralUserNotification\": false]";
-				INFOPLIST_KEY_UIAppFonts = (
-					"Caveat-SemiBold.ttf",
-					"Iansui-ClipTitles.ttf",
-				);
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = (
-					UIInterfaceOrientationPortrait,
-					UIInterfaceOrientationPortraitUpsideDown,
-					UIInterfaceOrientationLandscapeLeft,
-					UIInterfaceOrientationLandscapeRight,
-				);
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = (
-					UIInterfaceOrientationPortrait,
-					UIInterfaceOrientationPortraitUpsideDown,
-					UIInterfaceOrientationLandscapeLeft,
-					UIInterfaceOrientationLandscapeRight,
-				);
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -2297,31 +2277,9 @@
 				CURRENT_PROJECT_VERSION = 253;
 				DEVELOPMENT_TEAM = JC6858UYM9;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_GENERATION_MODE = GeneratedFile;
+				INFOPLIST_FILE = "SAV-EClip/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Savvy;
 				INFOPLIST_KEY_CFBundleIconName = AppIcon;
-				INFOPLIST_KEY_LSApplicationQueriesSchemes = (
-					savvy,
-				);
-				INFOPLIST_KEY_NSAppClip = "[\"NSAppClipRequestLocationConfirmation\": false, \"NSAppClipRequestEphemeralUserNotification\": false]";
-				INFOPLIST_KEY_UIAppFonts = (
-					"Caveat-SemiBold.ttf",
-					"Iansui-ClipTitles.ttf",
-				);
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = (
-					UIInterfaceOrientationPortrait,
-					UIInterfaceOrientationPortraitUpsideDown,
-					UIInterfaceOrientationLandscapeLeft,
-					UIInterfaceOrientationLandscapeRight,
-				);
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = (
-					UIInterfaceOrientationPortrait,
-					UIInterfaceOrientationPortraitUpsideDown,
-					UIInterfaceOrientationLandscapeLeft,
-					UIInterfaceOrientationLandscapeRight,
-				);
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

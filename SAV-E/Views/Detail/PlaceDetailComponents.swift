@@ -88,6 +88,7 @@ extension Place {
             .filter { line in
                 let normalizedLine = line.normalizedSummaryText
                 return !SavvyGeneratedLine.isMarked(line) &&
+                !Place.isPipelineDiagnosticLine(line) &&
                 normalizedLine != name.normalizedSummaryText &&
                 normalizedLine != address.normalizedSummaryText
             }

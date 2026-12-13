@@ -436,6 +436,10 @@ struct Place: Identifiable, Codable, Hashable {
                 additional.append(evidence)
                 continue
             }
+            if let userNote = labeledUserNoteValue(line) {
+                noteLines.append(userNote)
+                continue
+            }
             noteLines.append(line)
         }
         return (
@@ -510,6 +514,12 @@ struct Place: Identifiable, Codable, Hashable {
         return value.isEmpty ? nil : value
     }
 
+    private static func labeledUserNoteValue(_ line: String) -> String? {
+        guard let range = line.range(of: "User note:", options: [.anchored, .caseInsensitive]) else { return nil }
+        let value = String(line[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
     private static func decodeMemoryNoteEnvelope(_ raw: String) -> MemoryNoteEnvelope? {
         guard raw.hasPrefix(memoryNoteEnvelopeMarker) else { return nil }
         let json = raw.dropFirst(memoryNoteEnvelopeMarker.count)
@@ -540,6 +550,20 @@ struct Place: Identifiable, Codable, Hashable {
         "Confidence:",
         "Debug:",
         "Diagnostic:",
+        "Analysis failed:",
+        "Source recovery failed:",
+        "Stack trace:",
+        "Intent:",
+        "Public metadata venue anchor:",
+        "Direct Amap map link:",
+        "Direct Baidu Maps map link:",
+        "Direct Apple Maps map link:",
+        "Direct Google Places map link:",
+        "Verified address:",
+        "Verified WGS84 coordinates:",
+        "Verified coordinates:",
+        "Amap reference coordinates",
+        "Baidu Maps reference coordinates",
     ]
 
     /// Map-provider lines written at save time. These belong on the Evidence
@@ -557,6 +581,9 @@ struct Place: Identifiable, Codable, Hashable {
         "Google rating:",
         "Coordinate system:",
         "POI:",
+        "Price:",
+        "Hours:",
+        "Address:",
     ]
 
     /// Evidence Receipt lines (DESIGN.md) kept in `additionalSourceEvidence`.

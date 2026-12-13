@@ -1,6 +1,6 @@
 export const clipBundleId = "com.wanderly.app.Clip";
 export const smartAppBannerContent =
-  `app-id=6769216556, app-clip-bundle-id=${clipBundleId}`;
+  `app-id=6769216556, app-clip-bundle-id=${clipBundleId}, app-clip-display=card`;
 
 export function isInAppShareBrowser(userAgent: string): boolean {
   const isIOS = /\b(iPhone|iPad|iPod)\b/i.test(userAgent)

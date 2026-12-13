@@ -469,7 +469,7 @@ struct SavvyMoseyHomeView: View {
     /// Returns clean speech bubble copy, strictly stripping machine-imported `Source URL:` / `Venue name:` / `Highlight:`
     /// metadata via `LivePlaceNotePersistence.split(rawNote:)` so raw URLs never leak above the walker.
     static func speechBubbleCopy(for place: Place) -> (title: String, note: String?) {
-        let split = LivePlaceNotePersistence.split(rawNote: place.note)
+        let split = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl)
         let cleanLine = split.personalNote
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -634,7 +634,7 @@ struct SavvyMoseyHomeView: View {
                 return true
             }
         }
-        let cleanPersonal = LivePlaceNotePersistence.split(rawNote: place.note).personalNote
+        let cleanPersonal = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl).personalNote
         if !cleanPersonal.isEmpty && cleanPersonal.localizedCaseInsensitiveContains(q) {
             return true
         }
@@ -1859,7 +1859,7 @@ struct LiveMoseyCheckInSheet: View {
                 selectedPlaceID = place.id
             }
             if personalNote.isEmpty {
-                let existing = LivePlaceNotePersistence.split(rawNote: place.note).personalNote
+                let existing = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl).personalNote
                 if !existing.isEmpty { personalNote = existing }
             }
         } label: {
@@ -4058,7 +4058,7 @@ struct LiveMoseyArchDayDetailOverlay: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 8) {
                         ForEach(day.places) { place in
-                            let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note).personalNote
+                            let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl).personalNote
                             Button {
                                 SaveHaptics.tap()
                                 onOpenPlace(place)

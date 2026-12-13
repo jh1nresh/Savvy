@@ -4013,9 +4013,29 @@ final class LivePlanningSurfaceTests: XCTestCase {
             "星期一: 11:30 – 14:00, 17:30 – 20:00"
         )
 
-        // 2. Bare imported URLs and SavvyMemory/1 envelopes (valid or corrupt) never leak into personalNote.
-        XCTAssertEqual(LivePlaceNotePersistence.split(rawNote: "https://www.instagram.com/p/abc123/").personalNote, "")
-        XCTAssertEqual(LivePlaceNotePersistence.split(rawNote: "https://maps.google.com/?q=Chicken+Soup").personalNote, "")
+        // 2. Imported bare source URLs (matching place.sourceUrl) and SavvyMemory/1 envelopes (valid or corrupt)
+        // never leak into personalNote, while standalone user-typed URLs stay preserved.
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(
+                rawNote: "https://www.instagram.com/p/abc123/",
+                sourceURL: "https://www.instagram.com/p/abc123/"
+            ).personalNote,
+            ""
+        )
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(
+                rawNote: "https://maps.google.com/?q=Chicken+Soup",
+                sourceURL: "https://maps.google.com/?q=Chicken+Soup"
+            ).personalNote,
+            ""
+        )
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(
+                rawNote: "https://inline.app/booking/chicken-soup",
+                sourceURL: "https://www.instagram.com/p/abc123/"
+            ).personalNote,
+            "https://inline.app/booking/chicken-soup"
+        )
         XCTAssertEqual(
             LivePlaceNotePersistence.split(rawNote: "SavvyMemory/1\n{\"v\":1,\"note\":\"記得先訂位\"}").personalNote,
             "記得先訂位"
@@ -4115,6 +4135,300 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     "Trial \(trial): debug marker '\(marker)' leaked into Guide or Personal Note"
                 )
             }
+        }
+    }
+
+    func testPlaceDetailPreserveUserURLsAndMigrateLegacyOpeningHours() async throws {
+        // 1. Concrete counterexamples for P2 #1: user-typed standalone URLs survive split & edit saves,
+        //    while genuine imported source URLs (`Source URL:`, standalone `Source URL` header, or exact
+        //    `place.sourceUrl` duplicate) are cleanly separated.
+        let importedSourceURL = "https://www.instagram.com/p/DdIe-3-j9QU/"
+        let bookingURL = "https://inline.app/booking/chunyi-ramen"
+        let menuURL = "https://example.com/menu.pdf"
+
+        // Standalone booking URL with nil sourceUrl or distinct sourceUrl stays in personalNote.
+        for sourceURL in [nil, importedSourceURL] as [String?] {
+            let splitSingle = LivePlaceNotePersistence.split(rawNote: bookingURL, sourceURL: sourceURL)
+            XCTAssertEqual(splitSingle.personalNote, bookingURL)
+            XCTAssertNil(splitSingle.legacyMetadata)
+        }
+
+        // Duplicate bare sourceUrl (case/trailing-slash normalized) is classified as legacy metadata,
+        // while a sibling user booking URL on the next line stays in personalNote.
+        let mixedURLNote = """
+        HTTPS://WWW.INSTAGRAM.COM/p/DdIe-3-j9QU
+        訂位連結
+        \(bookingURL)
+        \(menuURL)
+        """
+        let mixedURLSplit = LivePlaceNotePersistence.split(rawNote: mixedURLNote, sourceURL: importedSourceURL)
+        XCTAssertEqual(mixedURLSplit.personalNote, "訂位連結\n\(bookingURL)\n\(menuURL)")
+        XCTAssertEqual(mixedURLSplit.legacyMetadata, "HTTPS://WWW.INSTAGRAM.COM/p/DdIe-3-j9QU")
+
+        // Standalone `Source URL` header pulls ONLY the immediately following bare URL, not subsequent user URLs.
+        let headerAndUserURL = """
+        Source URL
+        \(importedSourceURL)
+        \(bookingURL)
+        """
+        let headerSplit = LivePlaceNotePersistence.split(rawNote: headerAndUserURL, sourceURL: nil)
+        XCTAssertEqual(headerSplit.personalNote, bookingURL)
+        XCTAssertEqual(headerSplit.legacyMetadata, "Source URL\n\(importedSourceURL)")
+
+        // Blank line terminates standalone header / Hours: block, and hyphenated user bullets are never
+        // mistaken for wrapped opening-hours continuations.
+        let hoursAndUserBullet = """
+        Hours: 星期一: 11:30 – 14:00
+        - 記得帶現金
+        \(bookingURL)
+        """
+        let bulletSplit = LivePlaceNotePersistence.split(rawNote: hoursAndUserBullet, sourceURL: importedSourceURL)
+        XCTAssertEqual(bulletSplit.personalNote, "- 記得帶現金\n\(bookingURL)")
+        XCTAssertEqual(LivePlaceNotePersistence.legacyOpeningHours(from: hoursAndUserBullet), "星期一: 11:30 – 14:00")
+
+        // 2. Concrete counterexamples for P2 #2: multi-line / wrapped / envelope legacy `Hours:` recovery
+        //    and non-destructive migration across BOTH `onUpdatePlace` and `onSaveNote`-only paths.
+        let multiLineHoursNote = """
+        Google Places result
+        Coordinate system: WGS84
+        Hours: 星期一: 11:30
+        – 14:00, 17:30 – 20:00
+        星期二: 11:30 – 14:00, 17:30 – 20:00
+        星期三: 休息
+        External reviews: 262
+        Highlight: 湯頭濃郁
+        """
+        let expectedMultiLineHours = "星期一: 11:30 – 14:00, 17:30 – 20:00\n星期二: 11:30 – 14:00, 17:30 – 20:00\n星期三: 休息"
+        XCTAssertEqual(LivePlaceNotePersistence.legacyOpeningHours(from: multiLineHoursNote), expectedMultiLineHours)
+
+        let emptyHeaderHours = "Hours:\nMonday: 09:00 – 18:00\nTuesday: 09:00 – 18:00"
+        XCTAssertEqual(
+            LivePlaceNotePersistence.legacyOpeningHours(from: emptyHeaderHours),
+            "Monday: 09:00 – 18:00\nTuesday: 09:00 – 18:00"
+        )
+
+        let envelopeWithHoursAndURL = "SavvyMemory/1\n{\"v\":1,\"note\":\"\(bookingURL)\\nHours: 每日 11:00 – 21:00\"}"
+        XCTAssertEqual(LivePlaceNotePersistence.legacyOpeningHours(from: envelopeWithHoursAndURL), "每日 11:00 – 21:00")
+        XCTAssertEqual(LivePlaceNotePersistence.split(rawNote: envelopeWithHoursAndURL).personalNote, bookingURL)
+
+        // Path A: Full-place edit (`LiveSavedPlaceEditorSheet` / `onUpdatePlace`) migrates legacy Hours
+        // into `place.openingHours` before stripping debug metadata, even on unrelated name/address edits.
+        var legacyPlace = fixtures[0]
+        legacyPlace.openingHours = nil
+        legacyPlace.sourceUrl = importedSourceURL
+        legacyPlace.note = multiLineHoursNote
+        XCTAssertTrue(LivePlaceNotePersistence.needsOpeningHoursMigration(for: legacyPlace))
+        XCTAssertEqual(LivePlaceNotePersistence.effectiveOpeningHours(for: legacyPlace), expectedMultiLineHours)
+
+        let initialSplit = LivePlaceNotePersistence.split(rawNote: legacyPlace.note, sourceURL: legacyPlace.sourceUrl)
+        let migratedPlace = LivePlaceNotePersistence.applyingPersistedEdit(
+            to: legacyPlace,
+            name: "更新後的店名",
+            personalNote: "訂位連結\n\(bookingURL)",
+            preservedLegacyMetadata: initialSplit.legacyMetadata
+        )
+        XCTAssertEqual(migratedPlace.name, "更新後的店名")
+        XCTAssertEqual(migratedPlace.openingHours, expectedMultiLineHours)
+        XCTAssertFalse(LivePlaceNotePersistence.needsOpeningHoursMigration(for: migratedPlace))
+        XCTAssertEqual(LivePlaceNotePersistence.effectiveOpeningHours(for: migratedPlace), expectedMultiLineHours)
+        XCTAssertFalse((migratedPlace.note ?? "").contains("Hours:"), "Migrated note must strip legacy Hours: dump")
+        XCTAssertFalse((migratedPlace.note ?? "").contains("Google Places result"))
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(rawNote: migratedPlace.note, sourceURL: migratedPlace.sourceUrl).personalNote,
+            "訂位連結\n\(bookingURL)"
+        )
+        XCTAssertTrue((migratedPlace.note ?? "").contains("Highlight: 湯頭濃郁"))
+
+        // Repeated edit idempotency on migrated place.
+        let secondSplit = LivePlaceNotePersistence.split(rawNote: migratedPlace.note, sourceURL: migratedPlace.sourceUrl)
+        let migratedAgain = LivePlaceNotePersistence.applyingPersistedEdit(
+            to: migratedPlace,
+            personalNote: secondSplit.personalNote,
+            preservedLegacyMetadata: secondSplit.legacyMetadata
+        )
+        XCTAssertEqual(migratedAgain.openingHours, migratedPlace.openingHours)
+        XCTAssertEqual(migratedAgain.note, migratedPlace.note)
+
+        // Pre-existing structured openingHours must NEVER be overwritten by legacy `Hours:` in note.
+        var alreadyStructured = legacyPlace
+        alreadyStructured.openingHours = "每日 10:00 – 22:00"
+        XCTAssertFalse(LivePlaceNotePersistence.needsOpeningHoursMigration(for: alreadyStructured))
+        let structuredAfterEdit = LivePlaceNotePersistence.applyingPersistedEdit(
+            to: alreadyStructured,
+            personalNote: bookingURL,
+            preservedLegacyMetadata: initialSplit.legacyMetadata
+        )
+        XCTAssertEqual(structuredAfterEdit.openingHours, "每日 10:00 – 22:00")
+        XCTAssertFalse((structuredAfterEdit.note ?? "").contains("Hours:"))
+
+        // Whitespace-only openingHours still triggers migration.
+        var whitespaceHoursPlace = legacyPlace
+        whitespaceHoursPlace.openingHours = "   \n  "
+        XCTAssertTrue(LivePlaceNotePersistence.needsOpeningHoursMigration(for: whitespaceHoursPlace))
+        let whitespaceMigrated = LivePlaceNotePersistence.applyingPersistedEdit(
+            to: whitespaceHoursPlace,
+            personalNote: bookingURL,
+            preservedLegacyMetadata: initialSplit.legacyMetadata
+        )
+        XCTAssertEqual(whitespaceMigrated.openingHours, expectedMultiLineHours)
+
+        // Path B: `onSaveNote`-only path (`canMigrateOpeningHours == false`) strips debug dumps
+        // while retaining `Hours:` in `note` so opening hours are NEVER lost across repeated edits.
+        var noteOnlyPlace = legacyPlace
+        for editIndex in 0..<3 {
+            let split = LivePlaceNotePersistence.split(rawNote: noteOnlyPlace.note, sourceURL: noteOnlyPlace.sourceUrl)
+            let nextPersonal = editIndex == 0 ? "先訂位\n\(bookingURL)" : split.personalNote
+            let persisted = LivePlaceNotePersistence.persistedNote(
+                personalNote: nextPersonal,
+                preservedLegacyMetadata: split.legacyMetadata,
+                place: noteOnlyPlace,
+                canMigrateOpeningHours: false
+            )
+            noteOnlyPlace.note = persisted
+            XCTAssertNil(noteOnlyPlace.openingHours)
+            XCTAssertEqual(
+                LivePlaceNotePersistence.effectiveOpeningHours(for: noteOnlyPlace),
+                expectedMultiLineHours,
+                "onSaveNote-only edit \(editIndex) must never lose legacy opening hours"
+            )
+            XCTAssertEqual(
+                LivePlaceNotePersistence.split(rawNote: noteOnlyPlace.note, sourceURL: noteOnlyPlace.sourceUrl).personalNote,
+                "先訂位\n\(bookingURL)"
+            )
+            XCTAssertFalse((noteOnlyPlace.note ?? "").contains("Google Places result"))
+            XCTAssertFalse((noteOnlyPlace.note ?? "").contains("External reviews:"))
+            XCTAssertTrue((noteOnlyPlace.note ?? "").contains("Highlight: 湯頭濃郁"))
+        }
+
+        // 3. End-to-end MapViewModel persistence: migrated openingHours and user booking URL survive
+        //    updatePlace and a subsequent visit-status toggle.
+        let vaultDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("live-place-p2-migrate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: vaultDir) }
+        let vault = SaveLocalVaultService(overrideVaultURL: vaultDir.appendingPathComponent("vault.json"))
+        let mapVM = MapViewModel(saveLocalVaultService: vault, usesRemotePersistence: false)
+        mapVM.places = [legacyPlace]
+        _ = try vault.saveConfirmedPlace(legacyPlace, ownerSubject: nil)
+
+        try await mapVM.updatePlace(migratedPlace)
+        var toggled = try XCTUnwrap(mapVM.places.first(where: { $0.id == legacyPlace.id }))
+        toggled.status = .visited
+        try await mapVM.updatePlace(toggled)
+
+        let persistedInVM = try XCTUnwrap(mapVM.places.first(where: { $0.id == legacyPlace.id }))
+        XCTAssertEqual(persistedInVM.openingHours, expectedMultiLineHours)
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(rawNote: persistedInVM.note, sourceURL: persistedInVM.sourceUrl).personalNote,
+            "訂位連結\n\(bookingURL)"
+        )
+
+        // 4. 120-trial parameterized property test across user URLs, source URLs, opening hours modes,
+        //    both persistence paths (`onUpdatePlace` vs `onSaveNote`-only), and repeated edit idempotency.
+        let userPersonalSamples = [
+            bookingURL,
+            "訂位連結\n\(bookingURL)",
+            "菜單 \(menuURL)\n\(bookingURL)\n- 只收現金",
+            "https://maps.app.goo.gl/nearby-parking-lot",
+            ""
+        ]
+        let sourceURLSamples: [String?] = [
+            nil,
+            importedSourceURL,
+            "https://www.threads.net/@taipei_food/post/xyz"
+        ]
+        let hoursFixtures: [(noteBlock: String, expectedHours: String?)] = [
+            ("Google Places result\nHours: 星期一: 11:30 – 14:00\nExternal reviews: 98", "星期一: 11:30 – 14:00"),
+            (multiLineHoursNote, expectedMultiLineHours),
+            ("Google Places result\nDistance: 1.2 km away\nHighlight: 復古裝潢", nil)
+        ]
+        let structuredHoursSamples: [String?] = [nil, "   ", "每日 12:00 – 21:00"]
+
+        for trial in 0..<120 {
+            let userPersonal = userPersonalSamples[trial % userPersonalSamples.count]
+            let sourceURL = sourceURLSamples[(trial / userPersonalSamples.count) % sourceURLSamples.count]
+            let hoursFixture = hoursFixtures[(trial / (userPersonalSamples.count * sourceURLSamples.count)) % hoursFixtures.count]
+            let existingHours = structuredHoursSamples[(trial / 45) % structuredHoursSamples.count]
+            let canMigrate = (trial % 2 == 0)
+
+            var assembledParts: [String] = []
+            if !userPersonal.isEmpty { assembledParts.append(userPersonal) }
+            if let sourceURL { assembledParts.append(sourceURL) }
+            assembledParts.append(hoursFixture.noteBlock)
+
+            var place = fixtures[0]
+            place.sourceUrl = sourceURL
+            place.openingHours = existingHours
+            place.note = assembledParts.joined(separator: "\n")
+
+            let expectedBeforeHours = LivePlaceNotePersistence.normalize(existingHours) ?? hoursFixture.expectedHours
+            XCTAssertEqual(
+                LivePlaceNotePersistence.effectiveOpeningHours(for: place),
+                expectedBeforeHours,
+                "Trial \(trial): effectiveOpeningHours mismatch before edit"
+            )
+
+            let splitBefore = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl)
+            XCTAssertEqual(
+                splitBefore.personalNote,
+                userPersonal,
+                "Trial \(trial): user personal note (including standalone URLs) must survive split"
+            )
+
+            let afterFirstEdit: Place
+            if canMigrate {
+                afterFirstEdit = LivePlaceNotePersistence.applyingPersistedEdit(
+                    to: place,
+                    personalNote: splitBefore.personalNote,
+                    preservedLegacyMetadata: splitBefore.legacyMetadata
+                )
+            } else {
+                var copy = place
+                copy.note = LivePlaceNotePersistence.persistedNote(
+                    personalNote: splitBefore.personalNote,
+                    preservedLegacyMetadata: splitBefore.legacyMetadata,
+                    place: place,
+                    canMigrateOpeningHours: false
+                )
+                afterFirstEdit = copy
+            }
+
+            // Invariant 1: Effective opening hours are NEVER lost across any edit path.
+            XCTAssertEqual(
+                LivePlaceNotePersistence.effectiveOpeningHours(for: afterFirstEdit),
+                expectedBeforeHours,
+                "Trial \(trial): opening hours lost after edit (canMigrate=\(canMigrate))"
+            )
+            // Invariant 2: Standalone user URLs and personal text round-trip faithfully.
+            let splitAfter = LivePlaceNotePersistence.split(rawNote: afterFirstEdit.note, sourceURL: afterFirstEdit.sourceUrl)
+            XCTAssertEqual(
+                splitAfter.personalNote,
+                userPersonal,
+                "Trial \(trial): personal note lost after edit"
+            )
+            // Invariant 3: Raw provider debug dumps never survive edit saves.
+            XCTAssertFalse((afterFirstEdit.note ?? "").contains("Google Places result"), "Trial \(trial)")
+            XCTAssertFalse((afterFirstEdit.note ?? "").contains("External reviews:"), "Trial \(trial)")
+            // Invariant 4: Second edit is strictly idempotent.
+            let afterSecondEdit: Place
+            if canMigrate {
+                afterSecondEdit = LivePlaceNotePersistence.applyingPersistedEdit(
+                    to: afterFirstEdit,
+                    personalNote: splitAfter.personalNote,
+                    preservedLegacyMetadata: splitAfter.legacyMetadata
+                )
+            } else {
+                var copy = afterFirstEdit
+                copy.note = LivePlaceNotePersistence.persistedNote(
+                    personalNote: splitAfter.personalNote,
+                    preservedLegacyMetadata: splitAfter.legacyMetadata,
+                    place: afterFirstEdit,
+                    canMigrateOpeningHours: false
+                )
+                afterSecondEdit = copy
+            }
+            XCTAssertEqual(afterSecondEdit.openingHours, afterFirstEdit.openingHours, "Trial \(trial): openingHours idempotency")
+            XCTAssertEqual(afterSecondEdit.note, afterFirstEdit.note, "Trial \(trial): note idempotency")
         }
     }
 

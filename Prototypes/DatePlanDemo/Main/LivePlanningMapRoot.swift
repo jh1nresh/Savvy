@@ -3095,8 +3095,13 @@ struct LivePlanningMapRoot: View {
         guard var place = mapVM.places.first(where: { $0.id == placeID }) else {
             throw CancellationError()
         }
+        let migratedHours = LivePlaceNotePersistence.effectiveOpeningHours(for: place)
         let normalized = LivePlaceNotePersistence.normalize(note)
-        guard LivePlaceNotePersistence.normalize(place.note) != normalized else { return }
+        let hoursChanged = LivePlaceNotePersistence.normalize(place.openingHours) != migratedHours
+        guard LivePlaceNotePersistence.normalize(place.note) != normalized || hoursChanged else { return }
+        if hoursChanged {
+            place.openingHours = migratedHours
+        }
         place.note = normalized
         let pinID = "saved:\(placeID.uuidString)"
         savingPinID = pinID
@@ -3139,7 +3144,7 @@ struct LivePlanningMapRoot: View {
         }
         updated.status = .visited
         if let cleanNote = LivePlaceNotePersistence.normalize(note) {
-            let legacy = LivePlaceNotePersistence.split(rawNote: updated.note).legacyMetadata
+            let legacy = LivePlaceNotePersistence.split(rawNote: updated.note, sourceURL: updated.sourceUrl).legacyMetadata
             updated.note = LivePlaceNotePersistence.recombine(
                 personalNote: cleanNote,
                 preservingLegacyMetadata: legacy

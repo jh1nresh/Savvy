@@ -4503,7 +4503,7 @@ struct LiveTripsHomeView: View {
                 if cleanName.localizedStandardContains(normalized) || cleanAddress.localizedStandardContains(normalized) {
                     return true
                 }
-                let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note).personalNote
+                let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl).personalNote
                     .replacingOccurrences(of: "臺", with: "台")
                 if !cleanNote.isEmpty, cleanNote.localizedStandardContains(normalized) {
                     return true
@@ -7155,7 +7155,7 @@ enum LiveUnifiedSearchEngine {
                 }) {
                 return true
             }
-            let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note).personalNote
+            let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl).personalNote
                 .replacingOccurrences(of: "臺", with: "台")
             return !cleanNote.isEmpty && cleanNote.localizedStandardContains(normalized)
         }
@@ -7185,7 +7185,7 @@ enum LiveUnifiedSearchEngine {
             }
             .prefix(80)
             .map { place in
-                let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note).personalNote
+                let cleanNote = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl).personalNote
                 let detectedCity = LiveCityFilter.detect(
                     address: place.address,
                     coordinate: place.hasValidCoordinate ? place.coordinate : nil
@@ -7979,7 +7979,7 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
                         .monospacedDigit()
                         .foregroundStyle(EditsPalette.muted)
                     ForEach(result.memoryMatches) { place in
-                        let note = LivePlaceNotePersistence.split(rawNote: place.note).personalNote
+                        let note = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl).personalNote
                         placeResultRow(place: place, subtitleOverride: note.isEmpty ? nil : note)
                     }
                 }

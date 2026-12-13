@@ -142,15 +142,19 @@ struct LivePlaceDetail: View {
                     }
                 case .editNote:
                     if canEditPersonalNote {
+                        let needsHoursMigration = LivePlaceNotePersistence.needsOpeningHoursMigration(for: pin.place)
+                        let canMigrateHours = onUpdatePlace != nil
                         LivePersonalNoteEditorSheet(
                             place: pin.place,
+                            canMigrateOpeningHours: canMigrateHours,
                             onSaveNote: { combinedNote in
-                                if let onSaveNote {
-                                    try await onSaveNote(combinedNote)
-                                } else if let onUpdatePlace {
+                                if let onUpdatePlace, (needsHoursMigration || onSaveNote == nil) {
                                     var updated = pin.place
+                                    updated.openingHours = LivePlaceNotePersistence.effectiveOpeningHours(for: pin.place)
                                     updated.note = combinedNote
                                     try await onUpdatePlace(updated)
+                                } else if let onSaveNote {
+                                    try await onSaveNote(combinedNote)
                                 }
                             }
                         )
@@ -409,7 +413,7 @@ struct LivePlaceDetail: View {
 
     @ViewBuilder
     private var personalNoteSection: some View {
-        let splitNote = LivePlaceNotePersistence.split(rawNote: pin.place.note)
+        let splitNote = LivePlaceNotePersistence.split(rawNote: pin.place.note, sourceURL: pin.place.sourceUrl)
         let displayedNote = splitNote.personalNote.trimmingCharacters(in: .whitespacesAndNewlines)
         if !displayedNote.isEmpty || canEditPersonalNote {
             Button {
@@ -563,9 +567,7 @@ struct LivePlaceDetail: View {
 
     private var infoCard: some View {
         let cleanAddress = displayIdentity.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let explicitHours = pin.place.openingHours?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hours = (explicitHours?.isEmpty == false ? explicitHours : nil)
-            ?? LivePlaceNotePersistence.legacyOpeningHours(from: pin.place.note)
+        let hours = LivePlaceNotePersistence.effectiveOpeningHours(for: pin.place)
         let phone = information.item?.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
         let website: URL? = {
             guard let url = information.item?.url,
@@ -1401,6 +1403,10 @@ enum LivePlaceNotePersistence {
         "vibe", "access", "recommended item", "recommended items"
     ]
 
+    private static let standaloneURLMetadataHeaders: Set<String> = [
+        "source url", "source", "link", "map url"
+    ]
+
     private static let standaloneGuideHeaders: Set<String> = [
         "highlight", "highlights", "vibe", "access", "recommended item", "recommended items"
     ]
@@ -1443,25 +1449,55 @@ enum LivePlaceNotePersistence {
         return true
     }
 
-    private static func isHoursContinuationLine(_ trimmed: String) -> Bool {
-        let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
-        if lowered.hasPrefix("–") || lowered.hasPrefix("-") || lowered.hasPrefix("~") || lowered.hasPrefix("—") {
-            return true
+    private static func canonicalBareURLKey(_ raw: String?) -> String? {
+        guard let trimmed = normalize(raw),
+              isStandaloneBareURL(trimmed),
+              var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = components.host?.lowercased(), !host.isEmpty else {
+            return nil
         }
+        components.scheme = scheme
+        components.host = host
+        while components.path.hasSuffix("/") {
+            components.path.removeLast()
+        }
+        return components.string
+    }
+
+    private static func isWrappedTimeRangeContinuation(_ trimmed: String) -> Bool {
+        guard let first = trimmed.first, first == "–" || first == "-" || first == "~" || first == "—" else {
+            return false
+        }
+        let remainder = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+        guard let firstChar = remainder.first else { return false }
+        return firstChar.isASCII && firstChar.isNumber
+    }
+
+    private static func isHoursWeekdayContinuation(_ trimmed: String) -> Bool {
+        let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
         return hoursWeekdayPrefixes.contains { lowered.hasPrefix($0) }
+    }
+
+    private static func isHoursContinuationLine(_ trimmed: String) -> Bool {
+        isWrappedTimeRangeContinuation(trimmed) || isHoursWeekdayContinuation(trimmed)
     }
 
     /// Splits legacy machine-imported metadata lines (`Source URL:`, `Venue name:`, `Highlight:`,
     /// pipeline/provider diagnostics like `Analysis pipeline:`, `Evidence tier:`, `Google Places result`,
-    /// standalone `Highlight` headers, bare URL lines, and `: ...` continuations) away from the user's
-    /// real personal note so downstream views stay clean while preserving round-trip separation.
-    static func split(rawNote: String?) -> (personalNote: String, legacyMetadata: String?) {
+    /// standalone metadata headers, imported bare `sourceURL` duplicates, and continuations) away from
+    /// the user's real personal note while preserving user-typed standalone URLs faithfully.
+    static func split(
+        rawNote: String?,
+        sourceURL: String? = nil
+    ) -> (personalNote: String, legacyMetadata: String?) {
         guard let rawNote, !rawNote.isEmpty else { return ("", nil) }
         let trimmedWhole = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedWhole.hasPrefix("SavvyMemory/") {
             let decoded = Place.decodedWireNote(trimmedWhole)
             if let decodedNote = decoded.note, decodedNote != trimmedWhole {
-                return split(rawNote: decodedNote)
+                return split(rawNote: decodedNote, sourceURL: sourceURL)
             }
             return (personalNote: "", legacyMetadata: trimmedWhole)
         }
@@ -1469,11 +1505,12 @@ enum LivePlaceNotePersistence {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let lines = unified.components(separatedBy: "\n")
+        let canonicalSourceURL = canonicalBareURLKey(sourceURL)
 
         var personalLines: [String] = []
         var metadataLines: [String] = []
         var previousLineWasMetadata = false
-        var previousLineWasStandaloneHeader = false
+        var previousLineWasStandaloneURLHeader = false
         var previousLineWasHours = false
 
         for line in lines {
@@ -1484,6 +1521,8 @@ enum LivePlaceNotePersistence {
                 } else {
                     personalLines.append("")
                 }
+                previousLineWasStandaloneURLHeader = false
+                previousLineWasHours = false
                 continue
             }
 
@@ -1491,25 +1530,27 @@ enum LivePlaceNotePersistence {
             let headerKey = lowered.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmingCharacters(in: .whitespaces)
             let isStandaloneHeader = standaloneMetadataHeaders.contains(headerKey)
                 && (lowered == headerKey || lowered == "\(headerKey):")
+            let isStandaloneURLHeader = isStandaloneHeader && standaloneURLMetadataHeaders.contains(headerKey)
             let isMetadataPrefix = SavvyGeneratedLine.isMarked(trimmed)
                 || Place.isPipelineDiagnosticLine(trimmed)
                 || Place.isProviderOriginEvidenceLine(trimmed)
                 || metadataPrefixes.contains { lowered.hasPrefix($0) }
-            let isBareURL = isStandaloneBareURL(trimmed)
+            let isImportedSourceBareURL = canonicalSourceURL != nil
+                && isStandaloneBareURL(trimmed)
+                && canonicalBareURLKey(trimmed) == canonicalSourceURL
             let isColonContinuation = previousLineWasMetadata && lowered.hasPrefix(":")
-            let isHeaderURLContinuation = previousLineWasStandaloneHeader
-                && (lowered.hasPrefix("https://") || lowered.hasPrefix("http://"))
+            let isHeaderURLContinuation = previousLineWasStandaloneURLHeader && isStandaloneBareURL(trimmed)
             let isHoursContinuation = previousLineWasHours && isHoursContinuationLine(trimmed)
 
-            if isMetadataPrefix || isStandaloneHeader || isBareURL || isColonContinuation || isHeaderURLContinuation || isHoursContinuation {
+            if isMetadataPrefix || isStandaloneHeader || isImportedSourceBareURL || isColonContinuation || isHeaderURLContinuation || isHoursContinuation {
                 metadataLines.append(line)
                 previousLineWasMetadata = true
-                previousLineWasStandaloneHeader = isStandaloneHeader
+                previousLineWasStandaloneURLHeader = isStandaloneURLHeader
                 previousLineWasHours = lowered.hasPrefix("hours:") || isHoursContinuation
             } else {
                 personalLines.append(line)
                 previousLineWasMetadata = false
-                previousLineWasStandaloneHeader = false
+                previousLineWasStandaloneURLHeader = false
                 previousLineWasHours = false
             }
         }
@@ -1521,8 +1562,13 @@ enum LivePlaceNotePersistence {
 
     /// Filters a legacy metadata block down to durable human-useful guide lines (`Highlight:`,
     /// `Recommended item:`, `Vibe:`, `Access:`) and strips raw internal pipeline/provider debug dumps
-    /// when persisting user edits.
-    static func durableLegacyGuideMetadata(from legacyMetadata: String?) -> String? {
+    /// when persisting user edits. When `preserveLegacyOpeningHours` is true (used only when a
+    /// caller cannot persist migrated structured `place.openingHours`), also retains the recovered
+    /// `Hours:` block so opening hours are never silently lost.
+    static func durableLegacyGuideMetadata(
+        from legacyMetadata: String?,
+        preserveLegacyOpeningHours: Bool = false
+    ) -> String? {
         guard let legacyMetadata = normalize(legacyMetadata) else { return nil }
         let lines = legacyMetadata
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -1581,6 +1627,10 @@ enum LivePlaceNotePersistence {
             } else {
                 break
             }
+        }
+
+        if preserveLegacyOpeningHours, let recoveredHours = legacyOpeningHours(from: legacyMetadata) {
+            kept.append("Hours: \(recoveredHours)")
         }
 
         let joined = trimOuterBlankLines(kept).joined(separator: "\n")
@@ -1691,10 +1741,18 @@ enum LivePlaceNotePersistence {
         return (highlights, mustOrder, vibe, access)
     }
 
-    /// Recovers a clean opening-hours string from legacy `Hours:` lines stored in `place.note`
-    /// so `infoCard` can display it cleanly while keeping `個人備註` free of provider dumps.
+    /// Recovers a clean opening-hours string (including wrapped time ranges and consecutive
+    /// weekday continuation lines) from legacy `Hours:` lines stored in `place.note` so `infoCard`
+    /// can display it and edit saves can migrate it into structured `place.openingHours`.
     static func legacyOpeningHours(from rawNote: String?) -> String? {
         guard let rawNote = normalize(rawNote) else { return nil }
+        if rawNote.hasPrefix("SavvyMemory/") {
+            let decoded = Place.decodedWireNote(rawNote)
+            if let decodedNote = decoded.note, decodedNote != rawNote {
+                return legacyOpeningHours(from: decodedNote)
+            }
+            return nil
+        }
         let lines = rawNote
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -1704,16 +1762,93 @@ enum LivePlaceNotePersistence {
             let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
             guard lowered.hasPrefix("hours:"),
                   let colon = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }) else { continue }
-            var value = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if index + 1 < lines.count {
-                let next = lines[index + 1].trimmingCharacters(in: .whitespaces)
-                if !next.isEmpty, (next.hasPrefix("–") || next.hasPrefix("-") || next.hasPrefix("~") || next.hasPrefix("—")) {
-                    value = "\(value) \(next)".trimmingCharacters(in: .whitespacesAndNewlines)
+            var parts: [String] = []
+            let inlineValue = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inlineValue.isEmpty {
+                parts.append(inlineValue)
+            }
+            var cursor = index + 1
+            while cursor < lines.count {
+                let next = lines[cursor].trimmingCharacters(in: .whitespaces)
+                guard !next.isEmpty else { break }
+                if isWrappedTimeRangeContinuation(next) {
+                    if let last = parts.popLast() {
+                        parts.append("\(last) \(next)")
+                    } else {
+                        parts.append(next)
+                    }
+                    cursor += 1
+                } else if isHoursWeekdayContinuation(next) {
+                    parts.append(next)
+                    cursor += 1
+                } else {
+                    break
                 }
             }
-            if !value.isEmpty { return value }
+            if !parts.isEmpty {
+                return parts.joined(separator: "\n")
+            }
         }
         return nil
+    }
+
+    /// Effective opening hours shown on `infoCard`: structured `place.openingHours` first,
+    /// falling back to legacy `Hours:` lines stored inside `place.note`.
+    static func effectiveOpeningHours(for place: Place) -> String? {
+        normalize(place.openingHours) ?? legacyOpeningHours(from: place.note)
+    }
+
+    /// True when opening hours currently exist only in legacy `place.note` (`Hours:`) and have
+    /// not yet been migrated into structured `place.openingHours`.
+    static func needsOpeningHoursMigration(for place: Place) -> Bool {
+        normalize(place.openingHours) == nil && legacyOpeningHours(from: place.note) != nil
+    }
+
+    /// Computes the persisted `note` for a personal-note edit, stripping raw internal debug dumps
+    /// while preserving user-typed URLs, durable legacy guide metadata, and (when structured
+    /// `place.openingHours` cannot be written by the caller) any legacy `Hours:` block.
+    static func persistedNote(
+        personalNote: String?,
+        preservedLegacyMetadata: String?,
+        place: Place,
+        canMigrateOpeningHours: Bool
+    ) -> String? {
+        let preserveHours = !canMigrateOpeningHours && needsOpeningHoursMigration(for: place)
+        let cleanedLegacy = durableLegacyGuideMetadata(
+            from: preservedLegacyMetadata,
+            preserveLegacyOpeningHours: preserveHours
+        )
+        return recombine(
+            personalNote: personalNote,
+            preservingLegacyMetadata: cleanedLegacy
+        )
+    }
+
+    /// Applies a saved-place edit, migrating any legacy `Hours:` note lines into structured
+    /// `place.openingHours` before stripping raw debug metadata from `place.note`.
+    static func applyingPersistedEdit(
+        to place: Place,
+        name: String? = nil,
+        address: String? = nil,
+        category: PlaceCategory? = nil,
+        personalNote: String?,
+        preservedLegacyMetadata: String?
+    ) -> Place {
+        var updated = place
+        if let name { updated.name = name }
+        if let address { updated.address = address }
+        if let category { updated.category = category }
+        if normalize(updated.openingHours) == nil {
+            updated.openingHours = legacyOpeningHours(from: preservedLegacyMetadata)
+                ?? legacyOpeningHours(from: place.note)
+        }
+        updated.note = persistedNote(
+            personalNote: personalNote,
+            preservedLegacyMetadata: preservedLegacyMetadata,
+            place: updated,
+            canMigrateOpeningHours: true
+        )
+        return updated
     }
 
     /// Recombines an edited personal note with preserved legacy metadata without destroying
@@ -2560,7 +2695,7 @@ struct LiveSavedPlaceEditorSheet: View {
     init(place: Place, onSave: @escaping (Place) async throws -> Void) {
         self.place = place
         self.onSave = onSave
-        let split = LivePlaceNotePersistence.split(rawNote: place.note)
+        let split = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl)
         _nameDraft = State(initialValue: place.name)
         _addressDraft = State(initialValue: place.address)
         _categoryDraft = State(initialValue: place.category)
@@ -2671,14 +2806,13 @@ struct LiveSavedPlaceEditorSheet: View {
 
     private func saveChanges() {
         guard !isSaving, !trimmedName.isEmpty else { return }
-        var updated = place
-        updated.name = trimmedName
-        updated.address = addressDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        updated.category = categoryDraft
-        let cleanedLegacy = LivePlaceNotePersistence.durableLegacyGuideMetadata(from: preservedLegacyMetadata)
-        updated.note = LivePlaceNotePersistence.recombine(
+        let updated = LivePlaceNotePersistence.applyingPersistedEdit(
+            to: place,
+            name: trimmedName,
+            address: addressDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+            category: categoryDraft,
             personalNote: personalNoteDraft,
-            preservingLegacyMetadata: cleanedLegacy
+            preservedLegacyMetadata: preservedLegacyMetadata
         )
         isSaving = true
         errorMessage = nil
@@ -2728,6 +2862,7 @@ struct LiveSavedPlaceEditorSheet: View {
 @MainActor
 struct LivePersonalNoteEditorSheet: View {
     let place: Place
+    let canMigrateOpeningHours: Bool
     let onSaveNote: (String?) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appLanguageSettings) private var language
@@ -2737,10 +2872,15 @@ struct LivePersonalNoteEditorSheet: View {
 
     private let preservedLegacyMetadata: String?
 
-    init(place: Place, onSaveNote: @escaping (String?) async throws -> Void) {
+    init(
+        place: Place,
+        canMigrateOpeningHours: Bool = false,
+        onSaveNote: @escaping (String?) async throws -> Void
+    ) {
         self.place = place
+        self.canMigrateOpeningHours = canMigrateOpeningHours
         self.onSaveNote = onSaveNote
-        let split = LivePlaceNotePersistence.split(rawNote: place.note)
+        let split = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl)
         _personalNoteDraft = State(initialValue: split.personalNote)
         self.preservedLegacyMetadata = split.legacyMetadata
     }
@@ -2803,10 +2943,11 @@ struct LivePersonalNoteEditorSheet: View {
 
     private func saveNote() {
         guard !isSaving else { return }
-        let cleanedLegacy = LivePlaceNotePersistence.durableLegacyGuideMetadata(from: preservedLegacyMetadata)
-        let combined = LivePlaceNotePersistence.recombine(
+        let combined = LivePlaceNotePersistence.persistedNote(
             personalNote: personalNoteDraft,
-            preservingLegacyMetadata: cleanedLegacy
+            preservedLegacyMetadata: preservedLegacyMetadata,
+            place: place,
+            canMigrateOpeningHours: canMigrateOpeningHours
         )
         isSaving = true
         errorMessage = nil

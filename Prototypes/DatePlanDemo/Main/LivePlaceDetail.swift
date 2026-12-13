@@ -10,6 +10,7 @@ struct LivePlaceDetail: View {
     private enum ActiveChildSheet: String, Identifiable {
         case nativeCard
         case edit
+        case editNote
         case addToList
         var id: String { rawValue }
     }
@@ -139,6 +140,22 @@ struct LivePlaceDetail: View {
                         )
                         .environment(\.appLanguageSettings, language)
                     }
+                case .editNote:
+                    if canEditPersonalNote {
+                        LivePersonalNoteEditorSheet(
+                            place: pin.place,
+                            onSaveNote: { combinedNote in
+                                if let onSaveNote {
+                                    try await onSaveNote(combinedNote)
+                                } else if let onUpdatePlace {
+                                    var updated = pin.place
+                                    updated.note = combinedNote
+                                    try await onUpdatePlace(updated)
+                                }
+                            }
+                        )
+                        .environment(\.appLanguageSettings, language)
+                    }
                 case .addToList:
                     if let onCreateList, let onAddPlaceToList {
                         LiveAddToSharedListSheet(
@@ -208,12 +225,18 @@ struct LivePlaceDetail: View {
                     actions
                     businessPhotos
                     if pin.origin == .saved {
-                        personalStatusAndNoteSection
+                        visitStatusSection
                     } else if let saveError, !saveError.isEmpty {
                         Label(saveError, systemImage: "exclamationmark.circle.fill")
                             .font(.subheadline.weight(.medium)).foregroundStyle(Color.saveError)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("live.place.saveError")
+                    }
+                    if let guide = guideSummary {
+                        guideCard(guide)
+                    }
+                    if pin.origin == .saved {
+                        personalNoteSection
                     }
                     if let summary = socialSummary {
                         fromSocialCard(summary)
@@ -268,14 +291,20 @@ struct LivePlaceDetail: View {
         LivePlaceSocialSummary.build(pin: pin, publicVenue: publicVenue, language: language.language)
     }
 
+    private var guideSummary: LivePlaceGuideSummary? {
+        LivePlaceGuideSummary.build(place: pin.place, language: language.language)
+    }
+
+    private var canEditPersonalNote: Bool {
+        onSaveNote != nil || onUpdatePlace != nil
+    }
+
     private var resolvedConsensus: ResolvedPlaceConsensus? {
         consensusStore.resolve(for: pin.place)
     }
 
-    private var personalStatusAndNoteSection: some View {
-        let splitNote = LivePlaceNotePersistence.split(rawNote: pin.place.note)
-        let displayedNote = splitNote.personalNote.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: 12) {
+    private var visitStatusSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: 10) {
                     visitButton(.wantToGo)
@@ -287,46 +316,6 @@ struct LivePlaceDetail: View {
                     visitButton(.visited)
                 }
             }
-            if !displayedNote.isEmpty || onUpdatePlace != nil {
-                Button {
-                    guard onUpdatePlace != nil else { return }
-                    SaveHaptics.tap()
-                    activeChildSheet = .edit
-                } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: displayedNote.isEmpty ? "note.text.badge.plus" : "note.text")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(EditsPalette.muted)
-                            .padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(copy("Personal note", "個人備註", "个人备注", "個人メモ", "개인 메모"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(EditsPalette.muted)
-                            Text(displayedNote.isEmpty
-                                 ? copy("Add a note…", "新增備註…", "添加备注…", "メモを追加…", "메모 추가…")
-                                 : displayedNote)
-                                .font(.subheadline)
-                                .foregroundStyle(displayedNote.isEmpty ? EditsPalette.muted : EditsPalette.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .multilineTextAlignment(.leading)
-                        }
-                        Spacer(minLength: 8)
-                        if onUpdatePlace != nil {
-                            Image(systemName: "pencil")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(EditsPalette.muted)
-                                .padding(.top, 2)
-                        }
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(EditsPalette.hairline, lineWidth: 0.5))
-                }
-                .savvyPressFeedback()
-                .disabled(onUpdatePlace == nil || isSaving || isDeleting)
-                .accessibilityIdentifier("live.place.note")
-            }
             if let errorMessage = actionError ?? saveError, !errorMessage.isEmpty {
                 Label(errorMessage, systemImage: "exclamationmark.circle.fill")
                     .font(.subheadline.weight(.medium)).foregroundStyle(Color.saveError)
@@ -336,6 +325,132 @@ struct LivePlaceDetail: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.place.visitStatus")
+    }
+
+    private func guideCard(_ guide: LivePlaceGuideSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "book.pages.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(EditsPalette.ink)
+                Text(copy("Guide", "攻略", "攻略", "ガイド", "가이드"))
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(EditsPalette.ink)
+            }
+
+            if !guide.mustOrder.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(copy("Must-order", "必點", "必点", "おすすめ", "추천 메뉴"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EditsPalette.muted)
+                    FlowLayout(spacing: 6) {
+                        ForEach(guide.mustOrder, id: \.self) { item in
+                            Text(verbatim: item)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(EditsPalette.ink)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.white, in: Capsule())
+                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.5))
+                        }
+                    }
+                }
+            }
+
+            if !guide.highlights.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !guide.mustOrder.isEmpty {
+                        Text(copy("Highlights", "重點", "亮点", "ポイント", "핵심 포인트"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(EditsPalette.muted)
+                    }
+                    ForEach(guide.highlights, id: \.self) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle()
+                                .fill(EditsPalette.ink.opacity(0.6))
+                                .frame(width: 4, height: 4)
+                                .padding(.top, 7)
+                            Text(verbatim: item)
+                                .font(.subheadline)
+                                .foregroundStyle(EditsPalette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+
+            if !guide.tips.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(copy("Tips", "提醒", "贴士", "メモ・注意点", "팁"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EditsPalette.muted)
+                    ForEach(guide.tips, id: \.self) { tip in
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle()
+                                .fill(EditsPalette.muted)
+                                .frame(width: 4, height: 4)
+                                .padding(.top, 7)
+                            Text(verbatim: tip)
+                                .font(.subheadline)
+                                .foregroundStyle(EditsPalette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(EditsPalette.hairline, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live.place.guide")
+    }
+
+    @ViewBuilder
+    private var personalNoteSection: some View {
+        let splitNote = LivePlaceNotePersistence.split(rawNote: pin.place.note)
+        let displayedNote = splitNote.personalNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !displayedNote.isEmpty || canEditPersonalNote {
+            Button {
+                guard canEditPersonalNote else { return }
+                SaveHaptics.tap()
+                activeChildSheet = .editNote
+            } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: displayedNote.isEmpty ? "note.text.badge.plus" : "note.text")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(EditsPalette.muted)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(copy("Personal note", "個人備註", "个人备注", "個人メモ", "개인 메모"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(EditsPalette.muted)
+                        Text(displayedNote.isEmpty
+                             ? copy("Write a personal note…", "寫下你的個人備註…", "写下你的个人备注…", "個人メモを書く…", "개인 메모를 적어보세요…")
+                             : displayedNote)
+                            .font(.subheadline)
+                            .foregroundStyle(displayedNote.isEmpty ? EditsPalette.muted : EditsPalette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 8)
+                    if canEditPersonalNote {
+                        Image(systemName: "pencil")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(EditsPalette.muted)
+                            .padding(.top, 2)
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(EditsPalette.hairline, lineWidth: 0.5))
+            }
+            .savvyPressFeedback()
+            .disabled(!canEditPersonalNote || isSaving || isDeleting)
+            .accessibilityIdentifier("live.place.note")
+        }
     }
 
     private func fromSocialCard(_ summary: LivePlaceSocialSummary) -> some View {
@@ -448,7 +563,9 @@ struct LivePlaceDetail: View {
 
     private var infoCard: some View {
         let cleanAddress = displayIdentity.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hours = pin.place.openingHours?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitHours = pin.place.openingHours?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hours = (explicitHours?.isEmpty == false ? explicitHours : nil)
+            ?? LivePlaceNotePersistence.legacyOpeningHours(from: pin.place.note)
         let phone = information.item?.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
         let website: URL? = {
             guard let url = information.item?.url,
@@ -1215,17 +1332,84 @@ enum LivePlaceShortLinkResolver {
 }
 
 enum LivePlaceNotePersistence {
+    /// Legacy machine-imported metadata prefixes that must never surface as the user's
+    /// personal note, while keeping lossless round-trip separation in `split`/`recombine`.
     private static let metadataPrefixes: [String] = [
+        // Legacy structured & attribution labels
         "source url:", "source:", "venue name:", "place name:",
         "highlight:", "highlights:", "address:", "category:",
         "link:", "map url:", "coordinates:", "recommended item:",
-        "recommender:", "platform:"
+        "recommender:", "platform:", "vibe:", "access:",
+        "creator handle:", "source handle:", "evidence:",
+        // Internal pipeline diagnostics (must never appear in Guide or Personal Note)
+        "address clue:", "category clue:", "location clue:",
+        "analysis pipeline:", "evidence tier:",
+        "google places refined match:", "google places address:",
+        "google places coordinates:",
+        "confidence:", "debug:", "diagnostic:",
+        "analysis failed:", "source recovery failed:",
+        "stack trace:", "error:", "intent:",
+        "public metadata venue anchor:",
+        "direct amap map link:", "direct baidu maps map link:",
+        "direct apple maps map link:", "direct google places map link:",
+        "verified address:", "verified wgs84 coordinates:", "verified coordinates:",
+        "amap reference coordinates", "baidu maps reference coordinates",
+        "savvymemory/", "savvygenerated:",
+        // Map provider search origin lines
+        "google places result", "google places match",
+        "apple maps result", "apple maps poi",
+        "amap result", "baidu maps result",
+        "coordinate system:", "search:", "distance:",
+        "price:", "hours:", "external reviews:",
+        "google rating:", "poi:"
+    ]
+
+    /// Pure internal pipeline / map-provider diagnostic prefixes that must never leak into
+    /// either `攻略` (Guide) or `個人備註` (Personal Note) and can be stripped on edit.
+    private static let internalDiagnosticOrProviderPrefixes: [String] = [
+        "address clue:", "category clue:", "location clue:",
+        "analysis pipeline:", "evidence tier:",
+        "google places refined match:", "google places address:",
+        "google places coordinates:",
+        "confidence:", "debug:", "diagnostic:",
+        "analysis failed:", "source recovery failed:",
+        "stack trace:", "error:", "intent:",
+        "public metadata venue anchor:",
+        "direct amap map link:", "direct baidu maps map link:",
+        "direct apple maps map link:", "direct google places map link:",
+        "verified address:", "verified wgs84 coordinates:", "verified coordinates:",
+        "amap reference coordinates", "baidu maps reference coordinates",
+        "savvymemory/", "savvygenerated:",
+        "google places result", "google places match",
+        "apple maps result", "apple maps poi",
+        "amap result", "baidu maps result",
+        "coordinate system:", "search:", "distance:",
+        "price:", "hours:", "external reviews:",
+        "google rating:", "poi:",
+        "source url:", "venue name:", "place name:",
+        "map url:", "coordinates:", "link:", "address:", "category:"
+    ]
+
+    private static let guidePrefixes: [String] = [
+        "highlight:", "highlights:", "recommended item:", "vibe:", "access:"
     ]
 
     private static let standaloneMetadataHeaders: Set<String> = [
         "highlight", "highlights", "source url", "source",
         "venue name", "place name", "address", "category",
-        "link", "map url", "coordinates"
+        "link", "map url", "coordinates",
+        "vibe", "access", "recommended item", "recommended items"
+    ]
+
+    private static let standaloneGuideHeaders: Set<String> = [
+        "highlight", "highlights", "vibe", "access", "recommended item", "recommended items"
+    ]
+
+    private static let hoursWeekdayPrefixes: [String] = [
+        "星期一:", "星期二:", "星期三:", "星期四:", "星期五:", "星期六:", "星期日:", "星期天:",
+        "週一:", "週二:", "週三:", "週四:", "週五:", "週六:", "週日:",
+        "周一:", "周二:", "周三:", "周四:", "周五:", "周六:", "周日:",
+        "monday:", "tuesday:", "wednesday:", "thursday:", "friday:", "saturday:", "sunday:"
     ]
 
     static func normalize(_ raw: String?) -> String? {
@@ -1234,11 +1418,53 @@ enum LivePlaceNotePersistence {
         return trimmed
     }
 
+    static func isInternalDiagnosticOrProviderLine(_ rawLine: String) -> Bool {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if SavvyGeneratedLine.isMarked(trimmed) || Place.isPipelineDiagnosticLine(trimmed) || Place.isProviderOriginEvidenceLine(trimmed) {
+            return true
+        }
+        let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
+        if internalDiagnosticOrProviderPrefixes.contains(where: { lowered.hasPrefix($0) }) {
+            return true
+        }
+        if isStandaloneBareURL(trimmed) {
+            return true
+        }
+        return false
+    }
+
+    private static func isStandaloneBareURL(_ trimmed: String) -> Bool {
+        let lowered = trimmed.lowercased()
+        guard (lowered.hasPrefix("https://") || lowered.hasPrefix("http://")),
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return false
+        }
+        return true
+    }
+
+    private static func isHoursContinuationLine(_ trimmed: String) -> Bool {
+        let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
+        if lowered.hasPrefix("–") || lowered.hasPrefix("-") || lowered.hasPrefix("~") || lowered.hasPrefix("—") {
+            return true
+        }
+        return hoursWeekdayPrefixes.contains { lowered.hasPrefix($0) }
+    }
+
     /// Splits legacy machine-imported metadata lines (`Source URL:`, `Venue name:`, `Highlight:`,
-    /// standalone `Highlight` headers, and `: ...` continuation lines) away from the user's real
-    /// personal note so downstream views stay clean while preserving legacy lines.
+    /// pipeline/provider diagnostics like `Analysis pipeline:`, `Evidence tier:`, `Google Places result`,
+    /// standalone `Highlight` headers, bare URL lines, and `: ...` continuations) away from the user's
+    /// real personal note so downstream views stay clean while preserving round-trip separation.
     static func split(rawNote: String?) -> (personalNote: String, legacyMetadata: String?) {
         guard let rawNote, !rawNote.isEmpty else { return ("", nil) }
+        let trimmedWhole = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedWhole.hasPrefix("SavvyMemory/") {
+            let decoded = Place.decodedWireNote(trimmedWhole)
+            if let decodedNote = decoded.note, decodedNote != trimmedWhole {
+                return split(rawNote: decodedNote)
+            }
+            return (personalNote: "", legacyMetadata: trimmedWhole)
+        }
         let unified = rawNote
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -1248,6 +1474,7 @@ enum LivePlaceNotePersistence {
         var metadataLines: [String] = []
         var previousLineWasMetadata = false
         var previousLineWasStandaloneHeader = false
+        var previousLineWasHours = false
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -1264,25 +1491,229 @@ enum LivePlaceNotePersistence {
             let headerKey = lowered.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmingCharacters(in: .whitespaces)
             let isStandaloneHeader = standaloneMetadataHeaders.contains(headerKey)
                 && (lowered == headerKey || lowered == "\(headerKey):")
-            let isMetadataPrefix = metadataPrefixes.contains { lowered.hasPrefix($0) }
-            let isColonContinuation = previousLineWasMetadata && (lowered.hasPrefix(":"))
+            let isMetadataPrefix = SavvyGeneratedLine.isMarked(trimmed)
+                || Place.isPipelineDiagnosticLine(trimmed)
+                || Place.isProviderOriginEvidenceLine(trimmed)
+                || metadataPrefixes.contains { lowered.hasPrefix($0) }
+            let isBareURL = isStandaloneBareURL(trimmed)
+            let isColonContinuation = previousLineWasMetadata && lowered.hasPrefix(":")
             let isHeaderURLContinuation = previousLineWasStandaloneHeader
                 && (lowered.hasPrefix("https://") || lowered.hasPrefix("http://"))
+            let isHoursContinuation = previousLineWasHours && isHoursContinuationLine(trimmed)
 
-            if isMetadataPrefix || isStandaloneHeader || isColonContinuation || isHeaderURLContinuation {
+            if isMetadataPrefix || isStandaloneHeader || isBareURL || isColonContinuation || isHeaderURLContinuation || isHoursContinuation {
                 metadataLines.append(line)
                 previousLineWasMetadata = true
                 previousLineWasStandaloneHeader = isStandaloneHeader
+                previousLineWasHours = lowered.hasPrefix("hours:") || isHoursContinuation
             } else {
                 personalLines.append(line)
                 previousLineWasMetadata = false
                 previousLineWasStandaloneHeader = false
+                previousLineWasHours = false
             }
         }
 
         let personal = trimOuterBlankLines(personalLines).joined(separator: "\n")
         let legacy = trimOuterBlankLines(metadataLines).joined(separator: "\n")
         return (personalNote: personal, legacyMetadata: legacy.isEmpty ? nil : legacy)
+    }
+
+    /// Filters a legacy metadata block down to durable human-useful guide lines (`Highlight:`,
+    /// `Recommended item:`, `Vibe:`, `Access:`) and strips raw internal pipeline/provider debug dumps
+    /// when persisting user edits.
+    static func durableLegacyGuideMetadata(from legacyMetadata: String?) -> String? {
+        guard let legacyMetadata = normalize(legacyMetadata) else { return nil }
+        let lines = legacyMetadata
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+
+        var kept: [String] = []
+        var activeGuideHeader = false
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else {
+                activeGuideHeader = false
+                continue
+            }
+            let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
+            let headerKey = lowered.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmingCharacters(in: .whitespaces)
+
+            if standaloneGuideHeaders.contains(headerKey) && (lowered == headerKey || lowered == "\(headerKey):") {
+                kept.append(line)
+                activeGuideHeader = true
+                continue
+            }
+
+            if guidePrefixes.contains(where: { lowered.hasPrefix($0) }) {
+                if let colonIndex = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }) {
+                    let payload = String(trimmed[trimmed.index(after: colonIndex)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !payload.isEmpty, !isInternalDiagnosticOrProviderLine(payload) {
+                        kept.append(line)
+                        activeGuideHeader = true
+                        continue
+                    }
+                }
+                activeGuideHeader = false
+                continue
+            }
+
+            if activeGuideHeader && lowered.hasPrefix(":") {
+                let payload = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !payload.isEmpty, !isInternalDiagnosticOrProviderLine(payload) {
+                    kept.append(line)
+                }
+                continue
+            }
+
+            activeGuideHeader = false
+        }
+
+        // Drop a trailing standalone guide header that had no valid continuation lines.
+        while let last = kept.last {
+            let trimmed = last.trimmingCharacters(in: .whitespaces)
+            let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
+            let headerKey = lowered.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmingCharacters(in: .whitespaces)
+            if standaloneGuideHeaders.contains(headerKey) && (lowered == headerKey || lowered == "\(headerKey):") {
+                kept.removeLast()
+            } else {
+                break
+            }
+        }
+
+        let joined = trimOuterBlankLines(kept).joined(separator: "\n")
+        return joined.isEmpty ? nil : joined
+    }
+
+    /// Extracts clean guide items (`Highlight:`, `Recommended item:`, `Vibe:`, `Access:`)
+    /// from legacy notes while rejecting internal pipeline/provider diagnostics.
+    static func extractLegacyGuideFields(from rawNote: String?) -> (
+        highlights: [String],
+        mustOrder: [String],
+        vibe: [String],
+        access: [String]
+    ) {
+        guard let rawNote = normalize(rawNote) else { return ([], [], [], []) }
+        let sourceText: String
+        if rawNote.hasPrefix("SavvyMemory/") {
+            let decoded = Place.decodedWireNote(rawNote)
+            var resultHighlights = decoded.highlights.placeHighlights
+            var resultMustOrder = decoded.highlights.recommendedItems.map(\.displayText)
+            var resultVibe = decoded.highlights.vibeTags
+            var resultAccess = decoded.highlights.accessNotes
+            if let decodedNote = decoded.note, decodedNote != rawNote {
+                let nested = extractLegacyGuideFields(from: decodedNote)
+                resultHighlights.append(contentsOf: nested.highlights)
+                resultMustOrder.append(contentsOf: nested.mustOrder)
+                resultVibe.append(contentsOf: nested.vibe)
+                resultAccess.append(contentsOf: nested.access)
+            }
+            return (resultHighlights, resultMustOrder, resultVibe, resultAccess)
+        } else {
+            sourceText = rawNote
+        }
+
+        let lines = sourceText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+
+        enum GuideField { case highlight, mustOrder, vibe, access }
+        var highlights: [String] = []
+        var mustOrder: [String] = []
+        var vibe: [String] = []
+        var access: [String] = []
+        var pendingHeader: GuideField?
+
+        func appendValue(_ rawValue: String, to field: GuideField) {
+            let cleaned = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, !isInternalDiagnosticOrProviderLine(cleaned) else { return }
+            let lowered = cleaned.lowercased().replacingOccurrences(of: "：", with: ":")
+            if lowered.hasPrefix("recommended item:") {
+                if let colon = cleaned.firstIndex(where: { $0 == ":" || $0 == "：" }) {
+                    let dish = String(cleaned[cleaned.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !dish.isEmpty, !isInternalDiagnosticOrProviderLine(dish) {
+                        mustOrder.append(dish)
+                    }
+                }
+                return
+            }
+            switch field {
+            case .highlight: highlights.append(cleaned)
+            case .mustOrder: mustOrder.append(cleaned)
+            case .vibe: vibe.append(cleaned)
+            case .access: access.append(cleaned)
+            }
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else {
+                pendingHeader = nil
+                continue
+            }
+            let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
+            let headerKey = lowered.trimmingCharacters(in: CharacterSet(charactersIn: ":")).trimmingCharacters(in: .whitespaces)
+
+            if standaloneGuideHeaders.contains(headerKey) && (lowered == headerKey || lowered == "\(headerKey):") {
+                switch headerKey {
+                case "highlight", "highlights": pendingHeader = .highlight
+                case "recommended item", "recommended items": pendingHeader = .mustOrder
+                case "vibe": pendingHeader = .vibe
+                case "access": pendingHeader = .access
+                default: pendingHeader = nil
+                }
+                continue
+            }
+
+            if let pendingHeader, lowered.hasPrefix(":") {
+                let payload = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                appendValue(payload, to: pendingHeader)
+                continue
+            }
+
+            pendingHeader = nil
+            guard let colon = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }) else { continue }
+            let value = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if lowered.hasPrefix("highlight:") || lowered.hasPrefix("highlights:") {
+                appendValue(value, to: .highlight)
+            } else if lowered.hasPrefix("recommended item:") {
+                appendValue(value, to: .mustOrder)
+            } else if lowered.hasPrefix("vibe:") {
+                appendValue(value, to: .vibe)
+            } else if lowered.hasPrefix("access:") {
+                appendValue(value, to: .access)
+            }
+        }
+
+        return (highlights, mustOrder, vibe, access)
+    }
+
+    /// Recovers a clean opening-hours string from legacy `Hours:` lines stored in `place.note`
+    /// so `infoCard` can display it cleanly while keeping `個人備註` free of provider dumps.
+    static func legacyOpeningHours(from rawNote: String?) -> String? {
+        guard let rawNote = normalize(rawNote) else { return nil }
+        let lines = rawNote
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let lowered = trimmed.lowercased().replacingOccurrences(of: "：", with: ":")
+            guard lowered.hasPrefix("hours:"),
+                  let colon = trimmed.firstIndex(where: { $0 == ":" || $0 == "：" }) else { continue }
+            var value = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if index + 1 < lines.count {
+                let next = lines[index + 1].trimmingCharacters(in: .whitespaces)
+                if !next.isEmpty, (next.hasPrefix("–") || next.hasPrefix("-") || next.hasPrefix("~") || next.hasPrefix("—")) {
+                    value = "\(value) \(next)".trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            if !value.isEmpty { return value }
+        }
+        return nil
     }
 
     /// Recombines an edited personal note with preserved legacy metadata without destroying
@@ -1315,6 +1746,68 @@ enum LivePlaceNotePersistence {
             end -= 1
         }
         return Array(lines[start..<end])
+    }
+}
+
+/// Pure, sanitized guide model for the "攻略 / Guide" card on Place Detail.
+/// Aggregates only concise, human-readable tips (must-order items, highlights, vibe/access tips)
+/// and guarantees internal pipeline/debug metadata never surfaces.
+struct LivePlaceGuideSummary: Equatable, Sendable {
+    let mustOrder: [String]
+    let highlights: [String]
+    let tips: [String]
+
+    var isEmpty: Bool {
+        mustOrder.isEmpty && highlights.isEmpty && tips.isEmpty
+    }
+
+    static func build(
+        place: Place,
+        language: AppLanguage = .traditionalChinese
+    ) -> Self? {
+        _ = language
+        let legacyGuide = LivePlaceNotePersistence.extractLegacyGuideFields(from: place.note)
+        let nameKey = normalizedComparisonKey(place.name)
+        let addressKey = normalizedComparisonKey(place.address)
+        var seen = Set<String>()
+
+        func sanitize(_ raw: String) -> String? {
+            var value = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "•·-–—"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { return nil }
+            if LivePlaceNotePersistence.isInternalDiagnosticOrProviderLine(value) { return nil }
+            let lowered = value.lowercased()
+            if lowered.contains("http://") || lowered.contains("https://") { return nil }
+            let key = normalizedComparisonKey(value)
+            guard !key.isEmpty, key != nameKey, key != addressKey else { return nil }
+            guard seen.insert(key).inserted else { return nil }
+            if value.count > 140 {
+                value = String(value.prefix(139)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+            }
+            return value
+        }
+
+        let rawMustOrder = place.savedRecommendedItems.map(\.displayText) + legacyGuide.mustOrder
+        let mustOrder = Array(rawMustOrder.compactMap(sanitize).prefix(5))
+
+        let rawHighlights = place.savedPlaceHighlights + legacyGuide.highlights
+        let highlights = Array(rawHighlights.compactMap(sanitize).prefix(4))
+
+        let rawTips = place.savedAccessNotes + legacyGuide.access + place.savedVibeTags + legacyGuide.vibe
+        let tips = Array(rawTips.compactMap(sanitize).prefix(4))
+
+        let summary = Self(mustOrder: mustOrder, highlights: highlights, tips: tips)
+        return summary.isEmpty ? nil : summary
+    }
+
+    private static func normalizedComparisonKey(_ value: String) -> String {
+        value
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: .current)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined(separator: " ")
     }
 }
 
@@ -2182,9 +2675,10 @@ struct LiveSavedPlaceEditorSheet: View {
         updated.name = trimmedName
         updated.address = addressDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.category = categoryDraft
+        let cleanedLegacy = LivePlaceNotePersistence.durableLegacyGuideMetadata(from: preservedLegacyMetadata)
         updated.note = LivePlaceNotePersistence.recombine(
             personalNote: personalNoteDraft,
-            preservingLegacyMetadata: preservedLegacyMetadata
+            preservingLegacyMetadata: cleanedLegacy
         )
         isSaving = true
         errorMessage = nil
@@ -2206,6 +2700,134 @@ struct LiveSavedPlaceEditorSheet: View {
                         "暂时无法保存更改，请稍后再试。",
                         "現在変更を保存できませんでした。もう一度お試しください。",
                         "지금은 변경 사항을 저장할 수 없어요. 다시 시도해 주세요."
+                    )
+                }
+            }
+        }
+    }
+
+    private func copy(
+        _ english: String,
+        _ traditionalChinese: String,
+        _ simplifiedChinese: String,
+        _ japanese: String,
+        _ korean: String
+    ) -> String {
+        language.localized(
+            english: english,
+            traditionalChinese: traditionalChinese,
+            simplifiedChinese: simplifiedChinese,
+            japanese: japanese,
+            korean: korean
+        )
+    }
+}
+
+/// Focused monochrome Edits sheet for editing a saved place's personal note ("個人備註")
+/// without touching place identity fields, while stripping legacy internal pipeline dumps on save.
+@MainActor
+struct LivePersonalNoteEditorSheet: View {
+    let place: Place
+    let onSaveNote: (String?) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.appLanguageSettings) private var language
+    @State private var personalNoteDraft: String
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    private let preservedLegacyMetadata: String?
+
+    init(place: Place, onSaveNote: @escaping (String?) async throws -> Void) {
+        self.place = place
+        self.onSaveNote = onSaveNote
+        let split = LivePlaceNotePersistence.split(rawNote: place.note)
+        _personalNoteDraft = State(initialValue: split.personalNote)
+        self.preservedLegacyMetadata = split.legacyMetadata
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: place.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(EditsPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    TextField(
+                        copy(
+                            "Write a personal note…",
+                            "寫下你的個人備註…",
+                            "写下你的个人备注…",
+                            "個人メモを書く…",
+                            "개인 메모를 적어보세요…"
+                        ),
+                        text: $personalNoteDraft,
+                        axis: .vertical
+                    )
+                    .lineLimit(5...12)
+                    .padding(14)
+                    .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(EditsPalette.hairline, lineWidth: 0.5))
+                    .accessibilityIdentifier("live.place.noteEditor.field")
+
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Label(errorMessage, systemImage: "exclamationmark.circle.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.saveError)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(20)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(EditsPalette.canvas.ignoresSafeArea())
+            .foregroundStyle(EditsPalette.ink)
+            .navigationTitle(copy("Personal note", "個人備註", "个人备注", "個人メモ", "개인 메모"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(copy("Cancel", "取消", "取消", "キャンセル", "취소")) { dismiss() }
+                        .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(copy("Save", "儲存", "保存", "保存", "저장")) { saveNote() }
+                        .font(.body.weight(.semibold))
+                        .disabled(isSaving)
+                        .accessibilityIdentifier("live.place.noteEditor.save")
+                }
+            }
+        }
+        .preferredColorScheme(.light)
+    }
+
+    private func saveNote() {
+        guard !isSaving else { return }
+        let cleanedLegacy = LivePlaceNotePersistence.durableLegacyGuideMetadata(from: preservedLegacyMetadata)
+        let combined = LivePlaceNotePersistence.recombine(
+            personalNote: personalNoteDraft,
+            preservingLegacyMetadata: cleanedLegacy
+        )
+        isSaving = true
+        errorMessage = nil
+        Task {
+            do {
+                try await onSaveNote(combined)
+                await MainActor.run {
+                    isSaving = false
+                    SaveHaptics.stamp()
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    isSaving = false
+                    SaveHaptics.warning()
+                    errorMessage = copy(
+                        "Couldn’t save your note right now. Please try again.",
+                        "暫時無法儲存備註，請稍後再試。",
+                        "暂时无法保存备注，请稍后再试。",
+                        "現在メモを保存できませんでした。もう一度お試しください。",
+                        "지금은 메모를 저장할 수 없어요. 다시 시도해 주세요."
                     )
                 }
             }

@@ -3946,6 +3946,178 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertEqual(saveNoteCalls, 0, "Opening and closing a legacy-metadata place without editing must not fire spurious saves")
     }
 
+    func testPlaceDetailGuideAndPersonalNoteStripAllScreenshotDebugDumpsAndRoundTrip() throws {
+        // Exact raw note dumps captured from the 3 user screenshots.
+        let screenshot1Dump = """
+        Address clue: 臺北市中正區金山南路一段8號
+        Category clue: Evidence tier: likely
+        Category clue: Evidence tier: weakCandidate
+        Location clue: 臺北市中正區金山南路一段8號
+        Analysis pipeline: collected metadata/caption/OCR anchors, scored candidate evidence, and kept unresolved fields for review
+        Evidence tier: likely
+        Google Places refined match: 鮑福記鮑魚雞湯火鍋
+        Google Places address: 100023台灣臺北市中正區金山南路一段8號
+        Google Places coordinates: 25.0423534, 121.5292885
+        """
+        let screenshot2Dump = """
+        Category clue: Evidence tier: likely
+        Address clue: 台北市大安區杭州南路二段61巷39號
+        Category clue: Evidence tier: weakCandidate
+        Location clue: 台北市大安區杭州南路二段61巷39號
+        Location clue: 東門
+        Analysis pipeline: collected metadata/caption/OCR anchors, scored candidate evidence, and kept unresolved fields for review
+        Evidence tier: likely
+        Google Places refined match: 芙香家鐵鍋鬆餅
+        Google Places address: 106台灣臺北市大安區錦泰里杭州南路二段61巷39號
+        Google Places coordinates: 25.0300718, 121.5245422
+        """
+        let screenshot3Dump = """
+        Google Places result
+        Coordinate system: WGS84
+        Search: 雞 soup
+        Distance: 4.3 km away
+        Price: $$
+        Hours: 星期一: 11:30 – 14:00, 17:30 – 20:00
+        External reviews: 262
+        """
+
+        let forbiddenMarkers = [
+            "Address clue:", "Category clue:", "Location clue:",
+            "Analysis pipeline:", "Evidence tier:",
+            "Google Places refined match:", "Google Places address:", "Google Places coordinates:",
+            "Google Places result", "Coordinate system:", "Search:", "Distance:", "External reviews:"
+        ]
+
+        // 1. All 3 screenshot dumps produce empty personalNote, nil guideSummary, and nil durable legacy metadata.
+        for (index, dump) in [screenshot1Dump, screenshot2Dump, screenshot3Dump].enumerated() {
+            let split = LivePlaceNotePersistence.split(rawNote: dump)
+            XCTAssertEqual(split.personalNote, "", "Screenshot \(index + 1) dump must never appear in personalNote")
+            XCTAssertNil(
+                LivePlaceNotePersistence.durableLegacyGuideMetadata(from: split.legacyMetadata),
+                "Screenshot \(index + 1) raw debug dump must be stripped when saving edits"
+            )
+            var place = fixtures[0]
+            place.note = dump
+            place.placeHighlights = nil
+            place.recommendedItems = nil
+            place.extractedDishes = nil
+            place.vibeTags = nil
+            place.accessNotes = nil
+            XCTAssertNil(LivePlaceGuideSummary.build(place: place), "Screenshot \(index + 1) dump must never become Guide content")
+            XCTAssertNil(ShareRoutePayloadSanitizer.publicNote(dump), "Screenshot \(index + 1) dump must never leak in public share notes")
+        }
+
+        // Screenshot 3 legacy Hours: line is cleanly recovered for infoCard instead of personalNote.
+        XCTAssertEqual(
+            LivePlaceNotePersistence.legacyOpeningHours(from: screenshot3Dump),
+            "星期一: 11:30 – 14:00, 17:30 – 20:00"
+        )
+
+        // 2. Bare imported URLs and SavvyMemory/1 envelopes (valid or corrupt) never leak into personalNote.
+        XCTAssertEqual(LivePlaceNotePersistence.split(rawNote: "https://www.instagram.com/p/abc123/").personalNote, "")
+        XCTAssertEqual(LivePlaceNotePersistence.split(rawNote: "https://maps.google.com/?q=Chicken+Soup").personalNote, "")
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(rawNote: "SavvyMemory/1\n{\"v\":1,\"note\":\"記得先訂位\"}").personalNote,
+            "記得先訂位"
+        )
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(rawNote: "SavvyMemory/1\nnot-valid-json").personalNote,
+            ""
+        )
+
+        // 3. Mixed legacy debug dump + legacy Guide lines + real user personal note separate cleanly.
+        let mixedRawNote = """
+        跟朋友週五晚上去吃，記得先訂包廂
+
+        \(screenshot1Dump)
+        Highlight
+        : 湯頭濃郁帶鮑魚鮮味
+        Highlight: Recommended item: 鮑魚雞湯火鍋
+        Access: 忠孝新生站步行 6 分鐘
+        Vibe: 適合聚餐
+        """
+        var richPlace = fixtures[0]
+        richPlace.name = "鮑福記鮑魚雞湯火鍋"
+        richPlace.address = "台北市中正區金山南路1段8號"
+        richPlace.note = mixedRawNote
+        richPlace.placeHighlights = ["Evidence tier: likely", "鮑魚新鮮彈牙"]
+        richPlace.recommendedItems = [RecommendedItem(name: "手工花枝漿", price: nil)]
+        richPlace.vibeTags = nil
+        richPlace.accessNotes = nil
+
+        let mixedSplit = LivePlaceNotePersistence.split(rawNote: mixedRawNote)
+        XCTAssertEqual(mixedSplit.personalNote, "跟朋友週五晚上去吃，記得先訂包廂")
+
+        let guide = try XCTUnwrap(LivePlaceGuideSummary.build(place: richPlace))
+        XCTAssertEqual(guide.mustOrder, ["手工花枝漿", "鮑魚雞湯火鍋"])
+        XCTAssertEqual(guide.highlights, ["鮑魚新鮮彈牙", "湯頭濃郁帶鮑魚鮮味"])
+        XCTAssertEqual(guide.tips, ["忠孝新生站步行 6 分鐘", "適合聚餐"])
+
+        // Saving an edit strips raw debug dumps while keeping real user personal note and legacy Guide lines.
+        let cleanedLegacy = LivePlaceNotePersistence.durableLegacyGuideMetadata(from: mixedSplit.legacyMetadata)
+        let savedCombined = try XCTUnwrap(LivePlaceNotePersistence.recombine(
+            personalNote: "改約週六中午，四人桌",
+            preservingLegacyMetadata: cleanedLegacy
+        ))
+        for marker in forbiddenMarkers {
+            XCTAssertFalse(savedCombined.contains(marker), "Saved note must strip internal debug marker \(marker)")
+        }
+        let afterEditSplit = LivePlaceNotePersistence.split(rawNote: savedCombined)
+        XCTAssertEqual(afterEditSplit.personalNote, "改約週六中午，四人桌")
+        richPlace.note = savedCombined
+        let guideAfterEdit = try XCTUnwrap(LivePlaceGuideSummary.build(place: richPlace))
+        XCTAssertEqual(guideAfterEdit.mustOrder, ["手工花枝漿", "鮑魚雞湯火鍋"])
+        XCTAssertEqual(guideAfterEdit.highlights, ["鮑魚新鮮彈牙", "湯頭濃郁帶鮑魚鮮味"])
+        XCTAssertEqual(guideAfterEdit.tips, ["忠孝新生站步行 6 分鐘", "適合聚餐"])
+
+        // 4. 100-trial property test: debug metadata never leaks into personalNote or Guide across all permutations.
+        let userNotes = [
+            "",
+            "只收現金",
+            "週末要排隊\n建議 11:30 前到",
+            "Ask for the window seat",
+            "官網菜單 https://example.com/menu 很方便"
+        ]
+        let debugBlocks = [screenshot1Dump, screenshot2Dump, screenshot3Dump]
+        let guideBlocks = [
+            "",
+            "Highlight: 湯頭清爽不油膩\nAccess: 捷運東門站步行 5 分鐘",
+            "Highlight: Recommended item: 鐵鍋鬆餅\nVibe: 復古老宅"
+        ]
+        for trial in 0..<100 {
+            let userNote = userNotes[trial % userNotes.count]
+            let debugBlock = debugBlocks[(trial / userNotes.count) % debugBlocks.count]
+            let guideBlock = guideBlocks[(trial / (userNotes.count * debugBlocks.count)) % guideBlocks.count]
+            let assembled = [userNote, debugBlock, guideBlock]
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+
+            let split = LivePlaceNotePersistence.split(rawNote: assembled)
+            XCTAssertEqual(split.personalNote, userNote, "Trial \(trial): personal note must preserve only user text")
+
+            var trialPlace = fixtures[0]
+            trialPlace.note = assembled
+            trialPlace.placeHighlights = [debugBlock.components(separatedBy: "\n").first ?? ""]
+            trialPlace.recommendedItems = nil
+            trialPlace.extractedDishes = nil
+            trialPlace.vibeTags = nil
+            trialPlace.accessNotes = nil
+
+            let trialGuide = LivePlaceGuideSummary.build(place: trialPlace)
+            let allVisibleText = ([split.personalNote]
+                + (trialGuide?.mustOrder ?? [])
+                + (trialGuide?.highlights ?? [])
+                + (trialGuide?.tips ?? [])).joined(separator: "\n")
+
+            for marker in forbiddenMarkers {
+                XCTAssertFalse(
+                    allVisibleText.contains(marker),
+                    "Trial \(trial): debug marker '\(marker)' leaked into Guide or Personal Note"
+                )
+            }
+        }
+    }
+
     func testPlaceDetailShortShareLinkResolutionCanonicalizationAndShareExtensionEditsTheme() async throws {
         // 1. Short link resolution rewrites legacy sav-e-app.vercel.app host to savvy.jeezlabs.io and caches per place.
         let cache = LivePlaceShortLinkCache()

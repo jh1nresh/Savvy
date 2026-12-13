@@ -1,0 +1,99 @@
+# SwiftLint configuration for Savvy iOS (IPHONEOS_DEPLOYMENT_TARGET = 17.0).
+#
+# Mechanically enforces modern SwiftUI API rules from swiftui-pro/references/api.md
+# and swiftui-pro/references/hygiene.md.
+#
+# Rules intentionally omitted due to iOS 17.0 deployment target:
+#   - `Tab` API replacing `tabItem()` (requires iOS 18.0+)
+#   - `ForEach(items.enumerated(), ...)` without `Array(...)` (requires iOS 26.0 / Swift 6.2 stdlib)
+#   - Native SwiftUI `WebView` replacing `WKWebView` (requires iOS 26.0+)
+#
+# Kept focused on `custom_rules` so running `swiftlint` produces actionable API
+# diagnostics instead of hundreds of unrelated formatting warnings.
+# All `severity: error` rules are also enforced on every PR by
+# `Tests/ci/test_swiftui_api_contracts.py` (Ubuntu CI, zero SwiftLint binary required).
+
+only_rules:
+  - custom_rules
+
+included:
+  - SAV-E
+  - SAV-EClip
+  - SAV-EShareExtension
+  - SAV-EShared
+
+excluded:
+  - .build
+  - DerivedData
+  - Prototypes
+  - Tests
+  - SAV-E/DebugBridge
+
+custom_rules:
+  # ---------------------------------------------------------------------------
+  # Hard errors (zero existing violations in Savvy shipping targets — ratchet)
+  # ---------------------------------------------------------------------------
+
+  swiftui_no_corner_radius:
+    name: "Deprecated cornerRadius()"
+    regex: '\.cornerRadius\s*\('
+    message: "Use `.clipShape(.rect(cornerRadius:))` instead of deprecated `.cornerRadius()`."
+    severity: error
+
+  swiftui_no_onchange_single_param:
+    name: "Deprecated 1-parameter onChange(of:)"
+    regex: '\.onChange\s*\(\s*of:\s*[^)]+\)\s*\{\s*[A-Za-z_][A-Za-z0-9_]*\s+in\b'
+    message: "Use the iOS 17+ 0-parameter or 2-parameter `.onChange(of:)` closure instead of the deprecated 1-parameter variant."
+    severity: error
+
+  swiftui_no_legacy_navbar_placement:
+    name: "Deprecated navigationBarLeading/Trailing placement"
+    regex: '\.(?:navigationBarLeading|navigationBarTrailing)\b'
+    message: "Use `.topBarLeading` / `.topBarTrailing` instead of deprecated `.navigationBarLeading` / `.navigationBarTrailing`."
+    severity: error
+
+  swiftui_no_legacy_overlay_alignment:
+    name: "Deprecated overlay(_:alignment:)"
+    regex: '\.overlay\s*\((?:\([^)\n]*\)|[^()\n{])+,\s*alignment\s*:'
+    message: "Use `.overlay(alignment:) { ... }` instead of deprecated `.overlay(_:alignment:)`."
+    severity: error
+
+  swiftui_no_text_plus_concat:
+    name: "Deprecated Text + Text concatenation"
+    regex: '\bText\s*\([^)\n]*\)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*\([^)\n]*\)\s*)*\+\s*Text\s*\('
+    message: "Use `Text(\"\\(a)\\(b)\")` interpolation instead of deprecated `Text + Text` concatenation."
+    severity: error
+
+  swiftui_no_appstorage_secrets:
+    name: "Sensitive data in @AppStorage"
+    regex: '(?i)@AppStorage\s*\([^)]*"[^"]*(?:password|passcode|token|secret|api_?key|credential|private_?key)[^"]*"'
+    message: "Never store sensitive data (passwords, tokens, secrets, API keys) in `@AppStorage`; use Keychain."
+    severity: error
+
+  # ---------------------------------------------------------------------------
+  # Legacy warnings (existing debt in shipping targets; migrate opportunistically)
+  # ---------------------------------------------------------------------------
+
+  swiftui_no_foreground_color:
+    name: "Deprecated foregroundColor()"
+    regex: '\.foregroundColor\s*\('
+    message: "Use `.foregroundStyle()` instead of deprecated `.foregroundColor()`."
+    severity: warning
+
+  swiftui_no_shows_indicators_false:
+    name: "Legacy ScrollView(showsIndicators: false)"
+    regex: '\bScrollView\s*\([^)]*\bshowsIndicators\s*:\s*false\b'
+    message: "Use `.scrollIndicators(.hidden)` instead of `showsIndicators: false` in the `ScrollView` initializer."
+    severity: warning
+
+  swiftui_prefer_entry_macro:
+    name: "Legacy EnvironmentKey boilerplate"
+    regex: ':\s*EnvironmentKey\b'
+    message: "Prefer the `@Entry` macro for custom `EnvironmentValues` keys instead of manual `EnvironmentKey` boilerplate."
+    severity: warning
+
+  swiftui_prefer_sensory_feedback:
+    name: "Legacy UIFeedbackGenerator"
+    regex: '\bUI(?:Impact|Notification|Selection)FeedbackGenerator\b'
+    message: "Prefer SwiftUI `.sensoryFeedback()` over UIKit `UI*FeedbackGenerator` where view-driven haptics suffice."
+    severity: warning

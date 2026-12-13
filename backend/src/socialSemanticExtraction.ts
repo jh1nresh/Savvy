@@ -370,6 +370,10 @@ async function defaultExtract(prompt: string): Promise<unknown> {
   if (textParts.length !== 1) throw failure();
   return textParts[0].text;
 }
+export async function defaultGooglePlaceSearch(query: string): Promise<SemanticMapPlace[]> {
+  return defaultSearch(query);
+}
+
 async function defaultSearch(query: string): Promise<SemanticMapPlace[]> {
   const key = process.env.GOOGLE_PLACES_API_KEY?.trim();
   if (!key) throw failure();

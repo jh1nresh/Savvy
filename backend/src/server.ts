@@ -1,10 +1,11 @@
 import { LinkPlaceIntelligence, placePopularity } from "./linkPlaceIntelligence.js";
 import { createFunnelAnalyticsHandler } from "./funnelAnalytics.js";
-import { analyzeSocialCaption } from "./socialSemanticExtraction.js";
+import { analyzeSocialCaption, defaultGooglePlaceSearch } from "./socialSemanticExtraction.js";
 import {
   PublicUrlExtractionCache,
   composeLayeredExtractionCache,
 } from "./publicUrlExtractionCache.js";
+import { createCostOptimizedPlaceSearch } from "./placeSearchCostWaterfall.js";
 import { capturedSourceTexts, recordCapturedSourceText, completeEmptySourceAnalysis, prepareCandidate, reconcileSavedCandidates, reuseCapture, supersedeSourceOnlyCandidates, duplicateCandidateGroups, supersededCandidateID, externalCandidateEvidence, sameCandidateIdentity, isGenericSourceOnlyCandidate, supersededCandidateIDs } from "./memoryStorage.js";
 import { AnalysisControlError, AnalysisUsageStore, analysisID, analysisLimits, analysisPrices, geminiTokens, normalizeGeminiGenerationConfig, trackAnalysisOperation, withAnalysisUsage } from "./analysisUsage.js";
 import { runAnalysisRecovery } from "./analysisRecovery.js";
@@ -357,6 +358,10 @@ const canonicalSocialPlacesStore = createCanonicalSocialPlacesStore({
   packFilePath: resolveDefaultCanonicalPackPath(process.env),
 });
 const publicUrlExtractionCache = new PublicUrlExtractionCache({ pool });
+const costOptimizedPlaceSearch = createCostOptimizedPlaceSearch({
+  canonicalStore: canonicalSocialPlacesStore,
+  googleSearch: defaultGooglePlaceSearch,
+});
 const onDemandReviewRefresher = createOnDemandReviewRefresher({
   pool,
   getPlace: (id) => canonicalSocialPlacesStore.getPlace(id),
@@ -2625,7 +2630,10 @@ async function handleShareExtension(
             ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
           }, undefined, undefined, {
             includeMediaEvidence: false,
-            semanticAnalyzer: source => analyzeSocialCaption(source, { cache: layeredCache }),
+            semanticAnalyzer: source => analyzeSocialCaption(source, {
+              cache: layeredCache,
+              search: costOptimizedPlaceSearch,
+            }),
           }));
         const providerFailed = recovery.receipt.failureReason?.kind === "provider_failure";
         await analysisUsageStore.finish(
@@ -4792,8 +4800,11 @@ async function handleCaptureSearchRecovery(
         const recovery=await runSourceSearchRecovery(input,undefined,undefined,{
           persistedSourceResolution:capture.source_resolution,includeMediaEvidence:input.includeMediaEvidence,
           semanticAnalyzer: async source => {
-            const semantic = await analyzeSocialCaption(source, { cache: layeredCache,
-              onCacheUsage: event => { if (event.status === "hit") extractionCacheHits += 1; } });
+            const semantic = await analyzeSocialCaption(source, {
+              cache: layeredCache,
+              search: costOptimizedPlaceSearch,
+              onCacheUsage: event => { if (event.status === "hit") extractionCacheHits += 1; },
+            });
             if (semantic.status === "analysis_pending") return semantic;
             const feedback = await intelligence.feedback(semantic).catch(() => ({result:semantic,applied:0}));
             correctionsApplied += feedback.applied;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AnalysisControlError, withAnalysisUsage, type AnalysisUsageStore } from "./analysisUsage.js";
 import {
+  addressesAgree,
   analyzeSocialCaption,
   detectSearchLanguageCode,
   preserveGroundedSemanticResult,
@@ -696,4 +697,11 @@ test("gemini-4-hydrogen normalizes thinkingLevel and extracts non-thought JSON p
     if (prevKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevKey;
     if (prevModel === undefined) delete process.env.SAVE_SOCIAL_SEMANTIC_GEMINI_MODEL; else process.env.SAVE_SOCIAL_SEMANTIC_GEMINI_MODEL = prevModel;
   }
+});
+
+test("Simplified and Traditional Chinese addresses corroborate equivalently without relaxing street or door numbers", () => {
+  assert.equal(addressesAgree("上海市徐汇区肇嘉浜路407号", "上海市徐匯區肇嘉浜路407號"), true);
+  assert.equal(addressesAgree("台北市信义区松寿路20号二楼", "110台灣臺北市信義區西村里松壽路20號二樓"), true);
+  assert.equal(addressesAgree("上海市徐汇区肇嘉浜路408号", "上海市徐匯區肇嘉浜路407號"), false);
+  assert.equal(addressesAgree("上海市徐汇区东安路407号", "上海市徐匯區肇嘉浜路407號"), false);
 });

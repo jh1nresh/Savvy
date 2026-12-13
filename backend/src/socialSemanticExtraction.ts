@@ -91,7 +91,28 @@ const placesSearchFieldMask = [
   "places.googleMapsUri",
   "places.businessStatus",
 ].join(",");
-const taiwanVillagePattern = /([區鄉鎮市])([^\s區鄉鎮市縣路街段巷弄號樓0-9a-z]{1,4}[里村])(?=[^\s區鄉鎮路街段巷弄號樓]{1,12}(?:路|街|大道|段))/;
+const zhAddressFoldMap: Record<string, string> = {
+  臺: "台", 區: "区", 號: "号", 匯: "汇", 樓: "楼", 層: "层", 鎮: "镇", 縣: "县", 鄉: "乡",
+  灣: "湾", 廣: "广", 東: "东", 長: "长", 寧: "宁", 靜: "静", 黃: "黄", 門: "门", 橋: "桥",
+  園: "园", 館: "馆", 場: "场", 廈: "厦", 島: "岛", 陽: "阳", 陰: "阴", 華: "华", 國: "国",
+  際: "际", 學: "学", 龍: "龙", 鳳: "凤", 馬: "马", 點: "点", 頭: "头", 邊: "边", 裡: "里",
+  內: "内", 處: "处", 開: "开", 關: "关", 鐵: "铁", 車: "车", 飛: "飞", 機: "机", 風: "风",
+  雲: "云", 電: "电", 網: "网", 書: "书", 畫: "画", 樂: "乐", 體: "体", 醫: "医", 藥: "药",
+  飯: "饭", 飲: "饮", 麵: "面", 麺: "面", 條: "条", 環: "环", 線: "线", 濱: "滨", 澤: "泽",
+  漢: "汉", 瀋: "沈", 蘇: "苏", 慶: "庆", 陝: "陕", 遼: "辽", 蘭: "兰", 麗: "丽", 錦: "锦",
+  銀: "银", 鐘: "钟", 銅: "铜", 鋼: "钢", 錢: "钱", 寶: "宝", 萬: "万", 雙: "双", 對: "对",
+  單: "单", 獨: "独", 總: "总", 經: "经", 緯: "纬", 紅: "红", 綠: "绿", 藍: "蓝", 興: "兴",
+  業: "业", 發: "发", 達: "达", 豐: "丰", 順: "顺", 義: "义", 禮: "礼", 愛: "爱", 歡: "欢",
+  壽: "寿", 榮: "荣", 貴: "贵", 強: "强", 進: "进", 運: "运", 會: "会", 團: "团", 聯: "联",
+  協: "协", 廳: "厅", 庫: "库", 廠: "厂", 鋪: "铺", 舖: "铺", 閣: "阁", 軒: "轩", 齋: "斋",
+  廟: "庙", 觀: "观", 嶺: "岭", 峽: "峡", 灘: "滩", 壩: "坝", 溝: "沟", 巖: "岩", 崗: "岗",
+  莊: "庄", 營: "营", 碼: "码", 盧: "卢", 楊: "杨", 閔: "闵", 賢: "贤", 懷: "怀", 羅: "罗",
+  鹽: "盐", 溫: "温", 蕭: "萧", 餘: "余", 吳: "吴", 嶼: "屿", 爾: "尔", 嶽: "岳", 嶗: "崂",
+  滬: "沪", 粵: "粤", 閩: "闽", 魯: "鲁", 贛: "赣", 晉: "晋", 瓊: "琼", 隴: "陇", 棟: "栋",
+  鄰: "邻",
+};
+const zhAddressFoldPattern = new RegExp(`[${Object.keys(zhAddressFoldMap).join("")}]`, "g");
+const taiwanVillagePattern = /([区乡镇市])([^\s区乡镇市县路街段巷弄号楼0-9a-z]{1,4}[里村])(?=[^\s区乡镇路街段巷弄号楼]{1,12}(?:路|街|大道|段))/;
 const failure = () => new Error("Social semantic evidence unavailable");
 
 export function semanticExtractionModel(env: NodeJS.ProcessEnv = process.env): string {
@@ -288,7 +309,35 @@ function identityContained(container: string, identity: string): boolean {
 function normalizedAddress(value: string): string {
   const suffixes: Record<string, string> = { street: "st", avenue: "ave", boulevard: "blvd", road: "rd", drive: "dr", lane: "ln", court: "ct", parkway: "pkwy", highway: "hwy", terrace: "ter", place: "pl", circle: "cir", square: "sq", trail: "trl" };
   return normalized(value.normalize("NFKC").replace(/\b(street|avenue|boulevard|road|drive|lane|court|parkway|highway|terrace|place|circle|square|trail)\b/gi, word => suffixes[word.toLowerCase()])
-    .replace(/([a-z])\.(?=\s|,|$)/gi, "$1").replace(/,/g, " ").replace(/([號号])\1+/g, "$1"));
+    .replace(/([a-z])\.(?=\s|,|$)/gi, "$1").replace(/,/g, " ").replace(zhAddressFoldPattern, ch => zhAddressFoldMap[ch] ?? ch).replace(/号+/g, "号"));
+}
+
+export function addressesAgree(expectedAddress: string, actualAddress: string): boolean {
+  const expected = normalizedAddress(expectedAddress);
+  if (!expected) return false;
+  const expectedHasVillage = taiwanVillagePattern.test(expected);
+  // Google/catalog providers may append comma-delimited city, postcode and country
+  // components, and in Taiwan may insert an administrative XX里/XX村 between district
+  // and road. Compare only at component boundaries, never an arbitrary street substring.
+  const components = actualAddress.normalize("NFKC").split(",");
+  return components.some((_, index) => {
+    const prefix = components.slice(0, index + 1).join(",");
+    // US providers put ZIP codes in the state component ("CA 94043").
+    // Strip only this bounded state+ZIP form, never unit or street numbers.
+    const withoutZIP = prefix.replace(/\b(AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\s+\d{5}(?:-\d{4})?\s*$/i, "$1");
+    return [prefix, withoutZIP].some(value => {
+      const actual = normalizedAddress(value);
+      const actualHasVillage = taiwanVillagePattern.test(actual);
+      const targetExpected = expectedHasVillage && !actualHasVillage
+        ? expected.replace(taiwanVillagePattern, "$1")
+        : expected;
+      const targetActual = actualHasVillage && !expectedHasVillage
+        ? actual.replace(taiwanVillagePattern, "$1")
+        : actual;
+      return targetActual.endsWith(targetExpected)
+        && !(/^\d/.test(targetExpected) && /\d/.test(targetActual[targetActual.length - targetExpected.length - 1] ?? ""));
+    });
+  });
 }
 function sanitizeAlternateNames(value: unknown, primaryName: string): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -326,33 +375,7 @@ function congruent(venue: SemanticVenue, place: SemanticMapPlace): boolean {
   if (!nameMatches) return false;
   // Accept the same complete address with a provider country/postcode prefix.
   // Do not treat a differing unit, number, road or branch as the same venue.
-  if (venue.address) {
-    const expected = normalizedAddress(venue.address.value);
-    const expectedHasVillage = taiwanVillagePattern.test(expected);
-    // Google may append comma-delimited city, postcode and country components,
-    // and in Taiwan may insert an administrative XX里/XX村 between district and road.
-    // Compare only at component boundaries, never an arbitrary street substring.
-    const components = place.address.normalize("NFKC").split(",");
-    const agrees = components.some((_, index) => {
-      const prefix = components.slice(0, index + 1).join(",");
-      // US providers put ZIP codes in the state component ("CA 94043").
-      // Strip only this bounded state+ZIP form, never unit or street numbers.
-      const withoutZIP = prefix.replace(/\b(AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\s+\d{5}(?:-\d{4})?\s*$/i, "$1");
-      return [prefix, withoutZIP].some(value => {
-        const actual = normalizedAddress(value);
-        const actualHasVillage = taiwanVillagePattern.test(actual);
-        const targetExpected = expectedHasVillage && !actualHasVillage
-          ? expected.replace(taiwanVillagePattern, "$1")
-          : expected;
-        const targetActual = actualHasVillage && !expectedHasVillage
-          ? actual.replace(taiwanVillagePattern, "$1")
-          : actual;
-        return targetActual.endsWith(targetExpected)
-          && !(/^\d/.test(targetExpected) && /\d/.test(targetActual[targetActual.length - targetExpected.length - 1] ?? ""));
-      });
-    });
-    if (!agrees) return false;
-  }
+  if (venue.address && !addressesAgree(venue.address.value, place.address)) return false;
   return true;
 }
 

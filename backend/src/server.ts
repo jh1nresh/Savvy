@@ -1,6 +1,11 @@
 import { LinkPlaceIntelligence, placePopularity } from "./linkPlaceIntelligence.js";
 import { createFunnelAnalyticsHandler } from "./funnelAnalytics.js";
-import { analyzeSocialCaption } from "./socialSemanticExtraction.js";
+import { analyzeSocialCaption, defaultGooglePlaceSearch } from "./socialSemanticExtraction.js";
+import {
+  PublicUrlExtractionCache,
+  composeLayeredExtractionCache,
+  createCostOptimizedPlaceSearch,
+} from "./analysisCostWaterfall.js";
 import { capturedSourceTexts, recordCapturedSourceText, completeEmptySourceAnalysis, prepareCandidate, reconcileSavedCandidates, reuseCapture, supersedeSourceOnlyCandidates, duplicateCandidateGroups, supersededCandidateID, externalCandidateEvidence, sameCandidateIdentity, isGenericSourceOnlyCandidate, supersededCandidateIDs } from "./memoryStorage.js";
 import { AnalysisControlError, AnalysisUsageStore, analysisID, analysisLimits, analysisPrices, geminiTokens, normalizeGeminiGenerationConfig, trackAnalysisOperation, withAnalysisUsage } from "./analysisUsage.js";
 import { runAnalysisRecovery } from "./analysisRecovery.js";
@@ -351,6 +356,11 @@ const relatedPlaceSourcesStore = new PgRelatedPlaceSourcesStore(
 const canonicalSocialPlacesStore = createCanonicalSocialPlacesStore({
   pool,
   packFilePath: resolveDefaultCanonicalPackPath(process.env),
+});
+const publicUrlExtractionCache = new PublicUrlExtractionCache({ pool });
+const costOptimizedPlaceSearch = createCostOptimizedPlaceSearch({
+  canonicalStore: canonicalSocialPlacesStore,
+  googleSearch: defaultGooglePlaceSearch,
 });
 const onDemandReviewRefresher = createOnDemandReviewRefresher({
   pool,
@@ -2608,6 +2618,11 @@ async function handleShareExtension(
         await analysisUsageStore.start(session.ownerId, input.analysisId, false, true);
         usageStarted = true;
         const ownerCache = new LinkPlaceIntelligence(pool).ownerCache(session.ownerId);
+        const layeredCache = composeLayeredExtractionCache({
+          ownerCache,
+          publicCache: publicUrlExtractionCache,
+          sourceUrl: input.sourceUrl,
+        });
         const recovery = await withAnalysisUsage(analysisUsageStore, session.ownerId, input.analysisId, () =>
           runSourceSearchRecovery({
             sourceUrl: input.sourceUrl,
@@ -2615,7 +2630,10 @@ async function handleShareExtension(
             ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
           }, undefined, undefined, {
             includeMediaEvidence: false,
-            semanticAnalyzer: source => analyzeSocialCaption(source, { cache: ownerCache }),
+            semanticAnalyzer: source => analyzeSocialCaption(source, {
+              cache: layeredCache,
+              search: costOptimizedPlaceSearch,
+            }),
           }));
         const providerFailed = recovery.receipt.failureReason?.kind === "provider_failure";
         await analysisUsageStore.finish(
@@ -4773,12 +4791,20 @@ async function handleCaptureSearchRecovery(
         if(!investigating.rows[0]) throw new ApiError(404,"Capture not found");
         investigatingVersion=investigating.rows[0].version;
         const intelligence = new LinkPlaceIntelligence(pool).extractionCache(userId,captureId,input.sourceUrl,String(capture.intelligence_stamp));
+        const layeredCache = composeLayeredExtractionCache({
+          ownerCache: intelligence.cache,
+          publicCache: publicUrlExtractionCache,
+          sourceUrl: input.sourceUrl,
+        });
         let extractionCacheHits = 0, correctionsApplied = 0;
         const recovery=await runSourceSearchRecovery(input,undefined,undefined,{
           persistedSourceResolution:capture.source_resolution,includeMediaEvidence:input.includeMediaEvidence,
           semanticAnalyzer: async source => {
-            const semantic = await analyzeSocialCaption(source, { cache:intelligence.cache,
-              onCacheUsage: event => { if (event.status === "hit") extractionCacheHits += 1; } });
+            const semantic = await analyzeSocialCaption(source, {
+              cache: layeredCache,
+              search: costOptimizedPlaceSearch,
+              onCacheUsage: event => { if (event.status === "hit") extractionCacheHits += 1; },
+            });
             if (semantic.status === "analysis_pending") return semantic;
             const feedback = await intelligence.feedback(semantic).catch(() => ({result:semantic,applied:0}));
             correctionsApplied += feedback.applied;

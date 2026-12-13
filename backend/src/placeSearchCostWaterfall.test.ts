@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AnalysisControlError } from "./analysisUsage.js";
-import type { CanonicalPlaceDetailResponse } from "./canonicalSocialPlaces.js";
+import {
+  FileCanonicalSocialPlacesStore,
+  type CanonicalPlaceDetailResponse,
+} from "./canonicalSocialPlaces.js";
+import { fileURLToPath } from "node:url";
 import { gcj02ToWgs84, wgs84ToGcj02 } from "./publicDiscovery.js";
 import { analyzeSocialCaption, resolveGooglePlaceId } from "./socialSemanticExtraction.js";
 import {
@@ -955,4 +959,137 @@ test("Codex P2 (PRRT_kwDOTYZUp87DfVE-): catalog localized names & aliases pass c
   );
   assert.equal(wrongBranchResult.venues[0]?.mapStatus, "conflict", "brand-only alias must not match wrong branch");
   assert.deepEqual(wrongBranchResult.venues[0]?.matches[0]?.alternateNames, ["鼎泰豐", "Din Tai Fung"]);
+});
+
+test("Codex P2 (PRRT_kwDOTYZUp87Dfafq): ambiguous multi-record catalog queries preserve ambiguity while unique or address-disambiguated queries match cleanly from L1a", async () => {
+  // 1. Real checked-in canonical pack repro: Ren He Guan (Zhaojiabang Rd) maps to 2 distinct records with different addresses.
+  const packPath = fileURLToPath(new URL("../data/canonical-social-pack.json", import.meta.url));
+  const realPackStore = new FileCanonicalSocialPlacesStore(packPath);
+  const realPackStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const realPackSearch = createCostOptimizedPlaceSearch({
+    canonicalStore: realPackStore,
+    googleSearch: async () => { throw new Error("L3 Google must not run for L1a pack matches"); },
+    stats: realPackStats,
+  });
+
+  // (a) Ambiguous no-address query on real pack -> returns BOTH records -> analyzeSocialCaption marks "ambiguous" (NEVER false "matched").
+  const ambiguousSemantic = await analyzeSocialCaption(
+    { caption: "Shanghai dinner at Ren He Guan (Zhaojiabang Rd)" },
+    {
+      extract: async () => ({
+        venues: [
+          {
+            name: { value: "Ren He Guan (Zhaojiabang Rd)", quote: "Ren He Guan (Zhaojiabang Rd)", source: "caption" },
+            branch: null,
+            address: null,
+            transport: null,
+          },
+        ],
+      }),
+      search: realPackSearch,
+    },
+  );
+  assert.equal(ambiguousSemantic.status, "ready");
+  assert.equal(ambiguousSemantic.venues[0]?.mapStatus, "ambiguous", "two distinct catalog records without address must stay ambiguous");
+  assert.equal(ambiguousSemantic.venues[0]?.matches.length, 2);
+  assert.equal(realPackStats.l1CatalogHits, 1);
+  assert.equal(realPackStats.l3GooglePlacesCalls, 0);
+
+  const ambiguousCandidates = semanticRecoveryCandidates(ambiguousSemantic, "https://www.threads.com/@shanghai/post/1");
+  assert.equal(ambiguousCandidates.length, 1);
+  assert.equal(ambiguousCandidates[0]?.latitude, undefined, "no-address ambiguous catalog match must not pick one record's coordinates");
+  assert.equal(
+    ambiguousCandidates[0]?.evidence.filter((line) => line.startsWith("Conflicting map alternative:")).length,
+    2,
+  );
+
+  // (b) Address-disambiguated query on real pack -> narrows 2 records down to the exact 407號 record -> "matched" at $0.00!
+  const disambiguatedSemantic = await analyzeSocialCaption(
+    { caption: "Ren He Guan (Zhaojiabang Rd)\n上海市徐匯區肇嘉浜路407號" },
+    {
+      extract: async () => ({
+        venues: [
+          {
+            name: { value: "Ren He Guan (Zhaojiabang Rd)", quote: "Ren He Guan (Zhaojiabang Rd)", source: "caption" },
+            branch: null,
+            address: { value: "上海市徐匯區肇嘉浜路407號", quote: "上海市徐匯區肇嘉浜路407號", source: "caption" },
+            transport: null,
+          },
+        ],
+      }),
+      search: realPackSearch,
+    },
+  );
+  assert.equal(disambiguatedSemantic.status, "ready");
+  assert.equal(disambiguatedSemantic.venues[0]?.mapStatus, "matched", "explicit door number disambiguates to the single matching record");
+  assert.equal(disambiguatedSemantic.venues[0]?.matches.length, 1);
+  assert.match(disambiguatedSemantic.venues[0]!.matches[0]!.address, /407/);
+  assert.equal(realPackStats.l3GooglePlacesCalls, 0);
+
+  // (c) Unique single-record query on real pack (Hongya Cave) -> still returns single match cleanly from L1a at $0.00!
+  const uniqueSemantic = await analyzeSocialCaption(
+    { caption: "Night view at Hongya Cave in Chongqing" },
+    {
+      extract: async () => ({
+        venues: [
+          {
+            name: { value: "Hongya Cave", quote: "Hongya Cave", source: "caption" },
+            branch: null,
+            address: null,
+            transport: null,
+          },
+        ],
+      }),
+      search: realPackSearch,
+    },
+  );
+  assert.equal(uniqueSemantic.status, "ready");
+  assert.equal(uniqueSemantic.venues[0]?.mapStatus, "matched");
+  assert.equal(uniqueSemantic.venues[0]?.matches.length, 1);
+  assert.equal(uniqueSemantic.venues[0]?.matches[0]?.name, "洪崖洞民俗風貌區");
+  assert.equal(realPackStats.l3GooglePlacesCalls, 0);
+
+  // 2. Parameterized multi-branch synthetic store table: verifies multi-hit ambiguity, branch disambiguation, and door-number disambiguation.
+  const branchA = makeCatalogDetail({
+    id: "svp_branch_a",
+    googlePlaceId: null,
+    name: "阿城鵝肉 吉林店",
+    aliases: ["阿城鵝肉"],
+    address: "104台北市中山區吉林路105號",
+    city: "taipei",
+    district: "中山區",
+    lat: 25.0551,
+    lng: 121.5302,
+  });
+  const branchB = makeCatalogDetail({
+    id: "svp_branch_b",
+    googlePlaceId: null,
+    name: "阿城鵝肉 土城總店",
+    aliases: ["阿城鵝肉"],
+    address: "236新北市土城區清水路78號",
+    city: "new_taipei",
+    district: "土城區",
+    lat: 24.9834,
+    lng: 121.4591,
+  });
+  const multiStore = {
+    matchPlace: async () => branchA,
+    matchPlaces: async () => [branchA, branchB],
+  };
+
+  for (const tc of [
+    { label: "ambiguous brand-only query returns both branches", query: "阿城鵝肉", expectedIds: ["svp_branch_a", "svp_branch_b"] },
+    { label: "branch qualifier disambiguates to single match", query: "阿城鵝肉 吉林店", expectedIds: ["svp_branch_a"] },
+    { label: "door number disambiguates to single match", query: "阿城鵝肉 清水路78號", expectedIds: ["svp_branch_b"] },
+    { label: "city hint disambiguates to single match", query: "台北 阿城鵝肉", expectedIds: ["svp_branch_a"] },
+  ]) {
+    const search = createCostOptimizedPlaceSearch({
+      canonicalStore: multiStore,
+      googleSearch: async () => { throw new Error(`L3 must not run for: ${tc.label}`); },
+    });
+    const hits = await search(tc.query);
+    assert.deepEqual(hits.map((h) => h.id), tc.expectedIds, tc.label);
+  }
 });

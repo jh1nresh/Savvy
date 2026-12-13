@@ -353,6 +353,10 @@ export interface CanonicalSocialPlacesStore {
   matchPlace(
     query: CanonicalPlaceMatchQuery,
   ): Promise<CanonicalPlaceDetailResponse | undefined>;
+  matchPlaces?(
+    query: CanonicalPlaceMatchQuery,
+    limit?: number,
+  ): Promise<CanonicalPlaceDetailResponse[]>;
   listCreators(): Promise<CanonicalCreatorsResponse>;
 }
 
@@ -1008,6 +1012,47 @@ function pickBestCandidate<T extends CanonicalPlace>(
   return best;
 }
 
+function sortCandidatesByCoord<T extends CanonicalPlace>(
+  matches: readonly T[],
+  coord: Coordinate | undefined,
+): T[] {
+  if (!coord) return [...matches];
+  return matches
+    .filter(
+      (item) =>
+        Math.abs(item.canonical_wgs84.lat - coord.lat) <= MATCH_COORD_RADIUS_DEG
+        && Math.abs(item.canonical_wgs84.lng - coord.lng) <= MATCH_COORD_RADIUS_DEG,
+    )
+    .sort(
+      (a, b) =>
+        approxSquaredDegDist(coord, a.canonical_wgs84) - approxSquaredDegDist(coord, b.canonical_wgs84),
+    );
+}
+
+function rankNameMatchesFromList<T extends CanonicalPlace>(
+  places: readonly T[],
+  query: CanonicalPlaceMatchQuery,
+  coord?: Coordinate,
+  limit = 10,
+): T[] {
+  const normalizedName = query.name ? normalizePlaceMatchText(query.name) : "";
+  if (normalizedName.length < 2) return [];
+  const normalizedCity = query.city?.trim().toLowerCase();
+  const candidates = normalizedCity ? places.filter((p) => p.city === normalizedCity) : places;
+  const maxResults = Math.max(1, Math.min(25, Math.floor(limit)));
+  const exactMatches: T[] = [];
+  const fuzzyMatches: T[] = [];
+  for (const place of candidates) {
+    const names = extractNormalizedPlaceNames(place);
+    if (names.includes(normalizedName)) {
+      exactMatches.push(place);
+    } else if (names.some((n) => n.length >= 2 && (n.includes(normalizedName) || normalizedName.includes(n)))) {
+      fuzzyMatches.push(place);
+    }
+  }
+  return [...sortCandidatesByCoord(exactMatches, coord), ...sortCandidatesByCoord(fuzzyMatches, coord)].slice(0, maxResults);
+}
+
 function rankNameMatchFromList<T extends CanonicalPlace>(
   places: readonly T[],
   query: CanonicalPlaceMatchQuery,
@@ -1387,6 +1432,76 @@ export class FileCanonicalSocialPlacesStore implements CanonicalSocialPlacesStor
 
     if (!matched) return undefined;
     return buildDetailResponse("pack_file", indexed.packVersion, applyCreatorView(matched, creator));
+  }
+
+  async matchPlaces(
+    query: CanonicalPlaceMatchQuery,
+    limit = 10,
+  ): Promise<CanonicalPlaceDetailResponse[]> {
+    const creator = normalizeCreatorFilter(query.creator);
+    const coord = normalizeOptionalCoordPair(query.lat, query.lng);
+    const indexed = await this.loadIndex();
+    const maxResults = Math.max(1, Math.min(25, Math.floor(limit)));
+
+    let matched: CanonicalPlaceWithSocialLinks[] = [];
+    if (query.savvyPlaceId) {
+      const hit = indexed.payloadById.get(query.savvyPlaceId);
+      if (hit) matched = [hit];
+    } else if (query.googlePlaceId) {
+      matched = (indexed.payloadsByGoogleId.get(query.googlePlaceId) ?? []).slice(0, maxResults);
+    } else if (query.amapId) {
+      matched = (indexed.payloadsByAmapId.get(query.amapId) ?? []).slice(0, maxResults);
+    } else if (query.appleMuid) {
+      matched = (indexed.payloadsByAppleMuid.get(query.appleMuid) ?? []).slice(0, maxResults);
+    } else if (query.name) {
+      const normalizedName = normalizePlaceMatchText(query.name);
+      if (normalizedName.length >= 2) {
+        const normalizedCity = query.city?.trim().toLowerCase();
+        const searchIdx = ensureSearchIndex(indexed);
+        const seen = new Set<string>();
+        const collected: CanonicalPlaceWithSocialLinks[] = [];
+        const withinCoord = (candidate: CanonicalPlaceWithSocialLinks): boolean =>
+          !coord
+          || (Math.abs(candidate.canonical_wgs84.lat - coord.lat) <= MATCH_COORD_RADIUS_DEG
+            && Math.abs(candidate.canonical_wgs84.lng - coord.lng) <= MATCH_COORD_RADIUS_DEG);
+
+        const exactHits = searchIdx.exactNameMap.get(normalizedName) ?? [];
+        for (const candidate of exactHits) {
+          if (normalizedCity && candidate.city !== normalizedCity) continue;
+          if (!withinCoord(candidate)) continue;
+          if (!seen.has(candidate.savvy_place_id)) {
+            seen.add(candidate.savvy_place_id);
+            collected.push(candidate);
+            if (collected.length >= maxResults) break;
+          }
+        }
+
+        if (collected.length < maxResults) {
+          const candidates = normalizedCity
+            ? indexed.byCity.get(normalizedCity) ?? []
+            : indexed.sortedPayloads;
+          for (const candidate of candidates) {
+            if (seen.has(candidate.savvy_place_id)) continue;
+            if (!withinCoord(candidate)) continue;
+            const names = searchIdx.normalizedNamesById.get(candidate.savvy_place_id) ?? [];
+            if (
+              names.some(
+                (n) => n.length >= 2 && (n.includes(normalizedName) || normalizedName.includes(n)),
+              )
+            ) {
+              seen.add(candidate.savvy_place_id);
+              collected.push(candidate);
+              if (collected.length >= maxResults) break;
+            }
+          }
+        }
+        matched = collected;
+      }
+    }
+
+    return matched.map((item) =>
+      buildDetailResponse("pack_file", indexed.packVersion, applyCreatorView(item, creator)),
+    );
   }
 
   async listCreators(): Promise<CanonicalCreatorsResponse> {
@@ -1891,8 +2006,18 @@ export class PgCanonicalSocialPlacesStore implements CanonicalSocialPlacesStore 
   async matchPlace(
     query: CanonicalPlaceMatchQuery,
   ): Promise<CanonicalPlaceDetailResponse | undefined> {
+    const matches = await this.matchPlaces(query, 1);
+    return matches[0];
+  }
+
+  async matchPlaces(
+    query: CanonicalPlaceMatchQuery,
+    limit = 10,
+  ): Promise<CanonicalPlaceDetailResponse[]> {
+    const maxResults = Math.max(1, Math.min(25, Math.floor(limit)));
     if (query.savvyPlaceId?.trim()) {
-      return await this.getPlace(query.savvyPlaceId.trim(), query.creator);
+      const hit = await this.getPlace(query.savvyPlaceId.trim(), query.creator);
+      return hit ? [hit] : [];
     }
     const creator = normalizeCreatorFilter(query.creator);
     const coord = normalizeOptionalCoordPair(query.lat, query.lng);
@@ -1938,7 +2063,7 @@ export class PgCanonicalSocialPlacesStore implements CanonicalSocialPlacesStore 
           ))`,
       );
     } else {
-      return undefined;
+      return [];
     }
 
     const res = await this.db.query(
@@ -1953,10 +2078,12 @@ export class PgCanonicalSocialPlacesStore implements CanonicalSocialPlacesStore 
       res.rows as Array<Record<string, unknown>>,
       creator,
     );
-    if (hydrated.length === 0) return undefined;
-    const best = rankNameMatchFromList(hydrated, query, coord) ?? (coord ? pickBestCandidate(hydrated, coord) : hydrated[0]);
-    if (!best) return undefined;
-    return buildDetailResponse("postgres", best.pack_version, best);
+    if (hydrated.length === 0) return [];
+    const ranked = query.name?.trim()
+      ? rankNameMatchesFromList(hydrated, query, coord, maxResults)
+      : sortCandidatesByCoord(hydrated, coord).slice(0, maxResults);
+    const chosen = ranked.length > 0 ? ranked : (coord ? [] : hydrated.slice(0, maxResults));
+    return chosen.map((item) => buildDetailResponse("postgres", item.pack_version, item));
   }
 
   async listCreators(): Promise<CanonicalCreatorsResponse> {
@@ -2044,6 +2171,14 @@ export class HybridCanonicalSocialPlacesStore implements CanonicalSocialPlacesSt
 
   matchPlace(query: CanonicalPlaceMatchQuery): Promise<CanonicalPlaceDetailResponse | undefined> {
     return this.runWithFallback((s) => s.matchPlace(query));
+  }
+
+  matchPlaces(query: CanonicalPlaceMatchQuery, limit = 10): Promise<CanonicalPlaceDetailResponse[]> {
+    return this.runWithFallback((s) =>
+      s.matchPlaces
+        ? s.matchPlaces(query, limit)
+        : s.matchPlace(query).then((hit) => (hit ? [hit] : [])),
+    );
   }
 
   listCreators(): Promise<CanonicalCreatorsResponse> {

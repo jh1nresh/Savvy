@@ -77,7 +77,7 @@ export interface PlaceSearchWaterfallStats {
 }
 
 export interface CostOptimizedPlaceSearchOptions {
-  canonicalStore?: Pick<CanonicalSocialPlacesStore, "matchPlace">;
+  canonicalStore?: Pick<CanonicalSocialPlacesStore, "matchPlace"> & Partial<Pick<CanonicalSocialPlacesStore, "matchPlaces">>;
   chinaResolver?: (query: string) => Promise<ChinaPlaceMatch[]>;
   chinaConfig?: ChinaPlaceResolverConfig;
   googleSearch: (query: string) => Promise<SemanticMapPlace[]>;
@@ -272,15 +272,37 @@ export function createCostOptimizedPlaceSearch(
       try {
         const cityHint = detectQueryCityHint(cleanQuery);
         const primaryName = extractPrimaryVenueName(cleanQuery);
-        let detail = await canonicalStore.matchPlace({ name: cleanQuery, ...(cityHint ? { city: cityHint } : {}) });
-        if (!detail && primaryName !== cleanQuery) {
-          detail = await canonicalStore.matchPlace({ name: primaryName, ...(cityHint ? { city: cityHint } : {}) });
+        const queryCatalog = async (name: string): Promise<CanonicalPlaceDetailResponse[]> => {
+          const matchQuery = { name, ...(cityHint ? { city: cityHint } : {}) };
+          if (typeof canonicalStore.matchPlaces === "function") {
+            return await canonicalStore.matchPlaces(matchQuery, 10);
+          }
+          const single = await canonicalStore.matchPlace(matchQuery);
+          return single ? [single] : [];
+        };
+
+        let rawMatches = await queryCatalog(cleanQuery);
+        let supported = rawMatches.filter((detail) => catalogMatchSupportsQuery(cleanQuery, detail));
+        if (supported.length === 0 && primaryName !== cleanQuery) {
+          rawMatches = await queryCatalog(primaryName);
+          supported = rawMatches.filter((detail) => catalogMatchSupportsQuery(cleanQuery, detail));
         }
-        if (detail && catalogMatchSupportsQuery(cleanQuery, detail)) {
-          const hit = [canonicalDetailToSemanticPlace(detail)];
-          cacheResult(burstKey, hit);
+
+        const deduped: CanonicalPlaceDetailResponse[] = [];
+        const seenPlaceIds = new Set<string>();
+        for (const detail of supported) {
+          const placeKey = detail.place.savvy_place_id;
+          if (!seenPlaceIds.has(placeKey)) {
+            seenPlaceIds.add(placeKey);
+            deduped.push(detail);
+          }
+        }
+
+        if (deduped.length > 0) {
+          const hits = deduped.map(canonicalDetailToSemanticPlace);
+          cacheResult(burstKey, hits);
           if (stats) stats.l1CatalogHits += 1;
-          return hit;
+          return hits;
         }
       } catch (error) {
         if (error instanceof AnalysisControlError) throw error;

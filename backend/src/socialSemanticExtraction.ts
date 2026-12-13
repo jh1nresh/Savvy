@@ -24,6 +24,7 @@ export interface SemanticMapPlace {
   provider?: SemanticMapPlaceProvider;
   googlePlaceId?: string;
   name: string;
+  alternateNames?: string[];
   address: string;
   latitude: number;
   longitude: number;
@@ -289,17 +290,40 @@ function normalizedAddress(value: string): string {
   return normalized(value.normalize("NFKC").replace(/\b(street|avenue|boulevard|road|drive|lane|court|parkway|highway|terrace|place|circle|square|trail)\b/gi, word => suffixes[word.toLowerCase()])
     .replace(/([a-z])\.(?=\s|,|$)/gi, "$1").replace(/,/g, " ").replace(/([號号])\1+/g, "$1"));
 }
+function sanitizeAlternateNames(value: unknown, primaryName: string): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const primary = primaryName.trim();
+  const uniqueNames: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed === primary || trimmed.length > 300 || /[\u0000-\u001f\u007f]/.test(trimmed)) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    uniqueNames.push(trimmed);
+    if (uniqueNames.length >= 12) break;
+  }
+  return uniqueNames.length > 0 ? uniqueNames : undefined;
+}
 function congruent(venue: SemanticVenue, place: SemanticMapPlace): boolean {
   const identity = (value: string) => value.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFKC").toLowerCase().replace(/臺/g, "台")
     .replace(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])\s+(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu, "$1")
     .replace(/\s+/g, " ").trim();
-  const name = identity(place.name);
-  if (!identityContained(name, identity(venue.name.value))) return false;
-  const branchNamed = !venue.branch || identityContained(name, identity(venue.branch.value));
+  const venueName = identity(venue.name.value);
+  const venueBranch = venue.branch ? identity(venue.branch.value) : undefined;
+  const candidateNames = [place.name, ...(place.alternateNames ?? [])]
+    .map(identity)
+    .filter((value) => value.length > 0);
   // A provider may omit the branch entirely. Only an exact brand name plus
   // the explicit matching address below can resolve that omission; a provider
   // naming a different branch remains conflicting.
-  if (!branchNamed && (!venue.address || name !== identity(venue.name.value))) return false;
+  const nameMatches = candidateNames.some((candidateName) => {
+    if (!identityContained(candidateName, venueName)) return false;
+    const branchNamed = !venueBranch || identityContained(candidateName, venueBranch);
+    return branchNamed || (Boolean(venue.address) && candidateName === venueName);
+  });
+  if (!nameMatches) return false;
   // Accept the same complete address with a provider country/postcode prefix.
   // Do not treat a differing unit, number, road or branch as the same venue.
   if (venue.address) {
@@ -485,8 +509,9 @@ export async function analyzeSocialCaption(input: Input, deps: Dependencies = {}
       if (!Array.isArray(results)) throw failure();
       const seen = new Set<string>();
       const places = results.slice(0, 20).filter(validPlace).filter(place => !seen.has(place.id) && !!seen.add(place.id))
-        .map(({ id, provider, googlePlaceId, name, address, latitude, longitude, types, details }) => {
+        .map(({ id, provider, googlePlaceId, name, alternateNames, address, latitude, longitude, types, details }) => {
           const cleanDetails = sanitizePlaceDetails(details);
+          const cleanAlternateNames = sanitizeAlternateNames(alternateNames, name);
           const cleanProvider: SemanticMapPlaceProvider | undefined =
             provider === "google" || provider === "amap" || provider === "catalog" ? provider : undefined;
           const trimmedGooglePlaceId = typeof googlePlaceId === "string" ? googlePlaceId.trim() : "";
@@ -500,6 +525,7 @@ export async function analyzeSocialCaption(input: Input, deps: Dependencies = {}
             id, name, address, latitude, longitude,
             ...(cleanProvider === undefined ? {} : { provider: cleanProvider }),
             ...(cleanGooglePlaceId === undefined ? {} : { googlePlaceId: cleanGooglePlaceId }),
+            ...(cleanAlternateNames === undefined ? {} : { alternateNames: cleanAlternateNames }),
             ...(types === undefined ? {} : { types: providerTypes(types) }),
             ...(cleanDetails === undefined ? {} : { details: cleanDetails }),
           };

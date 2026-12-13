@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AnalysisControlError } from "./analysisUsage.js";
 import type { CanonicalPlaceDetailResponse } from "./canonicalSocialPlaces.js";
+import { gcj02ToWgs84, wgs84ToGcj02 } from "./publicDiscovery.js";
 import { analyzeSocialCaption, resolveGooglePlaceId } from "./socialSemanticExtraction.js";
 import {
   buildSourceSearchCandidatePersistenceBody,
@@ -28,6 +29,7 @@ function makeCatalogDetail(overrides: {
   lat?: number;
   lng?: number;
   aliases?: string[];
+  localizedNames?: { zh_hant?: string | null; zh_hans?: string | null; en?: string | null };
 }): CanonicalPlaceDetailResponse {
   return {
     schema_version: "1.0",
@@ -41,7 +43,11 @@ function makeCatalogDetail(overrides: {
     place: {
       savvy_place_id: overrides.id ?? "savvy_test_001",
       canonical_name: overrides.name,
-      localized_names: { zh_hant: overrides.name, zh_hans: null, en: null },
+      localized_names: {
+        zh_hant: overrides.localizedNames?.zh_hant ?? overrides.name,
+        zh_hans: overrides.localizedNames?.zh_hans ?? null,
+        en: overrides.localizedNames?.en ?? null,
+      },
       aliases: overrides.aliases ?? [],
       city: overrides.city,
       district: overrides.district ?? null,
@@ -718,4 +724,235 @@ test("100x & Overlord invariants: punctuation-only burst keys never collide, rej
   assert.equal(lruStats.l1BurstCacheHits, 1);
   await lruSearch("Bounded Shop 0");
   assert.equal(lruStats.l3GooglePlacesCalls, 18);
+});
+
+test("Codex P1 (PRRT_kwDOTYZUp87DfVE7): domestic Amap GCJ-02 matches convert to WGS84 while international WGS84 stays unchanged", async () => {
+  const cities = [
+    { label: "Shanghai", query: "上海 萊萊小籠 天津路506號", gcjLat: 31.236, gcjLng: 121.477 },
+    { label: "Beijing", query: "北京 三里屯 四季民福烤鴨", gcjLat: 39.934, gcjLng: 116.454 },
+    { label: "Chengdu", query: "成都 春熙路 火鍋", gcjLat: 30.657, gcjLng: 104.081 },
+    { label: "Chongqing", query: "重慶 解放碑 洪崖洞", gcjLat: 29.562, gcjLng: 106.585 },
+  ];
+
+  for (const city of cities) {
+    const expectedWgs = gcj02ToWgs84(city.gcjLat, city.gcjLng);
+    const makeAmapResponse = () =>
+      Response.json({
+        status: "1",
+        pois: [
+          {
+            id: `B0FF_${city.label}`,
+            name: `${city.label} Test Venue`,
+            address: `${city.label} Main Road 1`,
+            pname: city.label,
+            cityname: city.label,
+            location: `${city.gcjLng},${city.gcjLat}`,
+            type: "餐饮服务",
+          },
+        ],
+      });
+
+    // Domestic Amap key returns GCJ-02 -> adapter must convert to WGS84.
+    const domesticSearch = createCostOptimizedPlaceSearch({
+      chinaConfig: {
+        usageAuthorized: true,
+        domesticApiKey: "dom-key",
+        fetcher: async () => makeAmapResponse(),
+      },
+      googleSearch: async () => { throw new Error("L3 must not run"); },
+    });
+    const domesticRes = await domesticSearch(city.query);
+    assert.equal(domesticRes.length, 1, `${city.label} domestic hit`);
+    assert.ok(
+      Math.abs(domesticRes[0]!.latitude - city.gcjLat) > 1e-4
+      || Math.abs(domesticRes[0]!.longitude - city.gcjLng) > 1e-4,
+      `${city.label} domestic GCJ-02 must be shifted to WGS84`,
+    );
+    assert.ok(Math.abs(domesticRes[0]!.latitude - expectedWgs.latitude) < 1e-7, `${city.label} WGS84 lat`);
+    assert.ok(Math.abs(domesticRes[0]!.longitude - expectedWgs.longitude) < 1e-7, `${city.label} WGS84 lng`);
+    const roundTrip = wgs84ToGcj02(domesticRes[0]!.latitude, domesticRes[0]!.longitude);
+    assert.ok(Math.abs(roundTrip.latitude - city.gcjLat) < 1e-5, `${city.label} round-trip lat`);
+    assert.ok(Math.abs(roundTrip.longitude - city.gcjLng) < 1e-5, `${city.label} round-trip lng`);
+
+    // International Amap key returns WGS84 -> adapter must NOT double-convert.
+    const intlSearch = createCostOptimizedPlaceSearch({
+      chinaConfig: {
+        usageAuthorized: true,
+        internationalApiKey: "intl-key",
+        fetcher: async () => makeAmapResponse(),
+      },
+      googleSearch: async () => { throw new Error("L3 must not run"); },
+    });
+    const intlRes = await intlSearch(city.query);
+    assert.equal(intlRes.length, 1, `${city.label} international hit`);
+    assert.equal(intlRes[0]!.latitude, city.gcjLat, `${city.label} WGS84 lat must remain exact`);
+    assert.equal(intlRes[0]!.longitude, city.gcjLng, `${city.label} WGS84 lng must remain exact`);
+  }
+
+  // Invalid GCJ-02 coordinates must still be rejected and fall through to L3.
+  const badGcjStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+  };
+  const badGcjSearch = createCostOptimizedPlaceSearch({
+    chinaResolver: async () => [
+      {
+        provider: "amap",
+        id: "B0FF_BAD_GCJ",
+        name: "Bad Coords",
+        address: "上海市黄浦区1号",
+        pname: "上海市",
+        cityname: "上海市",
+        latitude: 0,
+        longitude: 0,
+        rating: null,
+        reviewCount: null,
+        priceLevel: null,
+        types: [],
+        coordinateSystem: "GCJ-02",
+        mapURL: "https://uri.amap.com/marker",
+        photoUrls: [],
+      },
+    ],
+    googleSearch: async (q) => [{ id: "ChIJ_l3_fallback", name: q, address: "上海市黄浦区1号", latitude: 31.236, longitude: 121.477 }],
+    stats: badGcjStats,
+  });
+  const badRes = await badGcjSearch("上海 測試壞座標");
+  assert.equal(badRes[0]?.id, "ChIJ_l3_fallback");
+  assert.equal(badGcjStats.l1ChinaAmapHits, 0);
+  assert.equal(badGcjStats.l3GooglePlacesCalls, 1);
+});
+
+test("Codex P2 (PRRT_kwDOTYZUp87DfVE-): catalog localized names & aliases pass congruent corroboration while preserving branch safety", async () => {
+  const hongyaPackEntry = makeCatalogDetail({
+    id: "svp_chongqing_poi_3d07bfbf",
+    googlePlaceId: null,
+    name: "洪崖洞民俗風貌區",
+    localizedNames: {
+      zh_hant: "洪崖洞民俗風貌區",
+      zh_hans: "洪崖洞",
+      en: "Hongya Cave",
+    },
+    aliases: ["Hongya Cave", "洪崖洞"],
+    address: "No.22 Shaanxi Road, Yuzhong Distric",
+    city: "chongqing",
+    district: "渝中區",
+    lat: 29.562578,
+    lng: 106.585983,
+  });
+
+  const lailaiPackEntry = makeCatalogDetail({
+    id: "svp_shanghai_lailai",
+    googlePlaceId: null,
+    name: "萊萊小籠",
+    localizedNames: {
+      zh_hant: "萊萊小籠",
+      zh_hans: "莱莱小笼",
+      en: "Lai Lai Xiaolongbao",
+    },
+    aliases: ["莱莱小笼", "Lai Lai Xiaolongbao"],
+    address: "上海市黄浦区天津路506号",
+    city: "shanghai",
+    lat: 31.236,
+    lng: 121.477,
+  });
+
+  const localizedCases = [
+    {
+      label: "English localized name (Hongya Cave -> 洪崖洞民俗風貌區)",
+      detail: hongyaPackEntry,
+      caption: "Visited Hongya Cave in Chongqing tonight!",
+      venueName: "Hongya Cave",
+      expectedCanonical: "洪崖洞民俗風貌區",
+      expectedLat: 29.562578,
+      expectedLng: 106.585983,
+    },
+    {
+      label: "Simplified Chinese alias (洪崖洞 -> 洪崖洞民俗風貌區)",
+      detail: hongyaPackEntry,
+      caption: "重慶必去 洪崖洞",
+      venueName: "洪崖洞",
+      expectedCanonical: "洪崖洞民俗風貌區",
+      expectedLat: 29.562578,
+      expectedLng: 106.585983,
+    },
+    {
+      label: "Simplified Chinese localized name (莱莱小笼 -> 萊萊小籠)",
+      detail: lailaiPackEntry,
+      caption: "上海必吃 莱莱小笼",
+      venueName: "莱莱小笼",
+      expectedCanonical: "萊萊小籠",
+      expectedLat: 31.236,
+      expectedLng: 121.477,
+    },
+  ];
+
+  for (const tc of localizedCases) {
+    const stats: PlaceSearchWaterfallStats = {
+      l1CatalogHits: 0, l1ChinaAmapHits: 0, l1BurstCacheHits: 0, l1InFlightCoalesced: 0, l3GooglePlacesCalls: 0,
+    };
+    const search = createCostOptimizedPlaceSearch({
+      canonicalStore: { matchPlace: async () => tc.detail },
+      googleSearch: async () => { throw new Error(`L3 must not run for ${tc.label}`); },
+      stats,
+    });
+    const semantic = await analyzeSocialCaption(
+      { caption: tc.caption },
+      {
+        extract: async () => ({
+          venues: [
+            {
+              name: { value: tc.venueName, quote: tc.venueName, source: "caption" },
+              branch: null,
+              address: null,
+              transport: null,
+            },
+          ],
+        }),
+        search,
+      },
+    );
+    assert.equal(semantic.status, "ready", tc.label);
+    assert.equal(semantic.venues[0]?.mapStatus, "matched", `${tc.label} must not be marked conflict`);
+    assert.equal(semantic.venues[0]?.matches[0]?.name, tc.expectedCanonical, tc.label);
+    assert.equal(stats.l1CatalogHits, 1, tc.label);
+    assert.equal(stats.l3GooglePlacesCalls, 0, tc.label);
+
+    const candidates = semanticRecoveryCandidates(semantic, "https://www.threads.com/@travel/post/1");
+    assert.equal(candidates.length, 1, tc.label);
+    assert.equal(candidates[0]?.name, tc.expectedCanonical, tc.label);
+    assert.equal(candidates[0]?.latitude, tc.expectedLat, tc.label);
+    assert.equal(candidates[0]?.longitude, tc.expectedLng, tc.label);
+    assert.equal(candidates[0]?.placeProvider, "catalog", tc.label);
+    assert.equal(candidates[0]?.placeId, undefined, `${tc.label}: non-Google catalog entry must not emit Google placeId`);
+  }
+
+  // Negative safety counterexample: brand-only alias MUST NOT bypass branch corroboration when no address is provided.
+  const wrongBranchResult = await analyzeSocialCaption(
+    { caption: "鼎泰豐 南西店" },
+    {
+      extract: async () => ({
+        venues: [
+          {
+            name: { value: "鼎泰豐", quote: "鼎泰豐", source: "caption" },
+            branch: { value: "南西店", quote: "南西店", source: "caption" },
+            address: null,
+            transport: null,
+          },
+        ],
+      }),
+      search: async () => [
+        {
+          id: "svp_dtf_xinyi",
+          provider: "catalog",
+          name: "鼎泰豐 信義本店",
+          alternateNames: ["鼎泰豐", "Din Tai Fung", "", "bad\u0000alias"],
+          address: "106台北市大安區信義路二段194號",
+          latitude: 25.0339,
+          longitude: 121.5298,
+        },
+      ],
+    },
+  );
+  assert.equal(wrongBranchResult.venues[0]?.mapStatus, "conflict", "brand-only alias must not match wrong branch");
+  assert.deepEqual(wrongBranchResult.venues[0]?.matches[0]?.alternateNames, ["鼎泰豐", "Din Tai Fung"]);
 });

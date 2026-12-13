@@ -6,6 +6,7 @@ import {
 } from "./canonicalSocialPlaces.js";
 import { resolveChinaPlace, type ChinaPlaceMatch, type ChinaPlaceResolverConfig } from "./chinaPlaceResolver.js";
 import { isValidGooglePlaceId } from "./mapsExperienceTools.js";
+import { gcj02ToWgs84 } from "./publicDiscovery.js";
 import type { SemanticMapPlace } from "./socialSemanticExtraction.js";
 
 const BURST_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min ephemeral in-memory dedup
@@ -178,11 +179,26 @@ function canonicalDetailToSemanticPlace(detail: CanonicalPlaceDetailResponse): S
     googlePlaceId
     || place.external_refs?.amap_id?.trim()
     || place.savvy_place_id;
+  const canonicalTrimmed = place.canonical_name.trim();
+  const alternateNames = [
+    ...new Set(
+      [
+        place.localized_names?.zh_hant,
+        place.localized_names?.zh_hans,
+        place.localized_names?.en,
+        ...(place.aliases ?? []),
+      ]
+        .filter((v): v is string => typeof v === "string")
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0 && v !== canonicalTrimmed),
+    ),
+  ].slice(0, 12);
   return {
     id,
     provider: "catalog",
     ...(googlePlaceId ? { googlePlaceId } : {}),
     name: place.canonical_name,
+    ...(alternateNames.length > 0 ? { alternateNames } : {}),
     address: place.address ?? "",
     latitude: place.canonical_wgs84.lat,
     longitude: place.canonical_wgs84.lng,
@@ -191,13 +207,16 @@ function canonicalDetailToSemanticPlace(detail: CanonicalPlaceDetailResponse): S
 }
 
 function chinaMatchToSemanticPlace(match: ChinaPlaceMatch): SemanticMapPlace {
+  const coords = match.coordinateSystem === "GCJ-02" && isValidCoordinate(match.latitude, match.longitude)
+    ? gcj02ToWgs84(match.latitude, match.longitude)
+    : { latitude: match.latitude, longitude: match.longitude };
   return {
     id: match.id,
     provider: "amap",
     name: match.name,
     address: match.address,
-    latitude: match.latitude,
-    longitude: match.longitude,
+    latitude: coords.latitude,
+    longitude: coords.longitude,
     ...(match.types?.length ? { types: match.types } : {}),
   };
 }

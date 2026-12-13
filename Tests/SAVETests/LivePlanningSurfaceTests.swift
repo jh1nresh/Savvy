@@ -6743,6 +6743,14 @@ final class LivePlanningSurfaceTests: XCTestCase {
         let initialSpan = mapView.region.span
         XCTAssertTrue(LiveInteractiveMapSurface.shouldShowHeatZoneOverlay(visibleSpan: initialSpan))
 
+        func waitForCameraSettle(after countBefore: Int, timeoutNanoseconds: UInt64 = 5_000_000_000) async throws {
+            let deadline = ContinuousClock.now + .nanoseconds(Int64(timeoutNanoseconds))
+            while controller.settledSpans.count <= countBefore && ContinuousClock.now < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+
         // 1. Heat-zone tap using LiveInteractiveMapSurface.heatZoneZoomRegion must cleanly dismiss overview
         // heat overlay (< 0.022) and enter street label zoom (<= 0.015) on a 393x852 portrait iPhone.
         let daan = LiveMapHeatZone(
@@ -6751,11 +6759,12 @@ final class LivePlanningSurfaceTests: XCTestCase {
             radiusMeters: 1200, discussionCount: 16, placeCount: 6, heatScore: 22,
             isSocialBacked: true, hotPlaceIDs: []
         )
+        let heatCountBefore = controller.settledSpans.count
         let hzRegion = LiveInteractiveMapSurface.heatZoneZoomRegion(for: daan, currentSpan: initialSpan)
         controller.animated = true
         controller.pendingRegion = hzRegion
         controller.commandTick += 1
-        try await Task.sleep(nanoseconds: 900_000_000)
+        try await waitForCameraSettle(after: heatCountBefore)
 
         let afterHeatSpan = mapView.region.span
         XCTAssertLessThan(afterHeatSpan.latitudeDelta, LiveInteractiveMapSurface.heatZoneMinOverviewLatitudeDelta,
@@ -6773,33 +6782,36 @@ final class LivePlanningSurfaceTests: XCTestCase {
             controller.animated = animated
             controller.pendingRegion = nextRegion
             controller.commandTick += 1
-            try await Task.sleep(nanoseconds: 900_000_000)
+            try await waitForCameraSettle(after: countBefore)
             let settledLat = mapView.region.span.latitudeDelta
             XCTAssertLessThan(settledLat, previousLat * 0.75, "Programmatic zoom #\(idx) (animated=\(animated)) must strictly zoom in without snapping back")
             XCTAssertGreaterThan(controller.settledSpans.count, countBefore, "onMapCameraChange(.onEnd) must fire for animated=\(animated)")
             previousLat = settledLat
         }
 
-        // 3. Three consecutive user camera zoom-ins followed by two zoom-outs never snap back or lock isZoomEnabled.
+        // 3. Two consecutive user camera zoom-outs followed by three consecutive user zoom-ins never snap back or lock isZoomEnabled.
+        // Zooming out first keeps all 3 subsequent 0.55x zoom-ins well above MKMapView's ~107m minimum altitude floor across iOS versions.
         var prevDist = mapView.camera.centerCoordinateDistance
-        for step in 1...3 {
-            let cam = mapView.camera.copy() as! MKMapCamera
-            cam.centerCoordinateDistance = prevDist * 0.55
-            mapView.setCamera(cam, animated: true)
-            try await Task.sleep(nanoseconds: 800_000_000)
-            let nextDist = mapView.camera.centerCoordinateDistance
-            XCTAssertTrue(mapView.isZoomEnabled)
-            XCTAssertLessThan(nextDist, prevDist * 0.85, "User zoom-in step \(step) must not snap back or stall")
-            prevDist = nextDist
-        }
         for step in 1...2 {
+            let countBefore = controller.settledSpans.count
             let cam = mapView.camera.copy() as! MKMapCamera
-            cam.centerCoordinateDistance = prevDist * 1.9
+            cam.centerCoordinateDistance = prevDist * 2.0
             mapView.setCamera(cam, animated: true)
-            try await Task.sleep(nanoseconds: 800_000_000)
+            try await waitForCameraSettle(after: countBefore)
             let nextDist = mapView.camera.centerCoordinateDistance
             XCTAssertTrue(mapView.isZoomEnabled)
             XCTAssertGreaterThan(nextDist, prevDist * 1.3, "User zoom-out step \(step) must not snap back or stall")
+            prevDist = nextDist
+        }
+        for step in 1...3 {
+            let countBefore = controller.settledSpans.count
+            let cam = mapView.camera.copy() as! MKMapCamera
+            cam.centerCoordinateDistance = prevDist * 0.55
+            mapView.setCamera(cam, animated: true)
+            try await waitForCameraSettle(after: countBefore)
+            let nextDist = mapView.camera.centerCoordinateDistance
+            XCTAssertTrue(mapView.isZoomEnabled)
+            XCTAssertLessThan(nextDist, prevDist * 0.85, "User zoom-in step \(step) must not snap back or stall")
             prevDist = nextDist
         }
     }

@@ -3946,6 +3946,178 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertEqual(saveNoteCalls, 0, "Opening and closing a legacy-metadata place without editing must not fire spurious saves")
     }
 
+    func testPlaceDetailGuideAndPersonalNoteStripAllScreenshotDebugDumpsAndRoundTrip() throws {
+        // Exact raw note dumps captured from the 3 user screenshots.
+        let screenshot1Dump = """
+        Address clue: 臺北市中正區金山南路一段8號
+        Category clue: Evidence tier: likely
+        Category clue: Evidence tier: weakCandidate
+        Location clue: 臺北市中正區金山南路一段8號
+        Analysis pipeline: collected metadata/caption/OCR anchors, scored candidate evidence, and kept unresolved fields for review
+        Evidence tier: likely
+        Google Places refined match: 鮑福記鮑魚雞湯火鍋
+        Google Places address: 100023台灣臺北市中正區金山南路一段8號
+        Google Places coordinates: 25.0423534, 121.5292885
+        """
+        let screenshot2Dump = """
+        Category clue: Evidence tier: likely
+        Address clue: 台北市大安區杭州南路二段61巷39號
+        Category clue: Evidence tier: weakCandidate
+        Location clue: 台北市大安區杭州南路二段61巷39號
+        Location clue: 東門
+        Analysis pipeline: collected metadata/caption/OCR anchors, scored candidate evidence, and kept unresolved fields for review
+        Evidence tier: likely
+        Google Places refined match: 芙香家鐵鍋鬆餅
+        Google Places address: 106台灣臺北市大安區錦泰里杭州南路二段61巷39號
+        Google Places coordinates: 25.0300718, 121.5245422
+        """
+        let screenshot3Dump = """
+        Google Places result
+        Coordinate system: WGS84
+        Search: 雞 soup
+        Distance: 4.3 km away
+        Price: $$
+        Hours: 星期一: 11:30 – 14:00, 17:30 – 20:00
+        External reviews: 262
+        """
+
+        let forbiddenMarkers = [
+            "Address clue:", "Category clue:", "Location clue:",
+            "Analysis pipeline:", "Evidence tier:",
+            "Google Places refined match:", "Google Places address:", "Google Places coordinates:",
+            "Google Places result", "Coordinate system:", "Search:", "Distance:", "External reviews:"
+        ]
+
+        // 1. All 3 screenshot dumps produce empty personalNote, nil guideSummary, and nil durable legacy metadata.
+        for (index, dump) in [screenshot1Dump, screenshot2Dump, screenshot3Dump].enumerated() {
+            let split = LivePlaceNotePersistence.split(rawNote: dump)
+            XCTAssertEqual(split.personalNote, "", "Screenshot \(index + 1) dump must never appear in personalNote")
+            XCTAssertNil(
+                LivePlaceNotePersistence.durableLegacyGuideMetadata(from: split.legacyMetadata),
+                "Screenshot \(index + 1) raw debug dump must be stripped when saving edits"
+            )
+            var place = fixtures[0]
+            place.note = dump
+            place.placeHighlights = nil
+            place.recommendedItems = nil
+            place.extractedDishes = nil
+            place.vibeTags = nil
+            place.accessNotes = nil
+            XCTAssertNil(LivePlaceGuideSummary.build(place: place), "Screenshot \(index + 1) dump must never become Guide content")
+            XCTAssertNil(ShareRoutePayloadSanitizer.publicNote(dump), "Screenshot \(index + 1) dump must never leak in public share notes")
+        }
+
+        // Screenshot 3 legacy Hours: line is cleanly recovered for infoCard instead of personalNote.
+        XCTAssertEqual(
+            LivePlaceNotePersistence.legacyOpeningHours(from: screenshot3Dump),
+            "星期一: 11:30 – 14:00, 17:30 – 20:00"
+        )
+
+        // 2. Bare imported URLs and SavvyMemory/1 envelopes (valid or corrupt) never leak into personalNote.
+        XCTAssertEqual(LivePlaceNotePersistence.split(rawNote: "https://www.instagram.com/p/abc123/").personalNote, "")
+        XCTAssertEqual(LivePlaceNotePersistence.split(rawNote: "https://maps.google.com/?q=Chicken+Soup").personalNote, "")
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(rawNote: "SavvyMemory/1\n{\"v\":1,\"note\":\"記得先訂位\"}").personalNote,
+            "記得先訂位"
+        )
+        XCTAssertEqual(
+            LivePlaceNotePersistence.split(rawNote: "SavvyMemory/1\nnot-valid-json").personalNote,
+            ""
+        )
+
+        // 3. Mixed legacy debug dump + legacy Guide lines + real user personal note separate cleanly.
+        let mixedRawNote = """
+        跟朋友週五晚上去吃，記得先訂包廂
+
+        \(screenshot1Dump)
+        Highlight
+        : 湯頭濃郁帶鮑魚鮮味
+        Highlight: Recommended item: 鮑魚雞湯火鍋
+        Access: 忠孝新生站步行 6 分鐘
+        Vibe: 適合聚餐
+        """
+        var richPlace = fixtures[0]
+        richPlace.name = "鮑福記鮑魚雞湯火鍋"
+        richPlace.address = "台北市中正區金山南路1段8號"
+        richPlace.note = mixedRawNote
+        richPlace.placeHighlights = ["Evidence tier: likely", "鮑魚新鮮彈牙"]
+        richPlace.recommendedItems = [RecommendedItem(name: "手工花枝漿", price: nil)]
+        richPlace.vibeTags = nil
+        richPlace.accessNotes = nil
+
+        let mixedSplit = LivePlaceNotePersistence.split(rawNote: mixedRawNote)
+        XCTAssertEqual(mixedSplit.personalNote, "跟朋友週五晚上去吃，記得先訂包廂")
+
+        let guide = try XCTUnwrap(LivePlaceGuideSummary.build(place: richPlace))
+        XCTAssertEqual(guide.mustOrder, ["手工花枝漿", "鮑魚雞湯火鍋"])
+        XCTAssertEqual(guide.highlights, ["鮑魚新鮮彈牙", "湯頭濃郁帶鮑魚鮮味"])
+        XCTAssertEqual(guide.tips, ["忠孝新生站步行 6 分鐘", "適合聚餐"])
+
+        // Saving an edit strips raw debug dumps while keeping real user personal note and legacy Guide lines.
+        let cleanedLegacy = LivePlaceNotePersistence.durableLegacyGuideMetadata(from: mixedSplit.legacyMetadata)
+        let savedCombined = try XCTUnwrap(LivePlaceNotePersistence.recombine(
+            personalNote: "改約週六中午，四人桌",
+            preservingLegacyMetadata: cleanedLegacy
+        ))
+        for marker in forbiddenMarkers {
+            XCTAssertFalse(savedCombined.contains(marker), "Saved note must strip internal debug marker \(marker)")
+        }
+        let afterEditSplit = LivePlaceNotePersistence.split(rawNote: savedCombined)
+        XCTAssertEqual(afterEditSplit.personalNote, "改約週六中午，四人桌")
+        richPlace.note = savedCombined
+        let guideAfterEdit = try XCTUnwrap(LivePlaceGuideSummary.build(place: richPlace))
+        XCTAssertEqual(guideAfterEdit.mustOrder, ["手工花枝漿", "鮑魚雞湯火鍋"])
+        XCTAssertEqual(guideAfterEdit.highlights, ["鮑魚新鮮彈牙", "湯頭濃郁帶鮑魚鮮味"])
+        XCTAssertEqual(guideAfterEdit.tips, ["忠孝新生站步行 6 分鐘", "適合聚餐"])
+
+        // 4. 100-trial property test: debug metadata never leaks into personalNote or Guide across all permutations.
+        let userNotes = [
+            "",
+            "只收現金",
+            "週末要排隊\n建議 11:30 前到",
+            "Ask for the window seat",
+            "官網菜單 https://example.com/menu 很方便"
+        ]
+        let debugBlocks = [screenshot1Dump, screenshot2Dump, screenshot3Dump]
+        let guideBlocks = [
+            "",
+            "Highlight: 湯頭清爽不油膩\nAccess: 捷運東門站步行 5 分鐘",
+            "Highlight: Recommended item: 鐵鍋鬆餅\nVibe: 復古老宅"
+        ]
+        for trial in 0..<100 {
+            let userNote = userNotes[trial % userNotes.count]
+            let debugBlock = debugBlocks[(trial / userNotes.count) % debugBlocks.count]
+            let guideBlock = guideBlocks[(trial / (userNotes.count * debugBlocks.count)) % guideBlocks.count]
+            let assembled = [userNote, debugBlock, guideBlock]
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+
+            let split = LivePlaceNotePersistence.split(rawNote: assembled)
+            XCTAssertEqual(split.personalNote, userNote, "Trial \(trial): personal note must preserve only user text")
+
+            var trialPlace = fixtures[0]
+            trialPlace.note = assembled
+            trialPlace.placeHighlights = [debugBlock.components(separatedBy: "\n").first ?? ""]
+            trialPlace.recommendedItems = nil
+            trialPlace.extractedDishes = nil
+            trialPlace.vibeTags = nil
+            trialPlace.accessNotes = nil
+
+            let trialGuide = LivePlaceGuideSummary.build(place: trialPlace)
+            let allVisibleText = ([split.personalNote]
+                + (trialGuide?.mustOrder ?? [])
+                + (trialGuide?.highlights ?? [])
+                + (trialGuide?.tips ?? [])).joined(separator: "\n")
+
+            for marker in forbiddenMarkers {
+                XCTAssertFalse(
+                    allVisibleText.contains(marker),
+                    "Trial \(trial): debug marker '\(marker)' leaked into Guide or Personal Note"
+                )
+            }
+        }
+    }
+
     func testPlaceDetailShortShareLinkResolutionCanonicalizationAndShareExtensionEditsTheme() async throws {
         // 1. Short link resolution rewrites legacy sav-e-app.vercel.app host to savvy.jeezlabs.io and caches per place.
         let cache = LivePlaceShortLinkCache()
@@ -6393,6 +6565,255 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(Set(plan.removeIDs).isDisjoint(with: Set(plan.addIDs)))
         XCTAssertTrue(Set(plan.removeIDs).isDisjoint(with: Set(plan.updateIDs)))
         XCTAssertTrue(Set(plan.addIDs).isDisjoint(with: Set(plan.updateIDs)))
+    }
+
+    func testMapHeatZoneAndClusterZoomRegionMonotonicityAndPortraitSafeInvariants() throws {
+        // 1. Portrait aspect-ratio inflation proof for Taipei Da'an heat zone (Image 1 regression):
+        // Previously a square 0.012x0.012 span inflated vertically to ~0.022-0.024° on portrait iPhones
+        // (>= heatZoneMinOverviewLatitudeDelta = 0.022), keeping the heat pill visible and turning
+        // tap #2 into an identical-region no-op ("只能 zoom in 一次").
+        let daanZone = LiveMapHeatZone(
+            id: "daan",
+            label: "大安區",
+            center: CLLocationCoordinate2D(latitude: 25.0330, longitude: 121.5430),
+            radiusMeters: 1200,
+            discussionCount: 16,
+            placeCount: 6,
+            heatScore: 22,
+            isSocialBacked: true,
+            hotPlaceIDs: ["p1", "p2"]
+        )
+        let overviewSpan = MKCoordinateSpan(latitudeDelta: 0.1255, longitudeDelta: 0.070)
+        let firstHeatZoom = LiveInteractiveMapSurface.heatZoneZoomRegion(for: daanZone, currentSpan: overviewSpan)
+        XCTAssertLessThanOrEqual(firstHeatZoom.span.latitudeDelta, LiveInteractiveMapSurface.heatZoneZoomSpan)
+        // Portrait 2.2:1 inflation bound at Equator worst-case (cos 0° = 1.0): lon * 2.2 <= 0.015 < 0.022
+        let worstCasePortraitLat = max(firstHeatZoom.span.latitudeDelta, firstHeatZoom.span.longitudeDelta * 2.2)
+        XCTAssertLessThan(worstCasePortraitLat, LiveInteractiveMapSurface.heatZoneMinOverviewLatitudeDelta)
+        XCTAssertLessThanOrEqual(worstCasePortraitLat, LiveInteractiveMapSurface.detailLabelMaxLatitudeDelta)
+
+        // 2. Repeated consecutive heat-zone zooms strictly shrink both axes without ever repeating or zooming out.
+        var span = overviewSpan
+        for step in 1...5 {
+            let next = LiveInteractiveMapSurface.heatZoneZoomRegion(for: daanZone, currentSpan: span)
+            XCTAssertTrue(next.span.latitudeDelta.isFinite && next.span.longitudeDelta.isFinite)
+            XCTAssertLessThan(next.span.latitudeDelta, span.latitudeDelta, "Step \(step) must strictly shrink latitudeDelta")
+            XCTAssertLessThan(next.span.longitudeDelta, span.longitudeDelta, "Step \(step) must strictly shrink longitudeDelta")
+            // Simulate portrait MapKit vertical expansion before next tap
+            let effectiveLat = max(next.span.latitudeDelta, next.span.longitudeDelta * 2.17)
+            XCTAssertLessThan(effectiveLat, span.latitudeDelta, "Step \(step) must still strictly zoom in after portrait MapKit fit")
+            span = MKCoordinateSpan(latitudeDelta: effectiveLat, longitudeDelta: next.span.longitudeDelta)
+        }
+
+        // 3. Invalid spans (NaN, 0, negative, infinite) degrade safely to valid street-level zoom.
+        for badSpan in [
+            MKCoordinateSpan(latitudeDelta: .nan, longitudeDelta: 0.07),
+            MKCoordinateSpan(latitudeDelta: 0, longitudeDelta: 0),
+            MKCoordinateSpan(latitudeDelta: -0.05, longitudeDelta: -0.05),
+            MKCoordinateSpan(latitudeDelta: .infinity, longitudeDelta: .infinity)
+        ] {
+            let safe = LiveInteractiveMapSurface.heatZoneZoomRegion(for: daanZone, currentSpan: badSpan)
+            XCTAssertTrue(safe.span.latitudeDelta.isFinite && safe.span.latitudeDelta > 0)
+            XCTAssertTrue(safe.span.longitudeDelta.isFinite && safe.span.longitudeDelta > 0)
+            XCTAssertLessThan(max(safe.span.latitudeDelta, safe.span.longitudeDelta * 2.2),
+                              LiveInteractiveMapSurface.heatZoneMinOverviewLatitudeDelta)
+        }
+
+        // 4. 100-trial seeded property test across global latitudes & spans for both heatZoneZoomRegion & clusterZoomRegion.
+        var rng: UInt64 = 0x5A77_7001
+        func nextUnit() -> Double {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Double((rng >> 11) & 0x1F_FFFF) / Double(0x20_0000)
+        }
+        let latitudes = [0.0, 22.3, 25.033, 35.68, 39.9, 51.5]
+        let savedPins = fixtures.compactMap(LiveMapPlace.saved)
+        let cluster = LiveExplorePinGroup(pins: savedPins, center: daanZone.center)
+
+        for trial in 0..<100 {
+            let lat = latitudes[trial % latitudes.count]
+            let zone = LiveMapHeatZone(
+                id: "z-\(trial)", label: "Zone \(trial)",
+                center: CLLocationCoordinate2D(latitude: lat, longitude: 121.54),
+                radiusMeters: 900, discussionCount: 10, placeCount: 4, heatScore: 15,
+                isSocialBacked: true, hotPlaceIDs: []
+            )
+            let curLat = 0.002 + nextUnit() * 1.5
+            let curLon = 0.001 + nextUnit() * curLat
+            let current = MKCoordinateSpan(latitudeDelta: curLat, longitudeDelta: curLon)
+
+            let hz = LiveInteractiveMapSurface.heatZoneZoomRegion(for: zone, currentSpan: current)
+            XCTAssertLessThan(hz.span.latitudeDelta, curLat)
+            XCTAssertLessThan(hz.span.longitudeDelta, curLon)
+            let cosLat = max(0.2, cos(lat * .pi / 180.0))
+            let portraitLat = max(hz.span.latitudeDelta, hz.span.longitudeDelta * cosLat * 2.17)
+            XCTAssertLessThan(portraitLat, LiveInteractiveMapSurface.heatZoneMinOverviewLatitudeDelta)
+            XCTAssertLessThanOrEqual(portraitLat, LiveInteractiveMapSurface.detailLabelMaxLatitudeDelta)
+
+            if let cz = LiveInteractiveMapSurface.clusterZoomRegion(for: cluster, currentSpan: current) {
+                XCTAssertTrue(cz.span.latitudeDelta.isFinite && cz.span.latitudeDelta > 0)
+                XCTAssertTrue(cz.span.longitudeDelta.isFinite && cz.span.longitudeDelta > 0)
+                XCTAssertLessThan(cz.span.latitudeDelta, curLat)
+                XCTAssertLessThan(cz.span.longitudeDelta, curLon)
+                let clusterPortraitLat = max(cz.span.latitudeDelta, cz.span.longitudeDelta * cosLat * 2.17)
+                XCTAssertLessThan(clusterPortraitLat, curLat)
+            }
+        }
+
+        // 5. Co-located pins still return nil from clusterZoomRegion so the chooser dialog opens.
+        let p0 = fixtures[0]
+        var p1 = fixtures[1]
+        p1.latitude = p0.latitude + 0.00005
+        p1.longitude = p0.longitude + 0.00005
+        let coLocated = LiveExplorePinGroup(pins: [p0, p1].compactMap(LiveMapPlace.saved),
+                                            center: CLLocationCoordinate2D(latitude: p0.latitude, longitude: p0.longitude))
+        XCTAssertNil(LiveInteractiveMapSurface.clusterZoomRegion(for: coLocated, currentSpan: overviewSpan))
+    }
+
+    func testMapConsecutiveProgrammaticAndUserZoomInAndOutNeverSnapBackOrLock() async throws {
+        final class ZoomHarnessController: ObservableObject {
+            @Published var commandTick = 0
+            var pendingRegion: MKCoordinateRegion?
+            var animated = true
+            var settledSpans: [CLLocationDegrees] = []
+        }
+
+        struct ZoomSequenceHarness: View {
+            @State var position = MapCameraPosition.region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.04, longitude: 121.54),
+                span: MKCoordinateSpan(latitudeDelta: 0.07, longitudeDelta: 0.07)
+            ))
+            @State var visibleSpan = MKCoordinateSpan(latitudeDelta: 0.07, longitudeDelta: 0.07)
+            @State var visibleRegion: MKCoordinateRegion? = MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.04, longitude: 121.54),
+                span: MKCoordinateSpan(latitudeDelta: 0.07, longitudeDelta: 0.07)
+            )
+            @ObservedObject var controller: ZoomHarnessController
+
+            var body: some View {
+                Map(position: $position, interactionModes: .all) {
+                    if LiveInteractiveMapSurface.shouldShowHeatZoneOverlay(visibleSpan: visibleSpan) {
+                        MapCircle(center: CLLocationCoordinate2D(latitude: 25.033, longitude: 121.543), radius: 1200)
+                            .foregroundStyle(Color.red.opacity(0.18))
+                        Annotation("大安區", coordinate: CLLocationCoordinate2D(latitude: 25.033, longitude: 121.543), anchor: .center) {
+                            Text("大安區 · 16")
+                        }
+                    }
+                    Annotation("Pin", coordinate: CLLocationCoordinate2D(latitude: 25.035, longitude: 121.540), anchor: .bottom) {
+                        Text(LiveInteractiveMapSurface.shouldShowPinLabel(visibleSpan: visibleSpan, isActive: false) ? "Label" : "Dot")
+                    }
+                }
+                .mapStyle(.standard(elevation: .flat, emphasis: .automatic, pointsOfInterest: .all, showsTraffic: false))
+                .onMapCameraChange(frequency: .onEnd) { ctx in
+                    visibleSpan = ctx.region.span
+                    visibleRegion = ctx.region
+                    controller.settledSpans.append(ctx.region.span.latitudeDelta)
+                }
+                .onChange(of: position) { _, next in
+                    if let region = next.region {
+                        visibleSpan = region.span
+                        visibleRegion = region
+                    }
+                }
+                .onChange(of: controller.commandTick) { _, _ in
+                    if let nextRegion = controller.pendingRegion {
+                        visibleSpan = nextRegion.span
+                        visibleRegion = nextRegion
+                        withAnimation(controller.animated ? .easeOut(duration: 0.24) : nil) {
+                            position = .region(nextRegion)
+                        }
+                    }
+                }
+            }
+        }
+
+        let controller = ZoomHarnessController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let host = UIHostingController(rootView: ZoomSequenceHarness(controller: controller))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        func allViews(_ root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews($0) } }
+        let mapView = try XCTUnwrap(allViews(host.view).compactMap { $0 as? MKMapView }.first)
+        XCTAssertTrue(mapView.isZoomEnabled)
+        let initialSpan = mapView.region.span
+        XCTAssertTrue(LiveInteractiveMapSurface.shouldShowHeatZoneOverlay(visibleSpan: initialSpan))
+
+        func waitForCameraSettle(after countBefore: Int, timeoutNanoseconds: UInt64 = 5_000_000_000) async throws {
+            let deadline = ContinuousClock.now + .nanoseconds(Int64(timeoutNanoseconds))
+            while controller.settledSpans.count <= countBefore && ContinuousClock.now < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        // 1. Heat-zone tap using LiveInteractiveMapSurface.heatZoneZoomRegion must cleanly dismiss overview
+        // heat overlay (< 0.022) and enter street label zoom (<= 0.015) on a 393x852 portrait iPhone.
+        let daan = LiveMapHeatZone(
+            id: "daan", label: "大安區",
+            center: CLLocationCoordinate2D(latitude: 25.033, longitude: 121.543),
+            radiusMeters: 1200, discussionCount: 16, placeCount: 6, heatScore: 22,
+            isSocialBacked: true, hotPlaceIDs: []
+        )
+        let heatCountBefore = controller.settledSpans.count
+        let hzRegion = LiveInteractiveMapSurface.heatZoneZoomRegion(for: daan, currentSpan: initialSpan)
+        controller.animated = true
+        controller.pendingRegion = hzRegion
+        controller.commandTick += 1
+        try await waitForCameraSettle(after: heatCountBefore)
+
+        let afterHeatSpan = mapView.region.span
+        XCTAssertLessThan(afterHeatSpan.latitudeDelta, LiveInteractiveMapSurface.heatZoneMinOverviewLatitudeDelta,
+                          "Heat-zone tap must settle strictly below overview heat-zone threshold on portrait iPhone")
+        XCTAssertLessThanOrEqual(afterHeatSpan.latitudeDelta, LiveInteractiveMapSurface.detailLabelMaxLatitudeDelta,
+                                 "Heat-zone tap must settle at street label zoom on portrait iPhone")
+        XCTAssertFalse(LiveInteractiveMapSurface.shouldShowHeatZoneOverlay(visibleSpan: afterHeatSpan))
+        XCTAssertTrue(LiveInteractiveMapSurface.shouldShowPinLabel(visibleSpan: afterHeatSpan, isActive: false))
+
+        // 2. Two more consecutive programmatic zoom-ins (1 animated, 1 reduced-motion non-animated) strictly shrink span & fire onEnd.
+        var previousLat = afterHeatSpan.latitudeDelta
+        for (idx, animated) in [(1, true), (2, false)] {
+            let countBefore = controller.settledSpans.count
+            let nextRegion = LiveInteractiveMapSurface.heatZoneZoomRegion(for: daan, currentSpan: mapView.region.span)
+            controller.animated = animated
+            controller.pendingRegion = nextRegion
+            controller.commandTick += 1
+            try await waitForCameraSettle(after: countBefore)
+            let settledLat = mapView.region.span.latitudeDelta
+            XCTAssertLessThan(settledLat, previousLat * 0.75, "Programmatic zoom #\(idx) (animated=\(animated)) must strictly zoom in without snapping back")
+            XCTAssertGreaterThan(controller.settledSpans.count, countBefore, "onMapCameraChange(.onEnd) must fire for animated=\(animated)")
+            previousLat = settledLat
+        }
+
+        // 3. Two consecutive user camera zoom-outs followed by three consecutive user zoom-ins never snap back or lock isZoomEnabled.
+        // Zooming out first keeps all 3 subsequent 0.55x zoom-ins well above MKMapView's ~107m minimum altitude floor across iOS versions.
+        var prevDist = mapView.camera.centerCoordinateDistance
+        for step in 1...2 {
+            let countBefore = controller.settledSpans.count
+            let cam = mapView.camera.copy() as! MKMapCamera
+            cam.centerCoordinateDistance = prevDist * 2.0
+            mapView.setCamera(cam, animated: true)
+            try await waitForCameraSettle(after: countBefore)
+            let nextDist = mapView.camera.centerCoordinateDistance
+            XCTAssertTrue(mapView.isZoomEnabled)
+            XCTAssertGreaterThan(nextDist, prevDist * 1.3, "User zoom-out step \(step) must not snap back or stall")
+            prevDist = nextDist
+        }
+        for step in 1...3 {
+            let countBefore = controller.settledSpans.count
+            let cam = mapView.camera.copy() as! MKMapCamera
+            cam.centerCoordinateDistance = prevDist * 0.55
+            mapView.setCamera(cam, animated: true)
+            try await waitForCameraSettle(after: countBefore)
+            let nextDist = mapView.camera.centerCoordinateDistance
+            XCTAssertTrue(mapView.isZoomEnabled)
+            XCTAssertLessThan(nextDist, prevDist * 0.85, "User zoom-in step \(step) must not snap back or stall")
+            prevDist = nextDist
+        }
     }
 }
 

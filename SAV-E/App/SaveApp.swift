@@ -2167,6 +2167,48 @@ struct SavvyCutoutPhotoSticker: View {
     }
 }
 
+enum SignInFocusField: Hashable, Sendable {
+    case email
+    case code
+
+    var scrollActionID: String {
+        switch self {
+        case .email: "signin.sendCode"
+        case .code: "signin.verify"
+        }
+    }
+}
+
+enum SignInLayoutPolicy {
+    /// Only the OTP verification step collapses the brand stage and hides other
+    /// sign-in providers. Focusing the inline email field keeps the full sign-in
+    /// screen intact so the user types directly in place without popping into a
+    /// separate "Continue with Email" view.
+    static func collapsesHeroStage(showEmailCode: Bool, focusedField: SignInFocusField?) -> Bool {
+        showEmailCode
+    }
+
+    static func showsProviderButtons(showEmailCode: Bool, focusedField: SignInFocusField?) -> Bool {
+        !showEmailCode
+    }
+
+    static func showsEmailToggle(showEmailCode: Bool, focusedField: SignInFocusField?) -> Bool {
+        !showEmailCode
+    }
+
+    static func showsEmailInputRow(
+        showEmailCode: Bool,
+        isEmailExpanded: Bool,
+        focusedField: SignInFocusField?
+    ) -> Bool {
+        !showEmailCode && isEmailExpanded
+    }
+
+    static func isCompactStage(viewportHeight: CGFloat) -> Bool {
+        viewportHeight < 710
+    }
+}
+
 struct SignInView: View {
     var onBack: (() -> Void)? = nil
 
@@ -2179,7 +2221,8 @@ struct SignInView: View {
     @State private var verificationCode = ""
     @State private var isLoading = false
     @State private var stageAppeared = false
-    @State private var focusedActionID: String?
+    @FocusState private var focusedField: SignInFocusField?
+    @State private var unkeyboardedViewportHeight: CGFloat = 0
     @State private var errorTitle = ""
     @State private var errorMessage: String?
 
@@ -2201,15 +2244,25 @@ struct SignInView: View {
         )
     }
 
+    private var focusedActionID: String? {
+        focusedField?.scrollActionID
+    }
+
     private var collapsesHeroStage: Bool {
-        showEmailCode || focusedActionID != nil
+        SignInLayoutPolicy.collapsesHeroStage(
+            showEmailCode: showEmailCode,
+            focusedField: focusedField
+        )
     }
 
     var body: some View {
         ScrollViewReader { scrollProxy in
             GeometryReader { proxy in
                 let safeHeight = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
-                let compact = safeHeight < 710
+                let stageViewportHeight = (unkeyboardedViewportHeight.isFinite && unkeyboardedViewportHeight > 0)
+                    ? unkeyboardedViewportHeight
+                    : safeHeight
+                let compact = SignInLayoutPolicy.isCompactStage(viewportHeight: stageViewportHeight)
                 ScrollView {
                     VStack(spacing: 0) {
                         if !collapsesHeroStage {
@@ -2226,21 +2279,13 @@ struct SignInView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             if collapsesHeroStage {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(showEmailCode
-                                         ? languageSettings.localized(
-                                             english: "Enter your code",
-                                             traditionalChinese: "輸入驗證碼",
-                                             simplifiedChinese: "输入验证码",
-                                             japanese: "認証コードを入力",
-                                             korean: "인증 코드 입력"
-                                         )
-                                         : languageSettings.localized(
-                                             english: "Continue with Email",
-                                             traditionalChinese: "使用電子信箱登入",
-                                             simplifiedChinese: "使用电子邮箱登录",
-                                             japanese: "メールで続ける",
-                                             korean: "이메일로 계속하기"
-                                         ))
+                                    Text(languageSettings.localized(
+                                        english: "Enter your code",
+                                        traditionalChinese: "輸入驗證碼",
+                                        simplifiedChinese: "输入验证码",
+                                        japanese: "認証コードを入力",
+                                        korean: "인증 코드 입력"
+                                    ))
                                         .font(.system(size: 24, weight: .bold))
                                         .tracking(-0.3)
                                         .foregroundStyle(SavvyCutoutEditorialPalette.ink)
@@ -2251,7 +2296,10 @@ struct SignInView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 10) {
-                                if !showEmailCode && focusedActionID == nil {
+                                if SignInLayoutPolicy.showsProviderButtons(
+                                    showEmailCode: showEmailCode,
+                                    focusedField: focusedField
+                                ) {
                                     appleSignInButton
                                     googleSignInButton
                                 }
@@ -2262,7 +2310,7 @@ struct SignInView: View {
                             if showEmailCode {
                                 Button {
                                     SaveHaptics.tap()
-                                    focusedActionID = nil
+                                    focusedField = nil
                                     verificationCode = ""
                                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                                         showEmailCode = false
@@ -2317,24 +2365,54 @@ struct SignInView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .clipped()
-            .onChange(of: focusedActionID) { _, actionID in
-                guard let actionID else { return }
+            .onChange(of: isEmailExpanded) { _, expanded in
+                guard expanded else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                    scrollProxy.scrollTo(actionID, anchor: .bottom)
+                    scrollProxy.scrollTo(SignInFocusField.email.scrollActionID, anchor: .bottom)
+                }
+            }
+            .onChange(of: focusedField) { _, field in
+                guard let actionID = field?.scrollActionID else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    scrollProxy.scrollTo(actionID, anchor: UnitPoint(x: 0.5, y: 0.94))
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                guard let focusedActionID else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    scrollProxy.scrollTo(focusedActionID, anchor: UnitPoint(x: 0.5, y: 0.94))
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                 guard let focusedActionID else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                    scrollProxy.scrollTo(focusedActionID, anchor: .bottom)
+                    scrollProxy.scrollTo(focusedActionID, anchor: UnitPoint(x: 0.5, y: 0.94))
                 }
             }
         }
-        .background(SavvyCutoutEditorialPalette.paper.ignoresSafeArea())
+        .background {
+            SavvyCutoutEditorialPalette.paper
+                .ignoresSafeArea()
+            GeometryReader { fullProxy in
+                Color.clear
+                    .onAppear {
+                        if fullProxy.size.height.isFinite, fullProxy.size.height > 0 {
+                            unkeyboardedViewportHeight = fullProxy.size.height
+                        }
+                    }
+                    .onChange(of: fullProxy.size.height) { _, newHeight in
+                        if newHeight.isFinite, newHeight > 0 {
+                            unkeyboardedViewportHeight = newHeight
+                        }
+                    }
+            }
+            .ignoresSafeArea(.keyboard)
+        }
         .overlay(alignment: .topLeading) {
             if let onBack, !collapsesHeroStage {
                 Button {
                     SaveHaptics.tap()
+                    focusedField = nil
                     onBack()
                 } label: {
                     Image(systemName: "chevron.left")
@@ -2488,6 +2566,7 @@ struct SignInView: View {
         SignInWithAppleButton {
             guard !isLoading else { return }
             SaveHaptics.tap()
+            focusedField = nil
             isLoading = true
             Task {
                 defer { isLoading = false }
@@ -2508,6 +2587,7 @@ struct SignInView: View {
         Button(action: {
             guard !isLoading else { return }
             SaveHaptics.tap()
+            focusedField = nil
             isLoading = true
             Task {
                 defer { isLoading = false }
@@ -2543,9 +2623,15 @@ struct SignInView: View {
 
     private var emailSignInSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !showEmailCode && focusedActionID == nil {
+            if SignInLayoutPolicy.showsEmailToggle(
+                showEmailCode: showEmailCode,
+                focusedField: focusedField
+            ) {
                 Button {
                     SaveHaptics.tap()
+                    if isEmailExpanded {
+                        focusedField = nil
+                    }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                         isEmailExpanded.toggle()
                     }
@@ -2586,16 +2672,14 @@ struct SignInView: View {
 
             if showEmailCode {
                 VStack(alignment: .leading, spacing: 4) {
-                    if focusedActionID == nil {
-                        Text(languageSettings.localized(
-                            english: "Enter the code sent to",
-                            traditionalChinese: "輸入寄到以下信箱的驗證碼",
-                            simplifiedChinese: "输入发送到以下邮箱的验证码",
-                            japanese: "次のアドレスに届いた認証コードを入力",
-                            korean: "다음 주소로 전송된 인증 코드를 입력하세요"
-                        ))
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text(languageSettings.localized(
+                        english: "Enter the code sent to",
+                        traditionalChinese: "輸入寄到以下信箱的驗證碼",
+                        simplifiedChinese: "输入发送到以下邮箱的验证码",
+                        japanese: "次のアドレスに届いた認証コードを入力",
+                        korean: "다음 주소로 전송된 인증 코드를 입력하세요"
+                    ))
+                    .fixedSize(horizontal: false, vertical: true)
                     Text(email)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -2614,7 +2698,8 @@ struct SignInView: View {
                     isDisabled: verificationCode.isEmpty || isLoading,
                     fieldAccessibilityID: "signin.codeField",
                     buttonAccessibilityID: "signin.verify",
-                    onFocusChange: { focusedActionID = $0 }
+                    focusedField: $focusedField,
+                    focusValue: .code
                 ) {
                     guard !isLoading else { return }
                     SaveHaptics.tap()
@@ -2628,7 +2713,11 @@ struct SignInView: View {
                         catch { presentAuthError(error) }
                     }
                 }
-            } else if isEmailExpanded || focusedActionID != nil {
+            } else if SignInLayoutPolicy.showsEmailInputRow(
+                showEmailCode: showEmailCode,
+                isEmailExpanded: isEmailExpanded,
+                focusedField: focusedField
+            ) {
                 SignInInputRow(
                     placeholder: languageSettings.text(.emailAddress),
                     text: $email,
@@ -2637,7 +2726,8 @@ struct SignInView: View {
                     isDisabled: !canSendEmailCode,
                     fieldAccessibilityID: "signin.emailField",
                     buttonAccessibilityID: "signin.sendCode",
-                    onFocusChange: { focusedActionID = $0 }
+                    focusedField: $focusedField,
+                    focusValue: .email
                 ) {
                     guard !isLoading else { return }
                     SaveHaptics.tap()
@@ -2703,9 +2793,9 @@ private struct SignInInputRow: View {
     // sign-in flow types into these fields (see Tests/SAVEUITests).
     var fieldAccessibilityID: String = ""
     var buttonAccessibilityID: String = ""
-    var onFocusChange: (String?) -> Void = { _ in }
+    let focusedField: FocusState<SignInFocusField?>.Binding
+    let focusValue: SignInFocusField
     let action: () -> Void
-    @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2719,11 +2809,8 @@ private struct SignInInputRow: View {
                 .foregroundStyle(AuthEditsPalette.ink)
                 .accessibilityLabel(placeholder)
                 .accessibilityIdentifier(fieldAccessibilityID)
-                .focused($isFocused)
-                .onChange(of: isFocused) { _, focused in
-                    onFocusChange(focused ? buttonAccessibilityID : nil)
-                }
-                .onSubmit { isFocused = false }
+                .focused(focusedField, equals: focusValue)
+                .onSubmit { focusedField.wrappedValue = nil }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .frame(minHeight: 50)
@@ -2742,14 +2829,14 @@ private struct SignInInputRow: View {
                             japanese: "完了",
                             korean: "완료"
                         )) {
-                            isFocused = false
+                            focusedField.wrappedValue = nil
                         }
                         .accessibilityIdentifier("signin.keyboardDone")
                     }
                 }
 
             Button {
-                isFocused = false
+                focusedField.wrappedValue = nil
                 action()
             } label: {
                 Text(buttonTitle)

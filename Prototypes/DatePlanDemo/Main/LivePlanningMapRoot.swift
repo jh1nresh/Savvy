@@ -335,7 +335,7 @@ struct LivePlanningMapRoot: View {
                     guard sessionIsCurrent else { return }
                     destination = .map
                     searchPin = pin.existingSavedProjection(in: mapVM.places) == nil ? pin : nil
-                    let region = MKCoordinateRegion(center: pin.coordinate, span: .init(latitudeDelta: 0.012, longitudeDelta: 0.012))
+                    let region = MKCoordinateRegion(center: pin.coordinate, span: .init(latitudeDelta: 0.009, longitudeDelta: 0.00405))
                     camera = .region(region)
                     searchRegion = region
                     pendingSearchSelection = pin
@@ -2996,7 +2996,7 @@ struct LivePlanningMapRoot: View {
         selected = nil
         if pin.origin == .search { searchPin = pin }
         destination = .map
-        let region = MKCoordinateRegion(center: pin.coordinate, span: .init(latitudeDelta: 0.008, longitudeDelta: 0.010))
+        let region = MKCoordinateRegion(center: pin.coordinate, span: .init(latitudeDelta: 0.008, longitudeDelta: 0.0036))
         camera = .region(region)
         searchRegion = region
     }
@@ -3156,6 +3156,10 @@ struct LivePlanningMapRoot: View {
                 guard sessionIsCurrent else { throw ReviewCandidateError.signInRequired }
                 try await mapVM.updatePlace(updated)
                 SaveVisitDateStore.shared.recordVisit(for: updated.id, at: Date(), ownerSubject: ownerSubject)
+                SaveAppStoreReviewPrompt.shared.requestIfEligible(
+                    for: .visitedStamp,
+                    isReviewerDemo: authService.isReviewerDemo
+                )
             } catch {
                 capturedError = error
             }
@@ -3183,6 +3187,10 @@ struct LivePlanningMapRoot: View {
                 try await mapVM.updatePlace(place)
                 if status == .visited {
                     SaveVisitDateStore.shared.recordVisit(for: placeID, at: Date(), ownerSubject: ownerSubject)
+                    SaveAppStoreReviewPrompt.shared.requestIfEligible(
+                        for: .visitedStamp,
+                        isReviewerDemo: authService.isReviewerDemo
+                    )
                 }
                 guard !Task.isCancelled, sessionIsCurrent, selected?.id == pin.id,
                       let saved = mapVM.places.first(where: { $0.id == placeID }) else { return }

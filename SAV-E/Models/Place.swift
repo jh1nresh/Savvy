@@ -1060,7 +1060,7 @@ enum PlaceStatus: String, Codable, Hashable {
 }
 
 enum SourcePlatform: String, Codable, CaseIterable, Hashable {
-    case instagram, threads, xiaohongshu, douyin, dianping, meituan, googleMaps, amap, baidu, other
+    case instagram, threads, tiktok, xiaohongshu, douyin, dianping, meituan, googleMaps, amap, baidu, other
     case appleMaps = "apple_maps"
     case taobaoInstantCommerce = "taobao_instant_commerce"
 
@@ -1068,6 +1068,7 @@ enum SourcePlatform: String, Codable, CaseIterable, Hashable {
         switch self {
         case .instagram: return "Instagram"
         case .threads: return "Threads"
+        case .tiktok: return "TikTok"
         case .xiaohongshu: return "Xiaohongshu"
         case .douyin: return "Douyin"
         case .dianping: return "Dianping"

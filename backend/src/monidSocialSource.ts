@@ -1,3 +1,5 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import {
   AnalysisControlError,
   trackAnalysisOperation,
@@ -80,6 +82,9 @@ export const MONID_MAX_TIMEOUT_MS = 45_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_MAX_POLL_ATTEMPTS = 10;
 const MAX_CAPTION_CHARS = 18_000;
+const MAX_TIKTOK_REDIRECT_HOPS = 5;
+const TIKTOK_UNWRAP_TIMEOUT_MS = 5_000;
+const TIKTOK_TRANSCRIPT_DESC_THRESHOLD = 250;
 
 export function classifyMonidSourceURL(rawUrl: string): ClassifiedMonidURL | undefined {
   if (typeof rawUrl !== "string") return undefined;
@@ -136,7 +141,7 @@ export function classifyMonidSourceURL(rawUrl: string): ClassifiedMonidURL | und
     host === "vm.tiktok.com" ||
     host.endsWith(".tiktok.com")
   ) {
-    const videoMatch = path.match(/\/(?:video|photo)\/(\d{10,25})/);
+    const videoMatch = path.match(/\/(?:video|photo|v)\/(\d{10,25})(?:\.html)?(?:\/|$)/i);
     return {
       platform: "tiktok",
       originalURL: parsed.toString(),
@@ -247,6 +252,11 @@ export const MONID_ENDPOINTS = {
     provider: "sft",
     endpoint: "/free/tiktok/video",
     estimatedMicros: 0,
+  },
+  tiktokVideoFallback: {
+    provider: "litescrape",
+    endpoint: "/tiktok/video",
+    estimatedMicros: 150,
   },
   tiktokTranscriptFree: {
     provider: "sft",
@@ -640,6 +650,8 @@ export type ResolveMonidPostOptions = {
   env?: NodeJS.ProcessEnv;
   fetchComments?: boolean;
   fetchTranscript?: boolean;
+  redirectFetchImpl?: typeof fetch;
+  isSafePublicURL?: (url: URL) => Promise<boolean>;
 };
 
 export function detectAntiShillFlags(
@@ -686,7 +698,16 @@ export async function resolveMonidSocialPost(
       case "xiaohongshu":
         return await resolveXiaohongshuPost(classified, client, fetchComments);
       case "tiktok":
-        return await resolveTikTokPost(classified, client, fetchTranscript, fetchComments);
+        return await resolveTikTokPost(
+          classified,
+          client,
+          fetchTranscript,
+          fetchComments,
+          {
+            redirectFetchImpl: options.redirectFetchImpl,
+            isSafePublicURL: options.isSafePublicURL,
+          },
+        );
       case "youtube":
         return await resolveYouTubePost(classified, client, fetchTranscript);
       case "reddit":
@@ -864,29 +885,286 @@ async function resolveXiaohongshuPost(
   };
 }
 
+export function isAllowedTikTokRedirectURL(url: URL): boolean {
+  if (url.protocol !== "https:") return false;
+  if (url.username || url.password || url.port) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  if (!host || isIP(host)) return false;
+  return host === "tiktok.com" || host.endsWith(".tiktok.com");
+}
+
+function parseIPv4Uint32ForMonid(host: string): number | undefined {
+  const parts = host.split(".");
+  if (parts.length !== 4) return undefined;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return undefined;
+    const octet = Number(part);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return undefined;
+    value = ((value << 8) | octet) >>> 0;
+  }
+  return value;
+}
+
+function isPrivateIPv4Uint32ForMonid(value: number): boolean {
+  return (
+    (value & 0xff000000) >>> 0 === 0x00000000 ||
+    (value & 0xff000000) >>> 0 === 0x0a000000 ||
+    (value & 0xffc00000) >>> 0 === 0x64400000 ||
+    (value & 0xff000000) >>> 0 === 0x7f000000 ||
+    (value & 0xffff0000) >>> 0 === 0xa9fe0000 ||
+    (value & 0xfff00000) >>> 0 === 0xac100000 ||
+    (value & 0xffffff00) >>> 0 === 0xc0000000 ||
+    (value & 0xffffff00) >>> 0 === 0xc0000200 ||
+    (value & 0xffffff00) >>> 0 === 0xc0586300 ||
+    (value & 0xffff0000) >>> 0 === 0xc0a80000 ||
+    (value & 0xfffe0000) >>> 0 === 0xc6120000 ||
+    (value & 0xffffff00) >>> 0 === 0xc6336400 ||
+    (value & 0xffffff00) >>> 0 === 0xcb007100 ||
+    (value & 0xe0000000) >>> 0 === 0xe0000000
+  );
+}
+
+function parseIPv6WordsForMonid(host: string): number[] | undefined {
+  let normalized = host.toLowerCase();
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon >= 0 && normalized.slice(lastColon + 1).includes(".")) {
+    const ipv4 = parseIPv4Uint32ForMonid(normalized.slice(lastColon + 1));
+    if (ipv4 === undefined) return undefined;
+    const high = ((ipv4 >>> 16) & 0xffff).toString(16);
+    const low = (ipv4 & 0xffff).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${high}:${low}`;
+  }
+  const halves = normalized.split("::");
+  if (halves.length > 2) return undefined;
+  const parsePart = (part: string): number[] | undefined => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const words: number[] = [];
+    for (const token of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(token)) return undefined;
+      words.push(Number.parseInt(token, 16));
+    }
+    return words;
+  };
+  const left = parsePart(halves[0] ?? "");
+  if (!left) return undefined;
+  if (halves.length === 1) return left.length === 8 ? left : undefined;
+  const right = parsePart(halves[1] ?? "");
+  if (!right) return undefined;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return undefined;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateIPForMonid(address: string): boolean {
+  const trimmed = address.trim().replace(/^\[/, "").replace(/\]$/, "");
+  if (!trimmed || trimmed.includes("%")) return true;
+  const family = isIP(trimmed);
+  if (family === 4) {
+    const ipv4 = parseIPv4Uint32ForMonid(trimmed);
+    return ipv4 === undefined || isPrivateIPv4Uint32ForMonid(ipv4);
+  }
+  if (family === 6) {
+    const words = parseIPv6WordsForMonid(trimmed);
+    if (!words) return true;
+    const [w0, w1, w2, w3, w4, w5] = words;
+    if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0) return true;
+    if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0 && w5 === 0xffff) return true;
+    if (w0 === 0 && w1 === 0 && w2 === 0 && w3 === 0 && w4 === 0xffff && w5 === 0) return true;
+    if (w0 === 0x0064 && w1 === 0xff9b) return true;
+    if (w0 === 0x0100 && w1 === 0 && w2 === 0 && w3 === 0) return true;
+    if (w0 === 0x2001 && (w1 === 0x0000 || (w1 === 0x0002 && w2 === 0x0000) || w1 === 0x0db8)) return true;
+    if (w0 === 0x2002) return true;
+    if ((w0 & 0xfff0) === 0x3ff0) return true;
+    if ((w0 & 0xfe00) === 0xfc00) return true;
+    if ((w0 & 0xffc0) === 0xfe80) return true;
+    if ((w0 & 0xffc0) === 0xfec0) return true;
+    if ((w0 & 0xff00) === 0xff00) return true;
+    return false;
+  }
+  return true;
+}
+
+async function defaultIsSafePublicTikTokURL(url: URL): Promise<boolean> {
+  if (!isAllowedTikTokRedirectURL(url)) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  try {
+    const addresses = await lookup(host, { all: true, verbatim: true });
+    return addresses.length > 0 && addresses.every((addr) => !isPrivateIPForMonid(addr.address));
+  } catch {
+    return false;
+  }
+}
+
+export async function unwrapTikTokShortURL(
+  rawUrl: string,
+  options: {
+    fetchImpl?: typeof fetch;
+    isSafePublicURL?: (url: URL) => Promise<boolean>;
+    maxHops?: number;
+    timeoutMs?: number;
+  } = {},
+): Promise<{ resolvedURL: string; contentId: string } | undefined> {
+  let currentURL: URL;
+  try {
+    currentURL = new URL(rawUrl.trim());
+  } catch {
+    return undefined;
+  }
+  if (!isAllowedTikTokRedirectURL(currentURL)) return undefined;
+
+  const alreadyClassified = classifyMonidSourceURL(currentURL.toString());
+  if (alreadyClassified?.platform === "tiktok" && alreadyClassified.contentId) {
+    return {
+      resolvedURL: alreadyClassified.originalURL,
+      contentId: alreadyClassified.contentId,
+    };
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const isSafePublicURL = options.isSafePublicURL ?? defaultIsSafePublicTikTokURL;
+  const maxHops = Math.max(1, Math.min(MAX_TIKTOK_REDIRECT_HOPS, options.maxHops ?? MAX_TIKTOK_REDIRECT_HOPS));
+  const timeoutMs = Math.max(500, Math.min(10_000, options.timeoutMs ?? TIKTOK_UNWRAP_TIMEOUT_MS));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const visited = new Set<string>([currentURL.toString()]);
+
+  try {
+    for (let hop = 0; hop < maxHops; hop += 1) {
+      if (!isAllowedTikTokRedirectURL(currentURL) || !(await isSafePublicURL(currentURL))) {
+        return undefined;
+      }
+
+      const response = await fetchImpl(currentURL.toString(), {
+        method: "GET",
+        headers: {
+          "User-Agent": "Savvy social metadata fetcher/1.0",
+          Accept: "text/html,application/xhtml+xml",
+        },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      await response.body?.cancel().catch(() => {});
+
+      if (response.status < 300 || response.status >= 400) {
+        return undefined;
+      }
+      const location = response.headers.get("location")?.trim();
+      if (!location || location.length > MAX_URL_LENGTH) {
+        return undefined;
+      }
+
+      let nextURL: URL;
+      try {
+        nextURL = new URL(location, currentURL);
+      } catch {
+        return undefined;
+      }
+      if (!isAllowedTikTokRedirectURL(nextURL)) {
+        return undefined;
+      }
+
+      const nextStr = nextURL.toString();
+      if (nextStr.length > MAX_URL_LENGTH) return undefined;
+
+      const classifiedNext = classifyMonidSourceURL(nextStr);
+      if (classifiedNext?.platform === "tiktok" && classifiedNext.contentId) {
+        return {
+          resolvedURL: classifiedNext.originalURL,
+          contentId: classifiedNext.contentId,
+        };
+      }
+
+      if (visited.has(nextStr)) return undefined;
+      visited.add(nextStr);
+      currentURL = nextURL;
+    }
+    return undefined;
+  } catch (error) {
+    if (error instanceof AnalysisControlError) throw error;
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function tiktokSftVideoTarget(contentId: string | undefined, fallbackURL: string): string {
+  // sft /free/tiktok/* schema requires video string length 15..500; pure numeric snowflake IDs are 19 digits.
+  if (contentId && /^\d{15,25}$/.test(contentId)) {
+    return contentId;
+  }
+  return fallbackURL;
+}
+
+function hasTikTokPostFields(root: Record<string, unknown> | undefined): root is Record<string, unknown> {
+  if (!root) return false;
+  return Boolean(
+    nonEmptyString(root.text) ??
+    nonEmptyString(root.desc) ??
+    nonEmptyString(root.description) ??
+    nonEmptyString(root.title) ??
+    nonEmptyString(root.id) ??
+    nonEmptyString(root.aweme_id),
+  );
+}
+
 async function resolveTikTokPost(
   classified: ClassifiedMonidURL,
   client: MonidClient,
   fetchTranscript: boolean,
   fetchComments: boolean,
+  options: {
+    redirectFetchImpl?: typeof fetch;
+    isSafePublicURL?: (url: URL) => Promise<boolean>;
+  } = {},
 ): Promise<MonidResolvedSocialPost | undefined> {
   let totalCost = 0;
-  const videoRun = await client.run(MONID_ENDPOINTS.tiktokVideoFree, {
-    video: classified.originalURL,
+  let effectiveURL = classified.originalURL;
+  let effectiveContentId = classified.contentId;
+
+  if (!effectiveContentId) {
+    const unwrapped = await unwrapTikTokShortURL(classified.originalURL, {
+      fetchImpl: options.redirectFetchImpl,
+      isSafePublicURL: options.isSafePublicURL,
+    });
+    if (unwrapped) {
+      effectiveURL = unwrapped.resolvedURL;
+      effectiveContentId = unwrapped.contentId;
+    }
+  }
+
+  const sftTarget = tiktokSftVideoTarget(effectiveContentId, effectiveURL);
+  let videoRun = await client.run(MONID_ENDPOINTS.tiktokVideoFree, {
+    video: sftTarget,
   });
   totalCost += videoRun.costMicros;
-  if (!videoRun.ok || !videoRun.output) return undefined;
+  const sftRateLimited = videoRun.rateLimited === true;
 
-  const root = unwrapSingleObject(videoRun.output);
-  if (!root) return undefined;
+  let root = videoRun.ok && videoRun.output ? unwrapSingleObject(videoRun.output) : undefined;
+  if (!hasTikTokPostFields(root)) {
+    const fallbackInput =
+      effectiveContentId && /^\d{1,25}$/.test(effectiveContentId)
+        ? { video_id: effectiveContentId }
+        : { url: effectiveURL };
+    const fallbackRun = await client.run(MONID_ENDPOINTS.tiktokVideoFallback, fallbackInput);
+    totalCost += fallbackRun.costMicros;
+    if (fallbackRun.ok && fallbackRun.output) {
+      videoRun = fallbackRun;
+      root = unwrapSingleObject(fallbackRun.output);
+    }
+  }
+  if (!hasTikTokPostFields(root)) return undefined;
 
-  const videoId = nonEmptyString(root.id) ?? nonEmptyString(root.aweme_id) ?? classified.contentId;
+  const videoId = nonEmptyString(root.id) ?? nonEmptyString(root.aweme_id) ?? effectiveContentId;
   const desc = nonEmptyString(root.text) ?? nonEmptyString(root.desc) ?? nonEmptyString(root.description) ?? nonEmptyString(root.title) ?? "";
   let transcript: string | undefined;
+  const secondarySftTarget = tiktokSftVideoTarget(videoId, effectiveURL);
 
-  if (fetchTranscript) {
+  if (fetchTranscript && !sftRateLimited && desc.length < TIKTOK_TRANSCRIPT_DESC_THRESHOLD) {
     const transcriptRun = await client.run(MONID_ENDPOINTS.tiktokTranscriptFree, {
-      video: classified.originalURL,
+      video: secondarySftTarget,
     });
     totalCost += transcriptRun.costMicros;
     if (transcriptRun.ok && transcriptRun.output) {
@@ -895,9 +1173,9 @@ async function resolveTikTokPost(
   }
 
   const comments: string[] = [];
-  if (fetchComments && !transcript && desc.length < 80) {
+  if (fetchComments && !sftRateLimited && !transcript && desc.length < 80) {
     const commentsRun = await client.run(MONID_ENDPOINTS.tiktokCommentsFree, {
-      video: classified.originalURL,
+      video: secondarySftTarget,
       limit: 15,
     });
     totalCost += commentsRun.costMicros;
@@ -915,7 +1193,15 @@ async function resolveTikTokPost(
 
   const author = asRecord(root.author);
   const stats = asRecord(root.stats) ?? asRecord(root.statistics);
-  const resolvedURL = nonEmptyString(root.url) ?? classified.originalURL;
+  const resolvedURL =
+    firstHttpUrl(root.url) ??
+    (effectiveURL !== classified.originalURL
+      ? effectiveURL
+      : classified.contentId
+        ? classified.originalURL
+        : videoId
+          ? `https://www.tiktok.com/@/video/${videoId}`
+          : classified.originalURL);
 
   return {
     platform: "tiktok",
@@ -934,6 +1220,8 @@ async function resolveTikTokPost(
     thumbnailURL: firstHttpUrl(
       root.thumbnailUrl,
       asRecord(root.video)?.cover,
+      asRecord(root.video)?.originCover,
+      asRecord(root.video)?.dynamicCover,
       root.cover,
       root.thumbnail,
     ),
@@ -1464,7 +1752,16 @@ function unwrapXiaohongshuNote(output: unknown): Record<string, unknown> | undef
 function unwrapSingleObject(output: unknown): Record<string, unknown> | undefined {
   const rec = asRecord(output);
   if (!rec) return undefined;
-  return asRecord(rec.data) ?? asRecord(rec.video) ?? asRecord(rec.post) ?? rec;
+  const data = asRecord(rec.data);
+  return (
+    asRecord(data?.item) ??
+    asRecord(rec.item) ??
+    asRecord(asRecord(rec.itemInfo)?.itemStruct) ??
+    data ??
+    asRecord(rec.video) ??
+    asRecord(rec.post) ??
+    rec
+  );
 }
 
 function extractDouyinPOI(detail: Record<string, unknown>): MonidStructuredPOI | undefined {
@@ -1599,10 +1896,30 @@ function extractArrayField(output: unknown, keys: string[]): unknown[] {
   return [];
 }
 
-function extractCostMicros(record: Record<string, unknown> | undefined): number | undefined {
+export function extractCostMicros(record: Record<string, unknown> | undefined): number | undefined {
+  const billing = asRecord(record?.billing);
+  const reportedCost = asRecord(billing?.reportedCost);
+  if (reportedCost) {
+    const amount = finiteNumber(reportedCost.value ?? reportedCost.amount);
+    if (amount !== undefined && amount >= 0) {
+      const unit = nonEmptyString(reportedCost.unit)?.toUpperCase();
+      if (unit === "MICRO_DOLLAR" || unit === "MICRO_USD" || unit === "MICROS") {
+        return Math.round(amount);
+      }
+      if (unit === "CENT" || unit === "CENTS") {
+        return Math.round(amount * 10_000);
+      }
+      return Math.round(amount * 1_000_000);
+    }
+  }
+
   const cost = asRecord(record?.cost);
   const usd = finiteNumber(cost?.value ?? cost?.amount ?? record?.costUsd);
   if (usd === undefined || usd < 0) return undefined;
+  const costUnit = nonEmptyString(cost?.unit)?.toUpperCase();
+  if (costUnit === "MICRO_DOLLAR" || costUnit === "MICRO_USD" || costUnit === "MICROS") {
+    return Math.round(usd);
+  }
   return Math.round(usd * 1_000_000);
 }
 

@@ -1016,4 +1016,36 @@ final class PendingShareStoreTests: XCTestCase {
         XCTAssertEqual(PendingShareStore.load(from: store)?.listId, payload.listId)
         XCTAssertEqual(PendingShareStore.load(from: store)?.shareCode, "LiSt99_z")
     }
+
+    func testSourcePlatformDetectsAllTikTokDomainsAndRejectsSpoofedHosts() {
+        XCTAssertEqual(SourcePlatform.tiktok.rawValue, "tiktok")
+        XCTAssertEqual(SourcePlatform.tiktok.displayName, "TikTok")
+
+        let validTikTokURLs = [
+            "https://tiktok.com/@koji/video/7650052642089225493",
+            "https://www.tiktok.com/@koji/photo/7650052642089225493",
+            "https://m.tiktok.com/v/7650052642089225493.html",
+            "https://vt.tiktok.com/ZS2abcd/",
+            "https://vm.tiktok.com/ZM8xyz/",
+        ]
+        for rawURL in validTikTokURLs {
+            XCTAssertEqual(
+                SourcePlatform.from(urlString: rawURL),
+                .tiktok,
+                "Expected SourcePlatform.tiktok for \(rawURL)"
+            )
+        }
+
+        let spoofedURLs = [
+            "https://evil-tiktok.com/@koji/video/7650052642089225493",
+            "https://tiktok.com.attacker.test/@koji/video/7650052642089225493",
+        ]
+        for rawURL in spoofedURLs {
+            XCTAssertEqual(
+                SourcePlatform.from(urlString: rawURL),
+                .other,
+                "Expected SourcePlatform.other for spoofed host \(rawURL)"
+            )
+        }
+    }
 }

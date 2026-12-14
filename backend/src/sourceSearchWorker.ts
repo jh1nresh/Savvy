@@ -2054,6 +2054,57 @@ export function parsePersistedSourceResolution(
   };
 }
 
+async function tryMonidSourceDocument(
+  targetURL: string,
+  originalURL: string,
+  errors: string[],
+  monidSocialResolver?: (sourceURL: string) => Promise<MonidResolvedSocialPost | undefined>,
+  existingRedirectChain?: string[],
+): Promise<SourceDocumentFetchResult | undefined> {
+  try {
+    const post = monidSocialResolver
+      ? await monidSocialResolver(targetURL)
+      : await resolveMonidSocialPost(targetURL, { isSafePublicURL: isSafePublicHTTPURL });
+    if (post && post.caption.trim()) {
+      const baseChain = existingRedirectChain && existingRedirectChain.length > 0
+        ? existingRedirectChain.slice(0, maxMetadataRedirects + 1)
+        : [originalURL];
+      const lastInChain = baseChain[baseChain.length - 1];
+      const redirectChain =
+        post.resolvedURL && post.resolvedURL !== lastInChain && baseChain.length < maxMetadataRedirects + 1
+          ? [...baseChain, post.resolvedURL]
+          : baseChain;
+      const canonicalContentID = post.canonicalContentID && isCanonicalContentToken(post.canonicalContentID)
+        ? post.canonicalContentID
+        : undefined;
+      const resolution: SourceResolution = {
+        originalURL,
+        resolvedURL: post.resolvedURL,
+        redirectChain,
+        ...(canonicalContentID ? { canonicalContentID } : {}),
+        status: "resolved",
+        ...(post.title ? { title: post.title.slice(0, 300) } : {}),
+        caption: post.caption.slice(0, 20_000),
+        ...(post.thumbnailURL && persistedPublicURL(post.thumbnailURL) ? { thumbnailURL: post.thumbnailURL } : {}),
+      };
+      return {
+        metadata: {
+          resolvedURL: post.resolvedURL,
+          title: post.title,
+          description: post.caption,
+          imageURL: post.thumbnailURL,
+        },
+        resolution,
+      };
+    }
+  } catch (error) {
+    if (error instanceof AnalysisControlError) throw error;
+    const message = error instanceof Error ? error.message : "Unknown Monid social resolution error";
+    errors.push(`monid social ${targetURL}: ${message}`);
+  }
+  return undefined;
+}
+
 async function fetchSourceDocument(
   sourceUrl: string | null | undefined,
   fetchText: FetchText,
@@ -2074,46 +2125,17 @@ async function fetchSourceDocument(
     };
   }
 
-  const shouldTryMonid = !resolver
-    && Boolean(classifyMonidSourceURL(url.toString()))
-    && (Boolean(monidSocialResolver) || (fetchText === defaultFetchText && Boolean(process.env.MONID_API_KEY?.trim())));
-  if (shouldTryMonid) {
-    try {
-      const post = monidSocialResolver
-        ? await monidSocialResolver(url.toString())
-        : await resolveMonidSocialPost(url.toString());
-      if (post && post.caption.trim()) {
-        const redirectChain = post.resolvedURL === post.originalURL
-          ? [post.originalURL]
-          : [post.originalURL, post.resolvedURL];
-        const canonicalContentID = post.canonicalContentID && isCanonicalContentToken(post.canonicalContentID)
-          ? post.canonicalContentID
-          : undefined;
-        const resolution: SourceResolution = {
-          originalURL: post.originalURL,
-          resolvedURL: post.resolvedURL,
-          redirectChain,
-          ...(canonicalContentID ? { canonicalContentID } : {}),
-          status: "resolved",
-          ...(post.title ? { title: post.title.slice(0, 300) } : {}),
-          caption: post.caption.slice(0, 20_000),
-          ...(post.thumbnailURL && persistedPublicURL(post.thumbnailURL) ? { thumbnailURL: post.thumbnailURL } : {}),
-        };
-        return {
-          metadata: {
-            resolvedURL: post.resolvedURL,
-            title: post.title,
-            description: post.caption,
-            imageURL: post.thumbnailURL,
-          },
-          resolution,
-        };
-      }
-    } catch (error) {
-      if (error instanceof AnalysisControlError) throw error;
-      const message = error instanceof Error ? error.message : "Unknown Monid social resolution error";
-      errors.push(`monid social ${url.toString()}: ${message}`);
-    }
+  const canUseMonid = Boolean(monidSocialResolver)
+    || (!resolver && fetchText === defaultFetchText && Boolean(process.env.MONID_API_KEY?.trim()));
+  const initialClassified = classifyMonidSourceURL(url.toString());
+  if (canUseMonid && initialClassified) {
+    const monidResult = await tryMonidSourceDocument(
+      url.toString(),
+      url.toString(),
+      errors,
+      monidSocialResolver,
+    );
+    if (monidResult) return monidResult;
   }
 
   try {
@@ -2142,6 +2164,30 @@ async function fetchSourceDocument(
     const metadata = document.resolution.status === "resolved"
       ? sourceMetadataFromHTML(document.html, document.resolution.resolvedURL)
       : undefined;
+
+    if (
+      canUseMonid &&
+      document.resolution.status !== "expired" &&
+      !hasUsableSourceCaption(metadata?.description)
+    ) {
+      const resolvedClassified = classifyMonidSourceURL(document.resolution.resolvedURL);
+      if (
+        resolvedClassified?.platform === "tiktok" &&
+        resolvedClassified.contentId &&
+        document.resolution.resolvedURL !== url.toString() &&
+        resolvedClassified.contentId !== initialClassified?.contentId
+      ) {
+        const retried = await tryMonidSourceDocument(
+          document.resolution.resolvedURL,
+          url.toString(),
+          errors,
+          monidSocialResolver,
+          document.resolution.redirectChain,
+        );
+        if (retried) return retried;
+      }
+    }
+
     return { metadata, resolution: document.resolution };
   } catch (error) {
       if(error instanceof AnalysisControlError) throw error;
@@ -2381,12 +2427,17 @@ function canonicalContentIDFromURL(url: URL | undefined): string | undefined {
   if (hostMatchesDomain(host, "meituan.com")) markers.push("restaurant", "shop", "poi");
   if (hostMatchesDomain(host, "instagram.com")) markers.push("reel", "reels", "p", "tv");
   if (hostMatchesDomain(host, "threads.net") || hostMatchesDomain(host, "threads.com")) markers.push("post");
-  if (hostMatchesDomain(host, "tiktok.com")) markers.push("video");
+  if (hostMatchesDomain(host, "tiktok.com")) markers.push("video", "photo", "v");
 
   for (const marker of markers) {
     const markerIndex = parts.findIndex((part) => part.toLowerCase() === marker);
-    const value = markerIndex >= 0 ? parts[markerIndex + 1] : undefined;
-    if (value && isCanonicalContentToken(value)) return value;
+    const rawValue = markerIndex >= 0 ? parts[markerIndex + 1] : undefined;
+    if (marker === "v" && hostMatchesDomain(host, "tiktok.com")) {
+      const stripped = rawValue?.replace(/\.html$/i, "");
+      if (stripped && /^\d{10,25}$/.test(stripped)) return stripped;
+      continue;
+    }
+    if (rawValue && isCanonicalContentToken(rawValue)) return rawValue;
   }
   return undefined;
 }
@@ -2425,15 +2476,17 @@ function isBlockedLoginDocument(status: number, title: string | undefined, text:
   if (status === 401 || status === 403) return true;
   const loginSignal = /(请先|請先)?(?:登录|登入)|\b(?:log\s*in|sign\s*in|login required)\b|安全验(?:证|證)|安全驗證|访问受限|訪問受限/i;
   const openAppSignal = /(?:打开|打開).{0,16}(?:App|应用|應用)|\bopen (?:this )?(?:in|with) (?:the )?app\b/i;
-  const genericTitle = /^(?:美团|美團|美团外卖|美團外賣|淘宝|淘寶|淘宝闪购|淘寶閃購|饿了么|餓了麼|小红书|小紅書|抖音|大众点评|大眾點評|Ele\.me|Instagram|TikTok|Threads|YouTube|Reddit)$/i;
-  return loginSignal.test(title ?? "") ||
+  const genericTitle = /^(?:美团|美團|美团外卖|美團外賣|淘宝|淘寶|淘宝闪购|淘寶閃購|饿了么|餓了麼|小红书|小紅書|抖音|大众点评|大眾點評|Ele\.me|Instagram|TikTok(?:\s*[-–—|]\s*Make Your Day)?|Threads|YouTube|Reddit)$/i;
+  const trimmedTitle = title?.trim() ?? "";
+  return loginSignal.test(trimmedTitle) ||
     (!hasUsableSourceTitle(title) && loginSignal.test(text)) ||
-    (genericTitle.test(title ?? "") && openAppSignal.test(text));
+    (genericTitle.test(trimmedTitle) && openAppSignal.test(text));
 }
 
 function hasUsableSourceTitle(value: string | undefined): boolean {
-  if (!value || value.length < 2) return false;
-  return !/^(?:登录|登入|log\s*in|sign\s*in|美团|美團|美团外卖|美團外賣|淘宝|淘寶|淘宝闪购|淘寶閃購|饿了么|餓了麼|小红书|小紅書|抖音|大众点评|大眾點評|Ele\.me|Instagram|TikTok|Threads|YouTube|Reddit)$/i.test(value);
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.length < 2) return false;
+  return !/^(?:登录|登入|log\s*in|sign\s*in|美团|美團|美团外卖|美團外賣|淘宝|淘寶|淘宝闪购|淘寶閃購|饿了么|餓了麼|小红书|小紅書|抖音|大众点评|大眾點評|Ele\.me|Instagram|TikTok(?:\s*[-–—|]\s*Make Your Day)?|Threads|YouTube|Reddit)$/i.test(trimmed);
 }
 
 function hasUsableSourceCaption(value: string | undefined): boolean {

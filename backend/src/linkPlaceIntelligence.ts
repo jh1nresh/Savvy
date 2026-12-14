@@ -15,8 +15,17 @@ export function canonicalSourceURL(value: unknown): string | undefined {
     const host = url.hostname.toLowerCase().replace(/^www\./, "");
     if (!["instagram.com", "threads.net", "threads.com", "x.com", "twitter.com", "tiktok.com", "m.tiktok.com", "vt.tiktok.com", "vm.tiktok.com", "youtube.com", "m.youtube.com", "youtu.be", "reddit.com", "old.reddit.com", "m.reddit.com", "redd.it", "xiaohongshu.com", "xhslink.com", "douyin.com", "v.douyin.com", "iesdouyin.com", "maps.app.goo.gl", "maps.google.com", "google.com"].includes(host)) return undefined;
     url.hostname = host === "twitter.com" ? "x.com" : host;
+    const isTikTokHost = host === "tiktok.com" || host.endsWith(".tiktok.com");
+    const tiktokTrackingKeys = new Set(["_r", "_t", "is_from_webapp", "sender_device", "is_copy_url", "sender_web_id"]);
     for (const key of [...url.searchParams.keys()]) {
-      if (/^utm_/i.test(key) || ["igsh", "igshid", "fbclid", "gclid", "si"].includes(key)) url.searchParams.delete(key);
+      const lowered = key.toLowerCase();
+      if (
+        /^utm_/i.test(key) ||
+        ["igsh", "igshid", "fbclid", "gclid", "si"].includes(lowered) ||
+        (isTikTokHost && tiktokTrackingKeys.has(lowered))
+      ) {
+        url.searchParams.delete(key);
+      }
     }
     url.searchParams.sort();
     // Fragments can identify a section of a source; preserve them.

@@ -15,6 +15,22 @@ const result = (): SemanticAnalysisResult => ({ status:"ready",venues:[{
 test("source identity ignores tracking but preserves meaningful queries, fragments and branches", () => {
   assert.equal(canonicalSourceURL("https://www.instagram.com/reel/abc/?igsh=private&utm_source=share"),"https://instagram.com/reel/abc");
   assert.equal(canonicalSourceURL("https://twitter.com/author/status/123?utm_medium=social"),"https://x.com/author/status/123");
+  assert.equal(
+    canonicalSourceURL("https://www.tiktok.com/@koji/video/7650052642089225493?_r=1&_t=8abc&is_from_webapp=1&sender_device=pc&is_copy_url=1&sender_web_id=712345&utm_source=copy"),
+    "https://tiktok.com/@koji/video/7650052642089225493",
+  );
+  assert.equal(
+    canonicalSourceURL("https://www.tiktok.com/@koji/photo/7650052642089225493/?_r=1&sender_device=mobile"),
+    canonicalSourceURL("https://www.tiktok.com/@koji/photo/7650052642089225493"),
+  );
+  assert.equal(
+    canonicalSourceURL("https://www.tiktok.com/@koji/video/7650052642089225493?lang=ja&_r=1"),
+    "https://tiktok.com/@koji/video/7650052642089225493?lang=ja",
+  );
+  assert.equal(
+    canonicalSourceURL("https://youtube.com/watch?v=one&_t=123"),
+    "https://youtube.com/watch?_t=123&v=one",
+  );
   assert.notEqual(canonicalSourceURL("https://youtube.com/watch?v=one"),canonicalSourceURL("https://youtube.com/watch?v=two"));
   assert.notEqual(canonicalSourceURL("https://instagram.com/p/abc?view=one"),canonicalSourceURL("https://instagram.com/p/abc?view=two"));
   assert.notEqual(canonicalSourceURL("https://instagram.com/p/abc#one"),canonicalSourceURL("https://instagram.com/p/abc#two"));

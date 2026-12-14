@@ -1830,6 +1830,7 @@ extension SourcePlatform {
         }
         if host.matchesDomain("instagram.com") { return .instagram }
         if host.matchesDomain("threads.net") || host.matchesDomain("threads.com") { return .threads }
+        if host.matchesDomain("tiktok.com") { return .tiktok }
         if host.matchesDomain("xiaohongshu.com") || host.matchesDomain("xhslink.com") { return .xiaohongshu }
         if host.matchesDomain("douyin.com") || host.matchesDomain("iesdouyin.com") { return .douyin }
         if host.matchesDomain("dianping.com") || host.matchesDomain("dpurl.cn") { return .dianping }

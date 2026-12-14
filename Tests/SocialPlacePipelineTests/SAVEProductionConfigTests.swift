@@ -10072,4 +10072,55 @@ final class SharePlaceSelectionTests: XCTestCase {
         XCTAssertThrowsError(try selection.addSelected { _, _ in XCTFail("Invalid source") })
         XCTAssertTrue(selection.completed.isEmpty)
     }
+    func testDecodedResponsePreservesSanitizedDishesAndAmbiguousMerge() throws {
+        let payload: [String: Any] = [
+            "owner_subject": "owner-a",
+            "semanticStatus": "ready",
+            "candidates": [
+                [
+                    "name": "初泰Pikul 信義象山門市",
+                    "address": "臺北市信義區信義路五段122號",
+                    "latitude": 25.032,
+                    "longitude": 121.569,
+                    "placeId": "ChIJ_pikul",
+                    "dishes": [" 火山排骨 ", "火山排骨", "", "月亮蝦餅", "綠咖哩雞"],
+                    "evidence": ["Map identity: matched"],
+                    "confidence": 0.85,
+                    "missingInfo": ["User confirmation before saving as Map Stamp"],
+                ],
+                [
+                    "name": "鼎泰豐 信義本店",
+                    "address": "台北市大安區信義路二段194號",
+                    "latitude": 25.0339,
+                    "longitude": 121.5298,
+                    "placeId": "ChIJ_dtf_1",
+                    "dishes": ["小籠包"],
+                    "evidence": ["Source URL: \(source)", "Source caption quote: 鼎泰豐", "Extracted venue: 鼎泰豐", "Map identity: ambiguous"],
+                    "confidence": 0.6,
+                    "missingInfo": ["Choose the correct map candidate"],
+                ],
+                [
+                    "name": "鼎泰豐 101店",
+                    "address": "台北市信義區市府路45號",
+                    "latitude": 25.0337,
+                    "longitude": 121.5645,
+                    "placeId": "ChIJ_dtf_2",
+                    "dishes": ["排骨蛋炒飯"],
+                    "evidence": ["Source URL: \(source)", "Source caption quote: 鼎泰豐", "Extracted venue: 鼎泰豐", "Map identity: ambiguous"],
+                    "confidence": 0.6,
+                    "missingInfo": ["Choose the correct map candidate"],
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let response = try JSONDecoder().decode(ShareAnalysisResponse.self, from: data)
+        XCTAssertEqual(response.candidates[0].sanitizedDishes, ["火山排骨", "月亮蝦餅", "綠咖哩雞"])
+
+        let selection = SharePlaceSelection(candidates: response.candidates, sourceURL: source)
+        XCTAssertEqual(selection.rows.count, 2)
+        XCTAssertEqual(selection.rows[0].destination, .saved)
+        XCTAssertEqual(selection.rows[0].candidate.sanitizedDishes, ["火山排骨", "月亮蝦餅", "綠咖哩雞"])
+        XCTAssertEqual(selection.rows[1].destination, .review)
+        XCTAssertEqual(selection.rows[1].candidate.sanitizedDishes, ["小籠包", "排骨蛋炒飯"])
+    }
 }

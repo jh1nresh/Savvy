@@ -2629,7 +2629,10 @@ async function handleShareExtension(
             semanticSourceText: input.caption,
             ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
           }, undefined, undefined, {
-            includeMediaEvidence: false,
+            includeMediaEvidence: true,
+            preferPublicFetchBeforeClientCaption: true,
+            mediaRecoveryPolicy: "zero_verified_venues",
+            mediaRecoveryTimeoutMs: 12_000,
             semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
               cache: composeLayeredExtractionCache({
                 ownerCache,

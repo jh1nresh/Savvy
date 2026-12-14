@@ -92,6 +92,7 @@ export type SourceSearchCandidate = {
   providerPlaceId?: string;
   mapUrl?: string;
   types?: string[];
+  dishes?: string[];
   semanticSource?: { name: string; branch?: string | null; address: string };
   evidence: string[];
   confidence: number;
@@ -184,6 +185,22 @@ export type SourceSearchWorkerOptions = {
   sourceDocumentResolver?: SourceDocumentResolver;
   persistedSourceResolution?: unknown;
   includeMediaEvidence?: boolean;
+  /**
+   * When true (used by Share Extension), analyze the verified server-fetched
+   * public document first using strict `verified_public_fetch` provenance so
+   * boilerplate share-sheet titles/captions never bypass the cross-user L0
+   * cache. Falls back to client-supplied caption under `owner_private`
+   * provenance when the public fetch is unavailable or yields zero venues.
+   */
+  preferPublicFetchBeforeClientCaption?: boolean;
+  /**
+   * When "zero_verified_venues", media/thumbnail OCR fallback runs only when
+   * text extraction yields zero map-matched venues (skipping extra latency
+   * when text already resolved a verified venue).
+   */
+  mediaRecoveryPolicy?: "default" | "zero_verified_venues";
+  /** Optional wall-clock timeout bound (ms) for media/video OCR fallback. */
+  mediaRecoveryTimeoutMs?: number;
   semanticAnalyzer?: (
     input: SocialSemanticAnalysisInput,
     context?: SemanticAnalyzerContext,
@@ -252,62 +269,114 @@ export async function runSourceSearchRecovery(
   // Keep source paragraph boundaries and every available character, not a
   // head/tail sample or a list of regex-selected venue lines.
   const capturedCaption = typeof captured === "string" && (!url || safeURL(captured.trim())?.href !== url.href) ? captured : undefined;
-  const caption = unique([capturedCaption, metadata?.description, hasUsableSourceTitle(metadata?.title?.trim()) ? metadata?.title : undefined]
+  const publicCaption = unique([metadata?.description, hasUsableSourceTitle(metadata?.title?.trim()) ? metadata?.title : undefined]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)).join("\n\n");
+  const combinedCaption = unique([capturedCaption, publicCaption]
     .filter((value): value is string => typeof value === "string" && value.trim().length > 0)).join("\n\n");
   const initialOcrText = typeof input.ocrText === "string" && input.ocrText.trim().length > 0 ? input.ocrText : undefined;
   const hasClientSuppliedCaption = typeof capturedCaption === "string" && capturedCaption.trim().length > 0;
   const hasClientSuppliedOcr = initialOcrText !== undefined;
-  const verifiedPublicSourceUrl = !hasClientSuppliedCaption
-    && !hasClientSuppliedOcr
-    && Boolean(url)
-    && document?.resolution.status === "resolved"
+  const publicFetchCanonicalUrl = Boolean(url) && document?.resolution.status === "resolved"
     ? canonicalPublicSourceURL(document.resolution.resolvedURL)
     : undefined;
-  const semanticProvenance: ExtractionCacheProvenance = verifiedPublicSourceUrl
-    ? { kind: "verified_public_fetch", verifiedSourceUrl: verifiedPublicSourceUrl }
-    : { kind: "owner_private" };
-  const analyze = (source: SocialSemanticAnalysisInput): Promise<SemanticAnalysisResult> =>
+  const publicProvenance: ExtractionCacheProvenance | undefined = publicFetchCanonicalUrl
+    ? { kind: "verified_public_fetch", verifiedSourceUrl: publicFetchCanonicalUrl }
+    : undefined;
+  const ownerPrivateProvenance: ExtractionCacheProvenance = { kind: "owner_private" };
+  const analyzeWithProvenance = (
+    source: SocialSemanticAnalysisInput,
+    provenance: ExtractionCacheProvenance,
+  ): Promise<SemanticAnalysisResult> =>
     options.semanticAnalyzer
-      ? options.semanticAnalyzer(source, { provenance: semanticProvenance })
+      ? options.semanticAnalyzer(source, { provenance })
       : analyzeSocialCaption(source);
+
+  let effectiveCaption = combinedCaption;
+  let activeProvenance: ExtractionCacheProvenance =
+    !hasClientSuppliedCaption && !hasClientSuppliedOcr && publicProvenance
+      ? publicProvenance
+      : ownerPrivateProvenance;
   let effectiveOcrText = initialOcrText;
-  const sourceUnavailable = !caption.trim() && !effectiveOcrText && Boolean(url) && document?.resolution.status !== "resolved";
-  let result: SemanticAnalysisResult = caption.trim() || effectiveOcrText
-    ? await analyze(effectiveOcrText ? { caption, ocrText: effectiveOcrText } : { caption })
-    : { status: "no_place_evidence", venues: [] };
+  const sourceUnavailable = !combinedCaption.trim() && !effectiveOcrText && Boolean(url) && document?.resolution.status !== "resolved";
+  let result: SemanticAnalysisResult;
+
+  if (options.preferPublicFetchBeforeClientCaption && !hasClientSuppliedOcr && publicProvenance && publicCaption.trim().length > 0) {
+    // Stage 1: Analyze only server-fetched public text under verified_public_fetch
+    // so repeated shares of the same canonical URL with varying share-sheet boilerplate
+    // hit the 30-day L0 cross-user cache without leaking client text.
+    const publicResult = await analyzeWithProvenance({ caption: publicCaption }, publicProvenance);
+    if (publicResult.status === "no_place_evidence" && hasClientSuppliedCaption) {
+      // Stage 2: Genuine client-supplied text fallback stays strictly owner_private.
+      effectiveCaption = combinedCaption;
+      activeProvenance = ownerPrivateProvenance;
+      result = await analyzeWithProvenance({ caption: effectiveCaption }, activeProvenance);
+    } else {
+      effectiveCaption = publicCaption;
+      activeProvenance = publicProvenance;
+      result = publicResult;
+    }
+  } else {
+    result = effectiveCaption.trim() || effectiveOcrText
+      ? await analyzeWithProvenance(effectiveOcrText ? { caption: effectiveCaption, ocrText: effectiveOcrText } : { caption: effectiveCaption }, activeProvenance)
+      : { status: "no_place_evidence", venues: [] };
+  }
+
   let mediaEvidence: SourceMediaEvidence[] = [];
-  const needsText = result.status === "no_place_evidence"
-    || (result.status === "ready" && result.venues.some(venue => !venue.address));
+  const hasVerifiedVenue = result.status === "ready" && result.venues.some(venue => venue.mapStatus === "matched");
+  const needsText = options.mediaRecoveryPolicy === "zero_verified_venues"
+    ? (result.status === "no_place_evidence" || (result.status === "ready" && !hasVerifiedVenue))
+    : (result.status === "no_place_evidence" || (result.status === "ready" && result.venues.some(venue => !venue.address)));
+  const mediaTimeoutMs =
+    typeof options.mediaRecoveryTimeoutMs === "number"
+    && Number.isFinite(options.mediaRecoveryTimeoutMs)
+    && options.mediaRecoveryTimeoutMs > 0
+      ? options.mediaRecoveryTimeoutMs
+      : undefined;
+  const mediaDeadlineMs = mediaTimeoutMs !== undefined ? Date.now() + mediaTimeoutMs : undefined;
+  const remainingMediaTimeoutMs = (): number | undefined =>
+    mediaDeadlineMs === undefined ? undefined : Math.max(0, mediaDeadlineMs - Date.now());
+
   if (needsText && options.includeMediaEvidence !== false && metadata) {
     // OCR supplements insufficient text only; a model outage is not a reason
     // to guess from the thumbnail or download/analyze a video.
-    mediaEvidence = await recoverSourceMediaEvidence({ ...metadata, videoURL: undefined }, fetchMediaEvidence, errors);
-    const mediaOcrText = mediaEvidence.filter(item => item.textSource === "ocr").map(item => item.text ?? "").join("\n");
-    if (mediaOcrText.trim()) {
-      const combinedOcr = [effectiveOcrText, mediaOcrText].filter(Boolean).join("\n");
-      const supplemented = await analyze({ caption, ocrText: combinedOcr });
-      const preserved = preserveGroundedSemanticResult(result, supplemented);
-      if (preserved === supplemented) effectiveOcrText = combinedOcr;
-      result = preserved;
+    const budgetMs = remainingMediaTimeoutMs();
+    if (budgetMs === undefined || budgetMs > 0) {
+      mediaEvidence = await recoverSourceMediaEvidence(
+        { ...metadata, videoURL: undefined },
+        fetchMediaEvidence,
+        errors,
+        budgetMs,
+      );
+      const mediaOcrText = mediaEvidence.filter(item => item.textSource === "ocr").map(item => item.text ?? "").join("\n");
+      if (mediaOcrText.trim()) {
+        const combinedOcr = [effectiveOcrText, mediaOcrText].filter(Boolean).join("\n");
+        const supplemented = await analyzeWithProvenance({ caption: effectiveCaption, ocrText: combinedOcr }, activeProvenance);
+        const preserved = preserveGroundedSemanticResult(result, supplemented);
+        if (preserved === supplemented) effectiveOcrText = combinedOcr;
+        result = preserved;
+      }
     }
   }
   if (!sourceUnavailable && result.status === "no_place_evidence" && options.includeMediaEvidence !== false && input.sourceUrl) {
-    try {
-      const recoverVideo = options.videoVenueRecovery ?? (sourceURL => recoverInstagramVideoVenues(sourceURL, fetchBoundedMedia));
-      const frames = await recoverVideo(input.sourceUrl);
-      if (frames.length) {
-        const ocrText = [effectiveOcrText, ...mediaEvidence.map(item => item.text ?? ""), ...frames.map(frame => frame.quote)].filter(Boolean).join("\n");
-        result = await analyze({ caption, ocrText });
-        effectiveOcrText = ocrText;
-        mediaEvidence.push(...frames.map(frame => ({ kind: "video_keyframe" as const, url: input.sourceUrl!, frameSecond: frame.timestampSeconds, text: frame.quote, textSource: "vision" as const })));
+    const budgetMs = remainingMediaTimeoutMs();
+    if (budgetMs === undefined || budgetMs > 0) {
+      try {
+        const recoverVideo = options.videoVenueRecovery ?? (sourceURL => recoverInstagramVideoVenues(sourceURL, fetchBoundedMedia));
+        const frames = await runWithOptionalTimeout(() => recoverVideo(input.sourceUrl!), budgetMs, "Video evidence timed out");
+        if (frames.length) {
+          const ocrText = [effectiveOcrText, ...mediaEvidence.map(item => item.text ?? ""), ...frames.map(frame => frame.quote)].filter(Boolean).join("\n");
+          result = await analyzeWithProvenance({ caption: effectiveCaption, ocrText }, activeProvenance);
+          effectiveOcrText = ocrText;
+          mediaEvidence.push(...frames.map(frame => ({ kind: "video_keyframe" as const, url: input.sourceUrl!, frameSecond: frame.timestampSeconds, text: frame.quote, textSource: "vision" as const })));
+        }
+      } catch (error) {
+        if (error instanceof AnalysisControlError) throw error;
+        errors.push("Video evidence unavailable; source preserved");
       }
-    } catch (error) {
-      if (error instanceof AnalysisControlError) throw error;
-      errors.push("Video evidence unavailable; source preserved");
     }
   }
   let sourceFailure: SourceRecoveryFailureReason | undefined;
-  if (!caption.trim() && !effectiveOcrText && !mediaEvidence.some(item => item.text?.trim())) {
+  if (!effectiveCaption.trim() && !effectiveOcrText && !mediaEvidence.some(item => item.text?.trim())) {
     const status = document?.resolution.status;
     sourceFailure = !document && errors.length > 0 ? { kind: "provider_failure", stage: "source" } : { kind: "insufficient_source", reason: status === "blocked_login" ? "login_required"
       : status === "expired" ? "expired" : status === "opaque_unresolved" ? "unresolved_source" : "caption_missing" };
@@ -331,7 +400,7 @@ export async function runSourceSearchRecovery(
     sourceFailure = { kind: "insufficient_source", reason: "no_place_evidence" };
   }
   const candidates = await enrichCandidatesWithMapsToolsNames(
-    semanticRecoveryCandidates(result, url?.href ?? "", { caption, ocrText: effectiveOcrText }),
+    semanticRecoveryCandidates(result, url?.href ?? "", { caption: effectiveCaption, ocrText: effectiveOcrText }),
     options,
   );
   return {
@@ -339,14 +408,77 @@ export async function runSourceSearchRecovery(
     sourceResolution: document?.resolution, errors,
     receipt: {
       input: url ? "social_url" : "text", capabilityLevel: mediaEvidence.length ? "media_evidence_recovery" : "metadata_enrichment",
-      found: [...(caption ? ["source_text"] : []), ...(initialOcrText ? ["ocr_text"] : [])],
-      tried: [...(caption.trim() || effectiveOcrText || mediaEvidence.some(item => item.text?.trim()) ? ["grounded_semantic_extraction"] : []), ...(result.venues.length ? ["map_identity_verification"] : [])],
+      found: [...(effectiveCaption ? ["source_text"] : []), ...(initialOcrText ? ["ocr_text"] : [])],
+      tried: [...(effectiveCaption.trim() || effectiveOcrText || mediaEvidence.some(item => item.text?.trim()) ? ["grounded_semantic_extraction"] : []), ...(result.venues.length ? ["map_identity_verification"] : [])],
       missing: result.status === "analysis_pending" ? ["Analysis pending"] : candidates.flatMap(candidate => candidate.missingInfo),
       output: candidates.length ? "review_candidate" : "source_only_clue",
       nextBestClue: result.reason === "source_out_of_bounds" ? "Source saved. Provide a shorter source or screenshot for analysis." : result.status === "analysis_pending" ? "Source saved; analysis pending. Retry when analysis is available." : candidates.length ? "Confirm the exact place before saving." : "Share a caption, screenshot, or map link that shows the venue name or address.",
       ...(sourceFailure ? { failureReason: sourceFailure } : result.status === "analysis_pending" ? { failureReason: { kind: "provider_failure" as const, stage: "public_search" as const } } : {}),
     },
   };
+}
+
+function normalizeDishKey(value: string): string {
+  return value.normalize("NFKC").toLowerCase().replace(/臺/g, "台").replace(/\s+/g, "");
+}
+
+function resolveVenueDishes(
+  venue: SemanticAnalysisResult["venues"][number],
+  allVenues: SemanticAnalysisResult["venues"],
+  dishMentions: SemanticAnalysisResult["dishMentions"],
+  matchName?: string,
+): string[] {
+  const rawValues: string[] = [];
+  if (Array.isArray(venue.dishes)) {
+    for (const dish of venue.dishes) {
+      if (dish?.value) rawValues.push(dish.value);
+    }
+  }
+  const singleVenue = allVenues.length === 1;
+  if (Array.isArray(dishMentions) && dishMentions.length > 0) {
+    if (singleVenue) {
+      for (const dish of dishMentions) {
+        if (dish?.value) rawValues.push(dish.value);
+      }
+    } else if (rawValues.length === 0) {
+      // Multi-venue safety: only attribute a nonPlaceMention dish when its verbatim
+      // quote overlaps uniquely with this venue's own quotes (never borrow across venues).
+      const venueQuotes = [venue.name, venue.branch, venue.address, venue.transport]
+        .filter((f): f is NonNullable<typeof f> => f != null)
+        .map(f => f.quote);
+      const otherVenuesQuotes = allVenues
+        .filter(other => other !== venue)
+        .map(other => [other.name, other.branch, other.address, other.transport]
+          .filter((f): f is NonNullable<typeof f> => f != null)
+          .map(f => f.quote));
+      for (const dish of dishMentions) {
+        if (!dish?.quote) continue;
+        const matchesThis = venueQuotes.some(q => q.includes(dish.quote) || dish.quote.includes(q));
+        if (!matchesThis) continue;
+        const matchesOther = otherVenuesQuotes.some(quotes =>
+          quotes.some(q => q.includes(dish.quote) || dish.quote.includes(q)));
+        if (!matchesOther) rawValues.push(dish.value);
+      }
+    }
+  }
+
+  const excluded = new Set(
+    [venue.name.value, venue.branch?.value, matchName]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map(normalizeDishKey),
+  );
+  const seen = new Set<string>();
+  const resolved: string[] = [];
+  for (const raw of rawValues) {
+    const cleaned = raw.trim().replace(/\s+/g, " ");
+    if (!cleaned || cleaned.length > 80 || /[\u0000-\u001f\u007f]|https?:\/\//i.test(cleaned)) continue;
+    const key = normalizeDishKey(cleaned);
+    if (!key || excluded.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    resolved.push(cleaned);
+    if (resolved.length >= 8) break;
+  }
+  return resolved;
 }
 
 export function semanticRecoveryCandidates(
@@ -373,6 +505,7 @@ export function semanticRecoveryCandidates(
       .filter(field => field != null).map(field => `Source ${field.source} quote: ${field.quote}`)];
     const options = (venue.mapStatus === "matched" || (semanticSource && venue.mapStatus === "ambiguous")) ? venue.matches : [];
     if (options.length) return options.map(match => {
+      const dishes = resolveVenueDishes(venue, result.venues, result.dishMentions, match.name);
       const googlePlaceId = resolveGooglePlaceId(match);
       const quickFacts = buildCandidateQuickFacts({
         venueName: match.name,
@@ -396,6 +529,7 @@ export function semanticRecoveryCandidates(
         ...(match.provider ? { placeProvider: match.provider } : {}),
         ...(!googlePlaceId && match.id.trim() ? { providerPlaceId: match.id.trim() } : {}),
         ...(match.types === undefined ? {} : { types: match.types }),
+        ...(dishes.length > 0 ? { dishes } : {}),
         evidence: [...quotes, `Extracted venue: ${name}`, `Map identity: ${venue.mapStatus}`, providerEvidence],
         confidence: venue.mapStatus === "matched" ? 0.85 : 0.6,
         missingInfo: ["User confirmation before saving as Map Stamp", ...(venue.mapStatus === "ambiguous" ? ["Choose the correct map candidate"] : [])],
@@ -409,6 +543,7 @@ export function semanticRecoveryCandidates(
     const noAddressCongruentMatch = !venue.address && venue.mapStatus === "unverified" && venue.matches.length === 1
       ? venue.matches[0]
       : undefined;
+    const dishes = resolveVenueDishes(venue, result.venues, result.dishMentions);
     const quickFacts = noAddressCongruentMatch
       ? buildCandidateQuickFacts({
           venueName: name,
@@ -425,7 +560,9 @@ export function semanticRecoveryCandidates(
     const suggestedActions = quickFacts
       ? buildSuggestedActions({ hasCandidates: true, quickFacts })
       : undefined;
-    return [{ name, address: venue.address?.value ?? "", semanticSource, evidence: [...quotes,
+    return [{ name, address: venue.address?.value ?? "", semanticSource,
+      ...(dishes.length > 0 ? { dishes } : {}),
+      evidence: [...quotes,
       `Map identity: ${venue.mapStatus}`,
       ...venue.matches.map(match => `Conflicting map alternative: ${match.name} — ${match.address}`)],
       confidence: 0.45, missingInfo: ["Map identity not verified", "Verified coordinates", "User confirmation before saving as Map Stamp"],
@@ -1097,6 +1234,8 @@ function isPlacePlatformURL(url: URL): boolean {
     "instagram.com",
     "threads.net",
     "threads.com",
+    "x.com",
+    "twitter.com",
     "tiktok.com",
     "youtube.com",
     "youtu.be",
@@ -2562,16 +2701,42 @@ function decodedMetadataText(metadata: SourceMetadata): string {
 }
 
 
+async function runWithOptionalTimeout<T>(
+  operation: () => Promise<T>,
+  timeoutMs: number | undefined,
+  timeoutMessage: string,
+): Promise<T> {
+  if (timeoutMs === undefined) return await operation();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const opPromise = operation();
+  opPromise.catch(() => {});
+  try {
+    return await Promise.race([
+      opPromise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function recoverSourceMediaEvidence(
   metadata: SourceMetadata | undefined,
   fetchMediaEvidence: FetchMediaEvidence,
   errors: string[],
+  timeoutMs?: number,
 ): Promise<SourceMediaEvidence[]> {
   if (!metadata?.imageURL && !metadata?.videoURL) return [];
   try {
-    return await fetchMediaEvidence(metadata);
+    return await runWithOptionalTimeout(
+      () => fetchMediaEvidence(metadata),
+      timeoutMs,
+      "Media recovery timed out",
+    );
   } catch (error) {
-      if(error instanceof AnalysisControlError) throw error;
+    if (error instanceof AnalysisControlError) throw error;
     const message = error instanceof Error ? error.message : "Unknown source media error";
     errors.push(`source media recovery: ${message}`);
     return [];
@@ -2583,12 +2748,14 @@ async function defaultFetchMediaEvidence(metadata: SourceMetadata): Promise<Sour
   if (metadata.imageURL) {
     const image = await fetchBoundedMedia(metadata.imageURL, 6_000_000);
     if (image) {
+      const ocrText = await extractThumbnailOCRText(image.data, image.contentType);
       evidence.push({
         kind: "thumbnail",
         url: metadata.imageURL,
         contentType: image.contentType,
         byteLength: image.data.byteLength,
         sha256: sha256(image.data),
+        ...(ocrText ? { text: ocrText, textSource: "ocr" as const } : {}),
       });
     }
   }
@@ -2721,6 +2888,32 @@ async function extractFirstKeyframe(videoData: Uint8Array, sourceUrl: string): P
     };
   } catch (error) {
     if(error instanceof AnalysisControlError) throw error;
+    return undefined;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function extractThumbnailOCRText(
+  imageData: Uint8Array,
+  contentType?: string,
+): Promise<string | undefined> {
+  if (process.env.SAVE_ENABLE_SERVER_OCR !== "true" || imageData.byteLength === 0 || imageData.byteLength > 6_000_000) {
+    return undefined;
+  }
+  const normalizedType = (contentType ?? "").toLowerCase();
+  const ext = normalizedType.includes("png")
+    ? "png"
+    : normalizedType.includes("webp")
+      ? "webp"
+      : "jpg";
+  const dir = await mkdtemp(join(tmpdir(), "save-thumb-ocr-"));
+  const imagePath = join(dir, `thumb.${ext}`);
+  try {
+    await writeFile(imagePath, imageData);
+    return await extractOCRText(imagePath);
+  } catch (error) {
+    if (error instanceof AnalysisControlError) throw error;
     return undefined;
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -9,6 +9,7 @@ import {
   type LayeredExtractionCacheStats,
 } from "./publicUrlExtractionCache.js";
 import { analyzeSocialCaption, type SemanticExtractionCache, type SemanticMapPlace } from "./socialSemanticExtraction.js";
+import { createCostOptimizedPlaceSearch, type PlaceSearchWaterfallStats } from "./placeSearchCostWaterfall.js";
 import { runSourceSearchRecovery } from "./sourceSearchWorker.js";
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -507,5 +508,335 @@ test("server.ts wires composeLayeredExtractionCache exclusively through fail-clo
   for (const match of calls) {
     assert.match(match[0], /provenance:\s*context\?\.provenance\s*\?\?\s*\{\s*kind:\s*"owner_private"\s*\}/);
     assert.doesNotMatch(match[0], /\bsourceUrl\s*:/);
+  }
+  const shareHandler = serverSource.slice(
+    serverSource.indexOf("async function handleShareExtension"),
+    serverSource.indexOf("function requiredShareExtensionToken"),
+  );
+  assert.match(shareHandler, /preferPublicFetchBeforeClientCaption:\s*true/);
+  assert.match(shareHandler, /includeMediaEvidence:\s*true/);
+  assert.match(shareHandler, /mediaRecoveryPolicy:\s*"zero_verified_venues"/);
+  assert.match(shareHandler, /mediaRecoveryTimeoutMs:\s*\d+/);
+});
+
+test("Share Extension L0 cache: repeated shares of a viral 6-place URL with different boilerplate titles hit L0 with 0 extra LLM and 0 extra Google Places calls", async () => {
+  const sixVenues = [
+    { name: "麵屋一燈", address: "台北市中山區南京東路一段29號", dish: "濃厚魚介沾麵", id: "ChIJ_itto_1", lat: 25.052, lng: 121.522 },
+    { name: "隱家拉麵", address: "台北市士林區中山北路五段505巷1號", dish: "黃金雞湯拉麵", id: "ChIJ_kakurega_2", lat: 25.093, lng: 121.526 },
+    { name: "勝王拉麵", address: "台北市中山區林森北路306號", dish: "薩索雞白湯拉麵", id: "ChIJ_katsuo_3", lat: 25.056, lng: 121.525 },
+    { name: "柑橘Shinn", address: "台北市大安區仁愛路四段228-6號", dish: "柑橘鹽味拉麵", id: "ChIJ_shinn_4", lat: 25.037, lng: 121.551 },
+    { name: "鬼金棒", address: "台北市中山區長安西路19巷2弄35號", dish: "辣麻味噌拉麵", id: "ChIJ_kikanbo_5", lat: 25.051, lng: 121.521 },
+    { name: "鳥人拉麵", address: "台北市大安區復興南路一段107巷5弄9號", dish: "厚切叉燒雞白湯", id: "ChIJ_totto_6", lat: 25.043, lng: 121.545 },
+  ];
+  const publicCaption = sixVenues.map((v, i) => `${i + 1}. ${v.name}｜${v.address}｜必點：${v.dish}`).join("\n");
+  const resolvedUrl = "https://www.instagram.com/reel/VIRAL6RAMEN/";
+  const html = `<html><head><meta property="og:url" content="${resolvedUrl}"><meta property="og:description" content="${publicCaption}"></head></html>`;
+
+  const publicCache = new PublicUrlExtractionCache({ ttlMs: 30 * 24 * 60 * 60 * 1000 });
+  const placeStats: PlaceSearchWaterfallStats = {
+    l1CatalogHits: 0,
+    l1ChinaAmapHits: 0,
+    l1BurstCacheHits: 0,
+    l1InFlightCoalesced: 0,
+    l3GooglePlacesCalls: 0,
+  };
+  let extractCalls = 0;
+  let googlePlacesCalls = 0;
+  const seenPrompts: string[] = [];
+
+  const costOptimizedSearch = createCostOptimizedPlaceSearch({
+    stats: placeStats,
+    googleSearch: async (query) => {
+      googlePlacesCalls += 1;
+      const found = sixVenues.find(v => query.includes(v.name));
+      return found
+        ? [{ id: found.id, name: found.name, address: found.address, latitude: found.lat, longitude: found.lng }]
+        : [];
+    },
+  });
+
+  const shareVariants = [
+    { url: "https://www.instagram.com/reel/VIRAL6RAMEN/?igsh=userA_token", caption: "Instagram" },
+    { url: "https://instagram.com/reel/VIRAL6RAMEN?utm_source=ig_web_copy_link", caption: "Tokyo & Taipei 6 Ramen Spots | Instagram" },
+    { url: "https://www.instagram.com/reel/VIRAL6RAMEN/?utm_medium=share_sheet", caption: "Check out @ramen_lover's reel on Instagram!" },
+    { url: "https://instagram.com/reel/VIRAL6RAMEN/", caption: "台北必吃6間拉麵清單 🍜" },
+    { url: "https://www.instagram.com/reel/VIRAL6RAMEN/?igsh=userE_xyz&utm_campaign=share", caption: "See this Instagram reel by @taipeifoodie" },
+  ];
+
+  for (let i = 0; i < shareVariants.length; i += 1) {
+    const variant = shareVariants[i]!;
+    const ownerCache = createMemoryOwnerCache();
+    const cacheStats: LayeredExtractionCacheStats = { ownerHits: 0, l0PublicHits: 0, misses: 0, saves: 0 };
+    const observedProvenances: ExtractionCacheProvenance[] = [];
+
+    const output = await runSourceSearchRecovery(
+      { sourceUrl: variant.url, semanticSourceText: variant.caption },
+      async () => html,
+      async () => [],
+      {
+        includeMediaEvidence: false,
+        preferPublicFetchBeforeClientCaption: true,
+        sourceDocumentResolver: async (url) => ({
+          html,
+          resolution: {
+            originalURL: url,
+            resolvedURL: resolvedUrl,
+            redirectChain: [url, resolvedUrl],
+            status: "resolved",
+            caption: publicCaption,
+          },
+        }),
+        semanticAnalyzer: (source, context) => {
+          const provenance = context?.provenance ?? ownerPrivate;
+          observedProvenances.push(provenance);
+          return analyzeSocialCaption(source, {
+            cache: composeLayeredExtractionCache({
+              ownerCache,
+              publicCache,
+              provenance,
+              stats: cacheStats,
+            }),
+            extract: async (prompt) => {
+              extractCalls += 1;
+              seenPrompts.push(prompt);
+              return {
+                venues: sixVenues.map(v => ({
+                  name: { value: v.name, quote: `${v.name}｜${v.address}｜必點：${v.dish}`, source: "caption" },
+                  branch: null,
+                  address: { value: v.address, quote: `${v.name}｜${v.address}｜必點：${v.dish}`, source: "caption" },
+                  transport: null,
+                  dishes: [{ value: v.dish, quote: `${v.name}｜${v.address}｜必點：${v.dish}`, source: "caption" }],
+                })),
+                nonPlaceMentions: sixVenues.map(v => ({
+                  kind: "dish",
+                  value: v.dish,
+                  quote: `${v.name}｜${v.address}｜必點：${v.dish}`,
+                  source: "caption",
+                })),
+              };
+            },
+            search: costOptimizedSearch,
+          });
+        },
+      },
+    );
+
+    assert.equal(output.semanticStatus, "ready");
+    assert.equal(output.candidates.length, 6, `share #${i + 1} should return all 6 verified venues`);
+    assert.deepEqual(
+      output.candidates.map(c => c.dishes),
+      sixVenues.map(v => [v.dish]),
+      `share #${i + 1} should preserve per-venue dishes from L0`,
+    );
+    assert.deepEqual(observedProvenances, [
+      { kind: "verified_public_fetch", verifiedSourceUrl: "https://instagram.com/reel/VIRAL6RAMEN" },
+    ]);
+    if (i === 0) {
+      assert.equal(cacheStats.misses, 1);
+      assert.equal(cacheStats.saves, 1);
+      assert.equal(cacheStats.l0PublicHits, 0);
+    } else {
+      assert.equal(cacheStats.l0PublicHits, 1, `share #${i + 1} must hit 30-day L0 cache`);
+      assert.equal(cacheStats.misses, 0, `share #${i + 1} must not miss L0`);
+    }
+  }
+
+  assert.equal(extractCalls, 1, "repeated shares of viral 6-place URL must incur 0 extra LLM calls");
+  assert.equal(googlePlacesCalls, 6, "repeated shares of viral 6-place URL must incur 0 extra Google Places calls");
+  assert.equal(placeStats.l1BurstCacheHits, 24, "all 4 repeat shares x 6 venues must hit L1 burst cache");
+  assert.ok(seenPrompts.length === 1 && !seenPrompts[0]!.includes("Instagram"), "boilerplate share-sheet title must never enter L0 extraction prompt");
+});
+
+test("Share Extension public-first mode falls back to genuine client caption under owner_private when public fetch fails or yields zero venues, and keeps OCR strictly private", async () => {
+  const publicCache = new PublicUrlExtractionCache();
+  let publicReads = 0;
+  let publicWrites = 0;
+  const origLoad = publicCache.load.bind(publicCache);
+  const origSave = publicCache.save.bind(publicCache);
+  publicCache.load = async (...args) => { publicReads += 1; return origLoad(...args); };
+  publicCache.save = async (...args) => { publicWrites += 1; return origSave(...args); };
+
+  const privateCaption = "私藏清單：鼎泰豐 信義本店 信義路二段194號 必吃小籠包";
+
+  // 1. Blocked login page -> falls back to client caption under owner_private (0 L0 reads/writes)
+  const blockedProvenances: ExtractionCacheProvenance[] = [];
+  const blockedResult = await runSourceSearchRecovery(
+    { sourceUrl: "https://www.xiaohongshu.com/explore/locked123", semanticSourceText: privateCaption },
+    async () => "<html><title>Login</title></html>",
+    async () => [],
+    {
+      includeMediaEvidence: false,
+      preferPublicFetchBeforeClientCaption: true,
+      sourceDocumentResolver: async (url) => ({
+        html: "<html><title>Login</title></html>",
+        resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "blocked_login" },
+      }),
+      semanticAnalyzer: (source, context) => {
+        const prov = context?.provenance ?? ownerPrivate;
+        blockedProvenances.push(prov);
+        return analyzeSocialCaption(source, {
+          cache: composeLayeredExtractionCache({ ownerCache: createMemoryOwnerCache(), publicCache, provenance: prov }),
+          extract: async () => sampleVenueExtraction,
+          search: fakeSearch,
+        });
+      },
+    },
+  );
+  assert.equal(blockedResult.semanticStatus, "ready");
+  assert.equal(blockedResult.candidates.length, 1);
+  assert.deepEqual(blockedProvenances, [ownerPrivate]);
+  assert.equal(publicReads, 0);
+  assert.equal(publicWrites, 0);
+
+  // 2. Public page resolves with teaser-only text yielding no_place_evidence -> Stage 2 uses client caption under owner_private
+  const teaserHtml = '<html><head><meta property="og:description" content="Check out this delicious lunch!"></head></html>';
+  const teaserProvenances: ExtractionCacheProvenance[] = [];
+  let teaserCalls = 0;
+  const teaserResult = await runSourceSearchRecovery(
+    { sourceUrl: "https://www.instagram.com/reel/TEASER_ONLY/", semanticSourceText: privateCaption },
+    async () => teaserHtml,
+    async () => [],
+    {
+      includeMediaEvidence: false,
+      preferPublicFetchBeforeClientCaption: true,
+      sourceDocumentResolver: async (url) => ({
+        html: teaserHtml,
+        resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved", caption: "Check out this delicious lunch!" },
+      }),
+      semanticAnalyzer: (source, context) => {
+        const prov = context?.provenance ?? ownerPrivate;
+        teaserProvenances.push(prov);
+        teaserCalls += 1;
+        return analyzeSocialCaption(source, {
+          cache: composeLayeredExtractionCache({ ownerCache: createMemoryOwnerCache(), publicCache, provenance: prov }),
+          extract: async () => (source.caption.includes("鼎泰豐") ? sampleVenueExtraction : { venues: [], nonPlaceMentions: [] }),
+          search: fakeSearch,
+        });
+      },
+    },
+  );
+  assert.equal(teaserResult.semanticStatus, "ready");
+  assert.equal(teaserResult.candidates[0]?.placeId, "ChIJ_dtf");
+  assert.equal(teaserCalls, 2);
+  assert.deepEqual(teaserProvenances, [
+    { kind: "verified_public_fetch", verifiedSourceUrl: "https://instagram.com/reel/TEASER_ONLY" },
+    ownerPrivate,
+  ]);
+  // Stage 2 (owner_private) never wrote private caption to L0; Stage 1 only wrote empty-venues public extraction
+  const writesBeforeOcr = publicWrites;
+  const readsBeforeOcr = publicReads;
+
+  // 3. Client OCR present alongside resolved public URL -> strictly owner_private (0 L0 reads/writes)
+  const ocrProvenances: ExtractionCacheProvenance[] = [];
+  const publicHtml = '<html><head><meta property="og:description" content="台北必吃 鼎泰豐 信義本店 信義路二段194號"></head></html>';
+  await runSourceSearchRecovery(
+    {
+      sourceUrl: "https://www.instagram.com/reel/OCR_PRIVATE_TEST/",
+      semanticSourceText: "Instagram",
+      ocrText: "私密截圖 鼎泰豐 信義本店 信義路二段194號",
+    },
+    async () => publicHtml,
+    async () => [],
+    {
+      includeMediaEvidence: false,
+      preferPublicFetchBeforeClientCaption: true,
+      sourceDocumentResolver: async (url) => ({
+        html: publicHtml,
+        resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved" },
+      }),
+      semanticAnalyzer: (source, context) => {
+        const prov = context?.provenance ?? ownerPrivate;
+        ocrProvenances.push(prov);
+        return analyzeSocialCaption(source, {
+          cache: composeLayeredExtractionCache({ ownerCache: createMemoryOwnerCache(), publicCache, provenance: prov }),
+          extract: async () => sampleVenueExtraction,
+          search: fakeSearch,
+        });
+      },
+    },
+  );
+  assert.deepEqual(ocrProvenances, [ownerPrivate]);
+  assert.equal(publicReads, readsBeforeOcr, "client OCR must never read L0");
+  assert.equal(publicWrites, writesBeforeOcr, "client OCR must never write L0");
+});
+
+test("Property test: canonical viral social URLs across platforms hit L0 regardless of boilerplate titles and tracking params", async () => {
+  const platforms = [
+    {
+      canonical: "https://instagram.com/reel/PROP1",
+      variants: [
+        "https://www.instagram.com/reel/PROP1/?igsh=aaa",
+        "https://instagram.com/reel/PROP1?utm_source=ig_share&utm_medium=copy",
+      ],
+    },
+    {
+      canonical: "https://threads.net/@savvy/post/PROP2",
+      variants: [
+        "https://www.threads.net/@savvy/post/PROP2?xmt=abc",
+        "https://threads.net/@savvy/post/PROP2/?utm_source=threads",
+      ],
+    },
+    {
+      canonical: "https://tiktok.com/@chef/video/7650052642089225493",
+      variants: [
+        "https://www.tiktok.com/@chef/video/7650052642089225493?_r=1&_t=abc",
+        "https://tiktok.com/@chef/video/7650052642089225493/?sender_device=mobile&utm_source=copy",
+      ],
+    },
+    {
+      canonical: "https://x.com/foodie/status/1900000001",
+      variants: [
+        "https://twitter.com/foodie/status/1900000001?s=20&t=xyz",
+        "https://x.com/foodie/status/1900000001?utm_medium=social",
+      ],
+    },
+  ];
+  const publicCaption = "台北必吃 鼎泰豐 信義本店 信義路二段194號";
+  const publicCache = new PublicUrlExtractionCache();
+
+  for (const platform of platforms) {
+    let extracts = 0;
+    let googleCalls = 0;
+    const search = createCostOptimizedPlaceSearch({
+      googleSearch: async () => {
+        googleCalls += 1;
+        return fakeSearch();
+      },
+    });
+    const html = `<html><head><meta property="og:description" content="${publicCaption}"></head></html>`;
+
+    for (let idx = 0; idx < platform.variants.length; idx += 1) {
+      const stats: LayeredExtractionCacheStats = { ownerHits: 0, l0PublicHits: 0, misses: 0, saves: 0 };
+      const output = await runSourceSearchRecovery(
+        { sourceUrl: platform.variants[idx]!, semanticSourceText: `Boilerplate Share Title #${idx}` },
+        async () => html,
+        async () => [],
+        {
+          includeMediaEvidence: false,
+          preferPublicFetchBeforeClientCaption: true,
+          sourceDocumentResolver: async (url) => ({
+            html,
+            resolution: { originalURL: url, resolvedURL: platform.canonical, redirectChain: [url, platform.canonical], status: "resolved" },
+          }),
+          semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
+            cache: composeLayeredExtractionCache({
+              ownerCache: createMemoryOwnerCache(),
+              publicCache,
+              provenance: context?.provenance ?? ownerPrivate,
+              stats,
+            }),
+            extract: async () => {
+              extracts += 1;
+              return sampleVenueExtraction;
+            },
+            search,
+          }),
+        },
+      );
+      assert.equal(output.semanticStatus, "ready");
+      if (idx > 0) assert.equal(stats.l0PublicHits, 1, `${platform.canonical} repeat share must hit L0`);
+    }
+    assert.equal(extracts, 1, `${platform.canonical} should run LLM exactly once`);
+    assert.equal(googleCalls, 1, `${platform.canonical} should run Google Places exactly once`);
   }
 });

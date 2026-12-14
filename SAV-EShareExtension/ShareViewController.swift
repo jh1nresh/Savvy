@@ -3103,9 +3103,33 @@ struct ShareExtensionView: View {
         )
     }
 
+    private static func isShareSheetBoilerplateTitle(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let lowered = trimmed.lowercased()
+        let exactBoilerplate: Set<String> = [
+            "instagram", "instagram reel", "instagram post",
+            "threads", "tiktok", "tiktok - make your day",
+            "youtube", "youtube shorts", "x", "twitter",
+            "xiaohongshu", "rednote", "小红书", "小紅書",
+            "douyin", "抖音", "大众点评", "大眾點評",
+            "美团", "美團", "饿了么", "餓了麼",
+        ]
+        if exactBoilerplate.contains(lowered) { return true }
+        let boilerplatePatterns = [
+            #"^(?:check out|see|watch|view)\s+(?:this\s+)?(?:reel|post|video|photo|thread|tweet)\s+(?:by\s+\S+\s+)?on\s+(?:instagram|threads|tiktok|youtube|x|twitter)[.!]?$"#,
+            #"^@[a-z0-9._]{1,40}\s+on\s+(?:instagram|threads|tiktok|x|twitter)$"#,
+        ]
+        return boilerplatePatterns.contains {
+            lowered.range(of: $0, options: .regularExpression) != nil
+        }
+    }
+
     private var socialCaption: String {
-        SocialShareTextNormalizer.normalize([sharedTitle, sharedText, sharedURL]
+        let cleanedTitle = Self.isShareSheetBoilerplateTitle(sharedTitle) ? "" : sharedTitle
+        let normalized = SocialShareTextNormalizer.normalize([cleanedTitle, sharedText, sharedURL]
             .filter { !$0.isEmpty }.joined(separator: "\n")).captionEvidence
+        return Self.isShareSheetBoilerplateTitle(normalized) ? "" : normalized
     }
 
     private func analyzeSharedSocialURL(_ sourceURL: String) async {
@@ -3193,6 +3217,7 @@ struct ShareExtensionView: View {
             try selection.addSelected { row, sourceURL in
                 guard shareSessionStillMatches() else { throw ShareAnalysisError.sessionChanged }
                 let candidate = row.candidate
+                let candidateDishes = candidate.sanitizedDishes
                 if row.destination == .saved {
                     // Reuse the canonical handoff: the app deduplicates and
                     // enforces its current account's quota when importing.
@@ -3200,7 +3225,7 @@ struct ShareExtensionView: View {
                         googlePlaceId: candidate.placeId, name: candidate.name,
                         address: candidate.address, category: candidate.category,
                         latitude: candidate.latitude!, longitude: candidate.longitude!,
-                        dishes: [], sourceURL: sourceURL,
+                        dishes: candidateDishes, sourceURL: sourceURL,
                         sourceText: enrichedCaption.isEmpty ? nil : enrichedCaption, savedAt: Date(),
                         coordinateSystem: candidate.coordinateSystem,
                         locationProvider: candidate.locationProvider,
@@ -3213,6 +3238,10 @@ struct ShareExtensionView: View {
                     }
                 } else {
                     var enrichedEvidence = candidate.evidence
+                    if !candidateDishes.isEmpty {
+                        let dishLine = "Must-order dishes: \(candidateDishes.joined(separator: ", "))"
+                        if !enrichedEvidence.contains(dishLine) { enrichedEvidence.append(dishLine) }
+                    }
                     if !enrichedEvidence.contains(intentTag) { enrichedEvidence.append(intentTag) }
                     if !trimmedNote.isEmpty { enrichedEvidence.append("User note: \(trimmedNote)") }
                     let review = PendingReviewCandidate(ownerSubject: shareOwnerSubject,
@@ -4659,8 +4688,9 @@ struct ShareExtensionView: View {
     private func isSocialURL(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
         let domains = [
-            "xhslink.com", "xiaohongshu.com", "instagram.com", "threads.net", "threads.com",
-            "tiktok.com", "douyin.com", "iesdouyin.com", "dpurl.cn", "dianping.com",
+            "instagram.com", "threads.net", "threads.com", "x.com", "twitter.com",
+            "tiktok.com", "youtube.com", "youtu.be", "xiaohongshu.com", "xhslink.com",
+            "douyin.com", "iesdouyin.com", "dpurl.cn", "dianping.com",
             "meituan.com", "ele.me"
         ]
         return domains.contains { domain in

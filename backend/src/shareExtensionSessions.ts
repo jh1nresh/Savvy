@@ -10,10 +10,24 @@ type TransactionPool = Queryable & { connect(): Promise<TransactionClient> };
 export const shareExtensionSessionTTLMillis = 30 * 24 * 60 * 60 * 1_000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const allowedBodyKeys = new Set(["source_url", "caption", "ocr_text", "analysis_id"]);
-const socialDomains = [
-  "instagram.com", "threads.net", "threads.com", "x.com", "twitter.com",
-  "tiktok.com", "youtube.com", "youtu.be", "xiaohongshu.com", "xhslink.com", "douyin.com",
-];
+export const shareExtensionSocialDomains = [
+  "instagram.com",
+  "threads.net",
+  "threads.com",
+  "x.com",
+  "twitter.com",
+  "tiktok.com",
+  "youtube.com",
+  "youtu.be",
+  "xiaohongshu.com",
+  "xhslink.com",
+  "douyin.com",
+  "iesdouyin.com",
+  "dpurl.cn",
+  "dianping.com",
+  "meituan.com",
+  "ele.me",
+] as const;
 
 export class ShareExtensionSessionError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
@@ -115,7 +129,7 @@ export function normalizeShareAnalyzeInput(body: Record<string, unknown>): Share
   try { url = new URL(body.source_url); }
   catch { throw new ShareExtensionSessionError(400, "Invalid source_url"); }
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
-  const supportedHost = socialDomains.some(domain => host === domain || host.endsWith(`.${domain}`));
+  const supportedHost = shareExtensionSocialDomains.some(domain => host === domain || host.endsWith(`.${domain}`));
   if (url.protocol !== "https:" || url.username || url.password || url.port || !supportedHost) {
     throw new ShareExtensionSessionError(400, "Unsupported social source_url");
   }

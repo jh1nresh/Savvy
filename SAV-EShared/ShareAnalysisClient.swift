@@ -796,6 +796,22 @@ struct ShareAnalysisCandidate: Decodable, Equatable, Sendable {
     var providerMapUrl: String? = nil
     var quickFacts: ShareQuickFacts? = nil
     var suggestedActions: [String]? = nil
+    var dishes: [String]? = nil
+
+    var sanitizedDishes: [String] {
+        guard let raw = dishes, !raw.isEmpty else { return [] }
+        var seen: Set<String> = []
+        var result: [String] = []
+        for entry in raw {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 80 else { continue }
+            let key = trimmed.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            result.append(trimmed)
+            if result.count >= 8 { break }
+        }
+        return result
+    }
 
     var isVerified: Bool {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

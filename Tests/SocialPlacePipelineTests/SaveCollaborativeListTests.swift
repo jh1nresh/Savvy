@@ -1822,8 +1822,10 @@ final class SaveCollaborativeListTests: XCTestCase {
         XCTAssertEqual(proPlan.response.newlySaved, 4)
         XCTAssertEqual(proPlan.response.alreadySaved, 1)
         XCTAssertEqual(proPlan.response.overCap, 0)
+        XCTAssertNil(proPlan.response.remaining)
+        XCTAssertNil(proPlan.response.limit)
 
-        // Verify server response snake_case decode matches backend contract.
+        // Verify server response snake_case decode matches backend contract (free + Pro unlimited).
         let serverJSON = """
         {"listId":"\(listID.uuidString.lowercased())","newly_saved":2,"already_saved":1,"over_cap":1,"remaining":0,"limit":15}
         """
@@ -1833,6 +1835,16 @@ final class SaveCollaborativeListTests: XCTestCase {
         XCTAssertEqual(decoded.overCap, 1)
         XCTAssertEqual(decoded.remaining, 0)
         XCTAssertEqual(decoded.limit, 15)
+
+        let proServerJSON = """
+        {"listId":"\(listID.uuidString.lowercased())","newly_saved":4,"already_saved":1,"over_cap":0,"remaining":null,"limit":null}
+        """
+        let decodedPro = try JSONDecoder().decode(SaveListCloneToMyMapResponse.self, from: Data(proServerJSON.utf8))
+        XCTAssertEqual(decodedPro.newlySaved, 4)
+        XCTAssertEqual(decodedPro.alreadySaved, 1)
+        XCTAssertEqual(decodedPro.overCap, 0)
+        XCTAssertNil(decodedPro.remaining)
+        XCTAssertNil(decodedPro.limit)
     }
 
     @MainActor
@@ -2088,6 +2100,8 @@ final class SaveCollaborativeListTests: XCTestCase {
         let appSource = try source(at: "SAV-E/App/SaveApp.swift")
         XCTAssertTrue(appSource.contains("requestAuthorizationAndRegisterIfNeeded()"))
         XCTAssertTrue(appSource.contains("registerForRemoteNotifications()"))
+        let entitlements = try source(at: "SAV-E/SAV-E.entitlements")
+        XCTAssertTrue(entitlements.contains("<key>aps-environment</key>"))
     }
 
     @MainActor

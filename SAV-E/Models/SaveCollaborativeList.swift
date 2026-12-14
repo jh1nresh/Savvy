@@ -569,8 +569,8 @@ struct SaveListCloneToMyMapResponse: Codable, Equatable, Sendable {
     var newlySaved: Int
     var alreadySaved: Int
     var overCap: Int
-    var remaining: Int
-    var limit: Int
+    var remaining: Int?
+    var limit: Int?
 
     enum CodingKeys: String, CodingKey {
         case listId

@@ -3632,12 +3632,13 @@ struct LivePlanningMapRoot: View {
             let result = try await mapVM.cloneCollaborativeListToMyMap(listID: listID)
             if result.overCap > 0 {
                 SaveHaptics.warning()
+                let capLimit = result.limit ?? SAVEProAccessPolicy.freeSavedPlaceLimit
                 collaborativeCloneFeedback = copy(
-                    "Saved \(result.newlySaved) spots (\(result.alreadySaved) already saved). \(result.overCap) exceeded the \(result.limit)-place free cap.",
-                    "已收進 \(result.newlySaved) 個地點（\(result.alreadySaved) 個已在你的地圖），另有 \(result.overCap) 個超過免費 \(result.limit) 點上限。",
-                    "已收进 \(result.newlySaved) 个地点（\(result.alreadySaved) 个已在你的地图），另有 \(result.overCap) 个超过免费 \(result.limit) 点上限。",
-                    "\(result.newlySaved) 件を保存しました（\(result.alreadySaved) 件は保存済み）。\(result.overCap) 件は無料上限 \(result.limit) 件を超えています。",
-                    "\(result.newlySaved)곳 저장 완료(\(result.alreadySaved)곳 이미 저장됨). \(result.overCap)곳은 무료 \(result.limit)곳 한도를 초과했어요."
+                    "Saved \(result.newlySaved) spots (\(result.alreadySaved) already saved). \(result.overCap) exceeded the \(capLimit)-place free cap.",
+                    "已收進 \(result.newlySaved) 個地點（\(result.alreadySaved) 個已在你的地圖），另有 \(result.overCap) 個超過免費 \(capLimit) 點上限。",
+                    "已收进 \(result.newlySaved) 个地点（\(result.alreadySaved) 个已在你的地图），另有 \(result.overCap) 个超过免费 \(capLimit) 点上限。",
+                    "\(result.newlySaved) 件を保存しました（\(result.alreadySaved) 件は保存済み）。\(result.overCap) 件は無料上限 \(capLimit) 件を超えています。",
+                    "\(result.newlySaved)곳 저장 완료(\(result.alreadySaved)곳 이미 저장됨). \(result.overCap)곳은 무료 \(capLimit)곳 한도를 초과했어요."
                 )
             } else if result.newlySaved > 0 {
                 SaveHaptics.select()

@@ -3770,14 +3770,14 @@ final class MapViewModel: ObservableObject {
             toSave.append(place)
         }
 
-        let remaining = isPro ? Int.max : max(0, freeLimit - workingPlaces.count)
+        let remaining: Int? = isPro ? nil : max(0, freeLimit - workingPlaces.count)
         let response = SaveListCloneToMyMapResponse(
             listId: listID.uuidString.lowercased(),
             newlySaved: toSave.count,
             alreadySaved: alreadySaved,
             overCap: overCap,
             remaining: remaining,
-            limit: freeLimit
+            limit: isPro ? nil : freeLimit
         )
         return (toSave, response)
     }

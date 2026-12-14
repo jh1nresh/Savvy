@@ -76,7 +76,7 @@ protocol SavePushTokenTransport {
 extension SupabaseService: SavePushTokenTransport {}
 
 /// Coordinates APNs device-token registration against `POST/DELETE /v0/devices/push-token`
-/// while remaining completely safe on unsigned simulator builds (no `aps-environment` required).
+/// while degrading cleanly on unsigned simulator builds when APNs registration fails.
 @MainActor
 final class SavePushTokenCoordinator {
     static let shared = SavePushTokenCoordinator()

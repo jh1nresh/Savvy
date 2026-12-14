@@ -586,3 +586,85 @@ test("Overlord P0-1 hardening: dish resolution strips XSS, javascript/data URIs,
   assert.deepEqual(candidates[0]?.dishes, ["小籠包", "排骨蛋炒飯"]);
   assert.deepEqual(candidates[1]?.dishes, ["卡布奇諾"]);
 });
+
+test("mediaRecoveryTimeoutMs bounds OCR and video semantic analysis and preserves original result on timeout", async () => {
+  const htmlWithThumb = `<html><head><meta property="og:image" content="https://cdn.example.com/thumb.jpg" /><meta property="og:description" content="興波咖啡" /></head></html>`;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const slowDelay = (ms: number) => new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+    timers.push(timer);
+  });
+
+  try {
+    // 1. Thumbnail OCR finishes fast, but OCR semantic analysis stalls beyond 50ms budget -> preserves original unverified venue
+    const thumbStarted = Date.now();
+    const thumbResult = await runSourceSearchRecovery(
+      { sourceUrl: "https://www.instagram.com/reel/slow-ocr-analysis/" },
+      async () => htmlWithThumb,
+      async () => [{ kind: "thumbnail", url: "https://cdn.example.com/thumb.jpg", text: "興波咖啡 忠孝東路二段27號", textSource: "ocr" }],
+      {
+        includeMediaEvidence: true,
+        mediaRecoveryPolicy: "zero_verified_venues",
+        mediaRecoveryTimeoutMs: 50,
+        sourceDocumentResolver: async url => ({
+          html: htmlWithThumb,
+          resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved", caption: "興波咖啡" },
+        }),
+        semanticAnalyzer: async source => {
+          if (source.ocrText) {
+            await slowDelay(500);
+            return { status: "no_place_evidence", venues: [] };
+          }
+          return {
+            status: "ready",
+            venues: [{
+              name: { value: "興波咖啡", quote: "興波咖啡", source: "caption" },
+              branch: null,
+              address: null,
+              transport: null,
+              mapStatus: "unverified",
+              matches: [],
+            }],
+          };
+        },
+      },
+    );
+    const thumbElapsedMs = Date.now() - thumbStarted;
+    assert.ok(thumbElapsedMs < 350, `thumbnail OCR semantic analysis must respect remaining budget, took ${thumbElapsedMs}ms`);
+    assert.equal(thumbResult.semanticStatus, "ready");
+    assert.equal(thumbResult.candidates.length, 1);
+    assert.equal(thumbResult.candidates[0]?.name, "興波咖啡");
+
+    // 2. Video OCR finishes fast, but video OCR semantic analysis stalls beyond 50ms budget -> bounded & falls back cleanly
+    const htmlWithGenericCaption = `<html><head><meta property="og:description" content="Weekend vlog" /></head></html>`;
+    const videoStarted = Date.now();
+    const videoResult = await runSourceSearchRecovery(
+      { sourceUrl: "https://www.instagram.com/reel/slow-video-analysis/" },
+      async () => htmlWithGenericCaption,
+      async () => [],
+      {
+        includeMediaEvidence: true,
+        mediaRecoveryPolicy: "zero_verified_venues",
+        mediaRecoveryTimeoutMs: 50,
+        sourceDocumentResolver: async url => ({
+          html: htmlWithGenericCaption,
+          resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved", caption: "Weekend vlog" },
+        }),
+        videoVenueRecovery: async () => [{ name: "興波咖啡", timestampSeconds: 3, quote: "興波咖啡 忠孝東路二段27號" }],
+        semanticAnalyzer: async source => {
+          if (source.ocrText) {
+            await slowDelay(500);
+          }
+          return { status: "no_place_evidence", venues: [] };
+        },
+      },
+    );
+    const videoElapsedMs = Date.now() - videoStarted;
+    assert.ok(videoElapsedMs < 350, `video OCR semantic analysis must respect remaining budget, took ${videoElapsedMs}ms`);
+    assert.equal(videoResult.semanticStatus, "analysis_pending");
+    assert.equal(videoResult.receipt.failureReason?.kind, "provider_failure");
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+  }
+});

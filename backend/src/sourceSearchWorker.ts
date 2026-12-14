@@ -349,11 +349,25 @@ export async function runSourceSearchRecovery(
       );
       const mediaOcrText = mediaEvidence.filter(item => item.textSource === "ocr").map(item => item.text ?? "").join("\n");
       if (mediaOcrText.trim()) {
-        const combinedOcr = [effectiveOcrText, mediaOcrText].filter(Boolean).join("\n");
-        const supplemented = await analyzeWithProvenance({ caption: effectiveCaption, ocrText: combinedOcr }, activeProvenance);
-        const preserved = preserveGroundedSemanticResult(result, supplemented);
-        if (preserved === supplemented) effectiveOcrText = combinedOcr;
-        result = preserved;
+        const analysisBudgetMs = remainingMediaTimeoutMs();
+        if (analysisBudgetMs === undefined || analysisBudgetMs > 0) {
+          const combinedOcr = [effectiveOcrText, mediaOcrText].filter(Boolean).join("\n");
+          try {
+            const supplemented = await runWithOptionalTimeout(
+              () => analyzeWithProvenance({ caption: effectiveCaption, ocrText: combinedOcr }, activeProvenance),
+              analysisBudgetMs,
+              "Media OCR semantic analysis timed out",
+            );
+            const preserved = preserveGroundedSemanticResult(result, supplemented);
+            if (preserved === supplemented) effectiveOcrText = combinedOcr;
+            result = preserved;
+          } catch (error) {
+            if (error instanceof AnalysisControlError) throw error;
+            errors.push("Media OCR analysis timed out; source preserved");
+          }
+        } else {
+          errors.push("Media OCR analysis timed out; source preserved");
+        }
       }
     }
   }
@@ -364,9 +378,19 @@ export async function runSourceSearchRecovery(
         const recoverVideo = options.videoVenueRecovery ?? (sourceURL => recoverInstagramVideoVenues(sourceURL, fetchBoundedMedia));
         const frames = await runWithOptionalTimeout(() => recoverVideo(input.sourceUrl!), budgetMs, "Video evidence timed out");
         if (frames.length) {
+          const analysisBudgetMs = remainingMediaTimeoutMs();
+          if (analysisBudgetMs !== undefined && analysisBudgetMs <= 0) {
+            throw new Error("Video evidence analysis timed out");
+          }
           const ocrText = [effectiveOcrText, ...mediaEvidence.map(item => item.text ?? ""), ...frames.map(frame => frame.quote)].filter(Boolean).join("\n");
-          result = await analyzeWithProvenance({ caption: effectiveCaption, ocrText }, activeProvenance);
-          effectiveOcrText = ocrText;
+          const supplemented = await runWithOptionalTimeout(
+            () => analyzeWithProvenance({ caption: effectiveCaption, ocrText }, activeProvenance),
+            analysisBudgetMs,
+            "Video evidence analysis timed out",
+          );
+          const preserved = preserveGroundedSemanticResult(result, supplemented);
+          if (preserved === supplemented) effectiveOcrText = ocrText;
+          result = preserved;
           mediaEvidence.push(...frames.map(frame => ({ kind: "video_keyframe" as const, url: input.sourceUrl!, frameSecond: frame.timestampSeconds, text: frame.quote, textSource: "vision" as const })));
         }
       } catch (error) {
@@ -2721,6 +2745,7 @@ async function runWithOptionalTimeout<T>(
   timeoutMessage: string,
 ): Promise<T> {
   if (timeoutMs === undefined) return await operation();
+  if (timeoutMs <= 0) throw new Error(timeoutMessage);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const opPromise = operation();
   opPromise.catch(() => {});

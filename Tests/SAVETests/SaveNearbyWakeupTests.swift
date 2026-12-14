@@ -906,6 +906,86 @@ final class SaveNearbyWakeupTests: XCTestCase {
         XCTAssertEqual(fakeMonitor.monitoredRegions.count, 0)
     }
 
+    func testDenseClusterOuterRecenterRotatesBeforePassingRunnerUpAndEvaluatesNewlyEnteredFence() async {
+        // 19 places clustered 100m south (behind the user), and the 20th excluded place 250m north (ahead).
+        let anchor = Self.taipeiAnchor
+        let metersPerLatDegree = 111_320.0
+        let behindPlaces = (0..<19).map { idx in
+            makePlace(
+                name: "Behind Spot \(idx)",
+                latitude: anchor.latitude - (100.0 + Double(idx) * 2.0) / metersPerLatDegree,
+                longitude: anchor.longitude
+            )
+        }
+        let runnerUpAhead = makePlace(
+            name: "Runner-Up Open Cafe",
+            latitude: anchor.latitude + 250.0 / metersPerLatDegree,
+            longitude: anchor.longitude,
+            openingPeriods: [SavePlaceOpeningPeriod(day: 3, openMinutes: 9 * 60, closeMinutes: 21 * 60)]
+        )
+        let allPlaces = behindPlaces + [runnerUpAhead]
+
+        let initialPlan = SaveNearbyWakeupFencePlanner.planFences(places: allPlaces, anchor: anchor)
+        XCTAssertEqual(initialPlan.placeFences.count, 19)
+        XCTAssertFalse(initialPlan.placeFences.contains { $0.placeID == runnerUpAhead.id })
+        let outerRadius = initialPlan.outerRecenterFence?.radiusMeters ?? .infinity
+        XCTAssertEqual(
+            outerRadius,
+            SaveNearbyWakeupPolicy.minOuterRecenterRadiusMeters,
+            accuracy: 0.5,
+            "Ultra-dense runner-up at 250m must shrink outer re-center fence to the 100m floor rather than 500m"
+        )
+
+        // For a moderately dense runner-up at 600m, outer radius must be <= 400m (<= runnerUp - 200m entry boundary).
+        let runnerUp600m = makePlace(
+            name: "Runner-Up 600m",
+            latitude: anchor.latitude + 600.0 / metersPerLatDegree,
+            longitude: anchor.longitude
+        )
+        let mediumPlan = SaveNearbyWakeupFencePlanner.planFences(places: behindPlaces + [runnerUp600m], anchor: anchor)
+        XCTAssertLessThanOrEqual(
+            mediumPlan.outerRecenterFence?.radiusMeters ?? .infinity,
+            305.0,
+            "Outer fence must rotate before entering the 600m runner-up's 200m boundary"
+        )
+
+        // End-to-end: user walks 110m north (exiting the 100m outer fence, now 140m from runnerUpAhead -> inside its 200m fence).
+        let suiteName = "savvy.wakeup.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(true, forKey: SaveNearbyWakeupManager.enabledDefaultsKey)
+
+        let stateStore = InMemorySaveNearbyWakeupStateStore()
+        let fakeMonitor = FakeGeofenceMonitor(
+            lastKnownLocation: CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
+        )
+        let fakeScheduler = FakeWakeupNotificationScheduler()
+        let now = Self.fixedDate(hour: 14, minute: 0) // Wed 14:00
+
+        let manager = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: stateStore,
+            monitor: fakeMonitor,
+            notificationScheduler: fakeScheduler,
+            nowProvider: { now },
+            calendarProvider: { Self.utcCalendar },
+            languageProvider: { .english }
+        )
+        manager.syncMonitoredPlaces(allPlaces, ownerID: "user-1")
+        XCTAssertFalse(fakeMonitor.monitoredRegions.contains {
+            $0.identifier == SaveNearbyWakeupPolicy.placeRegionIdentifier(for: runnerUpAhead.id)
+        })
+
+        let exitCoordinate = CLLocationCoordinate2D(
+            latitude: anchor.latitude + 110.0 / metersPerLatDegree,
+            longitude: anchor.longitude
+        )
+        let rotatedPlan = await manager.handleOuterRecenterExit(anchorOverride: exitCoordinate, locationSpeed: 1.2)
+        XCTAssertTrue(rotatedPlan.placeFences.contains { $0.placeID == runnerUpAhead.id })
+        XCTAssertEqual(fakeScheduler.scheduledContents.count, 1)
+        XCTAssertEqual(fakeScheduler.scheduledContents.first?.payload.placeID, runnerUpAhead.id)
+    }
+
     // MARK: - 7. /100x Hot-Path Latency Benchmark (N=500 & N=2,000)
 
     func testHotPathSelectionBenchmarkAt500And2000Places() {

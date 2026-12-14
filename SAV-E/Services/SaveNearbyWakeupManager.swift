@@ -20,7 +20,9 @@ nonisolated enum SaveNearbyWakeupPolicy {
     static let maxFenceRadiusMeters: CLLocationDistance = 250
 
     /// Outer re-center exit fence radius bounds (used to rotate the 19 monitored places as the user moves).
-    static let minOuterRecenterRadiusMeters: CLLocationDistance = 500
+    /// 100m is CoreLocation's documented minimum reliable circular region radius, allowing dense clusters
+    /// (>19 saved places within 1km) to rotate before walking past the nearest excluded venue.
+    static let minOuterRecenterRadiusMeters: CLLocationDistance = 100
     static let maxOuterRecenterRadiusMeters: CLLocationDistance = 5_000
     static let defaultStandaloneOuterRadiusMeters: CLLocationDistance = 1_000
 
@@ -423,9 +425,11 @@ nonisolated enum SaveNearbyWakeupFencePlanner {
         let outerRadius: CLLocationDistance
         if topEntries.count > selectedCount {
             let runnerUpMeters = distanceMeters(fromHaversineKey: topEntries[selectedCount].haversineKey)
+            let runnerUpEntryBoundary = max(0, runnerUpMeters - clampedRadius)
+            let targetOuterRadius = min(runnerUpMeters * 0.5, runnerUpEntryBoundary)
             outerRadius = min(
                 SaveNearbyWakeupPolicy.maxOuterRecenterRadiusMeters,
-                max(SaveNearbyWakeupPolicy.minOuterRecenterRadiusMeters, runnerUpMeters * 0.5)
+                max(SaveNearbyWakeupPolicy.minOuterRecenterRadiusMeters, targetOuterRadius)
             )
         } else {
             let farthestSelectedMeters = placeFences.last?.distanceMeters ?? 0
@@ -1567,11 +1571,43 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         }
     }
 
+    @discardableResult
+    func handleOuterRecenterExit(
+        anchorOverride: CLLocationCoordinate2D?,
+        locationSpeed: CLLocationSpeed? = nil
+    ) async -> SaveNearbyWakeupFencePlan {
+        guard isEnabled else {
+            return SaveNearbyWakeupFencePlan(placeFences: [], outerRecenterFence: nil)
+        }
+        let previouslyMonitoredIDs = Set(
+            monitor.monitoredRegions.compactMap { SaveNearbyWakeupPolicy.placeID(fromRegionIdentifier: $0.identifier) }
+        )
+        let plan = refreshMonitoredRegionsIfPossible(anchorOverride: anchorOverride)
+        guard let anchor = anchorOverride,
+              SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: anchor.latitude, longitude: anchor.longitude) else {
+            return plan
+        }
+        for fence in plan.placeFences where !previouslyMonitoredIDs.contains(fence.placeID) && fence.distanceMeters <= fence.radiusMeters {
+            let decision = await processRegionEntry(
+                regionIdentifier: fence.regionIdentifier,
+                locationSpeed: locationSpeed
+            )
+            if case .notify = decision {
+                break
+            }
+        }
+        return plan
+    }
+
     func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
         guard region.identifier == SaveNearbyWakeupPolicy.outerRecenterRegionIdentifier,
               isEnabled else { return }
         let latestCoordinate = manager.location?.coordinate ?? LocationService.shared.currentLocation?.coordinate
-        _ = refreshMonitoredRegionsIfPossible(anchorOverride: latestCoordinate)
+        let speed = manager.location?.speed
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.handleOuterRecenterExit(anchorOverride: latestCoordinate, locationSpeed: speed)
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

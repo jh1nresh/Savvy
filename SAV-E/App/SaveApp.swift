@@ -89,7 +89,7 @@ final class SavePushTokenCoordinator {
 
     private(set) var lastDeviceTokenHex: String?
     private(set) var lastRegisteredPair: (userId: String, token: String)?
-    private var inFlightRegistration: (userId: String, token: String, task: Task<Void, Never>)?
+    private var inFlightRegistration: (id: UUID, userId: String, token: String, task: Task<Void, Never>)?
     private var unregisteringUserIds: Set<String> = []
 
     static var apnsEnvironment: String {
@@ -196,7 +196,13 @@ final class SavePushTokenCoordinator {
         if let pair = lastRegisteredPair, pair.userId == userId, pair.token == token {
             return
         }
+        let regID = UUID()
         let regTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.inFlightRegistration?.id == regID {
+                    self?.inFlightRegistration = nil
+                }
+            }
             do {
                 try await service.registerDevicePushToken(token, platform: "ios", environment: Self.apnsEnvironment)
                 self?.lastRegisteredPair = (userId: userId, token: token)
@@ -204,11 +210,8 @@ final class SavePushTokenCoordinator {
                 print("Savvy APNs token registration skipped: \(error.localizedDescription)")
             }
         }
-        inFlightRegistration = (userId: userId, token: token, task: regTask)
+        inFlightRegistration = (id: regID, userId: userId, token: token, task: regTask)
         await regTask.value
-        if inFlightRegistration?.userId == userId, inFlightRegistration?.token == token {
-            inFlightRegistration = nil
-        }
     }
 
     func unregisterCurrentTokenIfNeeded(
@@ -225,8 +228,11 @@ final class SavePushTokenCoordinator {
         }
         // Drain any in-flight registration POST for this account before evaluating
         // `lastRegisteredPair`, while the signing-out user's credentials are still valid.
+        var drainedIDs: Set<UUID> = []
         while let pending = inFlightRegistration,
+              !drainedIDs.contains(pending.id),
               expectedUserId == nil || pending.userId == expectedUserId {
+            drainedIDs.insert(pending.id)
             await pending.task.value
         }
         guard let pair = lastRegisteredPair else { return }

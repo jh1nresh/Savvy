@@ -28,6 +28,7 @@ protocol LiveOutingBackend {
     func addCollaborativeListItem(listID: UUID, payload: SaveListItem) async throws
     func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse
     func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws
+    func fetchCanonicalProfileID(for ownerSubject: String) async throws -> String?
 }
 
 extension LiveOutingBackend {
@@ -37,9 +38,17 @@ extension LiveOutingBackend {
     func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws {
         throw SupabaseError.notConfigured
     }
+    func fetchCanonicalProfileID(for ownerSubject: String) async throws -> String? {
+        nil
+    }
 }
 
-extension SupabaseService: LiveOutingBackend {}
+extension SupabaseService: LiveOutingBackend {
+    func fetchCanonicalProfileID(for ownerSubject: String) async throws -> String? {
+        guard isConfigured else { return nil }
+        return try await fetchProfile(for: ownerSubject)?.id
+    }
+}
 
 /// Ephemeral, account-bound server projections. This model never confirms a save,
 /// votes for another person, reads a friend's location, or persists shared content.
@@ -61,6 +70,10 @@ final class LiveOutingModel: ObservableObject {
     @Published private(set) var snapshotRevision: UInt64 = 0
     /// In-memory list-selection intent preserved across navigation/background suspension.
     @Published private(set) var requestedListID: UUID?
+    /// Canonical backend `profiles.id` for the current account (used to match `list_items.added_by`).
+    @Published private(set) var canonicalProfileID: String?
+    /// Item IDs with an in-flight heart vote mutation so rapid double-taps cannot race or mis-rollback.
+    @Published private(set) var pendingVoteItemIDs: Set<UUID> = []
 
     /// True while a list is published OR a pre-suspension list-selection intent is waiting to resume.
     var hasSelectedOrPendingListIntent: Bool {
@@ -252,8 +265,11 @@ final class LiveOutingModel: ObservableObject {
     /// Applies optimistic UI update and rolls back on server failure without clearing the list.
     func toggleVote(itemID: UUID) async {
         guard !isSuspended, sessionIsCurrent,
+              !pendingVoteItemIDs.contains(itemID),
               let listID = selectedListID,
               let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        pendingVoteItemIDs.insert(itemID)
+        defer { pendingVoteItemIDs.remove(itemID) }
         let previous = items[index]
         let optimistic = MapViewModel.optimisticallyToggledVote(previous)
         let ticket = revision
@@ -319,7 +335,11 @@ final class LiveOutingModel: ObservableObject {
         if lists.first(where: { $0.id == selectedListID })?.role == .owner {
             return true
         }
-        return item.addedByUserId == ownerSubject
+        guard let addedBy = item.addedByUserId, !addedBy.isEmpty else { return false }
+        if let canonicalProfileID, !canonicalProfileID.isEmpty {
+            return addedBy == canonicalProfileID
+        }
+        return addedBy == ownerSubject
     }
 
     /// Call when leaving this surface. In-flight requests lose publication
@@ -358,6 +378,7 @@ final class LiveOutingModel: ObservableObject {
         let items: [SaveListItem]
         let members: [LiveOutingMember]
         let unmappedItemCount: Int
+        var canonicalProfileID: String?
         var invite: URL?
     }
 
@@ -408,6 +429,7 @@ final class LiveOutingModel: ObservableObject {
             items = result.items
             members = result.members
             unmappedItemCount = result.unmappedItemCount
+            canonicalProfileID = result.canonicalProfileID
             shareURL = result.invite
             if let pending = pendingCreate, result.choices.contains(where: { $0.id == pending.id }) {
                 pendingCreate = nil
@@ -484,9 +506,17 @@ final class LiveOutingModel: ObservableObject {
         var roster: [LiveOutingMember] = []
         var venues: [SaveListItem] = []
         var unmapped = 0
+        var resolvedProfileID = canonicalProfileID
         if let selected {
             guard let row = rows.first(where: { UUID(uuidString: $0.id) == selected }),
                   let owner = row.owner_id, !owner.isEmpty else { throw OutingError.chooseList }
+            if resolvedProfileID == nil {
+                try check(ticket)
+                if let fetched = try? await service.fetchCanonicalProfileID(for: ownerSubject),
+                   !fetched.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    resolvedProfileID = fetched
+                }
+            }
             try check(ticket)
             let memberRows = try await service.fetchListMembers(listID: selected)
             try check(ticket)
@@ -522,7 +552,14 @@ final class LiveOutingModel: ObservableObject {
             }
         }
         try check(ticket)
-        return Snapshot(choices: choices, selected: selected, items: venues, members: roster, unmappedItemCount: unmapped)
+        return Snapshot(
+            choices: choices,
+            selected: selected,
+            items: venues,
+            members: roster,
+            unmappedItemCount: unmapped,
+            canonicalProfileID: resolvedProfileID
+        )
     }
 
     private static func venueOnly(
@@ -584,6 +621,8 @@ final class LiveOutingModel: ObservableObject {
         members = []
         posts = []
         unmappedItemCount = 0
+        canonicalProfileID = nil
+        pendingVoteItemIDs = []
         feedError = nil
         shareURL = nil
     }

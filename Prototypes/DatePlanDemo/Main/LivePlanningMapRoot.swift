@@ -3577,6 +3577,7 @@ struct LivePlanningMapRoot: View {
             .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
+        .disabled(outing.pendingVoteItemIDs.contains(item.id))
         .accessibilityLabel(
             item.viewerVoted
                 ? copy("Remove heart vote, \(item.voteCount) votes", "取消愛心投票，目前 \(item.voteCount) 票", "取消爱心投票，当前 \(item.voteCount) 票", "ハート投票を取り消す、現在 \(item.voteCount) 票", "하트 투표 취소, 현재 \(item.voteCount)표")

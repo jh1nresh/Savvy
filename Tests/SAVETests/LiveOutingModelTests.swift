@@ -597,6 +597,60 @@ final class LiveOutingModelTests: XCTestCase {
         XCTAssertNotNil(model.error)
     }
 
+    func testCanDeleteMatchesCanonicalProfileIDForNonOwnerAuthors() async throws {
+        let editorAddedEntry = """
+        {"id":"33333333-3333-4333-8333-000000000011","payload":\(OutingFixtures.payload(latitude: 25.031, longitude: 121.541)),"added_by":"profile-editor","created_at":"2026-11-14T00:00:00Z"}
+        """
+        let ownerAddedEntry = OutingFixtures.entry(12, payload: OutingFixtures.payload(latitude: 25.032, longitude: 121.542))
+        let backend = try OutingFakeBackend(rows: [
+            try OutingFixtures.row(id: OutingFixtures.a, title: "Shared", role: "editor", items: "\(editorAddedEntry),\(ownerAddedEntry)")
+        ])
+        backend.canonicalProfileID = "profile-editor"
+        // Owner subject is Privy subject (different namespace from canonical profile ID).
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.items.count, 2)
+        XCTAssertEqual(model.canonicalProfileID, "profile-editor")
+
+        let editorItem = try XCTUnwrap(model.items.first(where: { $0.addedByUserId == "profile-editor" }))
+        let ownerItem = try XCTUnwrap(model.items.first(where: { $0.addedByUserId == "profile-owner" }))
+        XCTAssertTrue(model.canDelete(editorItem), "Non-owner editor must be able to delete items matching canonical profile ID")
+        XCTAssertFalse(model.canDelete(ownerItem), "Non-owner editor must not delete items authored by another member")
+    }
+
+    func testToggleVoteSerializesSameItemAndBlocksOverlappingDoubleTap() async throws {
+        let itemsJSON = OutingFixtures.entry(1, payload: OutingFixtures.payload(latitude: 25.031, longitude: 121.541))
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Votes", items: itemsJSON)])
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        let itemID = try XCTUnwrap(model.items.first?.id)
+
+        let gate = OutingReadGate()
+        backend.voteGate = gate
+        backend.voteResponse = SaveListItemVoteResponse(
+            listId: OutingFixtures.a.uuidString.lowercased(),
+            itemId: itemID.uuidString.lowercased(),
+            voteCount: 1,
+            viewerVoted: true
+        )
+
+        let firstTap = Task { await model.toggleVote(itemID: itemID) }
+        await fulfillment(of: [gate.entered], timeout: 3)
+        XCTAssertTrue(model.pendingVoteItemIDs.contains(itemID))
+
+        // Second overlapping tap on the same item must be ignored while the first request is in-flight.
+        await model.toggleVote(itemID: itemID)
+        XCTAssertEqual(backend.voteCalls, 1)
+
+        gate.release()
+        await firstTap.value
+
+        XCTAssertFalse(model.pendingVoteItemIDs.contains(itemID))
+        XCTAssertEqual(backend.voteCalls, 1)
+        XCTAssertEqual(model.items.first?.voteCount, 1)
+        XCTAssertEqual(model.items.first?.viewerVoted, true)
+    }
+
     private func makeModel(_ backend: OutingFakeBackend, session: OutingSession? = nil) -> LiveOutingModel {
         let session = session ?? OutingSession()
         return LiveOutingModel(ownerSubject: "fixture-subject", sessionGeneration: 9, backend: backend,
@@ -666,6 +720,10 @@ private final class OutingFakeBackend: LiveOutingBackend {
     var deleteGates: [UUID: OutingReadGate] = [:]
     var deleteFailures: [UUID: Error] = [:]
     var deletedItemIDs: [UUID] = []
+    var voteGate: OutingReadGate?
+    var voteResponse: SaveListItemVoteResponse?
+    var voteCalls = 0
+    var canonicalProfileID: String?
     var createdIDs: [UUID] = []
     var added: [SaveListItem] = []
     var joinWrites = 0
@@ -757,6 +815,28 @@ private final class OutingFakeBackend: LiveOutingBackend {
             throw failure
         }
         deletedItemIDs.append(itemID)
+    }
+
+    func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse {
+        recordScope()
+        voteCalls += 1
+        if let gate = voteGate {
+            voteGate = nil
+            await gate.pause()
+        }
+        if let voteResponse {
+            return voteResponse
+        }
+        return SaveListItemVoteResponse(
+            listId: listID.uuidString.lowercased(),
+            itemId: itemID.uuidString.lowercased(),
+            voteCount: 1,
+            viewerVoted: true
+        )
+    }
+
+    func fetchCanonicalProfileID(for ownerSubject: String) async throws -> String? {
+        canonicalProfileID
     }
 }
 

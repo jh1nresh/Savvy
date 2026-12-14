@@ -1186,13 +1186,26 @@ final class SavvyPaywallTests: XCTestCase {
     // MARK: - App Store Preflight Compliance (AI Consent & Reviewer Demo IAP)
 
     @MainActor
-    func testAIConsentStoreDefaultsFalsePersistsTransitionsAndBlocksUnconsentedGeminiCalls() async throws {
+    func testAIConsentStoreDefaultsFalsePersistsTransitionsMirrorsAppGroupAndBlocksShareExtensionWhenRevoked() async throws {
         let suiteName = "savvy.ai.consent.test.\(UUID().uuidString)"
+        let sharedSuiteName = "savvy.ai.consent.shared.test.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let sharedDefaults = try XCTUnwrap(UserDefaults(suiteName: sharedSuiteName))
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            sharedDefaults.removePersistentDomain(forName: sharedSuiteName)
+        }
 
-        let store = SaveAIConsentStore(userDefaults: defaults, allowUITestPregrant: false)
+        let store = SaveAIConsentStore(
+            userDefaults: defaults,
+            sharedDefaults: sharedDefaults,
+            allowUITestPregrant: false
+        )
         XCTAssertFalse(store.hasConsented, "Third-party AI consent must default to false before explicit user opt-in")
+        XCTAssertFalse(
+            SaveSharedAIConsent.isGranted(in: sharedDefaults),
+            "App Group mirror must default to false before consent"
+        )
 
         // Unconsented AI calls must fail closed before reaching Google Gemini.
         let aiService = SaveAIService(
@@ -1207,16 +1220,80 @@ final class SavvyPaywallTests: XCTestCase {
             XCTAssertEqual(error, .consentRequired)
         }
 
-        // Granting consent persists across fresh store instances, and revoking clears it.
+        // Unconsented Share Extension analysis must fail closed with zero network requests.
+        ShareConsentTestURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let shareClient = ShareAnalysisClient(
+            session: URLSession(configuration: config),
+            aiConsentCheck: { SaveSharedAIConsent.isGranted(in: UserDefaults(suiteName: sharedSuiteName)) }
+        )
+        let credential = ShareAnalysisCredential(
+            token: "share-consent-test-token",
+            ownerSubject: "did:privy:owner",
+            expiresAt: Date().addingTimeInterval(3600),
+            apiBaseURL: "https://api.example.test"
+        )
+        do {
+            _ = try await shareClient.analyze(
+                sourceURL: "https://www.instagram.com/p/ConsentTest/",
+                caption: "Simple Kaffa Taipei",
+                credential: credential
+            )
+            XCTFail("ShareAnalysisClient must block unconsented analysis")
+        } catch ShareAnalysisError.aiConsentRequired {
+            XCTAssertFalse(ShareAnalysisError.aiConsentRequired.offersImmediateRetry)
+            XCTAssertFalse((ShareAnalysisError.aiConsentRequired.errorDescription ?? "").isEmpty)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0, "Unconsented share analysis must send zero HTTP requests")
+
+        // Granting consent persists to both app defaults and App Group mirror, enabling share analysis.
         store.grantConsent()
         XCTAssertTrue(store.hasConsented)
-        let reloaded = SaveAIConsentStore(userDefaults: defaults, allowUITestPregrant: false)
+        XCTAssertTrue(SaveSharedAIConsent.isGranted(in: sharedDefaults))
+        let reloaded = SaveAIConsentStore(
+            userDefaults: defaults,
+            sharedDefaults: sharedDefaults,
+            allowUITestPregrant: false
+        )
         XCTAssertTrue(reloaded.hasConsented)
 
+        let allowedResponse = try await shareClient.analyze(
+            sourceURL: "https://www.instagram.com/p/ConsentTest/",
+            caption: "Simple Kaffa Taipei",
+            credential: credential
+        )
+        XCTAssertEqual(allowedResponse.ownerSubject, "did:privy:owner")
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 1)
+
+        // Revoking consent clears both stores and immediately blocks subsequent Share Extension analysis.
         reloaded.revokeConsent()
         XCTAssertFalse(reloaded.hasConsented)
+        XCTAssertFalse(SaveSharedAIConsent.isGranted(in: sharedDefaults))
         store.reloadFromStorage()
         XCTAssertFalse(store.hasConsented)
+
+        do {
+            _ = try await shareClient.analyze(
+                sourceURL: "https://www.instagram.com/p/ConsentRevoked/",
+                caption: "Simple Kaffa Taipei",
+                credential: credential
+            )
+            XCTFail("ShareAnalysisClient must block analysis immediately after consent revocation")
+        } catch ShareAnalysisError.aiConsentRequired {
+            // Expected
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 1, "Revoked consent must prevent any further HTTP requests")
+
+        // Verify ShareViewController enforces SaveSharedAIConsent on all Gemini paths.
+        let shareVCURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("SAV-EShareExtension/ShareViewController.swift")
+        let shareVCSource = try String(contentsOf: shareVCURL, encoding: .utf8)
+        XCTAssertTrue(shareVCSource.contains("SaveSharedAIConsent.isGranted()"))
+        XCTAssertTrue(shareVCSource.contains("ShareAnalysisError.aiConsentRequired"))
 
         // All 5 locales explicitly disclose Google Gemini and provide distinct copy.
         for language in AppLanguage.allCases {
@@ -1236,66 +1313,135 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
-    func testReviewerDemoStoreKitActivatesAndRestoresWithoutBackendTokenWhileRealAccountsStayServerAuthoritative() async {
+    func testReviewerDemoStoreKitOnlyActivatesInSandboxOrXcodeAndFailsClosedInProduction() async {
         XCTAssertEqual(SaveStoreKitService.reviewerDemoOwnerID, ReviewDemo.userId)
 
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let demoSession = SaveEntitlementSession(generation: 1, owner: ReviewDemo.userId)
         var backendRegisterCalls = 0
-        var finishCalls = 0
+        var sandboxFinishCalls = 0
+        var xcodeFinishCalls = 0
+        var productionFinishCalls = 0
 
-        let activeTx = SaveStoreTransaction(
+        let sandboxTx = SaveStoreTransaction(
             productID: SAVEProAccessPolicy.ProductID.annual,
-            signedRepresentation: "demo.jws.active",
+            signedRepresentation: "demo.jws.sandbox",
             expirationDate: now.addingTimeInterval(86_400),
             revocationDate: nil,
             transactionID: 1001,
             originalTransactionID: 1001,
-            finish: { await MainActor.run { finishCalls += 1 } }
+            environment: .sandbox,
+            finish: { await MainActor.run { sandboxFinishCalls += 1 } }
+        )
+        let xcodeTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.monthly,
+            signedRepresentation: "demo.jws.xcode",
+            expirationDate: now.addingTimeInterval(86_400),
+            revocationDate: nil,
+            transactionID: 1002,
+            originalTransactionID: 1002,
+            environment: .xcode,
+            finish: { await MainActor.run { xcodeFinishCalls += 1 } }
+        )
+        let productionTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            signedRepresentation: "demo.jws.production",
+            expirationDate: now.addingTimeInterval(86_400),
+            revocationDate: nil,
+            transactionID: 1003,
+            originalTransactionID: 1003,
+            environment: .production,
+            finish: { await MainActor.run { productionFinishCalls += 1 } }
         )
 
         let demoSuite = "savvy.storekit.demo.test.\(UUID().uuidString)"
         let demoDefaults = UserDefaults(suiteName: demoSuite)!
         defer { demoDefaults.removePersistentDomain(forName: demoSuite) }
 
+        var currentAppEnv: SaveStoreEnvironment = .sandbox
+        var entitlementsToReturn: [SaveStoreTransaction] = [sandboxTx]
         let demoService = SaveStoreKitService(
             registerTransaction: { _ in
                 backendRegisterCalls += 1
                 throw AuthError.reviewerDemoNoToken
             },
             currentSession: { demoSession },
-            readEntitlements: { [activeTx] },
+            readEntitlements: { entitlementsToReturn },
             synchronizePurchases: {},
             purchasingAvailable: { true },
             observeUpdates: false,
             now: { now },
             isReviewerDemo: { true },
+            loadAppEnvironment: { currentAppEnv },
             userDefaults: demoDefaults,
             onPurchaseCompletedAnalytics: { _, _, _ in }
         )
 
-        // 1. Direct purchase activation in Reviewer Demo succeeds locally without backend token sync.
-        let purchaseOutcome = await demoService.activate(activeTx, for: demoSession)
-        XCTAssertEqual(purchaseOutcome, .success)
+        // 0. Pre-purchase AppTransaction environment gate allows ONLY .sandbox / .xcode.
+        currentAppEnv = .sandbox
+        let allowedInSandbox = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertTrue(allowedInSandbox)
+        currentAppEnv = .xcode
+        let allowedInXcode = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertTrue(allowedInXcode)
+        currentAppEnv = .production
+        let allowedInProduction = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertFalse(allowedInProduction, "Reviewer Demo must never open tokenless purchase in Production")
+        currentAppEnv = .unknown
+        let allowedInUnknown = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertFalse(allowedInUnknown, "Reviewer Demo must fail closed when AppTransaction environment is unknown")
+
+        // 1. Direct purchase activation in Sandbox and Xcode succeeds locally without backend token sync.
+        let sandboxOutcome = await demoService.activate(sandboxTx, for: demoSession)
+        XCTAssertEqual(sandboxOutcome, .success)
         XCTAssertEqual(backendRegisterCalls, 0)
-        XCTAssertEqual(finishCalls, 1)
+        XCTAssertEqual(sandboxFinishCalls, 1)
         XCTAssertEqual(demoService.serverVerifiedTier, .pro)
         XCTAssertEqual(demoService.locallyObservedTier, .pro)
 
-        // 2. Restore Purchases in Reviewer Demo syncs StoreKit currentEntitlements cleanly.
+        let xcodeOutcome = await demoService.activate(xcodeTx, for: demoSession)
+        XCTAssertEqual(xcodeOutcome, .success)
+        XCTAssertEqual(xcodeFinishCalls, 1)
+
+        // 2. Restore Purchases in Reviewer Demo syncs Sandbox currentEntitlements cleanly.
+        entitlementsToReturn = [sandboxTx]
         let restoreOutcome = await demoService.restorePurchases()
         XCTAssertEqual(restoreOutcome, .success)
         XCTAssertEqual(backendRegisterCalls, 0)
         XCTAssertEqual(demoService.serverVerifiedTier, .pro)
 
-        // 3. Expired or revoked Sandbox transactions in Reviewer Demo must NOT grant Pro.
+        // 3. Production transaction in Reviewer Demo MUST fail closed: never finish, never grant Pro.
+        entitlementsToReturn = [productionTx]
+        let prodOutcome = await demoService.activate(productionTx, for: demoSession)
+        if case .failed = prodOutcome {
+            // Expected
+        } else {
+            XCTFail("Production transaction in Reviewer Demo must fail closed, got \(prodOutcome)")
+        }
+        XCTAssertEqual(productionFinishCalls, 0, "Production transaction must remain unfinished so a real account can bind/recover it")
+        XCTAssertEqual(backendRegisterCalls, 0)
+        XCTAssertNil(demoService.serverVerifiedTier)
+
+        let prodRestoreOutcome = await demoService.restorePurchases()
+        if case .failed = prodRestoreOutcome {
+            // Expected
+        } else {
+            XCTFail("Production restore in Reviewer Demo must fail closed, got \(prodRestoreOutcome)")
+        }
+        XCTAssertEqual(productionFinishCalls, 0)
+        XCTAssertNil(demoService.serverVerifiedTier)
+        XCTAssertEqual(demoService.locallyObservedTier, .free)
+        XCTAssertTrue(demoService.purchasedProductIDs.isEmpty)
+
+        // 4. Expired Sandbox transactions in Reviewer Demo must NOT grant Pro.
         let expiredTx = SaveStoreTransaction(
             productID: SAVEProAccessPolicy.ProductID.annual,
             signedRepresentation: "demo.jws.expired",
             expirationDate: now.addingTimeInterval(-60),
             revocationDate: nil,
-            transactionID: 1002,
-            originalTransactionID: 1002,
+            transactionID: 1004,
+            originalTransactionID: 1004,
+            environment: .sandbox,
             finish: {}
         )
         let expiredOutcome = await demoService.activate(expiredTx, for: demoSession)
@@ -1307,7 +1453,7 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertNil(demoService.serverVerifiedTier)
         XCTAssertEqual(demoService.locallyObservedTier, .free)
 
-        // 4. Real accounts (isReviewerDemo == false) MUST still call backend registration and fail if unreachable.
+        // 5. Real accounts (isReviewerDemo == false) MUST still call backend registration even in Sandbox.
         let realSession = SaveEntitlementSession(generation: 2, owner: "did:privy:real-user")
         var realBackendCalls = 0
         let realService = SaveStoreKitService(
@@ -1316,16 +1462,19 @@ final class SavvyPaywallTests: XCTestCase {
                 throw URLError(.notConnectedToInternet)
             },
             currentSession: { realSession },
-            readEntitlements: { [activeTx] },
+            readEntitlements: { [sandboxTx] },
             synchronizePurchases: {},
             purchasingAvailable: { true },
             observeUpdates: false,
             now: { now },
             isReviewerDemo: { false },
+            loadAppEnvironment: { .sandbox },
             userDefaults: demoDefaults,
             onPurchaseCompletedAnalytics: { _, _, _ in }
         )
-        let realOutcome = await realService.activate(activeTx, for: realSession)
+        let realAllowedDemo = await realService.canUseReviewerDemoLocalStoreKit(for: realSession)
+        XCTAssertFalse(realAllowedDemo)
+        let realOutcome = await realService.activate(sandboxTx, for: realSession)
         if case .failed = realOutcome {
             // Expected: real account must never self-grant Pro without backend registration
         } else {
@@ -1452,4 +1601,37 @@ private final class TimeoutThenRecoverPaywallStoreClient: SavvyPaywallStoreClien
 
     func purchase(productID: String) async -> SaveStoreKitService.PurchaseOutcome { .userCancelled }
     func restorePurchases() async -> SaveStoreKitService.PurchaseOutcome { .unavailable }
+}
+
+private final class ShareConsentTestURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _requestCount = 0
+
+    static var requestCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _requestCount
+    }
+
+    static func reset() {
+        lock.lock(); defer { lock.unlock() }
+        _requestCount = 0
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        Self._requestCount += 1
+        Self.lock.unlock()
+
+        let url = request.url ?? URL(string: "https://api.example.test/v0/share-extension/analyze")!
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let body = Data(#"{"owner_subject":"did:privy:owner","semanticStatus":"ready","candidates":[]}"#.utf8)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

@@ -20,32 +20,43 @@ nonisolated enum SaveAIConsentError: LocalizedError, Equatable, Sendable {
 final class SaveAIConsentStore {
     static let shared = SaveAIConsentStore()
 
-    nonisolated static let consentDefaultsKey = "savvy.ai.third_party_data_consent.v1"
+    nonisolated static let consentDefaultsKey = SaveSharedAIConsent.defaultsKey
 
     private(set) var hasConsented: Bool
 
     private let userDefaults: UserDefaults
+    private let sharedDefaults: UserDefaults?
     private let allowUITestPregrant: Bool
 
     init(
         userDefaults: UserDefaults = .standard,
+        sharedDefaults: UserDefaults? = SaveSharedAIConsent.appGroupDefaults,
         allowUITestPregrant: Bool = true
     ) {
         self.userDefaults = userDefaults
+        self.sharedDefaults = sharedDefaults
         self.allowUITestPregrant = allowUITestPregrant
-        self.hasConsented = Self.resolveInitialConsent(
+        let initial = Self.resolveInitialConsent(
             userDefaults: userDefaults,
             allowUITestPregrant: allowUITestPregrant
         )
+        self.hasConsented = initial
+        // Keep the App Group mirror in sync so the Share Extension enforces
+        // both initial opt-in and revocation without reading app-local defaults.
+        if userDefaults.object(forKey: Self.consentDefaultsKey) != nil {
+            SaveSharedAIConsent.setGranted(userDefaults.bool(forKey: Self.consentDefaultsKey), in: sharedDefaults)
+        }
     }
 
     func grantConsent() {
         userDefaults.set(true, forKey: Self.consentDefaultsKey)
+        SaveSharedAIConsent.setGranted(true, in: sharedDefaults)
         hasConsented = true
     }
 
     func revokeConsent() {
         userDefaults.set(false, forKey: Self.consentDefaultsKey)
+        SaveSharedAIConsent.setGranted(false, in: sharedDefaults)
         hasConsented = false
     }
 

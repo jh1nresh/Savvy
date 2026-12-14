@@ -594,3 +594,494 @@ final class LiveMapSearchStateTests: XCTestCase {
     }
 }
 #endif
+
+#if DEBUG && SAVVY_MAIN_APP && SAVVY_DATE_PLAN_PHONE_PREVIEW
+import Foundation
+import MapKit
+import UIKit
+import XCTest
+@testable import SAVE
+
+@MainActor
+final class LiveMapLayeringAndDockTests: XCTestCase {
+    private let taipeiCenter = CLLocationCoordinate2D(latitude: 25.0330, longitude: 121.5654)
+
+    private var utcCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal
+    }
+
+    /// Wednesday 2026-12-16 13:00 UTC (weekday = 4 -> Google day = 3).
+    private var wednesday1PM: Date {
+        utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 13, minute: 0))!
+    }
+
+    private func openWednesdayPeriods(openMinutes: Int = 11 * 60, closeMinutes: Int = 22 * 60) -> [SavePlaceOpeningPeriod] {
+        [SavePlaceOpeningPeriod(day: 3, openMinutes: openMinutes, closeMinutes: closeMinutes)]
+    }
+
+    private func makePlace(
+        id: UUID = UUID(),
+        name: String,
+        category: PlaceCategory = .food,
+        status: PlaceStatus = .wantToGo,
+        latOffset: Double = 0,
+        lonOffset: Double = 0,
+        openingPeriods: [SavePlaceOpeningPeriod]? = nil,
+        bookingUrl: String? = nil,
+        bookingProvider: String? = nil,
+        extractedDishes: [String]? = nil,
+        highlights: [String]? = nil,
+        mergedSources: [PlaceSourceRecord]? = nil
+    ) -> Place {
+        var place = Place(
+            id: id,
+            name: name,
+            address: "台北市大安區仁愛路四段 1 號",
+            latitude: taipeiCenter.latitude + latOffset,
+            longitude: taipeiCenter.longitude + lonOffset,
+            category: category,
+            status: status,
+            sourceUrl: "https://threads.net/@creator1/post/1",
+            sourcePlatform: .threads,
+            extractedDishes: extractedDishes,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        place.sourceHandle = "creator1"
+        place.placeHighlights = highlights
+        place.openingPeriods = openingPeriods
+        place.bookingUrl = bookingUrl
+        place.bookingProvider = bookingProvider
+        place.mergedSources = mergedSources
+        return place
+    }
+
+    func testSinglePinDescriptorCapturesVisitedMultiSourceAndBookingState() throws {
+        let basePlace = makePlace(name: "Plain Spot", status: .wantToGo)
+        let visitedPlace = makePlace(
+            id: basePlace.id,
+            name: "Plain Spot",
+            status: .visited,
+            bookingUrl: "https://inline.app/booking/test-venue",
+            bookingProvider: "inline",
+            mergedSources: [
+                PlaceSourceRecord(platform: .instagram, sourceUrl: "https://instagram.com/p/abc", handle: "creator2"),
+                PlaceSourceRecord(platform: .tiktok, sourceUrl: "https://tiktok.com/@creator3/video/1", handle: "creator3")
+            ]
+        )
+
+        let basePin = try XCTUnwrap(LiveMapPlace.saved(basePlace))
+        let visitedPin = try XCTUnwrap(LiveMapPlace.saved(visitedPlace))
+
+        let baseDesc = LiveLoupeSinglePinDescriptor.makeForSavedPin(basePin)
+        let visitedDesc = LiveLoupeSinglePinDescriptor.makeForSavedPin(visitedPin)
+
+        XCTAssertFalse(baseDesc.isVisited)
+        XCTAssertEqual(baseDesc.endorsementSourceCount, 1)
+        XCTAssertFalse(baseDesc.showsMultiSourceBadge)
+        XCTAssertNil(baseDesc.multiSourceBadgeLabel)
+        XCTAssertFalse(baseDesc.hasVerifiedBooking)
+
+        XCTAssertTrue(visitedDesc.isVisited)
+        XCTAssertEqual(visitedDesc.endorsementSourceCount, 3)
+        XCTAssertTrue(visitedDesc.showsMultiSourceBadge)
+        XCTAssertEqual(visitedDesc.multiSourceBadgeLabel, "3")
+        XCTAssertTrue(visitedDesc.hasVerifiedBooking)
+        XCTAssertNotEqual(baseDesc.visualSignature, visitedDesc.visualSignature)
+        XCTAssertNotEqual(baseDesc.renderCacheKey(scale: 3.0), visitedDesc.renderCacheKey(scale: 3.0))
+
+        // Invalid or credentialed booking URLs must never trigger the booking badge.
+        let unsafeBookingPlace = makePlace(
+            name: "Unsafe Booking",
+            bookingUrl: "https://user:pass@inline.app/bad"
+        )
+        let unsafeDesc = LiveLoupeSinglePinDescriptor.makeForSavedPin(try XCTUnwrap(LiveMapPlace.saved(unsafeBookingPlace)))
+        XCTAssertFalse(unsafeDesc.hasVerifiedBooking)
+
+        // Sprite rendering caches cleanly for O(1) pan reuse.
+        let firstSprite = LiveLoupePinRenderer.shared.singlePinSprite(for: visitedDesc, scale: 3.0)
+        XCTAssertGreaterThan(firstSprite.image.size.width, 0)
+        let cached = LiveLoupePinRenderer.shared.cachedSinglePinSprite(for: visitedDesc, scale: 3.0)
+        XCTAssertNotNil(cached)
+        let secondSprite = LiveLoupePinRenderer.shared.singlePinSprite(for: visitedDesc, scale: 3.0)
+        XCTAssertTrue(firstSprite.image === secondSprite.image)
+    }
+
+    func testMapFieldFiltersIndividualAndComposablePredicates() throws {
+        // 1. Open + Walkable (~220m) + Multi-source (2)
+        let ideal = makePlace(
+            name: "Ideal Bistro",
+            latOffset: 0.002,
+            openingPeriods: openWednesdayPeriods(),
+            mergedSources: [PlaceSourceRecord(platform: .instagram, sourceUrl: "https://instagram.com/p/ideal", handle: "ig_food")]
+        )
+        // 2. Open + Far (~2.2 km) + Single-source
+        let farOpen = makePlace(
+            name: "Far Open Ramen",
+            latOffset: 0.02,
+            openingPeriods: openWednesdayPeriods()
+        )
+        // 3. Closed + Walkable (~110m) + Multi-source
+        let closedNear = makePlace(
+            name: "Closed Bar",
+            latOffset: 0.001,
+            openingPeriods: openWednesdayPeriods(openMinutes: 18 * 60, closeMinutes: 23 * 60),
+            mergedSources: [PlaceSourceRecord(platform: .instagram, sourceUrl: "https://instagram.com/p/bar", handle: "ig_bar")]
+        )
+        // 4. Unknown hours + Walkable (~110m) + Single-source
+        let unknownHours = makePlace(
+            name: "No Hours Cafe",
+            latOffset: -0.001,
+            openingPeriods: nil
+        )
+
+        let pins = try [ideal, farOpen, closedNear, unknownHours].map { try XCTUnwrap(LiveMapPlace.saved($0)) }
+
+        let openOnly = LiveMapFieldFilterEngine.filter(
+            pins,
+            activeFilters: [.openNow],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(Set(openOnly.map(\.place.name)), ["Ideal Bistro", "Far Open Ramen"])
+
+        let walkOnly = LiveMapFieldFilterEngine.filter(
+            pins,
+            activeFilters: [.walk10m],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(Set(walkOnly.map(\.place.name)), ["Ideal Bistro", "Closed Bar", "No Hours Cafe"])
+
+        let multiOnly = LiveMapFieldFilterEngine.filter(
+            pins,
+            activeFilters: [.multiSource],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(Set(multiOnly.map(\.place.name)), ["Ideal Bistro", "Closed Bar"])
+
+        let allThree = LiveMapFieldFilterEngine.filter(
+            pins,
+            activeFilters: [.openNow, .walk10m, .multiSource],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(allThree.map(\.place.name), ["Ideal Bistro"])
+
+        // Missing or non-finite reference coordinate with walk10m returns empty safely instead of crashing.
+        let walkNoRef = LiveMapFieldFilterEngine.filter(
+            pins,
+            activeFilters: [.walk10m],
+            referenceCoordinate: nil,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertTrue(walkNoRef.isEmpty)
+
+        let walkNaNRef = LiveMapFieldFilterEngine.filter(
+            pins,
+            activeFilters: [.walk10m],
+            referenceCoordinate: CLLocationCoordinate2D(latitude: .nan, longitude: 121.56),
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertTrue(walkNaNRef.isEmpty)
+    }
+
+    func testMapFieldFilterMonotonicityProperty() throws {
+        var pins: [LiveMapPlace] = []
+        for idx in 0..<40 {
+            let isOpen = idx % 3 == 0
+            let isMulti = idx % 4 == 0
+            let place = makePlace(
+                name: "Spot \(idx)",
+                latOffset: Double(idx % 10) * 0.0015,
+                lonOffset: Double(idx / 10) * 0.001,
+                openingPeriods: isOpen ? openWednesdayPeriods() : (idx % 2 == 0 ? openWednesdayPeriods(openMinutes: 19 * 60, closeMinutes: 23 * 60) : nil),
+                mergedSources: isMulti ? [PlaceSourceRecord(platform: .instagram, sourceUrl: "https://instagram.com/p/\(idx)", handle: "h\(idx)")] : nil
+            )
+            pins.append(try XCTUnwrap(LiveMapPlace.saved(place)))
+        }
+
+        let emptyResult = LiveMapFieldFilterEngine.filter(
+            pins,
+            activeFilters: [],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(emptyResult.map(\.id), pins.map(\.id))
+
+        let subsets: [Set<LiveMapFieldFilter>] = [
+            [], [.openNow], [.walk10m], [.multiSource],
+            [.openNow, .walk10m], [.openNow, .multiSource], [.walk10m, .multiSource],
+            [.openNow, .walk10m, .multiSource]
+        ]
+        var resultsBySubset: [Set<LiveMapFieldFilter>: Set<String>] = [:]
+        for subset in subsets {
+            let ids = Set(LiveMapFieldFilterEngine.filter(
+                pins,
+                activeFilters: subset,
+                referenceCoordinate: taipeiCenter,
+                now: wednesday1PM,
+                calendar: utcCalendar
+            ).map(\.id))
+            resultsBySubset[subset] = ids
+        }
+
+        // Property: adding any filter never expands the result set.
+        for base in subsets {
+            for extra in LiveMapFieldFilter.allCases {
+                let superset = base.union([extra])
+                XCTAssertTrue(
+                    resultsBySubset[superset]!.isSubset(of: resultsBySubset[base]!),
+                    "Adding \(extra) expanded results beyond \(base)"
+                )
+            }
+        }
+    }
+
+    func testOpenNearbyPickerFiltersUnvisitedOpenWalkableAndCyclesWithoutRepeats() {
+        let p1 = makePlace(
+            name: "Closest Open Dumplings",
+            status: .wantToGo,
+            latOffset: 0.001,
+            openingPeriods: openWednesdayPeriods(),
+            extractedDishes: ["Soup Dumplings", "Beef Noodle"],
+            highlights: ["Arrive before 13:30"]
+        )
+        let p2 = makePlace(
+            name: "Second Open Cafe",
+            category: .cafe,
+            status: .wantToGo,
+            latOffset: 0.003,
+            openingPeriods: openWednesdayPeriods()
+        )
+        let p3 = makePlace(
+            name: "Third Open Bakery",
+            category: .cafe,
+            status: .wantToGo,
+            latOffset: 0.005,
+            openingPeriods: openWednesdayPeriods()
+        )
+        let p4 = makePlace(
+            name: "Fourth Open Noodles",
+            status: .wantToGo,
+            latOffset: 0.007,
+            openingPeriods: openWednesdayPeriods()
+        )
+        let visitedOpen = makePlace(
+            name: "Already Visited",
+            status: .visited,
+            latOffset: 0.0005,
+            openingPeriods: openWednesdayPeriods()
+        )
+        let closedNear = makePlace(
+            name: "Closed Dinner",
+            status: .wantToGo,
+            latOffset: 0.0005,
+            openingPeriods: openWednesdayPeriods(openMinutes: 18 * 60, closeMinutes: 23 * 60)
+        )
+        let farOpen = makePlace(
+            name: "Too Far Open",
+            status: .wantToGo,
+            latOffset: 0.05,
+            openingPeriods: openWednesdayPeriods()
+        )
+
+        var state = LiveOpenNearbyPickerState.build(
+            from: [p4, visitedOpen, closedNear, farOpen, p2, p1, p3],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar,
+            language: .traditionalChinese
+        )
+
+        XCTAssertEqual(state.candidates.count, 4)
+        XCTAssertTrue(state.canShuffle)
+        XCTAssertEqual(state.current?.pin.place.name, "Closest Open Dumplings")
+        XCTAssertEqual(state.current?.topDishes, ["Soup Dumplings", "Beef Noodle"])
+        XCTAssertEqual(state.current?.highlight, "Arrive before 13:30")
+        XCTAssertEqual(state.current?.closingLabel, "營業至 22:00")
+
+        // First full cycle must visit all 4 distinct picks with ZERO repeats.
+        var cycleIDs: [UUID] = []
+        if let first = state.current { cycleIDs.append(first.id) }
+        for _ in 0..<3 {
+            if let next = state.nextPick() {
+                cycleIDs.append(next.id)
+            }
+        }
+        XCTAssertEqual(cycleIDs.count, 4)
+        XCTAssertEqual(Set(cycleIDs).count, 4, "Shuffle cycle repeated a candidate before exhausting all picks")
+
+        // Next pick wraps cleanly to a fresh cycle and never gets stuck.
+        let wrapped = state.nextPick()
+        XCTAssertNotNil(wrapped)
+        XCTAssertEqual(wrapped?.id, cycleIDs[0])
+    }
+
+    func testOpenNearbyPickerHonestEmptyStateForSparseUser() {
+        let closed = makePlace(
+            name: "Closed Place",
+            status: .wantToGo,
+            openingPeriods: openWednesdayPeriods(openMinutes: 19 * 60, closeMinutes: 23 * 60)
+        )
+        var emptyState = LiveOpenNearbyPickerState.build(
+            from: [closed],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertTrue(emptyState.isEmpty)
+        XCTAssertNil(emptyState.current)
+        XCTAssertFalse(emptyState.canShuffle)
+        XCTAssertNil(emptyState.nextPick())
+    }
+
+    func testMicroRoutePlannerProducesLunchCafeWalkDinnerAndFeedsLiveRoutePlan() async {
+        let lunch = makePlace(name: "Beef Noodle Lunch", category: .food, latOffset: 0.001, lonOffset: 0.001)
+        let cafe = makePlace(name: "Pour-Over Cafe", category: .cafe, latOffset: 0.003, lonOffset: 0.002)
+        let walk = makePlace(name: "Huashan Park Walk", category: .attraction, latOffset: 0.005, lonOffset: 0.003)
+        let dinner = makePlace(name: "Izakaya Dinner", category: .bar, latOffset: 0.007, lonOffset: 0.004)
+
+        let draft = LiveMicroRoutePlanner.plan(
+            from: [dinner, walk, cafe, lunch],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese
+        )
+
+        XCTAssertFalse(draft.isEmpty)
+        XCTAssertEqual(draft.stops.count, 4)
+        XCTAssertEqual(draft.stops.map(\.role), [.lunch, .cafe, .walk, .dinner])
+        XCTAssertEqual(draft.stops.map(\.pin.place.name), [
+            "Beef Noodle Lunch",
+            "Pour-Over Cafe",
+            "Huashan Park Walk",
+            "Izakaya Dinner"
+        ])
+        XCTAssertEqual(draft.estimatedWalkMinutesBetweenStops.count, 3)
+        XCTAssertNotNil(draft.boundingRegion)
+
+        // Feed ordered stops into LiveRoutePlan with deterministic mock walking directions.
+        final class StubDirections: LiveWalkingDirections {
+            func route() async throws -> MKRoute { MKRoute() }
+            func cancel() {}
+        }
+
+        let routePlan = LiveRoutePlan(
+            ownerSubject: "test-owner",
+            sessionGeneration: 1,
+            makeDirections: { _ in StubDirections() },
+            sessionIsCurrent: { true }
+        )
+        await routePlan.build(draft.pins, listID: UUID())
+        XCTAssertEqual(routePlan.stops.map(\.id), draft.pins.map(\.id))
+        XCTAssertEqual(routePlan.routes.count, 3)
+        XCTAssertTrue(routePlan.isAccessValidated)
+
+        routePlan.cancel()
+        XCTAssertTrue(routePlan.routes.isEmpty)
+        XCTAssertTrue(routePlan.stops.isEmpty)
+    }
+
+    func testMicroRoutePlannerEmptyStateWhenFewerThanTwoMappablePlaces() {
+        let single = makePlace(name: "Only One", category: .food)
+        let draft = LiveMicroRoutePlanner.plan(from: [single], referenceCoordinate: taipeiCenter)
+        XCTAssertTrue(draft.isEmpty)
+        XCTAssertTrue(draft.stops.isEmpty)
+        XCTAssertTrue(draft.estimatedWalkMinutesBetweenStops.isEmpty)
+    }
+
+    func testPlaceFulfillmentModelBookingProvidersDishesAndGoogleMapsURL() {
+        let inlinePlace = makePlace(
+            name: "Din Tai Fung",
+            openingPeriods: openWednesdayPeriods(),
+            bookingUrl: "https://inline.app/booking/dintaifung",
+            bookingProvider: "inline",
+            extractedDishes: ["Xiao Long Bao", "Truffle Dumpling", "xiao long bao"]
+        )
+        let model = LivePlaceFulfillmentModel.build(
+            for: inlinePlace,
+            at: wednesday1PM,
+            calendar: utcCalendar,
+            language: .traditionalChinese
+        )
+        XCTAssertEqual(model.bookingURL?.host, "inline.app")
+        XCTAssertEqual(model.bookingProviderName, "inline")
+        XCTAssertEqual(model.recommendedDishes, ["Xiao Long Bao", "Truffle Dumpling"])
+        XCTAssertEqual(model.googleMapsURL?.host, "www.google.com")
+        XCTAssertEqual(model.isOpenNow, true)
+        XCTAssertEqual(model.closingLabel, "營業至 22:00")
+
+        let tableCheckPlace = makePlace(
+            name: "Tokyo Sushi",
+            bookingUrl: "https://www.tablecheck.com/shops/tokyo-sushi/reserve",
+            bookingProvider: nil
+        )
+        XCTAssertEqual(tableCheckPlace.bookingProviderDisplayName, "TableCheck")
+
+        let eztablePlace = makePlace(
+            name: "Taipei Steak",
+            bookingUrl: "https://tw.eztable.com/restaurant/123",
+            bookingProvider: "eztable"
+        )
+        XCTAssertEqual(eztablePlace.bookingProviderDisplayName, "EZTABLE")
+    }
+
+    func testMapFieldFilterAndPinDescriptorThroughputAt200Pins() throws {
+        var pins: [LiveMapPlace] = []
+        pins.reserveCapacity(200)
+        for idx in 0..<200 {
+            let place = makePlace(
+                name: "Benchmark Venue \(idx)",
+                category: PlaceCategory.allCases[idx % PlaceCategory.allCases.count],
+                status: idx % 3 == 0 ? .visited : .wantToGo,
+                latOffset: Double((idx % 20) - 10) * 0.0007,
+                lonOffset: Double((idx / 20) - 5) * 0.0007,
+                openingPeriods: idx % 2 == 0 ? openWednesdayPeriods() : nil,
+                bookingUrl: idx % 5 == 0 ? "https://inline.app/booking/b\(idx)" : nil,
+                bookingProvider: idx % 5 == 0 ? "inline" : nil,
+                mergedSources: idx % 4 == 0
+                    ? [PlaceSourceRecord(platform: .instagram, sourceUrl: "https://instagram.com/p/b\(idx)", handle: "bench\(idx)")]
+                    : nil
+            )
+            pins.append(try XCTUnwrap(LiveMapPlace.saved(place)))
+        }
+
+        let iterations = 50
+        let clock = ContinuousClock()
+        var filteredTotal = 0
+        var signatureAccumulator = 0
+        let elapsed = clock.measure {
+            for _ in 0..<iterations {
+                let filtered = LiveMapFieldFilterEngine.filter(
+                    pins,
+                    activeFilters: [.openNow, .walk10m, .multiSource],
+                    referenceCoordinate: taipeiCenter,
+                    now: wednesday1PM,
+                    calendar: utcCalendar
+                )
+                filteredTotal &+= filtered.count
+                for pin in pins {
+                    let desc = LiveLoupeSinglePinDescriptor.makeForSavedPin(pin)
+                    signatureAccumulator &+= desc.visualSignature &+ desc.renderCacheKey(scale: 3.0).utf8.count
+                }
+            }
+        }
+
+        let totalMs = Double(elapsed.components.seconds) * 1000.0
+            + Double(elapsed.components.attoseconds) / 1e15
+        let perBatchMs = totalMs / Double(iterations)
+        print("[100x-bench] N=200 filter+descriptor+cacheKey: \(String(format: "%.3f", perBatchMs)) ms/batch (50 runs = \(String(format: "%.2f", totalMs)) ms, filteredTotal=\(filteredTotal), acc=\(signatureAccumulator))")
+        XCTAssertGreaterThan(filteredTotal, 0)
+        XCTAssertLessThan(perBatchMs, 25.0, "200-pin filter + descriptor batch exceeded 25ms frame budget")
+    }
+}
+#endif

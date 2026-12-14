@@ -1494,4 +1494,703 @@ struct LivePlaceMatchIndex {
     }
 }
 
+// MARK: - Verified Booking Metadata Helpers
+
+extension Place {
+    /// Strict HTTPS/HTTP booking URL (rejects credentials, non-web schemes, and empty hosts).
+    var verifiedBookingURL: URL? {
+        guard let raw = bookingUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host,
+              !host.isEmpty,
+              url.user == nil,
+              url.password == nil else {
+            return nil
+        }
+        return url
+    }
+
+    /// Clean human-facing booking provider label (e.g. `inline`, `TableCheck`, `EZTABLE`).
+    var bookingProviderDisplayName: String? {
+        guard let url = verifiedBookingURL else { return nil }
+        let slug = bookingProvider?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        let host = (url.host ?? "").lowercased()
+        let cleanedHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+
+        if slug == "inline" || cleanedHost == "inline.app" || cleanedHost.hasSuffix(".inline.app") {
+            return "inline"
+        }
+        if slug == "tablecheck" || cleanedHost == "tablecheck.com" || cleanedHost.hasSuffix(".tablecheck.com") {
+            return "TableCheck"
+        }
+        if slug == "eztable" || cleanedHost == "eztable.com" || cleanedHost.hasSuffix(".eztable.com") {
+            return "EZTABLE"
+        }
+        if slug == "opentable" || cleanedHost == "opentable.com" || cleanedHost.hasSuffix(".opentable.com") {
+            return "OpenTable"
+        }
+        if slug == "resy" || cleanedHost == "resy.com" || cleanedHost.hasSuffix(".resy.com") {
+            return "Resy"
+        }
+        if slug == "tabelog" || cleanedHost == "tabelog.com" || cleanedHost.hasSuffix(".tabelog.com") {
+            return "Tabelog"
+        }
+        if slug == "hotpepper" || cleanedHost == "hotpepper.jp" || cleanedHost.hasSuffix(".hotpepper.jp") {
+            return "Hot Pepper"
+        }
+        if slug == "catchtable" || cleanedHost == "catchtable.net" || cleanedHost.hasSuffix(".catchtable.net") {
+            return "CatchTable"
+        }
+        if !slug.isEmpty {
+            return bookingProvider?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cleanedHost.isEmpty ? nil : cleanedHost
+    }
+}
+
+// MARK: - Top Map Field Decision Filters
+
+/// Composable 1-tap monochrome field-decision filters for the Map canvas.
+enum LiveMapFieldFilter: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case openNow
+    case walk10m
+    case multiSource
+
+    var id: String { rawValue }
+
+    var iconName: String {
+        switch self {
+        case .openNow: return "clock.fill"
+        case .walk10m: return "figure.walk"
+        case .multiSource: return "square.stack.fill"
+        }
+    }
+
+    func title(language: AppLanguage) -> String {
+        switch self {
+        case .openNow:
+            return language.localized(
+                english: "Open now",
+                traditionalChinese: "營業中",
+                simplifiedChinese: "营业中",
+                japanese: "営業中",
+                korean: "영업 중"
+            )
+        case .walk10m:
+            return language.localized(
+                english: "Walk 10m",
+                traditionalChinese: "步行 10 分",
+                simplifiedChinese: "步行 10 分",
+                japanese: "徒歩 10 分",
+                korean: "도보 10분"
+            )
+        case .multiSource:
+            return language.localized(
+                english: "Multi-source",
+                traditionalChinese: "多來源",
+                simplifiedChinese: "多来源",
+                japanese: "複数ソース",
+                korean: "다중 출처"
+            )
+        }
+    }
+}
+
+/// Zero-network, single-pass O(N) field filter evaluator for Map pins.
+/// Precomputes calendar weekday/minutes and reference cosine once per batch so N=200
+/// pin refreshes stay well under 1 ms on the main thread.
+enum LiveMapFieldFilterEngine {
+    static let walk10mRadiusMeters: Double = 800.0
+    static let walkingMetersPerMinute: Double = 80.0
+
+    static func approxMeters(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
+        guard a.latitude.isFinite, a.longitude.isFinite,
+              b.latitude.isFinite, b.longitude.isFinite else {
+            return .infinity
+        }
+        let midLat = (a.latitude + b.latitude) * 0.5
+        let cosLat = max(0.2, cos(midLat * .pi / 180.0))
+        let dLat = (a.latitude - b.latitude) * 111_320.0
+        let dLon = (a.longitude - b.longitude) * 111_320.0 * cosLat
+        return hypot(dLat, dLon)
+    }
+
+    static func walkingMinutes(forMeters meters: Double) -> Int {
+        guard meters.isFinite, meters > 0 else { return 1 }
+        return max(1, Int(ceil(meters / walkingMetersPerMinute)))
+    }
+
+    static func filter(
+        _ pins: [LiveMapPlace],
+        activeFilters: Set<LiveMapFieldFilter>,
+        referenceCoordinate: CLLocationCoordinate2D?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [LiveMapPlace] {
+        guard !activeFilters.isEmpty, !pins.isEmpty else { return pins }
+
+        let wantsOpenNow = activeFilters.contains(.openNow)
+        let wantsWalk10m = activeFilters.contains(.walk10m)
+        let wantsMultiSource = activeFilters.contains(.multiSource)
+
+        let openTimeSlot: (day: Int, minutes: Int)?
+        if wantsOpenNow {
+            let comps = calendar.dateComponents([.weekday, .hour, .minute], from: now)
+            if let weekday = comps.weekday, let hour = comps.hour, let minute = comps.minute {
+                openTimeSlot = (day: (weekday - 1 + 7) % 7, minutes: hour * 60 + minute)
+            } else {
+                return []
+            }
+        } else {
+            openTimeSlot = nil
+        }
+
+        let walkRef: (lat: Double, lon: Double, cosLat: Double)?
+        if wantsWalk10m {
+            guard let ref = referenceCoordinate,
+                  ref.latitude.isFinite, ref.longitude.isFinite else {
+                return []
+            }
+            walkRef = (ref.latitude, ref.longitude, max(0.2, cos(ref.latitude * .pi / 180.0)))
+        } else {
+            walkRef = nil
+        }
+
+        let maxWalkSq = walk10mRadiusMeters * walk10mRadiusMeters
+        var result: [LiveMapPlace] = []
+        result.reserveCapacity(pins.count)
+
+        for pin in pins {
+            if wantsMultiSource, pin.place.sourceCount < 2 {
+                continue
+            }
+            if let ref = walkRef {
+                let coord = pin.coordinate
+                guard coord.latitude.isFinite, coord.longitude.isFinite else { continue }
+                let dLat = (coord.latitude - ref.lat) * 111_320.0
+                let dLon = (coord.longitude - ref.lon) * 111_320.0 * ref.cosLat
+                if dLat * dLat + dLon * dLon > maxWalkSq {
+                    continue
+                }
+            }
+            if let slot = openTimeSlot {
+                guard let periods = pin.place.openingPeriods,
+                      !periods.isEmpty,
+                      SavePlaceOpeningHours(periods: periods).isOpen(day: slot.day, atMinutes: slot.minutes) else {
+                    continue
+                }
+            }
+            result.append(pin)
+        }
+        return result
+    }
+}
+
+// MARK: - Open Nearby Pocket Picker (Dock Quick Chip 1)
+
+struct LiveOpenNearbyCandidate: Identifiable, Equatable {
+    var id: UUID { pin.place.id }
+    let pin: LiveMapPlace
+    let distanceMeters: Double
+    let walkingMinutes: Int
+    let closingLabel: String?
+    let topDishes: [String]
+    let highlight: String?
+    let sourceCount: Int
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+            && lhs.distanceMeters == rhs.distanceMeters
+            && lhs.walkingMinutes == rhs.walkingMinutes
+            && lhs.closingLabel == rhs.closingLabel
+            && lhs.topDishes == rhs.topDishes
+            && lhs.highlight == rhs.highlight
+            && lhs.sourceCount == rhs.sourceCount
+    }
+}
+
+/// Deterministic zero-network picker for nearby unvisited saved spots that are open now.
+/// Guarantees zero repeats on "Next pick" until every eligible candidate has been seen.
+struct LiveOpenNearbyPickerState: Equatable {
+    let candidates: [LiveOpenNearbyCandidate]
+    private(set) var currentIndex: Int
+    private(set) var seenIDs: Set<UUID>
+
+    var current: LiveOpenNearbyCandidate? {
+        guard candidates.indices.contains(currentIndex) else { return nil }
+        return candidates[currentIndex]
+    }
+
+    var isEmpty: Bool { candidates.isEmpty }
+    var canShuffle: Bool { candidates.count > 1 }
+    var displayPosition: Int { candidates.isEmpty ? 0 : currentIndex + 1 }
+
+    init(candidates: [LiveOpenNearbyCandidate]) {
+        self.candidates = candidates
+        self.currentIndex = 0
+        if let first = candidates.first {
+            self.seenIDs = [first.id]
+        } else {
+            self.seenIDs = []
+        }
+    }
+
+    @discardableResult
+    mutating func nextPick() -> LiveOpenNearbyCandidate? {
+        guard !candidates.isEmpty else { return nil }
+        guard candidates.count > 1 else { return candidates[0] }
+
+        // Find the next unseen candidate in circular order so nothing repeats until exhausted.
+        for offset in 1..<candidates.count {
+            let idx = (currentIndex + offset) % candidates.count
+            let candidate = candidates[idx]
+            if !seenIDs.contains(candidate.id) {
+                currentIndex = idx
+                seenIDs.insert(candidate.id)
+                return candidate
+            }
+        }
+
+        // All candidates seen — start a fresh cycle cleanly from index 0 (or 1 if currently on 0).
+        let restartIndex = currentIndex == 0 ? 1 : 0
+        currentIndex = restartIndex
+        seenIDs = [candidates[restartIndex].id]
+        return candidates[restartIndex]
+    }
+
+    static func build(
+        from places: [Place],
+        referenceCoordinate: CLLocationCoordinate2D,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        language: AppLanguage = .traditionalChinese,
+        maxWalkMeters: Double = 1_500.0
+    ) -> Self {
+        guard referenceCoordinate.latitude.isFinite,
+              referenceCoordinate.longitude.isFinite else {
+            return Self(candidates: [])
+        }
+        let comps = calendar.dateComponents([.weekday, .hour, .minute], from: now)
+        guard let weekday = comps.weekday,
+              let hour = comps.hour,
+              let minute = comps.minute else {
+            return Self(candidates: [])
+        }
+        let day = (weekday - 1 + 7) % 7
+        let minutes = hour * 60 + minute
+        let cosLat = max(0.2, cos(referenceCoordinate.latitude * .pi / 180.0))
+
+        var eligible: [LiveOpenNearbyCandidate] = []
+        for place in places {
+            guard place.status == .wantToGo,
+                  let periods = place.openingPeriods,
+                  !periods.isEmpty else { continue }
+            let hours = SavePlaceOpeningHours(periods: periods)
+            guard hours.isOpen(day: day, atMinutes: minutes),
+                  let pin = LiveMapPlace.saved(place) else { continue }
+
+            let coord = pin.coordinate
+            let dLat = (coord.latitude - referenceCoordinate.latitude) * 111_320.0
+            let dLon = (coord.longitude - referenceCoordinate.longitude) * 111_320.0 * cosLat
+            let dist = hypot(dLat, dLon)
+            guard dist.isFinite, dist <= maxWalkMeters else { continue }
+
+            let closingLabel = hours.nextClosingLabel(at: now, calendar: calendar, language: language)
+            let dishes = Array(
+                place.savedRecommendedItems
+                    .map(\.displayText)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .prefix(3)
+            )
+            let highlight: String? = {
+                if let firstHighlight = place.savedPlaceHighlights
+                    .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                    .first(where: { !$0.isEmpty }) {
+                    return firstHighlight
+                }
+                if let note = place.userFacingNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !note.isEmpty {
+                    let firstLine = note.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return firstLine.isEmpty ? nil : firstLine
+                }
+                return nil
+            }()
+
+            eligible.append(LiveOpenNearbyCandidate(
+                pin: pin,
+                distanceMeters: dist,
+                walkingMinutes: LiveMapFieldFilterEngine.walkingMinutes(forMeters: dist),
+                closingLabel: closingLabel,
+                topDishes: dishes,
+                highlight: highlight,
+                sourceCount: place.sourceCount
+            ))
+        }
+
+        eligible.sort { lhs, rhs in
+            if abs(lhs.distanceMeters - rhs.distanceMeters) > 25 {
+                return lhs.distanceMeters < rhs.distanceMeters
+            }
+            if lhs.sourceCount != rhs.sourceCount {
+                return lhs.sourceCount > rhs.sourceCount
+            }
+            if lhs.pin.place.createdAt != rhs.pin.place.createdAt {
+                return lhs.pin.place.createdAt > rhs.pin.place.createdAt
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+
+        return Self(candidates: eligible)
+    }
+}
+
+// MARK: - Half-Day Micro-Route Planner (Dock Quick Chip 2)
+
+struct LiveMicroRouteStop: Identifiable {
+    enum SlotRole: String, Equatable, Sendable {
+        case lunch
+        case cafe
+        case walk
+        case dinner
+        case spot
+
+        func label(language: AppLanguage) -> String {
+            switch self {
+            case .lunch:
+                return language.localized(
+                    english: "Lunch",
+                    traditionalChinese: "午餐",
+                    simplifiedChinese: "午餐",
+                    japanese: "ランチ",
+                    korean: "점심"
+                )
+            case .cafe:
+                return language.localized(
+                    english: "Cafe",
+                    traditionalChinese: "咖啡",
+                    simplifiedChinese: "咖啡",
+                    japanese: "カフェ",
+                    korean: "카페"
+                )
+            case .walk:
+                return language.localized(
+                    english: "Walk",
+                    traditionalChinese: "散步",
+                    simplifiedChinese: "散步",
+                    japanese: "散策",
+                    korean: "산책"
+                )
+            case .dinner:
+                return language.localized(
+                    english: "Dinner",
+                    traditionalChinese: "晚餐",
+                    simplifiedChinese: "晚餐",
+                    japanese: "ディナー",
+                    korean: "저녁"
+                )
+            case .spot:
+                return language.localized(
+                    english: "Stop",
+                    traditionalChinese: "順路",
+                    simplifiedChinese: "顺路",
+                    japanese: "立ち寄り",
+                    korean: "경유"
+                )
+            }
+        }
+    }
+
+    var id: String { pin.id }
+    let pin: LiveMapPlace
+    let role: SlotRole
+    let scheduledTimeLabel: String
+    let durationMinutes: Int
+}
+
+struct LiveMicroRouteDraft {
+    let stops: [LiveMicroRouteStop]
+    let estimatedWalkMinutesBetweenStops: [Int]
+
+    var pins: [LiveMapPlace] { stops.map(\.pin) }
+    var isEmpty: Bool { stops.count < 2 }
+
+    var boundingRegion: MKCoordinateRegion? {
+        guard !stops.isEmpty else { return nil }
+        var minLat = Double.greatestFiniteMagnitude
+        var maxLat = -Double.greatestFiniteMagnitude
+        var minLon = Double.greatestFiniteMagnitude
+        var maxLon = -Double.greatestFiniteMagnitude
+        for stop in stops {
+            let coord = stop.pin.coordinate
+            minLat = min(minLat, coord.latitude)
+            maxLat = max(maxLat, coord.latitude)
+            minLon = min(minLon, coord.longitude)
+            maxLon = max(maxLon, coord.longitude)
+        }
+        let center = CLLocationCoordinate2D(
+            latitude: (minLat + maxLat) * 0.5,
+            longitude: (minLon + maxLon) * 0.5
+        )
+        let latDelta = max((maxLat - minLat) * 1.9, 0.008)
+        let lonDelta = max((maxLon - minLon) * 1.9, 0.008)
+        return MKCoordinateRegion(
+            center: center,
+            span: MKCoordinateSpan(latitudeDelta: min(latDelta, 1.2), longitudeDelta: min(lonDelta, 1.2))
+        )
+    }
+}
+
+/// Bridges `SaveDayRhythmScheduler` and `LiveRoutePlan` into a walkable half-day
+/// Lunch -> Cafe -> Walk -> Dinner sequence strictly from confirmed saved Map Stamps.
+enum LiveMicroRoutePlanner {
+    static let halfDayWindows = TripPlanWindows(
+        arrivalMinutes: nil,
+        departureMinutes: nil,
+        airportBufferMinutes: 0,
+        airportTransferMinutes: 0,
+        hotelCheckInMinutes: 15 * 60,
+        hotelCheckOutMinutes: 11 * 60,
+        dayStartMinutes: 11 * 60 + 30,
+        dayEndMinutes: 22 * 60 + 30
+    )
+
+    static func plan(
+        from places: [Place],
+        referenceCoordinate: CLLocationCoordinate2D?,
+        outputLanguage: AppLanguage = .traditionalChinese,
+        maxStops: Int = 4,
+        clusterRadiusMeters: Double = 3_500.0
+    ) -> LiveMicroRouteDraft {
+        let clampedMax = max(2, min(6, maxStops))
+        let mappable = places.filter { $0.isMapKitMappable && $0.category != .stay }
+        guard mappable.count >= 2 else {
+            return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
+        }
+
+        // Prefer unvisited saves when at least 2 exist; otherwise include visited saves too.
+        let unvisited = mappable.filter { $0.status == .wantToGo }
+        let pool = unvisited.count >= 2 ? unvisited : mappable
+
+        // Select a geographically cohesive walkable neighborhood around referenceCoordinate
+        // (or around the densest cluster of saved places when the user is away from their saved city).
+        let neighborhood = selectNeighborhood(
+            from: pool,
+            referenceCoordinate: referenceCoordinate,
+            radiusMeters: clusterRadiusMeters
+        )
+        guard neighborhood.count >= 2 else {
+            return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
+        }
+
+        // Geographically order via greedy nearest-neighbor before rhythm scheduling.
+        let geoOrdered = nearestNeighborOrder(neighborhood, startingNear: referenceCoordinate)
+
+        // Run SaveDayRhythmScheduler with zero unsaved candidates (never fabricate stops).
+        let rhythm = SaveDayRhythmScheduler().schedule(
+            orderedPlaces: geoOrdered,
+            unsavedCandidates: [],
+            lodging: nil,
+            dayNumber: 1,
+            dayCount: 1,
+            windows: halfDayWindows,
+            outputLanguage: outputLanguage
+        )
+
+        let byID = Dictionary(uniqueKeysWithValues: geoOrdered.map { ($0.id.uuidString, $0) })
+        var scheduledPlaces: [(place: Place, timeMinutes: Int, duration: Int)] = []
+        var seenIDs = Set<UUID>()
+        for stop in rhythm.stops {
+            guard let placeID = stop.placeId,
+                  let place = byID[placeID],
+                  seenIDs.insert(place.id).inserted else { continue }
+            let startMin = TripClock.minutes(fromDisplay: stop.time ?? "") ?? (12 * 60 + 30)
+            scheduledPlaces.append((place, startMin, stop.duration ?? 75))
+        }
+        // Fallback if SaveDayRhythmScheduler compacted below 2 stops: append remaining geo-ordered stamps.
+        if scheduledPlaces.count < 2 {
+            var cursor = 12 * 60 + 30
+            for place in geoOrdered where seenIDs.insert(place.id).inserted && scheduledPlaces.count < clampedMax {
+                scheduledPlaces.append((place, cursor, 75))
+                cursor += 95
+            }
+        }
+
+        // Build canonical Lunch -> Cafe -> Walk -> Dinner rhythm sequence (up to maxStops).
+        var lunchItem: Place?
+        var cafeItem: Place?
+        var walkItem: Place?
+        var dinnerItem: Place?
+        var extras: [Place] = []
+
+        for entry in scheduledPlaces {
+            let place = entry.place
+            switch place.category {
+            case .food:
+                if lunchItem == nil {
+                    lunchItem = place
+                } else if dinnerItem == nil {
+                    dinnerItem = place
+                } else {
+                    extras.append(place)
+                }
+            case .cafe:
+                if cafeItem == nil {
+                    cafeItem = place
+                } else {
+                    extras.append(place)
+                }
+            case .attraction, .shopping:
+                if walkItem == nil {
+                    walkItem = place
+                } else {
+                    extras.append(place)
+                }
+            case .bar:
+                if dinnerItem == nil {
+                    dinnerItem = place
+                } else {
+                    extras.append(place)
+                }
+            case .stay:
+                extras.append(place)
+            }
+        }
+
+        if cafeItem == nil,
+           let afternoonCafe = geoOrdered.first(where: { place in
+               place.category == .cafe
+                   && place.id != lunchItem?.id
+                   && place.id != walkItem?.id
+                   && place.id != dinnerItem?.id
+           }) {
+            cafeItem = afternoonCafe
+        }
+
+        var sequenced: [(place: Place, role: LiveMicroRouteStop.SlotRole, startMinutes: Int, duration: Int)] = []
+        if let lunch = lunchItem {
+            sequenced.append((lunch, .lunch, 12 * 60 + 30, 75))
+        }
+        if let cafe = cafeItem {
+            sequenced.append((cafe, .cafe, 14 * 60, 60))
+        }
+        if let walk = walkItem {
+            sequenced.append((walk, .walk, 15 * 60 + 15, 90))
+        }
+        if let dinner = dinnerItem {
+            sequenced.append((dinner, .dinner, 18 * 60 + 30, 90))
+        }
+
+        var extraCursor = (sequenced.last.map { $0.startMinutes + $0.duration + 15 }) ?? (13 * 60)
+        for extra in extras where sequenced.count < clampedMax {
+            sequenced.append((extra, .spot, extraCursor, 60))
+            extraCursor += 75
+        }
+
+        let capped = Array(sequenced.prefix(clampedMax))
+        var stops: [LiveMicroRouteStop] = []
+        stops.reserveCapacity(capped.count)
+        for item in capped {
+            guard let pin = LiveMapPlace.saved(item.place) else { continue }
+            stops.append(LiveMicroRouteStop(
+                pin: pin,
+                role: item.role,
+                scheduledTimeLabel: TripClock.display(from: item.startMinutes),
+                durationMinutes: item.duration
+            ))
+        }
+
+        guard stops.count >= 2 else {
+            return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
+        }
+
+        var walkMinutes: [Int] = []
+        walkMinutes.reserveCapacity(stops.count - 1)
+        for idx in 1..<stops.count {
+            let meters = LiveMapFieldFilterEngine.approxMeters(
+                from: stops[idx - 1].pin.coordinate,
+                to: stops[idx].pin.coordinate
+            )
+            walkMinutes.append(LiveMapFieldFilterEngine.walkingMinutes(forMeters: meters))
+        }
+        return LiveMicroRouteDraft(stops: stops, estimatedWalkMinutesBetweenStops: walkMinutes)
+    }
+
+    private static func selectNeighborhood(
+        from pool: [Place],
+        referenceCoordinate: CLLocationCoordinate2D?,
+        radiusMeters: Double
+    ) -> [Place] {
+        if let ref = referenceCoordinate, ref.latitude.isFinite, ref.longitude.isFinite {
+            let nearRef = pool.filter {
+                LiveMapFieldFilterEngine.approxMeters(from: ref, to: $0.mapKitCoordinate) <= radiusMeters
+            }
+            if nearRef.count >= 2 {
+                return nearRef
+            }
+        }
+
+        // Fall back to the densest neighborhood cluster in the user's saved pool.
+        var bestCluster: [Place] = []
+        var bestAnchorDist = Double.greatestFiniteMagnitude
+        for candidate in pool {
+            let center = candidate.mapKitCoordinate
+            let neighbors = pool.filter {
+                LiveMapFieldFilterEngine.approxMeters(from: center, to: $0.mapKitCoordinate) <= radiusMeters
+            }
+            let distToRef = referenceCoordinate.map {
+                LiveMapFieldFilterEngine.approxMeters(from: $0, to: center)
+            } ?? 0
+            if neighbors.count > bestCluster.count
+                || (neighbors.count == bestCluster.count && distToRef < bestAnchorDist) {
+                bestCluster = neighbors
+                bestAnchorDist = distToRef
+            }
+        }
+
+        if bestCluster.count >= 2 {
+            return bestCluster
+        }
+        return Array(pool.prefix(4))
+    }
+
+    private static func nearestNeighborOrder(
+        _ places: [Place],
+        startingNear referenceCoordinate: CLLocationCoordinate2D?
+    ) -> [Place] {
+        guard places.count > 1 else { return places }
+        var remaining = places
+        var ordered: [Place] = []
+        ordered.reserveCapacity(places.count)
+
+        let startIndex: Int
+        if let ref = referenceCoordinate, ref.latitude.isFinite, ref.longitude.isFinite {
+            startIndex = remaining.indices.min { lhs, rhs in
+                LiveMapFieldFilterEngine.approxMeters(from: ref, to: remaining[lhs].mapKitCoordinate)
+                    < LiveMapFieldFilterEngine.approxMeters(from: ref, to: remaining[rhs].mapKitCoordinate)
+            } ?? 0
+        } else {
+            startIndex = 0
+        }
+
+        ordered.append(remaining.remove(at: startIndex))
+        while !remaining.isEmpty {
+            let lastCoord = ordered[ordered.count - 1].mapKitCoordinate
+            let nextIndex = remaining.indices.min { lhs, rhs in
+                let dL = LiveMapFieldFilterEngine.approxMeters(from: lastCoord, to: remaining[lhs].mapKitCoordinate)
+                let dR = LiveMapFieldFilterEngine.approxMeters(from: lastCoord, to: remaining[rhs].mapKitCoordinate)
+                if abs(dL - dR) > 1 { return dL < dR }
+                return remaining[lhs].id.uuidString < remaining[rhs].id.uuidString
+            } ?? 0
+            ordered.append(remaining.remove(at: nextIndex))
+        }
+        return ordered
+    }
+}
+
 #endif

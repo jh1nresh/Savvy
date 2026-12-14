@@ -38,6 +38,7 @@ struct LivePlanningMapRoot: View {
     private let currentSession: @MainActor () -> Bool
     @StateObject private var outing: LiveOutingModel
     @StateObject private var plan: LiveRoutePlan
+    @StateObject private var microRoutePlan: LiveRoutePlan
     @StateObject private var discovery: LivePublicDiscoveryModel
     @ObservedObject private var consensusStore: CanonicalSocialConsensusStore
     @State private var destination = DemoDestination.saved
@@ -105,6 +106,12 @@ struct LivePlanningMapRoot: View {
                                                        span: .init(latitudeDelta: 0.07, longitudeDelta: 0.07))
     @State private var friendsVisitedOnly = false
     @State private var showsHeatZones = true
+    @State private var activeMapFieldFilters: Set<LiveMapFieldFilter> = []
+    @State private var openNearbyPicker: LiveOpenNearbyPickerState? = nil
+    @State private var microRouteDraft: LiveMicroRouteDraft? = nil
+    @State private var microRouteEmptyPromptVisible = false
+    @State private var microRouteTask: Task<Void, Never>? = nil
+    @State private var pendingUnifiedMapAction: PendingUnifiedMapAction? = nil
     @State private var searchPresented = false
     @StateObject private var mapSearch = LiveMapSearchModel()
     @State private var searchDetent: PresentationDetent = .medium
@@ -158,6 +165,10 @@ struct LivePlanningMapRoot: View {
             ?? LiveOutingModel(ownerSubject: ownerSubject, sessionGeneration: sessionGeneration))
         _plan = StateObject(wrappedValue: dependencies?.plan
             ?? LiveRoutePlan(ownerSubject: ownerSubject, sessionGeneration: sessionGeneration))
+        _microRoutePlan = StateObject(wrappedValue: LiveRoutePlan(
+            ownerSubject: ownerSubject,
+            sessionGeneration: sessionGeneration
+        ))
         _discovery = StateObject(wrappedValue: dependencies?.discovery
             ?? LivePublicDiscoveryModel(ownerSubject: ownerSubject, sessionGeneration: sessionGeneration))
         if let dependencies {
@@ -241,8 +252,24 @@ struct LivePlanningMapRoot: View {
         return combined
     }
 
+    private enum PendingUnifiedMapAction {
+        case openNearby
+        case microRoute
+    }
+
+    private var mapFieldReferenceCoordinate: CLLocationCoordinate2D {
+        if let cached = LocationService.shared.currentLocation,
+           CLLocationCoordinate2DIsValid(cached.coordinate),
+           cached.coordinate.latitude.isFinite,
+           cached.coordinate.longitude.isFinite,
+           !SaveLocationFreshness.shouldRefresh(cached: cached) {
+            return cached.coordinate
+        }
+        return searchRegion.center
+    }
+
     private var pins: [LiveMapPlace] {
-        LiveMapPinScope.resolve(
+        let scoped = LiveMapPinScope.resolve(
             saved: saved,
             discovery: mergedDiscoveryPins,
             friendEntries: [],
@@ -257,6 +284,11 @@ struct LivePlanningMapRoot: View {
             category: savedCategory,
             status: statusFilter,
             sourceFilter: exploreState.sourceFilter
+        )
+        return LiveMapFieldFilterEngine.filter(
+            scoped,
+            activeFilters: activeMapFieldFilters,
+            referenceCoordinate: mapFieldReferenceCoordinate
         )
     }
     private var sessionIsCurrent: Bool {
@@ -435,6 +467,14 @@ struct LivePlanningMapRoot: View {
                     },
                     onDeleteHistoryThread: { thread in
                         deleteSavedChatThread(thread)
+                    },
+                    onPickOpenNearby: {
+                        pendingUnifiedMapAction = .openNearby
+                        isUnifiedAISheetPresented = false
+                    },
+                    onPlanMicroRoute: {
+                        pendingUnifiedMapAction = .microRoute
+                        isUnifiedAISheetPresented = false
                     }
                 )
                 .preferredColorScheme(.light)
@@ -810,11 +850,15 @@ struct LivePlanningMapRoot: View {
         cityFilter = .all
         savedCategory = nil
         statusFilter = nil
+        activeMapFieldFilters = []
     }
 
     private func resetSessionScopedFilters() {
         clearMapSearch()
         clearFilters()
+        dismissOpenNearbyPicker()
+        dismissMicroRoute()
+        pendingUnifiedMapAction = nil
         savedSearchVisible = false
         moseySearchVisible = false
         moseyQuery = ""
@@ -952,89 +996,663 @@ struct LivePlanningMapRoot: View {
     }
 
     private func mapPage(height: CGFloat) -> some View {
-        ZStack {
+        let hasActiveTopChips = savedCategory != nil || statusFilter != nil || !activeMapFieldFilters.isEmpty
+        return ZStack {
             realMap
-            VStack(spacing: 12) {
-                if destination == .map, (savedCategory != nil || statusFilter != nil) {
+            VStack(spacing: 10) {
+                if destination == .map, hasActiveTopChips {
                     activeMapFilterChipRow
                 }
                 Spacer(minLength: 0)
                 if destination == .map {
-                    HStack {
-                        Spacer()
-                        mapControls
+                    VStack(spacing: 10) {
+                        HStack {
+                            Spacer()
+                            mapControls
+                        }
+                        if let picker = openNearbyPicker {
+                            openNearbyFloatingCard(picker)
+                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        } else if let draft = microRouteDraft {
+                            microRouteFloatingCard(draft)
+                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        } else if microRouteEmptyPromptVisible {
+                            microRouteEmptyCard
+                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
-                    .padding(.bottom, 14)
+                    .padding(.bottom, (openNearbyPicker != nil || microRouteDraft != nil || microRouteEmptyPromptVisible) ? 6 : 14)
                 }
             }
-            // The root safeAreaInset already reserves the dock height.
-            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 6)
+            // The root safeAreaInset already reserves the dock height; top padding clears clock + weather pill only when chips appear.
+            .padding(.horizontal, 16)
+            .padding(.top, hasActiveTopChips ? 52 : 12)
+            .padding(.bottom, 6)
         }
     }
 
     private var activeMapFilterChipRow: some View {
-        HStack(spacing: 8) {
-            if let category = savedCategory {
-                Button {
-                    SaveHaptics.tap()
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        savedCategory = nil
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(LiveMapFieldFilter.allCases.filter { activeMapFieldFilters.contains($0) }) { filter in
+                    Button {
+                        SaveHaptics.tap()
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            activeMapFieldFilters.remove(filter)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: filter.iconName)
+                                .font(.caption2.weight(.semibold))
+                            Text(filter.title(language: language.language))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.white.opacity(0.8))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(EditsPalette.ink, in: Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: category.iconName)
-                            .font(.caption2.weight(.semibold))
-                        Text(category.displayName(language: language.language))
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "xmark")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(Color.white.opacity(0.8))
-                    }
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(EditsPalette.ink, in: Capsule())
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .savvyPressFeedback()
+                    .accessibilityLabel(copy("Clear \(filter.title(language: .english)) filter", "清除 \(filter.title(language: .traditionalChinese)) 篩選", "清除 \(filter.title(language: .simplifiedChinese)) 筛选", "\(filter.title(language: .japanese))フィルターを解除", "\(filter.title(language: .korean)) 필터 해제"))
+                    .accessibilityIdentifier("live.map.fieldFilter.\(filter.rawValue).clear")
                 }
-                .savvyPressFeedback()
-                .accessibilityLabel(copy("Clear \(category.displayName(language: .english)) filter", "清除 \(category.displayName(language: .traditionalChinese)) 篩選", "清除 \(category.displayName(language: .simplifiedChinese)) 筛选", "\(category.displayName(language: .japanese))のフィルターを解除", "\(category.displayName(language: .korean)) 필터 해제"))
-                .accessibilityIdentifier("live.map.filter.category.clear")
-            }
-            if let status = statusFilter {
-                Button {
-                    SaveHaptics.tap()
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        statusFilter = nil
+
+                if let category = savedCategory {
+                    Button {
+                        SaveHaptics.tap()
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            savedCategory = nil
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: category.iconName)
+                                .font(.caption2.weight(.semibold))
+                            Text(category.displayName(language: language.language))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.white.opacity(0.8))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(EditsPalette.ink, in: Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: status == .visited ? "checkmark.circle.fill" : "heart.fill")
-                            .font(.caption2.weight(.semibold))
-                        Text(status == .visited ? copy("Visited", "去過", "去过", "訪問済み", "방문함") : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"))
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "xmark")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(Color.white.opacity(0.8))
-                    }
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(EditsPalette.ink, in: Capsule())
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .savvyPressFeedback()
+                    .accessibilityLabel(copy("Clear \(category.displayName(language: .english)) filter", "清除 \(category.displayName(language: .traditionalChinese)) 篩選", "清除 \(category.displayName(language: .simplifiedChinese)) 筛选", "\(category.displayName(language: .japanese))のフィルターを解除", "\(category.displayName(language: .korean)) 필터 해제"))
+                    .accessibilityIdentifier("live.map.filter.category.clear")
                 }
-                .savvyPressFeedback()
-                .accessibilityLabel(copy("Clear visit status filter", "清除造訪狀態篩選", "清除到访状态筛选", "訪問状況フィルターを解除", "방문 상태 필터 해제"))
-                .accessibilityIdentifier("live.map.filter.status.clear")
+
+                if let status = statusFilter {
+                    Button {
+                        SaveHaptics.tap()
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            statusFilter = nil
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: status == .visited ? "checkmark.circle.fill" : "heart.fill")
+                                .font(.caption2.weight(.semibold))
+                            Text(status == .visited ? copy("Visited", "去過", "去过", "訪問済み", "방문함") : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Color.white.opacity(0.8))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(EditsPalette.ink, in: Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityLabel(copy("Clear visit status filter", "清除造訪狀態篩選", "清除到访状态筛选", "訪問状況フィルターを解除", "방문 상태 필터 해제"))
+                    .accessibilityIdentifier("live.map.filter.status.clear")
+                }
             }
-            Spacer(minLength: 0)
+            .padding(.vertical, 2)
         }
-        .padding(.vertical, 4)
+        .scrollIndicators(.hidden)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.map.activeFilters")
+    }
+
+    private func activateOpenNearbyPicker() {
+        guard sessionIsCurrent else { return }
+        dismissMicroRoute()
+        if bottomDockMode != .collapsed {
+            withAnimation(moseyGlassAnimation) {
+                bottomDockMode.dismiss()
+            }
+        }
+        if destination != .map {
+            navigate(to: .map)
+        }
+        let state = LiveOpenNearbyPickerState.build(
+            from: mapVM.places,
+            referenceCoordinate: mapFieldReferenceCoordinate,
+            now: Date(),
+            calendar: .current,
+            language: language.language
+        )
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            openNearbyPicker = state
+        }
+        if let picked = state.current {
+            focusCamera(on: picked.pin.coordinate)
+        }
+    }
+
+    private func shuffleOpenNearbyPicker() {
+        guard var state = openNearbyPicker else { return }
+        SaveHaptics.select()
+        if let next = state.nextPick() {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                openNearbyPicker = state
+            }
+            focusCamera(on: next.pin.coordinate)
+        }
+    }
+
+    private func dismissOpenNearbyPicker() {
+        guard openNearbyPicker != nil else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            openNearbyPicker = nil
+        }
+    }
+
+    private func activateMicroRoute() {
+        guard sessionIsCurrent else { return }
+        dismissOpenNearbyPicker()
+        if bottomDockMode != .collapsed {
+            withAnimation(moseyGlassAnimation) {
+                bottomDockMode.dismiss()
+            }
+        }
+        if destination != .map {
+            navigate(to: .map)
+        }
+        activeMapFieldFilters = []
+
+        let draft = LiveMicroRoutePlanner.plan(
+            from: mapVM.places,
+            referenceCoordinate: mapFieldReferenceCoordinate,
+            outputLanguage: language.language
+        )
+        guard !draft.isEmpty else {
+            microRouteTask?.cancel()
+            microRouteTask = nil
+            microRoutePlan.cancel()
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                microRouteDraft = nil
+                microRouteEmptyPromptVisible = true
+            }
+            return
+        }
+
+        microRouteEmptyPromptVisible = false
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            microRouteDraft = draft
+        }
+        if let region = draft.boundingRegion {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                camera = .region(region)
+                searchRegion = region
+            }
+        }
+
+        let sessionID = UUID()
+        microRouteTask?.cancel()
+        microRouteTask = Task { @MainActor in
+            await microRoutePlan.build(draft.pins, listID: sessionID)
+        }
+    }
+
+    private func dismissMicroRoute() {
+        microRouteTask?.cancel()
+        microRouteTask = nil
+        microRoutePlan.cancel()
+        if microRouteDraft != nil || microRouteEmptyPromptVisible {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                microRouteDraft = nil
+                microRouteEmptyPromptVisible = false
+            }
+        }
+    }
+
+    private func focusCamera(on coordinate: CLLocationCoordinate2D) {
+        let region = MKCoordinateRegion(
+            center: coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.008, longitudeDelta: 0.0036)
+        )
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+            camera = .region(region)
+            searchRegion = region
+        }
+    }
+
+    private func openNearbyFloatingCard(_ state: LiveOpenNearbyPickerState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(EditsPalette.ink)
+                    Text(copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .lineLimit(1)
+                    if !state.isEmpty {
+                        Text("\(state.displayPosition)/\(state.candidates.count)")
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(EditsPalette.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(EditsPalette.card, in: Capsule())
+                    }
+                }
+                Spacer(minLength: 4)
+                Button {
+                    SaveHaptics.tap()
+                    dismissOpenNearbyPicker()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .frame(width: 28, height: 28)
+                        .background(EditsPalette.card, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .savvyPressFeedback()
+                .accessibilityLabel(copy("Close open nearby", "關閉附近營業中", "关闭附近营业中", "閉じる", "닫기"))
+                .accessibilityIdentifier("live.map.openNearby.close")
+            }
+
+            if let candidate = state.current {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: candidate.pin.place.name)
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Label(
+                            copy("Walk \(candidate.walkingMinutes) min", "步行約 \(candidate.walkingMinutes) 分", "步行约 \(candidate.walkingMinutes) 分", "徒歩約 \(candidate.walkingMinutes) 分", "도보 약 \(candidate.walkingMinutes)분"),
+                            systemImage: "figure.walk"
+                        )
+                        .monospacedDigit()
+                        Text("·")
+                        Text("\(Int(round(candidate.distanceMeters)))m")
+                            .monospacedDigit()
+                        if let closing = candidate.closingLabel {
+                            Text("·")
+                            Text(closing)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                        if candidate.sourceCount >= 2 {
+                            Text("·")
+                            Text(copy("\(candidate.sourceCount) sources", "\(candidate.sourceCount) 來源", "\(candidate.sourceCount) 来源", "\(candidate.sourceCount) 件", "\(candidate.sourceCount) 출처"))
+                                .monospacedDigit()
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(EditsPalette.muted)
+                    .lineLimit(1)
+
+                    if !candidate.topDishes.isEmpty {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 6) {
+                                ForEach(candidate.topDishes, id: \.self) { dish in
+                                    Text(verbatim: dish)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(EditsPalette.card, in: Capsule())
+                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.5))
+                                }
+                            }
+                        }
+                        .scrollIndicators(.hidden)
+                    } else if let highlight = candidate.highlight {
+                        Text(verbatim: highlight)
+                            .font(.caption)
+                            .foregroundStyle(EditsPalette.muted)
+                            .lineLimit(2)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        SaveHaptics.tap()
+                        selected = candidate.pin
+                    } label: {
+                        Text(copy("Open details", "查看詳情", "查看详情", "詳細を見る", "상세 보기"))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .foregroundStyle(Color.white)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(EditsPalette.ink, in: Capsule())
+                    }
+                    .savvyPressFeedback(prominent: true)
+                    .accessibilityIdentifier("live.map.openNearby.openDetail")
+
+                    if state.canShuffle {
+                        Button {
+                            shuffleOpenNearbyPicker()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.caption.weight(.bold))
+                                Text(copy("Next pick", "換一家", "换一家", "別の候補", "다른 곳"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(EditsPalette.ink)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                            .background(Color.white, in: Capsule())
+                            .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 0.75))
+                        }
+                        .savvyPressFeedback()
+                        .accessibilityIdentifier("live.map.openNearby.next")
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(copy(
+                        "No saved unvisited spots with open hours nearby right now.",
+                        "附近暫時沒有標記「營業中」的想去口袋名單。",
+                        "附近暂时没有标记“营业中”的想去口袋名单。",
+                        "近くに営業中の未訪問保存スポットが見つかりませんでした。",
+                        "주변에 현재 영업 중인 미방문 저장 장소가 없어요."
+                    ))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(EditsPalette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Text(copy(
+                        "Save a spot with opening hours or pan the map to another area.",
+                        "收藏有營業時間的地點，或移動地圖查看其他區域。",
+                        "收藏有营业时间的地点，或移动地图查看其他区域。",
+                        "営業時間付きの場所を保存するか、地図を別エリアへ移動してください。",
+                        "영업시간이 있는 장소를 저장하거나 지도를 다른 구역으로 이동해 보세요."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(EditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            SaveHaptics.tap()
+                            dismissOpenNearbyPicker()
+                            if mapVM.places.isEmpty {
+                                importStarterPack()
+                            } else {
+                                onCapture()
+                            }
+                        } label: {
+                            Text(mapVM.places.isEmpty
+                                 ? copy("Browse starter spots", "匯入精選清單", "导入精选清单", "おすすめを取り込む", "추천 리스트 가져오기")
+                                 : copy("Add a place", "新增地點", "添加地点", "場所を追加", "장소 추가"))
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .foregroundStyle(Color.white)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(EditsPalette.ink, in: Capsule())
+                        }
+                        .savvyPressFeedback(prominent: true)
+                        .accessibilityIdentifier("live.map.openNearby.emptyAction")
+
+                        if !mapVM.places.isEmpty {
+                            Button {
+                                SaveHaptics.tap()
+                                dismissOpenNearbyPicker()
+                                clearFilters()
+                            } label: {
+                                Text(copy("Show all pins", "看全部收藏", "看全部收藏", "すべて表示", "전체 보기"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                    .foregroundStyle(EditsPalette.ink)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
+                                    .background(Color.white, in: Capsule())
+                                    .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                            }
+                            .savvyPressFeedback()
+                            .accessibilityIdentifier("live.map.openNearby.showAll")
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(EditsPalette.canvas.opacity(0.97), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(EditsPalette.hairline, lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live.map.openNearby.card")
+    }
+
+    private func microRouteFloatingCard(_ draft: LiveMicroRouteDraft) -> some View {
+        let totalWalkMinutes: Int = {
+            if microRoutePlan.routes.count == draft.stops.count - 1 {
+                let totalSeconds = microRoutePlan.routes.reduce(0.0) { $0 + $1.expectedTravelTime }
+                return max(1, Int(ceil(totalSeconds / 60.0)))
+            }
+            return draft.estimatedWalkMinutesBetweenStops.reduce(0, +)
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(EditsPalette.ink)
+                        Text(copy("Half-day micro-route", "半日順路微行程", "半日顺路微行程", "半日ウォーキングルート", "반나절 도보 코스"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(EditsPalette.ink)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 5) {
+                        Text(copy("\(draft.stops.count) stops", "\(draft.stops.count) 站", "\(draft.stops.count) 站", "\(draft.stops.count) か所", "\(draft.stops.count)곳"))
+                            .monospacedDigit()
+                        Text("·")
+                        if microRoutePlan.isLoading {
+                            Text(copy("Calculating walking route…", "計算步行路線中…", "计算步行路线中…", "徒歩ルートを計算中…", "도보 경로 계산 중…"))
+                        } else {
+                            Text(copy("Walk ~\(totalWalkMinutes) min total", "總步行約 \(totalWalkMinutes) 分", "总步行约 \(totalWalkMinutes) 分", "合計徒歩約 \(totalWalkMinutes) 分", "총 도보 약 \(totalWalkMinutes)분"))
+                                .monospacedDigit()
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(EditsPalette.muted)
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Button {
+                    SaveHaptics.tap()
+                    dismissMicroRoute()
+                } label: {
+                    Text(copy("End route", "結束路線", "结束路线", "ルート終了", "경로 종료"))
+                        .font(.caption.weight(.bold))
+                        .lineLimit(1)
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(EditsPalette.ink, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .savvyPressFeedback(prominent: true)
+                .accessibilityIdentifier("live.map.microRoute.dismiss")
+            }
+
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(Array(draft.stops.enumerated()), id: \.element.id) { index, stop in
+                        Button {
+                            SaveHaptics.select()
+                            focusCamera(on: stop.pin.coordinate)
+                            selected = stop.pin
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 5) {
+                                    Text("\(index + 1)")
+                                        .font(.caption2.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Color.white)
+                                        .frame(width: 18, height: 18)
+                                        .background(EditsPalette.ink, in: Circle())
+                                    Text(stop.role.label(language: language.language))
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .lineLimit(1)
+                                    Text(stop.scheduledTimeLabel)
+                                        .font(.caption2.weight(.medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(EditsPalette.muted)
+                                        .lineLimit(1)
+                                }
+                                Text(verbatim: stop.pin.place.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(EditsPalette.ink)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .frame(minWidth: 132, maxWidth: 176, minHeight: 54, alignment: .leading)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(EditsPalette.hairline, lineWidth: 0.75)
+                            )
+                        }
+                        .savvyPressFeedback()
+                        .accessibilityIdentifier("live.map.microRoute.stop.\(index)")
+
+                        if index < draft.stops.count - 1 {
+                            let legMinutes: Int = {
+                                if microRoutePlan.routes.indices.contains(index) {
+                                    return max(1, Int(ceil(microRoutePlan.routes[index].expectedTravelTime / 60.0)))
+                                }
+                                return draft.estimatedWalkMinutesBetweenStops.indices.contains(index)
+                                    ? draft.estimatedWalkMinutesBetweenStops[index]
+                                    : 5
+                            }()
+                            VStack(spacing: 2) {
+                                Image(systemName: "figure.walk")
+                                    .font(.caption2.weight(.semibold))
+                                Text("\(legMinutes)m")
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(EditsPalette.muted)
+                            .accessibilityHidden(true)
+                        }
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(EditsPalette.canvas.opacity(0.97), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(EditsPalette.hairline, lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live.map.microRoute.card")
+    }
+
+    private var microRouteEmptyCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(copy("Half-day micro-route", "半日順路微行程", "半日顺路微行程", "半日ウォーキングルート", "반나절 도보 코스"))
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(EditsPalette.ink)
+                Spacer(minLength: 8)
+                Button {
+                    SaveHaptics.tap()
+                    dismissMicroRoute()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .frame(width: 28, height: 28)
+                        .background(EditsPalette.card, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .savvyPressFeedback()
+                .accessibilityIdentifier("live.map.microRoute.emptyClose")
+            }
+            Text(copy(
+                "Save at least 2 mapped places to generate a walkable half-day route.",
+                "收藏至少 2 個已定位地點，就能自動排出一條順路步行微行程。",
+                "收藏至少 2 个已定位地点，就能自动排出一条顺路步行微行程。",
+                "地図上の場所を2件以上保存すると、半日ウォーキングルートを作成できます。",
+                "지도에 표시된 장소를 2곳 이상 저장하면 반나절 도보 코스를 만들 수 있어요."
+            ))
+            .font(.caption)
+            .foregroundStyle(EditsPalette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            Button {
+                SaveHaptics.tap()
+                dismissMicroRoute()
+                if mapVM.places.isEmpty {
+                    importStarterPack()
+                } else {
+                    onCapture()
+                }
+            } label: {
+                Text(mapVM.places.isEmpty
+                     ? copy("Browse starter spots", "匯入精選清單", "导入精选清单", "おすすめを取り込む", "추천 리스트 가져오기")
+                     : copy("Add a place", "新增地點", "添加地点", "場所を追加", "장소 추가"))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(Color.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(EditsPalette.ink, in: Capsule())
+            }
+            .savvyPressFeedback(prominent: true)
+            .accessibilityIdentifier("live.map.microRoute.emptyAction")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(EditsPalette.canvas.opacity(0.97), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(EditsPalette.hairline, lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live.map.microRoute.emptyCard")
     }
 
     private var pageSwipe: some Gesture {
@@ -1158,6 +1776,7 @@ struct LivePlanningMapRoot: View {
         lifecycleRevision &+= 1
         guideAccess.invalidate()
         planOperation?.cancel(); plan.suspendForNavigation(); outing.suspendForNavigation()
+        microRouteTask?.cancel(); microRouteTask = nil; microRoutePlan.suspendForNavigation()
         cancelUnifiedAI()
         discovery.clear()
         settingsEarExpanded = false
@@ -1235,10 +1854,15 @@ struct LivePlanningMapRoot: View {
         )
     }
 
+    private var activeMapRoutes: [MKRoute] {
+        guard microRouteDraft != nil else { return [] }
+        return microRoutePlan.routes
+    }
+
     private var realMap: some View {
         LiveInteractiveMapSurface(
-            position: $camera, pins: pins, routes: [], isInteractive: mapCanSelect,
-            activePinID: selected?.id, friends: [],
+            position: $camera, pins: pins, routes: activeMapRoutes, isInteractive: mapCanSelect,
+            activePinID: selected?.id ?? openNearbyPicker?.current?.pin.id, friends: [],
             publicVenues: exploreState.wantsDiscovery(hasSelectedList: false) ? (discovery.page?.venues ?? []) : [],
             heatZones: heatZones,
             savedVenueKeys: savedVenueKeys,
@@ -1497,6 +2121,25 @@ struct LivePlanningMapRoot: View {
                 }
             }
             if destination == .map {
+                Section(copy("Field filters", "現場篩選", "现场筛选", "現地フィルター", "현장 필터")) {
+                    ForEach(LiveMapFieldFilter.allCases) { filter in
+                        let selected = activeMapFieldFilters.contains(filter)
+                        Button {
+                            SaveHaptics.select()
+                            if selected {
+                                activeMapFieldFilters.remove(filter)
+                            } else {
+                                activeMapFieldFilters.insert(filter)
+                            }
+                        } label: {
+                            Label(
+                                filter.title(language: language.language),
+                                systemImage: selected ? "checkmark.circle.fill" : filter.iconName
+                            )
+                        }
+                        .accessibilityIdentifier("live.map.menu.fieldFilter.\(filter.rawValue)")
+                    }
+                }
                 Button {
                     SaveHaptics.select()
                     showsHeatZones.toggle()
@@ -2122,7 +2765,11 @@ struct LivePlanningMapRoot: View {
     }
 
     private var activeMapFilterCount: Int {
-        (exploreState.savedOnly ? 1 : 0) + (statusFilter != nil ? 1 : 0) + (savedCategory != nil ? 1 : 0) + (!showsHeatZones ? 1 : 0)
+        (exploreState.savedOnly ? 1 : 0)
+            + (statusFilter != nil ? 1 : 0)
+            + (savedCategory != nil ? 1 : 0)
+            + (!showsHeatZones ? 1 : 0)
+            + activeMapFieldFilters.count
     }
 
     private var bottomOverlayBlocked: Bool {
@@ -2204,6 +2851,16 @@ struct LivePlanningMapRoot: View {
         if let url = pendingUnifiedCaptureURL {
             pendingUnifiedCaptureURL = nil
             if let onCaptureLink { onCaptureLink(url) } else { onCapture() }
+            return
+        }
+        if let action = pendingUnifiedMapAction {
+            pendingUnifiedMapAction = nil
+            switch action {
+            case .openNearby:
+                activateOpenNearbyPicker()
+            case .microRoute:
+                activateMicroRoute()
+            }
         }
     }
 
@@ -2593,6 +3250,14 @@ struct LivePlanningMapRoot: View {
                             },
                             onSelectHistoryThread: { thread in
                                 selectSavedChatThread(thread)
+                            },
+                            onPickOpenNearby: {
+                                dismissUnifiedSearchAndKeyboard()
+                                activateOpenNearbyPicker()
+                            },
+                            onPlanMicroRoute: {
+                                dismissUnifiedSearchAndKeyboard()
+                                activateMicroRoute()
                             }
                         )
                     }
@@ -2650,6 +3315,7 @@ struct LivePlanningMapRoot: View {
                             exploreState.setSavedOnly(false)
                             statusFilter = nil
                             savedCategory = nil
+                            activeMapFieldFilters = []
                             showsHeatZones = true
                         },
                         onPasteLinkFromClipboard: handleSavedPasteLinkTap,
@@ -2664,6 +3330,20 @@ struct LivePlanningMapRoot: View {
                             } else {
                                 onCapture()
                             }
+                        },
+                        activeFieldFilters: activeMapFieldFilters,
+                        onToggleFieldFilter: { filter in
+                            if activeMapFieldFilters.contains(filter) {
+                                activeMapFieldFilters.remove(filter)
+                            } else {
+                                activeMapFieldFilters.insert(filter)
+                            }
+                        },
+                        onPickOpenNearby: {
+                            activateOpenNearbyPicker()
+                        },
+                        onPlanMicroRoute: {
+                            activateMicroRoute()
                         }
                     )
                 } else {
@@ -5191,6 +5871,8 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     var isShowingHistory: Binding<Bool> = .constant(false)
     var onSelectHistoryThread: ((SavvyAIChatThreadRecord) -> Void)? = nil
     var onDeleteHistoryThread: ((SavvyAIChatThreadRecord) -> Void)? = nil
+    var onPickOpenNearby: (() -> Void)? = nil
+    var onPlanMicroRoute: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var composerFocused: Bool
@@ -5340,6 +6022,20 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                         composerFocused = false
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         onSelectHistoryThread?(thread)
+                    },
+                    onPickOpenNearby: onPickOpenNearby.map { handler in
+                        {
+                            composerFocused = false
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            handler()
+                        }
+                    },
+                    onPlanMicroRoute: onPlanMicroRoute.map { handler in
+                        {
+                            composerFocused = false
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            handler()
+                        }
                     }
                 )
                 .transition(.opacity)

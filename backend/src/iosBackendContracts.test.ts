@@ -24,6 +24,12 @@ test("live repo passes default ratchet mode with zero errors", () => {
     byId.share_quick_facts_parity.summary.swiftQuickFactsCount,
   );
   assert.ok(byId.place_persistence_schema_parity.summary.backendPlaceFieldsCount >= 20);
+  assert.equal(byId.share_extension_social_domain_parity.errors.length, 0);
+  assert.equal(byId.share_extension_social_domain_parity.warnings.length, 0);
+  assert.equal(
+    byId.share_extension_social_domain_parity.summary.iosCount,
+    byId.share_extension_social_domain_parity.summary.backendCount,
+  );
   assert.ok(byId.no_lifecycle_pasteboard_read.summary.scannedFiles >= 50);
   assert.ok(byId.no_hardcoded_secret_literals.summary.scannedFiles >= 100);
 });
@@ -116,6 +122,8 @@ test("checkSocialDomainParity ratchets new drift, allows shrinkage, and fails al
     backendSessionsTs: alignedTs,
     shareViewControllerSwift: knownDriftedSwift,
     failOnDrift: false,
+    knownIosOnly: ["dianping.com"],
+    knownBackendOnly: ["x.com"],
   });
   assert.deepEqual(defaultRes.errors, []);
   assert.equal(defaultRes.warnings.length, 1);
@@ -124,6 +132,8 @@ test("checkSocialDomainParity ratchets new drift, allows shrinkage, and fails al
     backendSessionsTs: alignedTs,
     shareViewControllerSwift: knownDriftedSwift,
     failOnDrift: true,
+    knownIosOnly: ["dianping.com"],
+    knownBackendOnly: ["x.com"],
   });
   assert.equal(strictRes.errors.length, 1);
   assert.match(strictRes.errors[0], /dianping\.com/);
@@ -168,17 +178,29 @@ test("checkShareCandidateContractParity catches new unbudgeted fields and hardco
   `;
 
   // recommendedDishes is NOT in KNOWN_DRIFT -> fails even in default mode!
-  const res = checker.checkShareCandidateContractParity({
+  // dishes: [] also fails by default now that KNOWN_DRIFT.shareExtensionHardcodedEmptyDishes === false.
+  const defaultFail = checker.checkShareCandidateContractParity({
     sourceSearchWorkerTs: ts,
     shareAnalysisClientSwift: swift,
     shareViewControllerSwift: shareVC,
     failOnDrift: false,
   });
+  assert.equal(defaultFail.errors.length, 2);
+  assert.ok(defaultFail.errors.some((e: string) => /recommendedDishes/.test(e)));
+  assert.ok(defaultFail.errors.some((e: string) => e.includes("dishes: []")));
+
+  const res = checker.checkShareCandidateContractParity({
+    sourceSearchWorkerTs: ts,
+    shareAnalysisClientSwift: swift,
+    shareViewControllerSwift: shareVC,
+    failOnDrift: false,
+    allowKnownEmptyDishes: true,
+  });
   assert.equal(res.errors.length, 1);
   assert.match(res.errors[0], /recommendedDishes/);
   // Nested `branch` inside `semanticSource` must NOT leak as a top-level field!
   assert.ok(!res.summary.backendOnly.includes("branch"));
-  // dishes: [] appears as warning in default mode and error in strict mode
+  // dishes: [] appears as warning when budgeted and error in strict mode
   assert.ok(res.warnings.some((w: string) => w.includes("dishes: []")));
 
   const strict = checker.checkShareCandidateContractParity({
@@ -186,6 +208,7 @@ test("checkShareCandidateContractParity catches new unbudgeted fields and hardco
     shareAnalysisClientSwift: swift.replace("var address: String", "var address: String\n      var recommendedDishes: [String]? = nil"),
     shareViewControllerSwift: shareVC,
     failOnDrift: true,
+    allowKnownEmptyDishes: true,
   });
   assert.ok(strict.errors.some((e: string) => e.includes("dishes: []")));
 
@@ -372,8 +395,8 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
 
     // Tracked drift probe: known baseline drift passes default mode with warnings, fails --fail-on-drift
     writeFileSync(
-      join(fixtureRoot, "SAV-EShareExtension/ShareViewController.swift"),
-      `private func isSocialURL(_ url: URL) -> Bool { let domains = ["instagram.com", "threads.net", "dianping.com"]; return !domains.isEmpty }\nprivate func saveSocialSelection() { let p = PendingSharedPlace(name: "a", dishes: candidate.dishes) }\n`,
+      join(fixtureRoot, "backend/src/sourceSearchWorker.ts"),
+      `export type SourceSearchCandidate = {\n  name: string;\n  googlePlaceId?: string;\n};\n`,
     );
     const trackedDriftOut = execFileSync(
       process.execPath,
@@ -400,6 +423,12 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
         assert.equal(body.totalErrors, trackedDriftParsed.totalWarnings);
         return true;
       },
+    );
+
+    // Reset fixture sourceSearchWorker.ts before unbudgeted domain drift probe
+    writeFileSync(
+      join(fixtureRoot, "backend/src/sourceSearchWorker.ts"),
+      `export type SourceSearchCandidate = { name: string; };\n`,
     );
 
     // Negative probe: inject an unbudgeted domain drift into fixture ShareViewController.swift

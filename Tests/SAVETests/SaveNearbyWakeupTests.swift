@@ -984,6 +984,40 @@ final class SaveNearbyWakeupTests: XCTestCase {
         XCTAssertTrue(rotatedPlan.placeFences.contains { $0.placeID == runnerUpAhead.id })
         XCTAssertEqual(fakeScheduler.scheduledContents.count, 1)
         XCTAssertEqual(fakeScheduler.scheduledContents.first?.payload.placeID, runnerUpAhead.id)
+
+        // Significant-location update path must also rotate and evaluate newly included fences containing the user.
+        let sigSuite = "savvy.wakeup.tests.\(UUID().uuidString)"
+        let sigDefaults = UserDefaults(suiteName: sigSuite)!
+        defer { sigDefaults.removePersistentDomain(forName: sigSuite) }
+        sigDefaults.set(true, forKey: SaveNearbyWakeupManager.enabledDefaultsKey)
+
+        let sigMonitor = FakeGeofenceMonitor(
+            lastKnownLocation: CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
+        )
+        let sigScheduler = FakeWakeupNotificationScheduler()
+        let sigManager = SaveNearbyWakeupManager(
+            userDefaults: sigDefaults,
+            stateStore: InMemorySaveNearbyWakeupStateStore(),
+            monitor: sigMonitor,
+            notificationScheduler: sigScheduler,
+            nowProvider: { now },
+            calendarProvider: { Self.utcCalendar },
+            languageProvider: { .english }
+        )
+        sigManager.syncMonitoredPlaces(allPlaces, ownerID: "user-1")
+        let sigLocation = CLLocation(
+            coordinate: exitCoordinate,
+            altitude: 0,
+            horizontalAccuracy: 10,
+            verticalAccuracy: 10,
+            course: 0,
+            speed: 1.2,
+            timestamp: now
+        )
+        let sigPlan = await sigManager.handleLocationUpdate(sigLocation)
+        XCTAssertTrue(sigPlan.placeFences.contains { $0.placeID == runnerUpAhead.id })
+        XCTAssertEqual(sigScheduler.scheduledContents.count, 1)
+        XCTAssertEqual(sigScheduler.scheduledContents.first?.payload.placeID, runnerUpAhead.id)
     }
 
     // MARK: - 7. /100x Hot-Path Latency Benchmark (N=500 & N=2,000)

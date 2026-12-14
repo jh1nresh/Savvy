@@ -1588,6 +1588,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
             return plan
         }
         for fence in plan.placeFences where !previouslyMonitoredIDs.contains(fence.placeID) && fence.distanceMeters <= fence.radiusMeters {
+            guard isEnabled else { break }
             let decision = await processRegionEntry(
                 regionIdentifier: fence.regionIdentifier,
                 locationSpeed: locationSpeed
@@ -1597,6 +1598,14 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
             }
         }
         return plan
+    }
+
+    @discardableResult
+    func handleLocationUpdate(_ location: CLLocation) async -> SaveNearbyWakeupFencePlan {
+        await handleOuterRecenterExit(
+            anchorOverride: location.coordinate,
+            locationSpeed: location.speed
+        )
     }
 
     func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
@@ -1612,7 +1621,10 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard isEnabled, let latest = locations.last else { return }
-        _ = refreshMonitoredRegionsIfPossible(anchorOverride: latest.coordinate)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.handleLocationUpdate(latest)
+        }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {

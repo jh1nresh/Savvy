@@ -3,8 +3,15 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  AnalysisControlError,
+  trackAnalysisOperation,
+  type AnalysisUsageStore,
+} from "./analysisUsage.js";
+import {
+  createShareAsyncExtractionExecutor,
   formatShareAsyncJobAccepted,
   formatShareAsyncJobDetail,
+  isShareAsyncJobRecoverable,
   normalizeShareAsyncJobCreateInput,
   SHARE_ASYNC_JOB_STATUSES,
   ShareAsyncJobError,
@@ -19,12 +26,14 @@ type StoredJobRow = {
   user_id: string;
   source_url: string;
   caption: string | null;
+  ocr_text: string | null;
   idempotency_key: string | null;
   request_hash: string;
   status: string;
   result_payload: Record<string, unknown> | null;
   place_count: number;
   error_code: string | null;
+  lease_expires_at: Date | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -41,9 +50,10 @@ function createInMemoryAsyncJobDb() {
       }
 
       if (sql.includes("/* share-async-jobs:enqueue-idempotent */")) {
-        const [userId, sourceUrl, caption, idempotencyKey, requestHash] = values as [
+        const [userId, sourceUrl, caption, ocrText, idempotencyKey, requestHash] = values as [
           string,
           string,
+          string | null,
           string | null,
           string,
           string,
@@ -59,12 +69,14 @@ function createInMemoryAsyncJobDb() {
           user_id: userId,
           source_url: sourceUrl,
           caption,
+          ocr_text: ocrText,
           idempotency_key: idempotencyKey,
           request_hash: requestHash,
           status: "queued",
           result_payload: null,
           place_count: 0,
           error_code: null,
+          lease_expires_at: null,
           created_at: now,
           updated_at: now,
         };
@@ -95,9 +107,10 @@ function createInMemoryAsyncJobDb() {
       }
 
       if (sql.includes("/* share-async-jobs:enqueue */")) {
-        const [userId, sourceUrl, caption, requestHash] = values as [
+        const [userId, sourceUrl, caption, ocrText, requestHash] = values as [
           string,
           string,
+          string | null,
           string | null,
           string,
         ];
@@ -107,12 +120,14 @@ function createInMemoryAsyncJobDb() {
           user_id: userId,
           source_url: sourceUrl,
           caption,
+          ocr_text: ocrText,
           idempotency_key: null,
           request_hash: requestHash,
           status: "queued",
           result_payload: null,
           place_count: 0,
           error_code: null,
+          lease_expires_at: null,
           created_at: now,
           updated_at: now,
         };
@@ -121,12 +136,31 @@ function createInMemoryAsyncJobDb() {
       }
 
       if (sql.includes("/* share-async-jobs:mark-processing */")) {
-        const [jobId] = values as [string];
+        const [jobId, leaseExpiresAt, now] = values as [string, Date, Date];
         const row = jobs.get(jobId);
-        if (!row || row.status !== "queued") return { rows: [], rowCount: 0 };
+        if (!row) return { rows: [], rowCount: 0 };
+        const canClaim = row.status === "queued"
+          || (row.status === "processing"
+            && (row.lease_expires_at === null || row.lease_expires_at.getTime() <= now.getTime()));
+        if (!canClaim) return { rows: [], rowCount: 0 };
         row.status = "processing";
-        row.updated_at = new Date();
+        row.lease_expires_at = leaseExpiresAt;
+        row.updated_at = now;
         return { rows: [{ id: row.id }], rowCount: 1 };
+      }
+
+      if (sql.includes("/* share-async-jobs:list-recoverable */")) {
+        const [now, limit] = values as [Date, number];
+        const matches = [...jobs.values()]
+          .filter(
+            (row) =>
+              row.status === "queued"
+              || (row.status === "processing"
+                && (row.lease_expires_at === null || row.lease_expires_at.getTime() <= now.getTime())),
+          )
+          .sort((a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id.localeCompare(b.id))
+          .slice(0, limit);
+        return { rows: matches.map((row) => ({ ...row })), rowCount: matches.length };
       }
 
       if (sql.includes("/* share-async-jobs:mark-ready */")) {
@@ -139,6 +173,7 @@ function createInMemoryAsyncJobDb() {
         row.result_payload = JSON.parse(serializedPayload);
         row.place_count = placeCount;
         row.error_code = null;
+        row.lease_expires_at = null;
         row.updated_at = new Date();
         return { rows: [{ ...row }], rowCount: 1 };
       }
@@ -151,6 +186,7 @@ function createInMemoryAsyncJobDb() {
         }
         row.status = "failed";
         row.error_code = errorCode;
+        row.lease_expires_at = null;
         row.updated_at = new Date();
         return { rows: [{ ...row }], rowCount: 1 };
       }
@@ -444,6 +480,9 @@ test("server routes and SQL migration wire async jobs and push tokens with prope
   assert.match(serverSource, /resource === "share-extension" && id === "async-jobs"/);
   assert.match(serverSource, /formatShareAsyncJobAccepted\(job, deduped\), 202/);
   assert.match(serverSource, /shareAsyncJobStore\.getForOwner\(segments\[0\], userId\)/);
+  assert.match(serverSource, /createShareAsyncExtractionExecutor\(\{\s*analysisUsageStore,/);
+  assert.match(serverSource, /shareAsyncJobRunner\.startRecoveryLoop\(\)/);
+  assert.match(serverSource, /shareAsyncJobRunner\.shouldScheduleRecovered\(job\)/);
 
   const asyncJobsSource = readFileSync(new URL("../src/shareAsyncJobs.ts", import.meta.url), "utf8");
   assert.match(
@@ -451,12 +490,20 @@ test("server routes and SQL migration wire async jobs and push tokens with prope
     /provenance:\s*context\?\.provenance\s*\?\?\s*\{\s*kind:\s*"owner_private"\s*\}/,
     "async extraction must preserve fail-closed L0 cache provenance",
   );
+  assert.match(
+    asyncJobsSource,
+    /withAnalysisUsage\(\s*deps\.analysisUsageStore,\s*userId,\s*analysisId,/,
+    "async extraction must run recovery inside withAnalysisUsage",
+  );
 
   const migration = readFileSync(
     new URL("../../supabase/migrations/20260820010000_share_async_jobs_and_push_tokens.sql", import.meta.url),
     "utf8",
   );
   assert.match(migration, /create table if not exists public\.share_extension_async_jobs/i);
+  assert.match(migration, /\bocr_text text\b/i);
+  assert.match(migration, /\blease_expires_at timestamptz\b/i);
+  assert.match(migration, /idx_share_extension_async_jobs_recoverable/i);
   assert.match(migration, /'queued', 'processing', 'ready_for_review', 'failed'/i);
   assert.match(migration, /create table if not exists public\.device_push_tokens/i);
   assert.match(migration, /unique \(user_id, device_token\)/i);
@@ -501,4 +548,262 @@ test("overlord hardening rejects conflicting idempotency aliases and control/NUL
     }),
     (err: unknown) => err instanceof ShareAsyncJobError && err.status === 400,
   );
+});
+
+function createMockAnalysisUsageStore(options: {
+  dailyAnalysisLimit?: number;
+  maxReservations?: number;
+} = {}) {
+  const sessions = new Map<string, { userId: string; finished: boolean; outcome: string | null }>();
+  const reservations: Array<{ userId: string; id: string; operation: string; settled: string | null }> = [];
+  let dailyCount = 0;
+
+  const store = {
+    async start(userId: string, id: string, _clientEventsExpected = true, mustCreate = false): Promise<string> {
+      const existing = sessions.get(id);
+      if (existing) {
+        if (existing.userId !== userId) {
+          throw new AnalysisControlError(404, "analysis_not_found", "Analysis not found");
+        }
+        if (mustCreate) {
+          throw new AnalysisControlError(409, "analysis_conflict", "Analysis identifier is already in use");
+        }
+        if (existing.finished) {
+          throw new AnalysisControlError(409, "analysis_closed", "Analysis is already complete");
+        }
+        return id;
+      }
+      if (options.dailyAnalysisLimit !== undefined && dailyCount >= options.dailyAnalysisLimit) {
+        throw new AnalysisControlError(429, "analysis_limit_exceeded", "Daily analysis limit reached");
+      }
+      dailyCount += 1;
+      sessions.set(id, { userId, finished: false, outcome: null });
+      return id;
+    },
+    async reserve(userId: string, id: string, input: { operation: string }): Promise<string> {
+      const session = sessions.get(id);
+      if (!session || session.userId !== userId) {
+        throw new AnalysisControlError(404, "analysis_not_found", "Analysis not found");
+      }
+      if (session.finished) {
+        throw new AnalysisControlError(409, "analysis_closed", "Analysis is already complete");
+      }
+      if (options.maxReservations !== undefined && reservations.length >= options.maxReservations) {
+        throw new AnalysisControlError(429, "analysis_limit_exceeded", "Analysis usage limit reached");
+      }
+      const eventId = `evt-${reservations.length + 1}`;
+      reservations.push({ userId, id, operation: input.operation, settled: null });
+      return eventId;
+    },
+    async settle(_userId: string, _id: string, eventId: string, _input: unknown, outcome: string): Promise<void> {
+      const idx = Number(eventId.replace("evt-", "")) - 1;
+      if (reservations[idx]) reservations[idx].settled = outcome;
+    },
+    async finish(userId: string, id: string, outcome: string): Promise<void> {
+      const session = sessions.get(id);
+      if (!session || session.userId !== userId) {
+        throw new AnalysisControlError(404, "analysis_not_found", "Analysis not found");
+      }
+      if (!session.finished) {
+        session.finished = true;
+        session.outcome = outcome;
+      }
+    },
+  };
+
+  return {
+    store: store as unknown as AnalysisUsageStore,
+    sessions,
+    reservations,
+  };
+}
+
+test("async extraction executor propagates withAnalysisUsage context, enforces daily/budget limits, and closes sessions", async () => {
+  const { db } = createInMemoryAsyncJobDb();
+  const jobStore = new ShareAsyncJobStore(db);
+  const usage = createMockAnalysisUsageStore({ dailyAnalysisLimit: 1, maxReservations: 2 });
+  let recoveryCalls = 0;
+
+  const executor = createShareAsyncExtractionExecutor({
+    analysisUsageStore: usage.store,
+    ownerCacheForUser: () => ({ get: async () => undefined, set: async () => {} } as never),
+    publicCache: { get: async () => undefined, set: async () => {} } as never,
+    search: async () => [],
+    lookupSavedPlaceIds: async () => undefined,
+    runRecovery: async (input) => {
+      recoveryCalls += 1;
+      assert.equal(input.ocrText, "OCR menu text");
+      // Simulate a metered provider call inside recovery
+      await trackAnalysisOperation({ operation: "google_places" }, async () => ({ ok: true }));
+      return {
+        candidates: [{ name: "阿城鵝肉", address: "Taipei", confidence: 0.9, evidence: [] }],
+        receipt: { status: "recovered", steps: [] },
+      } as never;
+    },
+  });
+
+  const runner = new ShareAsyncJobRunner({
+    store: jobStore,
+    executeExtraction: executor,
+    logger: () => {},
+  });
+
+  // Job 1 succeeds under metered analysis session and closes cleanly
+  const input1 = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/METERED_1/",
+    caption: "Taipei eats",
+    ocr_text: "OCR menu text",
+    idempotency_key: "metered-1",
+  });
+  const first = await jobStore.enqueue("did:privy:alice", input1);
+  await runner.runJob(first.job, input1);
+
+  const firstDone = await jobStore.getForOwner(first.job.id, "did:privy:alice");
+  assert.equal(firstDone?.status, "ready_for_review");
+  assert.equal(firstDone?.placeCount, 1);
+  assert.equal(recoveryCalls, 1);
+  assert.equal(usage.reservations.length, 1);
+  assert.equal(usage.reservations[0]?.id, first.job.id);
+  assert.equal(usage.reservations[0]?.operation, "google_places");
+  assert.equal(usage.reservations[0]?.settled, "success");
+  assert.deepEqual(usage.sessions.get(first.job.id), {
+    userId: "did:privy:alice",
+    finished: true,
+    outcome: "review_candidate",
+  });
+
+  // Job 2 with fresh idempotency_key hits daily analysis limit (429) -> fails cleanly, recovery never runs
+  const input2 = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/METERED_2/",
+    idempotency_key: "metered-2",
+  });
+  const second = await jobStore.enqueue("did:privy:alice", input2);
+  await runner.runJob(second.job, input2);
+
+  const secondDone = await jobStore.getForOwner(second.job.id, "did:privy:alice");
+  assert.equal(secondDone?.status, "failed");
+  assert.equal(secondDone?.errorCode, "analysis_limit_exceeded");
+  assert.equal(recoveryCalls, 1, "limit-exceeded job must not invoke provider recovery");
+  assert.equal(usage.sessions.has(second.job.id), false, "rejected start must not leak a session");
+
+  // Job 3 hits per-operation budget cap mid-recovery -> session closes as failed (no leak) & job fails
+  const capUsage = createMockAnalysisUsageStore({ dailyAnalysisLimit: 5, maxReservations: 0 });
+  const capExecutor = createShareAsyncExtractionExecutor({
+    analysisUsageStore: capUsage.store,
+    ownerCacheForUser: () => ({ get: async () => undefined, set: async () => {} } as never),
+    publicCache: { get: async () => undefined, set: async () => {} } as never,
+    search: async () => [],
+    lookupSavedPlaceIds: async () => undefined,
+    runRecovery: async () => {
+      await trackAnalysisOperation({ operation: "google_places" }, async () => ({ ok: true }));
+      return { candidates: [], receipt: { status: "recovered", steps: [] } } as never;
+    },
+  });
+  const capRunner = new ShareAsyncJobRunner({
+    store: jobStore,
+    executeExtraction: capExecutor,
+    logger: () => {},
+  });
+  const input3 = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/METERED_3/",
+    idempotency_key: "metered-3",
+  });
+  const third = await jobStore.enqueue("did:privy:alice", input3);
+  await capRunner.runJob(third.job, input3);
+
+  const thirdDone = await jobStore.getForOwner(third.job.id, "did:privy:alice");
+  assert.equal(thirdDone?.status, "failed");
+  assert.equal(thirdDone?.errorCode, "analysis_limit_exceeded");
+  assert.deepEqual(capUsage.sessions.get(third.job.id), {
+    userId: "did:privy:alice",
+    finished: true,
+    outcome: "failed",
+  });
+});
+
+test("process restart recovery persists OCR input and reclaims queued and expired-lease processing jobs", async () => {
+  const { db } = createInMemoryAsyncJobDb();
+  const store = new ShareAsyncJobStore(db);
+  let clockMs = Date.parse("2026-12-14T12:00:00Z");
+  const now = () => new Date(clockMs);
+
+  // 1. Enqueue two jobs with OCR text, simulating backend crash before completion:
+  //    - jobQueued never started processing
+  //    - jobStaleProcessing was claimed with a 30s lease and process crashed mid-flight
+  //    - jobActiveProcessing has a valid (unexpired) lease
+  const queuedInput = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/RESTART_QUEUED/",
+    caption: "Queued caption",
+    ocr_text: "Queued OCR shop sign",
+    idempotency_key: "restart-queued",
+  });
+  const staleInput = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/RESTART_STALE/",
+    caption: "Stale caption",
+    ocr_text: "Stale OCR menu",
+    idempotency_key: "restart-stale",
+  });
+  const activeInput = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/RESTART_ACTIVE/",
+    caption: "Active caption",
+    ocr_text: "Active OCR text",
+    idempotency_key: "restart-active",
+  });
+
+  const jobQueued = (await store.enqueue("did:privy:alice", queuedInput)).job;
+  const jobStale = (await store.enqueue("did:privy:alice", staleInput)).job;
+  const jobActive = (await store.enqueue("did:privy:alice", activeInput)).job;
+
+  assert.equal(jobQueued.ocrText, "Queued OCR shop sign");
+  assert.equal(jobStale.ocrText, "Stale OCR menu");
+
+  // Claim jobStale at t=0 with 30s lease, and jobActive at t=25s with 60s lease
+  assert.equal(await store.markProcessing(jobStale.id, { leaseMs: 30_000, now: new Date(clockMs) }), true);
+  assert.equal(await store.markProcessing(jobStale.id, { leaseMs: 30_000, now: new Date(clockMs + 10_000) }), false, "active lease cannot be double-claimed");
+  assert.equal(await store.markProcessing(jobActive.id, { leaseMs: 60_000, now: new Date(clockMs + 25_000) }), true);
+
+  // Advance clock to t=35s: jobStale lease (t=30s) is expired, jobActive lease (t=85s) is still active
+  clockMs += 35_000;
+
+  const staleSnapshot = await store.getForOwner(jobStale.id, "did:privy:alice");
+  const activeSnapshot = await store.getForOwner(jobActive.id, "did:privy:alice");
+  assert.ok(staleSnapshot && activeSnapshot);
+  assert.equal(isShareAsyncJobRecoverable(jobQueued, now()), true);
+  assert.equal(isShareAsyncJobRecoverable(staleSnapshot, now()), true);
+  assert.equal(isShareAsyncJobRecoverable(activeSnapshot, now()), false);
+
+  const seenExecutions: Array<{ jobId: string; caption?: string; ocrText?: string }> = [];
+  const restartedRunner = new ShareAsyncJobRunner({
+    store,
+    leaseMs: 30_000,
+    now,
+    logger: () => {},
+    executeExtraction: async ({ jobId, caption, ocrText }) => {
+      seenExecutions.push({ jobId, caption, ocrText });
+      return {
+        candidates: [{ name: `Recovered ${ocrText}` }],
+        receipt: { status: "recovered" },
+      };
+    },
+  });
+
+  const recoveredCount = await restartedRunner.recoverPendingJobs();
+  assert.equal(recoveredCount, 2, "must recover both queued and expired-lease processing jobs, skipping active lease");
+  assert.deepEqual(
+    seenExecutions.sort((a, b) => a.jobId.localeCompare(b.jobId)),
+    [
+      { jobId: jobQueued.id, caption: "Queued caption", ocrText: "Queued OCR shop sign" },
+      { jobId: jobStale.id, caption: "Stale caption", ocrText: "Stale OCR menu" },
+    ].sort((a, b) => a.jobId.localeCompare(b.jobId)),
+  );
+
+  const queuedAfter = await store.getForOwner(jobQueued.id, "did:privy:alice");
+  const staleAfter = await store.getForOwner(jobStale.id, "did:privy:alice");
+  const activeAfter = await store.getForOwner(jobActive.id, "did:privy:alice");
+  assert.equal(queuedAfter?.status, "ready_for_review");
+  assert.equal(queuedAfter?.leaseExpiresAt, null);
+  assert.equal(staleAfter?.status, "ready_for_review");
+  assert.equal(staleAfter?.leaseExpiresAt, null);
+  assert.equal(activeAfter?.status, "processing", "unexpired active lease must not be interrupted");
+  assert.equal(restartedRunner.shouldScheduleRecovered(queuedAfter!), false);
 });

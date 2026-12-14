@@ -2,9 +2,11 @@ import { freeSavedPlaceLimit } from "./savedPlaceLimit.js";
 
 export const FREE_LIST_SAVE_LIMIT = freeSavedPlaceLimit;
 export const CLIP_LIST_NEARBY_DUPLICATE_METERS = 120;
+export const UNPLACED_INBOX_MARKER = "Unplaced inbox";
 
 export type ClipListSavePlan = {
   toInsert: Record<string, unknown>[];
+  overCapItems: Record<string, unknown>[];
   alreadyExisting: Record<string, unknown>[];
   newlySaved: number;
   alreadySaved: number;
@@ -386,12 +388,14 @@ export function planClipListSave(input: {
   const remainingSlots = limit === null ? novel.length
     : Math.max(0, limit - Math.max(0, input.savedPlaceCount ?? 0));
   const toInsert = novel.slice(0, remainingSlots);
+  const overCapItems = novel.slice(remainingSlots);
   return {
     toInsert,
+    overCapItems,
     alreadyExisting,
     newlySaved: toInsert.length,
     alreadySaved,
-    overCap: novel.length - toInsert.length,
+    overCap: overCapItems.length,
     remaining: limit === null ? null : remainingSlots - toInsert.length,
     limit,
   };
@@ -455,4 +459,276 @@ export function clipListSaveResponse(
     saved: inserted.map(clipListSavedIdentity),
     already: plan.alreadyExisting.map(clipListSavedIdentity),
   };
+}
+
+export type ParkedReviewCandidateSummary = {
+  id: string;
+  capture_id: string;
+  name: string;
+  address: string;
+  status: "review";
+  missing_info: string[];
+};
+
+type ReviewInboxQueryable = {
+  query(sql: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+};
+
+const UUID_LIKE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function trimmedString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function providerDisplayName(provider: string): string {
+  switch (provider) {
+    case "amap":
+      return "Amap";
+    case "baidu":
+      return "Baidu Maps";
+    case "apple_maps":
+      return "Apple Maps";
+    case "google_places":
+      return "Google Maps";
+    default:
+      return provider;
+  }
+}
+
+export function overCapPlaceToReviewCandidate(
+  item: Record<string, unknown>,
+  captureId: string,
+): {
+  capture_id: string;
+  name: string;
+  address: string;
+  city: string;
+  latitude: number | null;
+  longitude: number | null;
+  evidence: Array<Record<string, unknown>>;
+  confidence: number;
+  missing_info: string[];
+  status: "review";
+} {
+  const promoted = promoteGooglePlaceId(item);
+  const name = trimmedString(promoted.name) ?? "Saved place";
+  const address = trimmedString(promoted.address) ?? "";
+  const city = trimmedString(promoted.city) ?? "";
+  const coords = parseFiniteCoordPair(promoted.latitude, promoted.longitude);
+  const coordSystem = trimmedString(promoted.coordinate_system)?.toUpperCase();
+  const provider = trimmedString(promoted.location_provider)?.toLowerCase();
+  const providerPlaceId = trimmedString(promoted.provider_place_id);
+  const providerMapUrl = trimmedString(promoted.provider_map_url);
+  const isNonWgs = coordSystem === "GCJ-02" || coordSystem === "BD-09";
+
+  const evidence: Array<Record<string, unknown>> = [];
+  const sourceUrl = trimmedString(promoted.source_url);
+  if (sourceUrl) {
+    evidence.push({ text: `Source URL: ${sourceUrl}` });
+  }
+  const note = trimmedString(promoted.note);
+  if (note) {
+    evidence.push({ text: note });
+  }
+  const recommender = trimmedString(promoted.recommender);
+  if (recommender) {
+    evidence.push({ text: `Recommended by: ${recommender}` });
+  }
+
+  let hasReconstructableProviderEvidence = false;
+  if (isNonWgs) {
+    if (provider) {
+      evidence.push({ text: `Provider: ${provider}` });
+      if (providerPlaceId) {
+        evidence.push({ text: `Provider place id: ${providerPlaceId}` });
+        if (provider === "amap") {
+          evidence.push({ text: `Amap POI id: ${providerPlaceId}` });
+        } else if (provider === "baidu") {
+          evidence.push({ text: `Baidu Maps POI id: ${providerPlaceId}` });
+        }
+      }
+      if (coords) {
+        evidence.push({
+          text: `${providerDisplayName(provider)} reference coordinates (${coordSystem}): ${coords[0]}, ${coords[1]}`,
+        });
+        hasReconstructableProviderEvidence = Boolean(providerPlaceId || providerMapUrl);
+      }
+    } else if (coords) {
+      evidence.push({
+        text: `Provider reference coordinates (${coordSystem}): ${coords[0]}, ${coords[1]}`,
+      });
+    }
+    if (providerMapUrl) {
+      evidence.push({ text: `Provider map URL: ${providerMapUrl}` });
+    }
+  } else if (providerPlaceId) {
+    evidence.push({ text: `Provider place id: ${providerPlaceId}` });
+  }
+
+  const googlePlaceId = trimmedString(promoted.google_place_id);
+  if (googlePlaceId && !UUID_LIKE_PATTERN.test(googlePlaceId)) {
+    evidence.push({ google_place_id: googlePlaceId, google_types: [] });
+  }
+
+  const keepCoords = coords && (!isNonWgs || !hasReconstructableProviderEvidence);
+  return {
+    capture_id: captureId,
+    name,
+    address,
+    city,
+    latitude: keepCoords ? coords[0] : null,
+    longitude: keepCoords ? coords[1] : null,
+    evidence,
+    confidence: 1,
+    missing_info: [UNPLACED_INBOX_MARKER],
+    status: "review",
+  };
+}
+
+function candidateEvidenceIds(evidence: unknown): string[] {
+  if (!Array.isArray(evidence)) return [];
+  const ids: string[] = [];
+  for (const entry of evidence) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const googleId = trimmedString(record.google_place_id);
+    if (googleId) ids.push(`g:${googleId.toLowerCase()}`);
+    const text = trimmedString(record.text);
+    if (text) {
+      const providerMatch = text.match(/^(?:Provider place id|Amap POI id|Baidu Maps POI id):\s*(.+)$/i);
+      if (providerMatch?.[1]?.trim()) {
+        ids.push(`p:${providerMatch[1].trim().toLowerCase()}`);
+      }
+    }
+  }
+  return ids;
+}
+
+function sameParkedReviewCandidate(
+  existing: Record<string, unknown>,
+  incoming: ReturnType<typeof overCapPlaceToReviewCandidate>,
+): boolean {
+  const existingIds = new Set(candidateEvidenceIds(existing.evidence));
+  for (const id of candidateEvidenceIds(incoming.evidence)) {
+    if (existingIds.has(id)) return true;
+  }
+  const existingName = normalizedClipName(existing.name);
+  const incomingName = normalizedClipName(incoming.name);
+  if (!existingName || existingName !== incomingName) return false;
+  const existingCoords = parseFiniteCoordPair(existing.latitude, existing.longitude);
+  const incomingCoords = parseFiniteCoordPair(incoming.latitude, incoming.longitude);
+  if (existingCoords && incomingCoords) {
+    return haversineMeters(
+      existingCoords[0],
+      existingCoords[1],
+      incomingCoords[0],
+      incomingCoords[1],
+    ) < CLIP_LIST_NEARBY_DUPLICATE_METERS;
+  }
+  const existingAddress = normalizedClipName(existing.address);
+  const incomingAddress = normalizedClipName(incoming.address);
+  return Boolean(existingAddress && existingAddress === incomingAddress);
+}
+
+function toParkedReviewSummary(row: Record<string, unknown>): ParkedReviewCandidateSummary {
+  const missingInfo = Array.isArray(row.missing_info)
+    ? row.missing_info.filter((value): value is string => typeof value === "string")
+    : [UNPLACED_INBOX_MARKER];
+  return {
+    id: String(row.id ?? ""),
+    capture_id: String(row.capture_id ?? ""),
+    name: typeof row.name === "string" ? row.name : "",
+    address: typeof row.address === "string" ? row.address : "",
+    status: "review",
+    missing_info: missingInfo,
+  };
+}
+
+/// Persist over-cap places into the caller's Review / Unplaced inbox
+/// (`captures` + `place_candidates` with `status = 'review'` and
+/// `missing_info = ['Unplaced inbox']`) so overflow saves are never dropped.
+export async function parkOverCapPlacesInReviewInbox(
+  client: ReviewInboxQueryable,
+  userId: string,
+  overCapItems: Record<string, unknown>[],
+  options: { listId?: string; captureTitle?: string } = {},
+): Promise<ParkedReviewCandidateSummary[]> {
+  if (overCapItems.length === 0) return [];
+
+  const { rows: existingParkedRows } = await client.query(
+    `/* clip-list-save:existing-parked-candidates */
+     select pc.id::text as id, pc.capture_id::text as capture_id, pc.name, pc.address,
+            pc.latitude, pc.longitude, pc.evidence, pc.missing_info, pc.status
+     from place_candidates pc
+     join captures c on c.id = pc.capture_id
+     where c.user_id = $1
+       and pc.status = 'review'
+       and $2 = any(pc.missing_info)
+     order by pc.created_at desc, pc.id desc`,
+    [userId, UNPLACED_INBOX_MARKER],
+  );
+
+  const existingParked: Array<Record<string, unknown>> = [...existingParkedRows];
+  const parked: ParkedReviewCandidateSummary[] = [];
+  let batchCaptureId: string | null = null;
+
+  for (const item of overCapItems) {
+    const previewCandidate = overCapPlaceToReviewCandidate(item, batchCaptureId ?? "");
+    const existing = existingParked.find((row) => sameParkedReviewCandidate(row, previewCandidate));
+    if (existing) {
+      parked.push(toParkedReviewSummary(existing));
+      continue;
+    }
+
+    if (!batchCaptureId) {
+      const title = trimmedString(options.captureTitle) ?? "Shared list";
+      const rawText = options.listId
+        ? `Over-cap places parked from list ${options.listId}`
+        : "Over-cap places parked in Review / Unplaced inbox";
+      const { rows: captureRows } = await client.query(
+        `/* clip-list-save:park-capture */
+         insert into captures (user_id, source_type, title, raw_text, status)
+         values ($1, 'manual', $2, $3, 'review')
+         returning id::text as id`,
+        [userId, title, rawText],
+      );
+      batchCaptureId = String(captureRows[0]?.id ?? "");
+      if (!batchCaptureId) {
+        throw new Error("Could not create review inbox capture for over-cap places");
+      }
+    }
+
+    const candidate = overCapPlaceToReviewCandidate(item, batchCaptureId);
+    const { rows: insertedRows } = await client.query(
+      `/* clip-list-save:park-candidate */
+       insert into place_candidates (
+         capture_id, name, address, city, latitude, longitude,
+         evidence, confidence, missing_info, status
+       )
+       values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::text[], 'review')
+       returning id::text as id, capture_id::text as capture_id, name, address, city,
+                 latitude, longitude, evidence, confidence, missing_info, status`,
+      [
+        candidate.capture_id,
+        candidate.name,
+        candidate.address,
+        candidate.city,
+        candidate.latitude,
+        candidate.longitude,
+        JSON.stringify(candidate.evidence),
+        candidate.confidence,
+        candidate.missing_info,
+      ],
+    );
+    const insertedRow = insertedRows[0];
+    if (!insertedRow) {
+      throw new Error("Could not persist over-cap place in review inbox");
+    }
+    existingParked.push(insertedRow);
+    parked.push(toParkedReviewSummary(insertedRow));
+  }
+
+  return parked;
 }

@@ -2239,12 +2239,14 @@ create table if not exists share_extension_async_jobs (
     user_id text not null references profiles(id) on delete cascade,
     source_url text not null,
     caption text,
+    ocr_text text,
     idempotency_key text,
     request_hash text not null,
     status text not null default 'queued',
     result_payload jsonb,
     place_count int not null default 0,
     error_code text,
+    lease_expires_at timestamptz,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     constraint share_extension_async_jobs_status_check check (
@@ -2254,6 +2256,11 @@ create table if not exists share_extension_async_jobs (
     constraint share_extension_async_jobs_request_hash_check check (request_hash ~ '^[0-9a-f]{64}$')
 );
 
+alter table share_extension_async_jobs
+    add column if not exists ocr_text text;
+alter table share_extension_async_jobs
+    add column if not exists lease_expires_at timestamptz;
+
 create index if not exists idx_share_extension_async_jobs_user_created
     on share_extension_async_jobs(user_id, created_at desc);
 create unique index if not exists idx_share_extension_async_jobs_user_idempotency
@@ -2261,6 +2268,9 @@ create unique index if not exists idx_share_extension_async_jobs_user_idempotenc
     where idempotency_key is not null;
 create index if not exists idx_share_extension_async_jobs_user_request_hash
     on share_extension_async_jobs(user_id, request_hash, created_at desc);
+create index if not exists idx_share_extension_async_jobs_recoverable
+    on share_extension_async_jobs(status, lease_expires_at, updated_at)
+    where status in ('queued', 'processing');
 
 create table if not exists device_push_tokens (
     user_id text not null references profiles(id) on delete cascade,

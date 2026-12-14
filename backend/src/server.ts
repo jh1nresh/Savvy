@@ -121,7 +121,9 @@ import {
   clipListPlaceIdentities,
   clipListSaveResponse,
   existingPlaceMatchingClipIdentity,
+  parkOverCapPlacesInReviewInbox,
   planClipListSave,
+  type ParkedReviewCandidateSummary,
 } from "./clipListSave.js";
 import {
   communityRecommendationSignal,
@@ -831,6 +833,7 @@ const shareAsyncJobRunner = new ShareAsyncJobRunner({
   pushTokenStore: devicePushTokenStore,
   apnsNotifier,
   executeExtraction: createShareAsyncExtractionExecutor({
+    analysisUsageStore,
     ownerCacheForUser: (userId) => new LinkPlaceIntelligence(pool).ownerCache(userId),
     publicCache: publicUrlExtractionCache,
     search: costOptimizedPlaceSearch,
@@ -1319,6 +1322,7 @@ createServer(async (request, response) => {
   }
 }).listen(Number(process.env.PORT ?? 3000), () => {
   console.log(`Savvy backend listening on ${process.env.PORT ?? 3000}`);
+  shareAsyncJobRunner.startRecoveryLoop();
 });
 
 async function handlePlaceResolve(request: IncomingMessage, response: ServerResponse, userId: string): Promise<void> {
@@ -1670,6 +1674,7 @@ async function saveClipListPlaces(
   userId: string,
   items: unknown,
   extraFields?: Record<string, unknown>,
+  options?: { parkOverCap?: boolean; listId?: string; captureTitle?: string },
 ): Promise<void> {
   if (!Array.isArray(items) || items.length === 0) {
     return sendJson(response, { error: "places required" }, 400);
@@ -1725,10 +1730,27 @@ async function saveClipListPlaces(
       inserted.push(rows[0]);
     }
 
+    let parked: ParkedReviewCandidateSummary[] = [];
+    if (options?.parkOverCap && plan.overCapItems.length > 0) {
+      parked = await parkOverCapPlacesInReviewInbox(client, userId, plan.overCapItems, {
+        listId: options.listId,
+        captureTitle: options.captureTitle,
+      });
+    }
+
     await assertSavedPlaceGrowthAllowed(client, userId, savedPlaceCountBefore);
     await client.query("commit");
     await publicSourceIntake?.afterSave(...inserted);
-    return sendJson(response, { ...(extraFields ?? {}), ...clipListSaveResponse(plan, inserted) }, 201);
+    return sendJson(response, {
+      ...(extraFields ?? {}),
+      ...clipListSaveResponse(plan, inserted),
+      ...(options?.parkOverCap
+        ? {
+            parked_to_review: parked.length,
+            parked,
+          }
+        : {}),
+    }, 201);
   } catch (error) {
     await client.query("rollback");
     throw error;
@@ -2649,7 +2671,7 @@ async function handleShareAsyncJobs(
       const body = await readJson(request, SHARE_ASYNC_JOB_MAX_BODY_BYTES);
       const input = normalizeShareAsyncJobCreateInput(body, request.headers["idempotency-key"]);
       const { job, deduped } = await shareAsyncJobStore.enqueue(userId, input);
-      if (!deduped) {
+      if (!deduped || shareAsyncJobRunner.shouldScheduleRecovered(job)) {
         shareAsyncJobRunner.schedule(job, input);
       }
       return sendJson(response, formatShareAsyncJobAccepted(job, deduped), 202);
@@ -4547,7 +4569,13 @@ async function handleLists(
     if (candidates.length === 0) {
       return sendJson(response, { error: "No valid places to clone from list" }, 400);
     }
-    return await saveClipListPlaces(response, userId, candidates, { listId });
+    return await saveClipListPlaces(
+      response,
+      userId,
+      candidates,
+      { listId },
+      { parkOverCap: true, listId },
+    );
   }
 
   if (request.method === "POST" && listId && sub === "share-codes" && !subId) {

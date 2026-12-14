@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
-import { planClipListSave } from "./clipListSave.js";
+import {
+  clipListSaveResponse,
+  parkOverCapPlacesInReviewInbox,
+  planClipListSave,
+  UNPLACED_INBOX_MARKER,
+} from "./clipListSave.js";
 import {
   canDeleteListItem,
   deriveNormalizedPlaceKey,
@@ -406,7 +412,16 @@ test("server routes and SQL migration enforce membership 403 rejection, item del
   assert.match(listsHandler, /canDeleteListItem\(\{/);
   assert.match(listsHandler, /Only the list owner or item author can delete this item/);
   assert.match(listsHandler, /sub === "clone-to-my-map"/);
-  assert.match(listsHandler, /saveClipListPlaces\(response, userId, candidates, \{ listId \}\)/);
+  assert.match(
+    listsHandler,
+    /saveClipListPlaces\(\s*response,\s*userId,\s*candidates,\s*\{ listId \},\s*\{ parkOverCap: true, listId \},\s*\)/,
+  );
+  const clipSaveHandler = serverSource.slice(
+    serverSource.indexOf("async function saveClipListPlaces"),
+    serverSource.indexOf("function providerCoordinateFieldError"),
+  );
+  assert.match(clipSaveHandler, /parkOverCapPlacesInReviewInbox/);
+  assert.match(clipSaveHandler, /plan\.overCapItems\.length > 0/);
 
   const migration = readFileSync(
     new URL("../../supabase/migrations/20260820020000_collaborative_list_overlap_and_votes.sql", import.meta.url),
@@ -463,4 +478,215 @@ test("overlord hardening canonicalizes antimeridian ±180, guards control-char p
   assert.deepEqual(enriched[0].coSaverUserIds, ["user-a", "user-b"]);
   assert.deepEqual(enriched[1].coSaverUserIds, ["user-a", "user-b"]);
   assert.notEqual(enriched[0].coSaverUserIds, enriched[1].coSaverUserIds);
+});
+
+test("clone-to-my-map parks over-cap places in caller Review / Unplaced inbox without dropping or duplicating", async () => {
+  const captures: Array<{
+    id: string;
+    user_id: string;
+    source_type: string;
+    title: string;
+    raw_text: string;
+    status: string;
+  }> = [];
+  const candidates: Array<{
+    id: string;
+    capture_id: string;
+    name: string;
+    address: string;
+    city: string;
+    latitude: number | null;
+    longitude: number | null;
+    evidence: Array<Record<string, unknown>>;
+    confidence: number;
+    missing_info: string[];
+    status: string;
+  }> = [];
+  const placeWrites: string[] = [];
+
+  const mockClient = {
+    async query(sql: string, values: unknown[] = []) {
+      if (/\binsert\s+into\s+places\b/i.test(sql)) {
+        placeWrites.push(sql);
+        throw new Error("Over-cap parking must never insert into places");
+      }
+      if (sql.includes("/* clip-list-save:existing-parked-candidates */")) {
+        const [userId, marker] = values as [string, string];
+        const ownedCaptures = new Set(
+          captures.filter((c) => c.user_id === userId).map((c) => c.id),
+        );
+        const rows = candidates.filter(
+          (pc) =>
+            ownedCaptures.has(pc.capture_id)
+            && pc.status === "review"
+            && pc.missing_info.includes(marker),
+        );
+        return { rows: rows.map((row) => ({ ...row })) };
+      }
+      if (sql.includes("/* clip-list-save:park-capture */")) {
+        const [userId, title, rawText] = values as [string, string, string];
+        const row = {
+          id: randomUUID(),
+          user_id: userId,
+          source_type: "manual",
+          title,
+          raw_text: rawText,
+          status: "review",
+        };
+        captures.push(row);
+        return { rows: [{ id: row.id }] };
+      }
+      if (sql.includes("/* clip-list-save:park-candidate */")) {
+        const [
+          captureId,
+          name,
+          address,
+          city,
+          latitude,
+          longitude,
+          serializedEvidence,
+          confidence,
+          missingInfo,
+        ] = values as [
+          string,
+          string,
+          string,
+          string,
+          number | null,
+          number | null,
+          string,
+          number,
+          string[],
+        ];
+        const row = {
+          id: randomUUID(),
+          capture_id: captureId,
+          name,
+          address,
+          city,
+          latitude,
+          longitude,
+          evidence: JSON.parse(serializedEvidence) as Array<Record<string, unknown>>,
+          confidence,
+          missing_info: [...missingInfo],
+          status: "review",
+        };
+        candidates.push(row);
+        return { rows: [{ ...row }] };
+      }
+      throw new Error(`Unexpected SQL in park test: ${sql}`);
+    },
+  };
+
+  // Free user at 14/15 clones 3 novel places (1 fits cap, 2 are over_cap) + 1 already-saved
+  const listItems = [
+    listItemPayloadToPlaceCandidate({
+      title: "Already Saved",
+      address: "0 Main St",
+      latitude: 25.01,
+      longitude: 121.51,
+      googlePlaceId: "ChIJ_EXISTING",
+    }),
+    listItemPayloadToPlaceCandidate({
+      title: "Place One (Fits Cap)",
+      address: "1 Main St",
+      latitude: 25.02,
+      longitude: 121.52,
+      googlePlaceId: "ChIJ_FITS_15TH",
+    }),
+    listItemPayloadToPlaceCandidate({
+      title: "Place Two (Over Cap)",
+      address: "2 Main St",
+      latitude: 25.03,
+      longitude: 121.53,
+      googlePlaceId: "ChIJ_OVER_1",
+      sourceURL: "https://www.instagram.com/reel/over1/",
+      note: "Must try pork rice",
+    }),
+    listItemPayloadToPlaceCandidate({
+      title: "Place Three (Over Cap GCJ-02)",
+      address: "Shanghai Road 88",
+      latitude: 31.2304,
+      longitude: 121.4737,
+      coordinate_system: "GCJ-02",
+      location_provider: "amap",
+      provider_place_id: "B00155AMAP",
+      provider_map_url: "https://uri.amap.com/marker?position=121.4737,31.2304",
+    }),
+  ].filter((item): item is Record<string, unknown> => item !== null);
+
+  const plan = planClipListSave({
+    items: listItems,
+    existingIdentities: ["g:chij_existing"],
+    savedPlaceCount: 14,
+  });
+  assert.equal(plan.newlySaved, 1);
+  assert.equal(plan.alreadySaved, 1);
+  assert.equal(plan.overCap, 2);
+  assert.equal(plan.overCapItems.length, 2);
+  assert.equal(plan.toInsert[0]?.name, "Place One (Fits Cap)");
+  assert.deepEqual(
+    plan.overCapItems.map((item) => item.name),
+    ["Place Two (Over Cap)", "Place Three (Over Cap GCJ-02)"],
+  );
+
+  // Over-cap count in response stays accurate
+  const responseBody = clipListSaveResponse(plan, [{ ...plan.toInsert[0], id: randomUUID() }]);
+  assert.equal(responseBody.newly_saved, 1);
+  assert.equal(responseBody.over_cap, 2);
+
+  // Park the 2 overflow items in caller's Review / Unplaced inbox
+  const listId = randomUUID();
+  const parked = await parkOverCapPlacesInReviewInbox(
+    mockClient,
+    "did:privy:free-user",
+    plan.overCapItems,
+    { listId },
+  );
+  assert.equal(parked.length, 2);
+  assert.equal(captures.length, 1, "one review capture created for the overflow batch");
+  assert.equal(captures[0]?.user_id, "did:privy:free-user");
+  assert.equal(candidates.length, 2, "both over-cap places persisted as place_candidates");
+  assert.equal(placeWrites.length, 0);
+
+  // Verify WGS84 over-cap candidate preserves coordinates, google_place_id, and Unplaced inbox marker
+  const parkedWgs = candidates.find((c) => c.name === "Place Two (Over Cap)");
+  assert.ok(parkedWgs);
+  assert.equal(parkedWgs.status, "review");
+  assert.deepEqual(parkedWgs.missing_info, [UNPLACED_INBOX_MARKER]);
+  assert.equal(parkedWgs.latitude, 25.03);
+  assert.equal(parkedWgs.longitude, 121.53);
+  assert.ok(
+    parkedWgs.evidence.some((e) => e.google_place_id === "ChIJ_OVER_1"),
+    "google_place_id must be preserved in structured evidence for iOS restore",
+  );
+  assert.ok(
+    parkedWgs.evidence.some((e) => e.text === "Source URL: https://www.instagram.com/reel/over1/"),
+  );
+
+  // Verify GCJ-02 over-cap candidate preserves Amap provider evidence without leaking GCJ-02 as WGS84
+  const parkedGcj = candidates.find((c) => c.name === "Place Three (Over Cap GCJ-02)");
+  assert.ok(parkedGcj);
+  assert.equal(parkedGcj.status, "review");
+  assert.deepEqual(parkedGcj.missing_info, [UNPLACED_INBOX_MARKER]);
+  assert.equal(parkedGcj.latitude, null);
+  assert.equal(parkedGcj.longitude, null);
+  assert.ok(parkedGcj.evidence.some((e) => e.text === "Amap POI id: B00155AMAP"));
+  assert.ok(
+    parkedGcj.evidence.some((e) => e.text === "Provider map URL: https://uri.amap.com/marker?position=121.4737,31.2304"),
+  );
+
+  // Re-cloning while still at cap reuses existing Review / Unplaced inbox records instead of duplicating
+  const parkedAgain = await parkOverCapPlacesInReviewInbox(
+    mockClient,
+    "did:privy:free-user",
+    plan.overCapItems,
+    { listId },
+  );
+  assert.equal(parkedAgain.length, 2);
+  assert.equal(candidates.length, 2, "repeat over-cap clone must not duplicate review inbox candidates");
+  assert.deepEqual(
+    parkedAgain.map((p) => p.id),
+    parked.map((p) => p.id),
+  );
 });

@@ -1,4 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  AnalysisControlError,
+  withAnalysisUsage,
+  type AnalysisUsageStore,
+} from "./analysisUsage.js";
 import {
   buildShareJobReadyNotification,
   shareJobReviewDeepLink,
@@ -23,6 +28,9 @@ export const SHARE_ASYNC_JOB_STATUSES = [
 export type ShareAsyncJobStatus = (typeof SHARE_ASYNC_JOB_STATUSES)[number];
 
 export const SHARE_ASYNC_JOB_DEFAULT_TIMEOUT_MS = 45_000;
+export const SHARE_ASYNC_JOB_DEFAULT_LEASE_MS = 60_000;
+export const SHARE_ASYNC_JOB_DEFAULT_RECOVERY_INTERVAL_MS = 30_000;
+export const SHARE_ASYNC_JOB_DEFAULT_RECOVERY_BATCH_SIZE = 10;
 export const SHARE_ASYNC_JOB_DEDUP_WINDOW_MS = 60_000;
 export const SHARE_ASYNC_JOB_MAX_RESULT_BYTES = 256_000;
 export const SHARE_ASYNC_JOB_MAX_BODY_BYTES = 65_536;
@@ -88,12 +96,14 @@ export type ShareAsyncJobRecord = {
   userId: string;
   sourceUrl: string;
   caption: string | null;
+  ocrText: string | null;
   idempotencyKey: string | null;
   requestHash: string;
   status: ShareAsyncJobStatus;
   resultPayload: Record<string, unknown> | null;
   placeCount: number;
   errorCode: string | null;
+  leaseExpiresAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
 };
@@ -245,6 +255,17 @@ export function normalizeShareAsyncJobCreateInput(
   };
 }
 
+export function isShareAsyncJobRecoverable(
+  job: Pick<ShareAsyncJobRecord, "status" | "leaseExpiresAt">,
+  now: Date = new Date(),
+): boolean {
+  if (job.status === "queued") return true;
+  if (job.status !== "processing") return false;
+  if (!job.leaseExpiresAt) return true;
+  const expiresMs = Date.parse(job.leaseExpiresAt);
+  return !Number.isFinite(expiresMs) || expiresMs <= now.getTime();
+}
+
 export class ShareAsyncJobStore {
   constructor(private readonly db: Queryable) {}
 
@@ -264,13 +285,21 @@ export class ShareAsyncJobStore {
       const inserted = await this.db.query(
         `/* share-async-jobs:enqueue-idempotent */
          insert into share_extension_async_jobs (
-           user_id, source_url, caption, idempotency_key, request_hash, status
+           user_id, source_url, caption, ocr_text, idempotency_key, request_hash, status
          )
-         values ($1, $2, $3, $4, $5, 'queued')
+         values ($1, $2, $3, $4, $5, $6, 'queued')
          on conflict (user_id, idempotency_key) where idempotency_key is not null do nothing
-         returning id::text as id, user_id, source_url, caption, idempotency_key,
-                   request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
-        [userId, input.sourceUrl, input.caption ?? null, input.idempotencyKey, requestHash],
+         returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+                   request_hash, status, result_payload, place_count, error_code,
+                   lease_expires_at, created_at, updated_at`,
+        [
+          userId,
+          input.sourceUrl,
+          input.caption ?? null,
+          input.ocrText ?? null,
+          input.idempotencyKey,
+          requestHash,
+        ],
       );
       if (inserted.rows[0]) {
         return { job: jobFromRow(inserted.rows[0]), deduped: false };
@@ -278,8 +307,9 @@ export class ShareAsyncJobStore {
 
       const existing = await this.db.query(
         `/* share-async-jobs:lookup-idempotent */
-         select id::text as id, user_id, source_url, caption, idempotency_key,
-                request_hash, status, result_payload, place_count, error_code, created_at, updated_at
+         select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+                request_hash, status, result_payload, place_count, error_code,
+                lease_expires_at, created_at, updated_at
          from share_extension_async_jobs
          where user_id = $1 and idempotency_key = $2
          limit 1`,
@@ -304,8 +334,9 @@ export class ShareAsyncJobStore {
       const cutoff = new Date(now.getTime() - dedupWindowMs);
       const recent = await this.db.query(
         `/* share-async-jobs:lookup-recent */
-         select id::text as id, user_id, source_url, caption, idempotency_key,
-                request_hash, status, result_payload, place_count, error_code, created_at, updated_at
+         select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+                request_hash, status, result_payload, place_count, error_code,
+                lease_expires_at, created_at, updated_at
          from share_extension_async_jobs
          where user_id = $1
            and request_hash = $2
@@ -323,27 +354,60 @@ export class ShareAsyncJobStore {
     const inserted = await this.db.query(
       `/* share-async-jobs:enqueue */
        insert into share_extension_async_jobs (
-         user_id, source_url, caption, idempotency_key, request_hash, status
+         user_id, source_url, caption, ocr_text, idempotency_key, request_hash, status
        )
-       values ($1, $2, $3, null, $4, 'queued')
-       returning id::text as id, user_id, source_url, caption, idempotency_key,
-                 request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
-      [userId, input.sourceUrl, input.caption ?? null, requestHash],
+       values ($1, $2, $3, $4, null, $5, 'queued')
+       returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+                 request_hash, status, result_payload, place_count, error_code,
+                 lease_expires_at, created_at, updated_at`,
+      [userId, input.sourceUrl, input.caption ?? null, input.ocrText ?? null, requestHash],
     );
     return { job: jobFromRow(inserted.rows[0]), deduped: false };
   }
 
-  async markProcessing(jobId: string): Promise<boolean> {
+  async markProcessing(
+    jobId: string,
+    options: { leaseMs?: number; now?: Date } = {},
+  ): Promise<boolean> {
     if (!UUID_PATTERN.test(jobId)) return false;
+    const now = options.now ?? new Date();
+    const leaseMs = Math.max(1_000, Math.floor(options.leaseMs ?? SHARE_ASYNC_JOB_DEFAULT_LEASE_MS));
+    const leaseExpiresAt = new Date(now.getTime() + leaseMs);
     const result = await this.db.query(
       `/* share-async-jobs:mark-processing */
        update share_extension_async_jobs
-       set status = 'processing', updated_at = now()
-       where id = $1 and status = 'queued'
+       set status = 'processing',
+           lease_expires_at = $2,
+           updated_at = $3
+       where id = $1
+         and (
+           status = 'queued'
+           or (status = 'processing' and (lease_expires_at is null or lease_expires_at <= $3))
+         )
        returning id::text as id`,
-      [jobId],
+      [jobId, leaseExpiresAt, now],
     );
     return (result.rowCount ?? result.rows.length) > 0;
+  }
+
+  async listRecoverableJobs(
+    options: { limit?: number; now?: Date } = {},
+  ): Promise<ShareAsyncJobRecord[]> {
+    const now = options.now ?? new Date();
+    const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? SHARE_ASYNC_JOB_DEFAULT_RECOVERY_BATCH_SIZE)));
+    const { rows } = await this.db.query(
+      `/* share-async-jobs:list-recoverable */
+       select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+              request_hash, status, result_payload, place_count, error_code,
+              lease_expires_at, created_at, updated_at
+       from share_extension_async_jobs
+       where status = 'queued'
+          or (status = 'processing' and (lease_expires_at is null or lease_expires_at <= $1))
+       order by created_at asc, id asc
+       limit $2`,
+      [now, limit],
+    );
+    return rows.map((row) => jobFromRow(row));
   }
 
   async markReadyForReview(
@@ -364,10 +428,12 @@ export class ShareAsyncJobStore {
            result_payload = $2::jsonb,
            place_count = $3,
            error_code = null,
+           lease_expires_at = null,
            updated_at = now()
        where id = $1 and status in ('queued', 'processing')
-       returning id::text as id, user_id, source_url, caption, idempotency_key,
-                 request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
+       returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+                 request_hash, status, result_payload, place_count, error_code,
+                 lease_expires_at, created_at, updated_at`,
       [jobId, serialized, safeCount],
     );
     return rows[0] ? jobFromRow(rows[0]) : null;
@@ -381,10 +447,12 @@ export class ShareAsyncJobStore {
        update share_extension_async_jobs
        set status = 'failed',
            error_code = $2,
+           lease_expires_at = null,
            updated_at = now()
        where id = $1 and status in ('queued', 'processing')
-       returning id::text as id, user_id, source_url, caption, idempotency_key,
-                 request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
+       returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+                 request_hash, status, result_payload, place_count, error_code,
+                 lease_expires_at, created_at, updated_at`,
       [jobId, boundedCode],
     );
     return rows[0] ? jobFromRow(rows[0]) : null;
@@ -395,8 +463,9 @@ export class ShareAsyncJobStore {
     if (!UUID_PATTERN.test(jobId)) return null;
     const { rows } = await this.db.query(
       `/* share-async-jobs:get-owner */
-       select id::text as id, user_id, source_url, caption, idempotency_key,
-              request_hash, status, result_payload, place_count, error_code, created_at, updated_at
+       select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+              request_hash, status, result_payload, place_count, error_code,
+              lease_expires_at, created_at, updated_at
        from share_extension_async_jobs
        where id = $1 and user_id = $2
        limit 1`,
@@ -446,7 +515,13 @@ function runWithTimeout<T>(
 export class ShareAsyncJobRunner {
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly timeoutMs: number;
+  private readonly leaseMs: number;
+  private readonly recoveryIntervalMs: number;
+  private readonly recoveryBatchSize: number;
+  private readonly now: () => Date;
   private readonly logger: (event: Record<string, unknown>) => void;
+  private recoveryTimer: ReturnType<typeof setInterval> | null = null;
+  private recoveryInFlight = false;
 
   constructor(private readonly deps: {
     store: ShareAsyncJobStore;
@@ -454,35 +529,108 @@ export class ShareAsyncJobRunner {
     pushTokenStore?: Pick<DevicePushTokenStore, "listForUser" | "remove">;
     apnsNotifier?: Pick<ApnsNotifier, "send">;
     timeoutMs?: number;
+    leaseMs?: number;
+    recoveryIntervalMs?: number;
+    recoveryBatchSize?: number;
+    now?: () => Date;
     logger?: (event: Record<string, unknown>) => void;
   }) {
     this.timeoutMs = deps.timeoutMs ?? SHARE_ASYNC_JOB_DEFAULT_TIMEOUT_MS;
+    this.leaseMs = deps.leaseMs ?? Math.max(this.timeoutMs + 15_000, SHARE_ASYNC_JOB_DEFAULT_LEASE_MS);
+    this.recoveryIntervalMs = deps.recoveryIntervalMs ?? SHARE_ASYNC_JOB_DEFAULT_RECOVERY_INTERVAL_MS;
+    this.recoveryBatchSize = deps.recoveryBatchSize ?? SHARE_ASYNC_JOB_DEFAULT_RECOVERY_BATCH_SIZE;
+    this.now = deps.now ?? (() => new Date());
     this.logger = deps.logger ?? ((event) => console.info(JSON.stringify(event)));
   }
 
-  schedule(job: ShareAsyncJobRecord, input: ShareAsyncJobCreateInput): void {
+  shouldScheduleRecovered(job: ShareAsyncJobRecord): boolean {
+    if (this.inFlight.has(job.id)) return false;
+    return isShareAsyncJobRecoverable(job, this.now());
+  }
+
+  schedule(job: ShareAsyncJobRecord, input?: ShareAsyncJobCreateInput): void {
     if (this.inFlight.has(job.id)) return;
     setImmediate(() => {
       void this.runJob(job, input);
     });
   }
 
-  async runJob(job: ShareAsyncJobRecord, input: ShareAsyncJobCreateInput): Promise<void> {
+  async runJob(job: ShareAsyncJobRecord, input?: ShareAsyncJobCreateInput): Promise<void> {
     const existing = this.inFlight.get(job.id);
     if (existing) return existing;
 
-    const promise = this.executeInternal(job, input).finally(() => {
+    const effectiveInput: ShareAsyncJobCreateInput = {
+      sourceUrl: input?.sourceUrl ?? job.sourceUrl,
+      ...(input?.caption !== undefined
+        ? { caption: input.caption }
+        : job.caption !== null
+          ? { caption: job.caption }
+          : {}),
+      ...(input?.ocrText !== undefined
+        ? { ocrText: input.ocrText }
+        : job.ocrText !== null
+          ? { ocrText: job.ocrText }
+          : {}),
+      ...(input?.idempotencyKey !== undefined
+        ? { idempotencyKey: input.idempotencyKey }
+        : job.idempotencyKey !== null
+          ? { idempotencyKey: job.idempotencyKey }
+          : {}),
+    };
+
+    const promise = this.executeInternal(job, effectiveInput).finally(() => {
       this.inFlight.delete(job.id);
     });
     this.inFlight.set(job.id, promise);
     return promise;
   }
 
+  async recoverPendingJobs(
+    options: { limit?: number; now?: Date } = {},
+  ): Promise<number> {
+    if (this.recoveryInFlight) return 0;
+    this.recoveryInFlight = true;
+    try {
+      const now = options.now ?? this.now();
+      const limit = options.limit ?? this.recoveryBatchSize;
+      const jobs = await this.deps.store.listRecoverableJobs({ limit, now });
+      const pending = jobs.filter((job) => !this.inFlight.has(job.id));
+      if (pending.length === 0) return 0;
+      await Promise.all(pending.map((job) => this.runJob(job)));
+      return pending.length;
+    } finally {
+      this.recoveryInFlight = false;
+    }
+  }
+
+  startRecoveryLoop(): void {
+    if (this.recoveryTimer) return;
+    const sweep = () => {
+      void this.recoverPendingJobs().catch((error) => {
+        this.logger({
+          event: "share_async_job_recovery_error",
+          reason: error instanceof Error ? error.message : "unknown",
+        });
+      });
+    };
+    setImmediate(sweep);
+    this.recoveryTimer = setInterval(sweep, this.recoveryIntervalMs);
+    this.recoveryTimer.unref?.();
+  }
+
+  stopRecoveryLoop(): void {
+    if (!this.recoveryTimer) return;
+    clearInterval(this.recoveryTimer);
+    this.recoveryTimer = null;
+  }
+
   private async executeInternal(
     job: ShareAsyncJobRecord,
     input: ShareAsyncJobCreateInput,
   ): Promise<void> {
-    const claimed = await this.deps.store.markProcessing(job.id).catch(() => false);
+    const claimed = await this.deps.store
+      .markProcessing(job.id, { leaseMs: this.leaseMs, now: this.now() })
+      .catch(() => false);
     if (!claimed) return;
 
     try {
@@ -563,6 +711,7 @@ export class ShareAsyncJobRunner {
 }
 
 export function createShareAsyncExtractionExecutor(deps: {
+  analysisUsageStore: AnalysisUsageStore;
   ownerCacheForUser: (userId: string) => Parameters<typeof composeLayeredExtractionCache>[0]["ownerCache"];
   publicCache: PublicUrlExtractionCache;
   search: NonNullable<Parameters<typeof analyzeSocialCaption>[1]>["search"];
@@ -570,40 +719,94 @@ export function createShareAsyncExtractionExecutor(deps: {
   runRecovery?: typeof runSourceSearchRecovery;
 }): ShareAsyncExtractionExecutor {
   const executeRecovery = deps.runRecovery ?? runSourceSearchRecovery;
-  return async ({ userId, sourceUrl, caption, ocrText }) => {
-    const ownerCache = deps.ownerCacheForUser(userId);
-    const recovery: SourceSearchOutput = await executeRecovery(
-      {
-        sourceUrl,
-        semanticSourceText: caption,
-        ...(ocrText !== undefined ? { ocrText } : {}),
-      },
-      undefined,
-      undefined,
-      {
-        includeMediaEvidence: true,
-        semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
-          cache: composeLayeredExtractionCache({
-            ownerCache,
-            publicCache: deps.publicCache,
-            provenance: context?.provenance ?? { kind: "owner_private" },
-          }),
-          search: deps.search,
-        }),
-      },
-    );
-    const verifiedPlaceIds = [...new Set(
-      recovery.candidates
-        .filter((candidate) => candidate.quickFacts?.needsBranchConfirmation !== true)
-        .map((candidate) => candidate.placeId?.trim() || candidate.googlePlaceId?.trim())
-        .filter((value): value is string => Boolean(value)),
-    )];
-    const savedPlaceIds = verifiedPlaceIds.length > 0
-      ? await deps.lookupSavedPlaceIds(userId, verifiedPlaceIds).catch(() => undefined)
-      : undefined;
-    // Async Share Extension jobs land candidates as ready_for_review only;
-    // explicit user confirmation in the app is required before writing to places.
-    return shareExtensionAnalysisResponse(userId, recovery, { savedPlaceIds });
+  return async ({ jobId, userId, sourceUrl, caption, ocrText, signal }) => {
+    let analysisId = jobId;
+    let usageStarted = false;
+    let usageFinished = false;
+    const finishUsage = async (
+      outcome: "review_candidate" | "source_only" | "failed" | "cancelled",
+      rethrow: boolean,
+    ): Promise<void> => {
+      if (!usageStarted || usageFinished) return;
+      usageFinished = true;
+      try {
+        await deps.analysisUsageStore.finish(userId, analysisId, outcome, []);
+      } catch (error) {
+        if (rethrow) throw error;
+      }
+    };
+    const onAbort = () => {
+      void finishUsage("cancelled", false);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      try {
+        await deps.analysisUsageStore.start(userId, analysisId, false, false);
+      } catch (error) {
+        if (error instanceof AnalysisControlError && error.code === "analysis_closed") {
+          analysisId = randomUUID();
+          await deps.analysisUsageStore.start(userId, analysisId, false, true);
+        } else {
+          throw error;
+        }
+      }
+      usageStarted = true;
+      if (signal.aborted) {
+        await finishUsage("cancelled", false);
+        throw new ShareAsyncJobError(408, "Share async extraction aborted", "timeout");
+      }
+
+      const ownerCache = deps.ownerCacheForUser(userId);
+      const recovery: SourceSearchOutput = await withAnalysisUsage(
+        deps.analysisUsageStore,
+        userId,
+        analysisId,
+        () => executeRecovery(
+          {
+            sourceUrl,
+            semanticSourceText: caption,
+            ...(ocrText !== undefined ? { ocrText } : {}),
+          },
+          undefined,
+          undefined,
+          {
+            includeMediaEvidence: true,
+            semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
+              cache: composeLayeredExtractionCache({
+                ownerCache,
+                publicCache: deps.publicCache,
+                provenance: context?.provenance ?? { kind: "owner_private" },
+              }),
+              search: deps.search,
+            }),
+          },
+        ),
+      );
+      const providerFailed = recovery.receipt.failureReason?.kind === "provider_failure";
+      await finishUsage(
+        providerFailed ? "failed" : recovery.candidates.length > 0 ? "review_candidate" : "source_only",
+        true,
+      );
+
+      const verifiedPlaceIds = [...new Set(
+        recovery.candidates
+          .filter((candidate) => candidate.quickFacts?.needsBranchConfirmation !== true)
+          .map((candidate) => candidate.placeId?.trim() || candidate.googlePlaceId?.trim())
+          .filter((value): value is string => Boolean(value)),
+      )];
+      const savedPlaceIds = verifiedPlaceIds.length > 0
+        ? await deps.lookupSavedPlaceIds(userId, verifiedPlaceIds).catch(() => undefined)
+        : undefined;
+      // Async Share Extension jobs land candidates as ready_for_review only;
+      // explicit user confirmation in the app is required before writing to places.
+      return shareExtensionAnalysisResponse(userId, recovery, { savedPlaceIds });
+    } catch (error) {
+      await finishUsage(signal.aborted ? "cancelled" : "failed", false);
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
   };
 }
 
@@ -665,12 +868,14 @@ function jobFromRow(row: Record<string, unknown> | undefined): ShareAsyncJobReco
     userId: row.user_id,
     sourceUrl: row.source_url,
     caption: typeof row.caption === "string" ? row.caption : null,
+    ocrText: typeof row.ocr_text === "string" ? row.ocr_text : null,
     idempotencyKey: typeof row.idempotency_key === "string" ? row.idempotency_key : null,
     requestHash: row.request_hash,
     status: row.status as ShareAsyncJobStatus,
     resultPayload,
     placeCount,
     errorCode: typeof row.error_code === "string" ? row.error_code : null,
+    leaseExpiresAt: isoTimestamp(row.lease_expires_at),
     createdAt: isoTimestamp(row.created_at),
     updatedAt: isoTimestamp(row.updated_at),
   };

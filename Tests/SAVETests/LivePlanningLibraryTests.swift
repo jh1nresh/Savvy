@@ -1874,6 +1874,7 @@ final class LivePlanningLibraryTests: XCTestCase {
     func testVisitedAtPersistedOnPlaceWorksWhenLocalVisitStoreIsEmpty() {
         let now = Date(timeIntervalSince1970: 1_765_500_000)
         var visited = savedPlace(name: "Visited Bakery", address: "Taipei", lat: 25.03, lon: 121.54, category: .cafe, status: .visited)
+        visited.createdAt = now.addingTimeInterval(-10 * 86_400)
         visited.visitedAt = now
 
         XCTAssertEqual(SavvyMoseyHomeView.effectiveWalkDate(for: visited, visitDates: [:]), now)
@@ -1882,6 +1883,114 @@ final class LivePlanningLibraryTests: XCTestCase {
             SavvyMoseyHomeView.cardDateLabel(for: visited, visitDates: [:], language: .english, now: now),
             "Today"
         )
+        let streak = LiveMoseyStreakCalculator.compute(
+            places: [visited],
+            visitDates: [:],
+            visitDayHistory: [:],
+            today: now
+        )
+        XCTAssertEqual(streak.currentStreakDays, 1, "Persisted visitedAt must credit today's streak even when local visitDates is empty")
+        XCTAssertEqual(streak.days.last?.places.map(\.id), [visited.id])
+    }
+
+    func testWorkflowDecisionPayloadAndLocalVaultPreserveStructuredMetadata() throws {
+        let refreshedAt = Date(timeIntervalSince1970: 1_765_400_000)
+        let visitedAt = Date(timeIntervalSince1970: 1_765_500_000)
+        let periods = [SavePlaceOpeningPeriod(day: 2, openMinutes: 1080, closeMinutes: 1380)]
+        let weekdayHours = ["Tuesday: 6:00 – 11:00 PM"]
+        let mergedSources = [
+            PlaceSourceRecord(
+                platform: .instagram,
+                sourceUrl: "https://www.instagram.com/p/abc123/",
+                handle: "@creator_b",
+                savedAt: refreshedAt
+            )
+        ]
+
+        var place = savedPlace(
+            name: "MUME",
+            address: "No. 28, Siwei Rd, Da'an District, Taipei",
+            lat: 25.0352,
+            lon: 121.5488,
+            category: .food,
+            status: .visited
+        )
+        place.openingHours = "6:00 – 11:00 PM"
+        place.openingPeriods = periods
+        place.weekdayHours = weekdayHours
+        place.reservable = true
+        place.bookingUrl = "https://inline.app/booking/mume"
+        place.bookingProvider = "inline"
+        place.hoursRefreshedAt = refreshedAt
+        place.visitedAt = visitedAt
+        place.mergedSources = mergedSources
+
+        let draft = PlaceRecoveryDecisionDraft(
+            action: "confirm",
+            candidateId: nil,
+            finalPlaceId: place.id,
+            finalPlace: place,
+            reasonCode: nil,
+            editedPayload: [:],
+            reason: nil
+        )
+        let finalPlacePayload = try XCTUnwrap(draft.body["final_place"] as? [String: Any])
+        let memoryMeta = try XCTUnwrap(finalPlacePayload["memory_meta"] as? [String: Any])
+        XCTAssertEqual(memoryMeta["bookingUrl"] as? String, "https://inline.app/booking/mume")
+        XCTAssertEqual(memoryMeta["bookingProvider"] as? String, "inline")
+        XCTAssertEqual(memoryMeta["reservable"] as? Bool, true)
+        XCTAssertEqual(memoryMeta["weekdayHours"] as? [String], weekdayHours)
+        XCTAssertNotNil(memoryMeta["openingPeriods"])
+        XCTAssertNotNil(memoryMeta["visitedAt"])
+        XCTAssertNotNil(memoryMeta["sources"])
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vaultURL = directory.appendingPathComponent("vault.json")
+        let vault = SaveLocalVaultService(overrideVaultURL: vaultURL)
+
+        _ = try vault.saveConfirmedPlace(place, ownerSubject: "user-1")
+        let reloadedConfirmed = try XCTUnwrap(SaveLocalVaultService(overrideVaultURL: vaultURL).confirmedPlaces().first)
+        XCTAssertEqual(reloadedConfirmed.openingHours, "6:00 – 11:00 PM")
+        XCTAssertEqual(reloadedConfirmed.openingPeriods, periods)
+        XCTAssertEqual(reloadedConfirmed.weekdayHours, weekdayHours)
+        XCTAssertEqual(reloadedConfirmed.reservable, true)
+        XCTAssertEqual(reloadedConfirmed.bookingUrl, "https://inline.app/booking/mume")
+        XCTAssertEqual(reloadedConfirmed.bookingProvider, "inline")
+        XCTAssertEqual(reloadedConfirmed.hoursRefreshedAt, refreshedAt)
+        XCTAssertEqual(reloadedConfirmed.visitedAt, visitedAt)
+        XCTAssertEqual(reloadedConfirmed.mergedSources, mergedSources)
+
+        let pending = PendingReviewCandidate(
+            ownerSubject: "user-1",
+            candidateName: "MUME Review",
+            address: "No. 28, Siwei Rd, Taipei",
+            category: "food",
+            latitude: 25.0352,
+            longitude: 121.5488,
+            sourceURL: "https://www.threads.com/@savvysave_/post/review1",
+            sourceText: "Great dinner spot",
+            evidence: ["Source URL: https://www.threads.com/@savvysave_/post/review1"],
+            confidence: 0.9,
+            missingInfo: [],
+            savedAt: refreshedAt,
+            openingHours: "6:00 – 11:00 PM",
+            weekdayHours: weekdayHours,
+            openingPeriods: periods,
+            reservable: true,
+            bookingUrl: "https://inline.app/booking/mume",
+            bookingProvider: "inline",
+            hoursRefreshedAt: refreshedAt
+        )
+        _ = try vault.saveReviewCandidate(pending)
+        let reloadedReview = try XCTUnwrap(SaveLocalVaultService(overrideVaultURL: vaultURL).reviewCandidates().first)
+        XCTAssertEqual(reloadedReview.openingHours, "6:00 – 11:00 PM")
+        XCTAssertEqual(reloadedReview.openingPeriods, periods)
+        XCTAssertEqual(reloadedReview.weekdayHours, weekdayHours)
+        XCTAssertEqual(reloadedReview.reservable, true)
+        XCTAssertEqual(reloadedReview.bookingUrl, "https://inline.app/booking/mume")
+        XCTAssertEqual(reloadedReview.bookingProvider, "inline")
+        XCTAssertEqual(reloadedReview.hoursRefreshedAt, refreshedAt)
     }
 
     func testPlaceBusinessEnricherPersistsAllWeekdayHoursPeriodsReservableAndBooking() async throws {

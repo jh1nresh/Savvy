@@ -154,14 +154,46 @@ final class TripHoursAnnotatorTests: XCTestCase {
     }
 
     func testGoogleTripHoursServiceReusesPersistedOpeningPeriodsWithoutNetwork() async {
+        let now = Date(timeIntervalSince1970: 1_765_500_000)
         var place = makePlace("Cached Hours Ramen")
         place.openingPeriods = [SavePlaceOpeningPeriod(day: 1, openMinutes: 660, closeMinutes: 1260)]
+        place.hoursRefreshedAt = now.addingTimeInterval(-3 * 86_400)
         let failingService = CountingFailGooglePlacesService()
-        let service = GoogleTripHoursService(placesService: failingService)
+        let service = GoogleTripHoursService(placesService: failingService, now: { now })
 
         let resolved = await service.openingHours(for: place)
         XCTAssertEqual(resolved?.periods, place.openingPeriods)
-        XCTAssertEqual(failingService.detailCalls, 0, "Persisted openingPeriods must avoid Google Places API calls")
+        XCTAssertEqual(failingService.detailCalls, 0, "Fresh persisted openingPeriods must avoid Google Places API calls")
+    }
+
+    func testGoogleTripHoursServiceRefreshesExpiredHoursAndFallsBackOffline() async {
+        let now = Date(timeIntervalSince1970: 1_765_500_000)
+        let stalePeriods = [SavePlaceOpeningPeriod(day: 1, openMinutes: 660, closeMinutes: 1260)]
+        let freshPeriods = [SavePlaceOpeningPeriod(day: 1, openMinutes: 600, closeMinutes: 1320)]
+        var place = makePlace("Expired Hours Ramen")
+        place.openingPeriods = stalePeriods
+        place.hoursRefreshedAt = now.addingTimeInterval(-45 * 86_400)
+        place.businessPhotoUrls = (0..<5).map { "https://example.com/photo-\($0).jpg" }
+        place.googleRating = 4.5
+        place.priceRange = "$$"
+        place.openingHours = "11:00 AM – 9:00 PM"
+
+        XCTAssertTrue(
+            PlaceBusinessEnricher.needsEnrichment(place, now: now),
+            "Expired persisted openingPeriods must trigger enrichment refresh"
+        )
+
+        let liveStub = CountingSuccessGooglePlacesService(periods: freshPeriods)
+        let onlineService = GoogleTripHoursService(placesService: liveStub, now: { now })
+        let refreshed = await onlineService.openingHours(for: place)
+        XCTAssertEqual(liveStub.detailCalls, 1)
+        XCTAssertEqual(refreshed?.periods, freshPeriods)
+
+        let offlineStub = CountingFailGooglePlacesService()
+        let offlineService = GoogleTripHoursService(placesService: offlineStub, now: { now })
+        let fallback = await offlineService.openingHours(for: place)
+        XCTAssertEqual(offlineStub.detailCalls, 1)
+        XCTAssertEqual(fallback?.periods, stalePeriods, "Offline refresh failure must fall back to persisted openingPeriods")
     }
 
     // MARK: - Annotation
@@ -362,6 +394,32 @@ private final class CountingFailGooglePlacesService: GooglePlacesServiceProtocol
     func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
         detailCalls += 1
         throw GooglePlacesError.noResults
+    }
+    func photoURL(reference: String, maxWidth: Int) -> URL? { nil }
+}
+
+private final class CountingSuccessGooglePlacesService: GooglePlacesServiceProtocol {
+    let periods: [SavePlaceOpeningPeriod]
+    var detailCalls = 0
+    init(periods: [SavePlaceOpeningPeriod]) { self.periods = periods }
+    func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] { [] }
+    func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
+        detailCalls += 1
+        return GooglePlaceDetails(
+            placeId: placeId,
+            name: "Refreshed",
+            formattedAddress: "Tokyo",
+            latitude: 35.68,
+            longitude: 139.76,
+            rating: 4.6,
+            priceLevel: 2,
+            openingHours: nil,
+            phoneNumber: nil,
+            websiteUrl: nil,
+            photoReferences: nil,
+            types: ["restaurant"],
+            openingPeriods: periods
+        )
     }
     func photoURL(reference: String, maxWidth: Int) -> URL? { nil }
 }

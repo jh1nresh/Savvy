@@ -2241,6 +2241,11 @@ struct PlaceRecoveryDecisionDraft: Equatable {
         if let value = finalPlace.googleRating { payload["google_rating"] = value }
         if let value = finalPlace.googlePriceLevel { payload["google_price_level"] = value }
         if let value = finalPlace.openingHours { payload["opening_hours"] = value }
+        if let meta = finalPlace.memoryMetaForPersistence(),
+           !meta.isEmpty,
+           let encoded = try? meta.jsonObject() {
+            payload["memory_meta"] = encoded
+        }
         return payload
     }
 }

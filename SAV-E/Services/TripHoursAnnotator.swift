@@ -150,19 +150,24 @@ protocol TripHoursProviding: Sendable {
     func openingHours(for place: Place) async -> SavePlaceOpeningHours?
 }
 
-/// Fetches structured hours from persisted `Place.openingPeriods` first,
-/// falling back to Google Place Details. Best-effort: any miss is unknown hours.
+/// Fetches fresh structured hours from persisted `Place.openingPeriods` first,
+/// refreshing from Google Place Details when missing or expired (keeping persisted
+/// schedules as an offline fallback). Best-effort: any miss is unknown hours.
 struct GoogleTripHoursService: TripHoursProviding {
     var placesService: GooglePlacesServiceProtocol = GooglePlacesService.shared
+    var now: @Sendable () -> Date = { Date() }
 
     func openingHours(for place: Place) async -> SavePlaceOpeningHours? {
-        if let persisted = place.structuredOpeningHours {
+        let persisted = place.structuredOpeningHours
+        if let persisted, !PlaceBusinessEnricher.needsStructuredHoursRefresh(place, now: now()) {
             return persisted
         }
-        guard let googlePlaceId = place.googlePlaceId, !googlePlaceId.isEmpty else { return nil }
+        guard let googlePlaceId = place.googlePlaceId, !googlePlaceId.isEmpty else {
+            return persisted
+        }
         guard let details = try? await placesService.getPlaceDetails(placeId: googlePlaceId),
               let periods = details.openingPeriods, !periods.isEmpty else {
-            return nil
+            return persisted
         }
         return SavePlaceOpeningHours(periods: periods)
     }

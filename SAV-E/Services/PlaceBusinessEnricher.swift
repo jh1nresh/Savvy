@@ -26,12 +26,16 @@ enum PlaceBusinessEnricher {
     /// Places below this depth re-enrich (Google returns up to 6 here).
     static let desiredPhotoDepth = 5
 
-    /// Whether the place is still missing details worth fetching.
-    static func needsEnrichment(_ place: Place) -> Bool {
-        place.businessPhotoURLStrings.count < desiredPhotoDepth ||
+    /// Whether the place is still missing details worth fetching, or its
+    /// persisted structured opening periods have expired past `maxAge`.
+    static func needsEnrichment(_ place: Place, now: Date = Date()) -> Bool {
+        let hasExpiredStructuredHours = (place.openingPeriods?.isEmpty == false)
+            && needsStructuredHoursRefresh(place, now: now)
+        return place.businessPhotoURLStrings.count < desiredPhotoDepth ||
             place.googleRating == nil ||
             place.priceRange == nil ||
-            place.openingHours == nil
+            place.openingHours == nil ||
+            hasExpiredStructuredHours
     }
 
     /// Whether structured opening hours (`openingPeriods`) are missing or older than `maxAge`.
@@ -59,7 +63,7 @@ enum PlaceBusinessEnricher {
         if LivePlanningReviewFixture.isRequested { return nil }
 #endif
         guard mapsPlatformAllowed else { return nil }
-        guard refreshPhotos || needsEnrichment(place) else { return nil }
+        guard refreshPhotos || needsEnrichment(place, now: now) else { return nil }
         guard let update = await businessDetails(for: place, service: service, now: now) else { return nil }
 
         var updated = place

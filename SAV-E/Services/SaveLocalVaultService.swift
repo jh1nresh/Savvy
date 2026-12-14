@@ -427,7 +427,14 @@ final class SaveLocalVaultService: Sendable {
             createdAt: candidate.savedAt,
             googlePlaceId: candidate.isSourceOnly ? nil : candidate.googlePlaceId,
             semanticSource: candidate.semanticSource,
-            ownerSubject: candidate.ownerSubject
+            ownerSubject: candidate.ownerSubject,
+            openingHours: candidate.openingHours,
+            weekdayHours: candidate.weekdayHours,
+            openingPeriods: candidate.openingPeriods,
+            reservable: candidate.reservable,
+            bookingUrl: candidate.bookingUrl,
+            bookingProvider: candidate.bookingProvider,
+            hoursRefreshedAt: candidate.hoursRefreshedAt
         )
         guard let recordID else {
             return try upsertReviewRecord(record, matchSourceIdentity: true)
@@ -478,7 +485,14 @@ final class SaveLocalVaultService: Sendable {
             createdAt: candidate.createdAt,
             googlePlaceId: candidate.googlePlaceId,
             semanticSource: candidate.semanticSource,
-            ownerSubject: candidate.ownerSubject
+            ownerSubject: candidate.ownerSubject,
+            openingHours: candidate.openingHours,
+            weekdayHours: candidate.weekdayHours,
+            openingPeriods: candidate.openingPeriods,
+            reservable: candidate.reservable,
+            bookingUrl: candidate.bookingUrl,
+            bookingProvider: candidate.bookingProvider,
+            hoursRefreshedAt: candidate.hoursRefreshedAt
         )
         if preservingParkedContext && candidate.isUnplacedInbox {
             record.parkedReviewCandidate = candidate
@@ -612,6 +626,17 @@ final class SaveLocalVaultService: Sendable {
             ?? SaveSourceHandle.stored(existing.sourceHandle)
         merged.ownerSubject = existing.ownerSubject ?? incoming.ownerSubject
         merged.parkedReviewCandidate = incoming.parkedReviewCandidate ?? existing.parkedReviewCandidate
+        merged.openingHours = merged.openingHours ?? incoming.openingHours ?? existing.openingHours
+        merged.weekdayHours = (merged.weekdayHours?.isEmpty == false ? merged.weekdayHours : nil)
+            ?? (incoming.weekdayHours?.isEmpty == false ? incoming.weekdayHours : nil)
+            ?? existing.weekdayHours
+        merged.openingPeriods = (merged.openingPeriods?.isEmpty == false ? merged.openingPeriods : nil)
+            ?? (incoming.openingPeriods?.isEmpty == false ? incoming.openingPeriods : nil)
+            ?? existing.openingPeriods
+        merged.reservable = merged.reservable ?? incoming.reservable ?? existing.reservable
+        merged.bookingUrl = merged.bookingUrl ?? incoming.bookingUrl ?? existing.bookingUrl
+        merged.bookingProvider = merged.bookingProvider ?? incoming.bookingProvider ?? existing.bookingProvider
+        merged.hoursRefreshedAt = merged.hoursRefreshedAt ?? incoming.hoursRefreshedAt ?? existing.hoursRefreshedAt
         return merged
     }
 
@@ -654,7 +679,16 @@ final class SaveLocalVaultService: Sendable {
                     sourceImageUrl: GooglePlacesPhotoURL.persistableString(place.sourceImageUrl),
                     businessPhotoUrls: PlaceBusinessPhotoPersistence.importedRemoteURLs(place.businessPhotoUrls),
                     mergedPlaceIDs: place.mergedPlaceIDs,
-                    ownerSubject: ownerSubject
+                    ownerSubject: ownerSubject,
+                    openingHours: place.openingHours,
+                    weekdayHours: place.weekdayHours,
+                    openingPeriods: place.openingPeriods,
+                    reservable: place.reservable,
+                    bookingUrl: place.bookingUrl,
+                    bookingProvider: place.bookingProvider,
+                    hoursRefreshedAt: place.hoursRefreshedAt,
+                    visitedAt: place.visitedAt,
+                    mergedSources: place.mergedSources
                 )
                 records.removeAll { record in
                     record.state == .confirmedPlace
@@ -1173,7 +1207,14 @@ private extension SaveMemoryRecord {
             googlePlaceId: googlePlaceId,
             category: category,
             semanticSource: semanticSource,
-            ownerSubject: ownerSubject
+            ownerSubject: ownerSubject,
+            openingHours: openingHours,
+            weekdayHours: weekdayHours,
+            openingPeriods: openingPeriods,
+            reservable: reservable,
+            bookingUrl: bookingUrl,
+            bookingProvider: bookingProvider,
+            hoursRefreshedAt: hoursRefreshedAt
         )
         if let parked = parkedReviewCandidate,
            parked.id == id, parked.ownerSubject == ownerSubject,
@@ -1230,7 +1271,7 @@ private extension SaveMemoryRecord {
             recommender: sourceHandle,
             googleRating: nil,
             googlePriceLevel: nil,
-            openingHours: nil,
+            openingHours: openingHours,
             createdAt: createdAt,
             visibility: .privateMemory,
             socialSignal: nil,
@@ -1247,7 +1288,15 @@ private extension SaveMemoryRecord {
                 if trimmed == sourceText { return false }
                 if let sourceURL, trimmed == "Source URL: \(sourceURL)" { return false }
                 return true
-            }.nilIfEmpty
+            }.nilIfEmpty,
+            openingPeriods: openingPeriods,
+            weekdayHours: weekdayHours,
+            reservable: reservable,
+            bookingUrl: bookingUrl,
+            bookingProvider: bookingProvider,
+            hoursRefreshedAt: hoursRefreshedAt,
+            visitedAt: visitedAt,
+            mergedSources: mergedSources
         )
     }
 }

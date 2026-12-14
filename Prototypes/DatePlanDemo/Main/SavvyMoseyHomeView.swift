@@ -4170,9 +4170,9 @@ enum LiveMoseyStreakCalculator {
             }
         }
 
-        // 2. Merge latest per-place visit dates / createdAt timestamps for full backward compatibility
+        // 2. Merge latest per-place visit dates / persisted visitedAt / createdAt timestamps for full backward compatibility
         for place in places where place.status == .visited {
-            let effectiveDate = visitDates[place.id] ?? place.createdAt
+            let effectiveDate = visitDates[place.id] ?? place.visitedAt ?? place.createdAt
             let k = dayKey(for: effectiveDate, calendar: calendar)
             if seenPerDay[k, default: []].insert(place.id).inserted {
                 byKey[k, default: []].append(place)

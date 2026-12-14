@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { canonicalSourceURL } from "./linkPlaceIntelligence.js";
 import {
+  isValidShareSessionTokenFormat,
   normalizeShareAnalyzeInput,
   shareAnalysisInputHash,
   shareExtensionAnalysisResponse,
@@ -11,7 +13,8 @@ import {
   ShareExtensionSessionError,
   ShareExtensionSessionStore,
 } from "./shareExtensionSessions.js";
-import { runSourceSearchRecovery } from "./sourceSearchWorker.js";
+import type { SemanticAnalysisResult } from "./socialSemanticExtraction.js";
+import { runSourceSearchRecovery, semanticRecoveryCandidates } from "./sourceSearchWorker.js";
 
 type Row = Record<string, any>;
 
@@ -477,4 +480,109 @@ test("Share Extension media/thumbnail OCR recovery activates only on zero verifi
   assert.ok(elapsedMs < 1_000, `media timeout must bound latency, took ${elapsedMs}ms`);
   assert.equal(timedOut.semanticStatus, "analysis_pending");
   assert.equal(timedOut.receipt.failureReason?.kind, "provider_failure");
+});
+
+test("Overlord P0-1 hardening: rejects CRLF/control-char URLs, NUL bytes in caption/ocr_text, and malformed tokens before DB", async () => {
+  const validAnalysisId = randomUUID();
+  const hostileUrls = [
+    "https://insta\r\ngram.com/p/abc",
+    "https://instagram.com/p/abc\r\nX-Injected: 1",
+    "https://instagram.com/p/abc\tinjected",
+    "https://instagram.com/p/abc\u0000evil",
+    "https://instagram.com@evil.com/p/abc",
+    "https://instagram.com:8443/p/abc",
+  ];
+  for (const badUrl of hostileUrls) {
+    assert.throws(
+      () => normalizeShareAnalyzeInput({ source_url: badUrl, analysis_id: validAnalysisId }),
+      (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 400,
+    );
+    assert.equal(canonicalSourceURL(badUrl), undefined);
+  }
+
+  // NUL bytes in caption or ocr_text must be rejected with 400 before DB/provider use
+  assert.throws(
+    () => normalizeShareAnalyzeInput({
+      source_url: "https://instagram.com/p/abc",
+      caption: "Great ramen\u0000injected",
+      analysis_id: validAnalysisId,
+    }),
+    (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 400,
+  );
+  assert.throws(
+    () => normalizeShareAnalyzeInput({
+      source_url: "https://instagram.com/p/abc",
+      ocr_text: "Menu\u0000byte",
+      analysis_id: validAnalysisId,
+    }),
+    (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 400,
+  );
+
+  // Pre-DB token format guard rejects malformed tokens with 401 and 0 DB queries
+  let dbCalls = 0;
+  const store = new ShareExtensionSessionStore({
+    query: async () => { dbCalls += 1; return { rows: [] }; },
+    connect: async () => { throw new Error("should not connect"); },
+  } as any);
+  for (const badToken of ["", "short", "invalid-short-token", "has spaces " + "a".repeat(40), "a".repeat(200)]) {
+    assert.equal(isValidShareSessionTokenFormat(badToken), false);
+    await assert.rejects(
+      () => store.authorize(badToken),
+      (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 401,
+    );
+  }
+  assert.equal(dbCalls, 0);
+  assert.equal(isValidShareSessionTokenFormat("A".repeat(43)), true);
+
+  // Server header guard enforces the same pre-DB token format regex
+  const serverSource = await readFile(new URL("../src/server.ts", import.meta.url), "utf8");
+  const tokenGuard = serverSource.slice(
+    serverSource.indexOf("function requiredShareExtensionToken"),
+    serverSource.indexOf("function requestAnalysisId"),
+  );
+  assert.match(tokenGuard, /\^\[A-Za-z0-9_-\]\{32,128\}\$/);
+});
+
+test("Overlord P0-1 hardening: dish resolution strips XSS, javascript/data URIs, bidi/control chars, and venue/sibling mimicry", () => {
+  const semanticResult: SemanticAnalysisResult = {
+    status: "ready",
+    venues: [
+      {
+        name: { value: "鼎泰豐", quote: "鼎泰豐 信義店", source: "caption" },
+        branch: { value: "信義店", quote: "鼎泰豐 信義店", source: "caption" },
+        address: null,
+        transport: null,
+        dishes: [
+          { value: "鼎泰豐", quote: "鼎泰豐", source: "caption" },
+          { value: "信義店", quote: "信義店", source: "caption" },
+          { value: "鼎泰豐 信義店", quote: "鼎泰豐 信義店", source: "caption" },
+          { value: "鼎泰豐信義店", quote: "鼎泰豐信義店", source: "caption" },
+          { value: "興波咖啡", quote: "興波咖啡", source: "caption" },
+          { value: "<script>alert(1)</script>", quote: "<script>alert(1)</script>", source: "caption" },
+          { value: "javascript:alert(1)", quote: "javascript:alert(1)", source: "caption" },
+          { value: "data:text/html,evil", quote: "data:text/html,evil", source: "caption" },
+          { value: "小籠包\u202eSpoof", quote: "小籠包\u202eSpoof", source: "caption" },
+          { value: "排骨炒飯\u0007bell", quote: "排骨炒飯\u0007bell", source: "caption" },
+          { value: "小籠包", quote: "必點小籠包", source: "caption" },
+          { value: "排骨蛋炒飯", quote: "必點排骨蛋炒飯", source: "caption" },
+        ],
+        mapStatus: "unverified",
+        matches: [],
+      },
+      {
+        name: { value: "興波咖啡", quote: "興波咖啡", source: "caption" },
+        branch: null,
+        address: null,
+        transport: null,
+        dishes: [{ value: "卡布奇諾", quote: "卡布奇諾", source: "caption" }],
+        mapStatus: "unverified",
+        matches: [],
+      },
+    ],
+  };
+
+  const candidates = semanticRecoveryCandidates(semanticResult, "https://instagram.com/p/dishgrief");
+  assert.equal(candidates.length, 2);
+  assert.deepEqual(candidates[0]?.dishes, ["小籠包", "排骨蛋炒飯"]);
+  assert.deepEqual(candidates[1]?.dishes, ["卡布奇諾"]);
 });

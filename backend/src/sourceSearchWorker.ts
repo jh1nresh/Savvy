@@ -462,8 +462,18 @@ function resolveVenueDishes(
     }
   }
 
+  const excludedNames: Array<string | undefined> = [venue.name.value, venue.branch?.value, matchName];
+  if (venue.branch?.value) {
+    excludedNames.push(`${venue.name.value} ${venue.branch.value}`);
+  }
+  for (const other of allVenues) {
+    excludedNames.push(other.name.value, other.branch?.value);
+    if (other.branch?.value) {
+      excludedNames.push(`${other.name.value} ${other.branch.value}`);
+    }
+  }
   const excluded = new Set(
-    [venue.name.value, venue.branch?.value, matchName]
+    excludedNames
       .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
       .map(normalizeDishKey),
   );
@@ -471,7 +481,11 @@ function resolveVenueDishes(
   const resolved: string[] = [];
   for (const raw of rawValues) {
     const cleaned = raw.trim().replace(/\s+/g, " ");
-    if (!cleaned || cleaned.length > 80 || /[\u0000-\u001f\u007f]|https?:\/\//i.test(cleaned)) continue;
+    if (
+      !cleaned
+      || cleaned.length > 80
+      || /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]|[<>]|(?:https?|javascript|data):/i.test(cleaned)
+    ) continue;
     const key = normalizeDishKey(cleaned);
     if (!key || excluded.has(key) || seen.has(key)) continue;
     seen.add(key);

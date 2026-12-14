@@ -99,6 +99,12 @@ export function shareExtensionAnalysisResponse(
   };
 }
 
+const SHARE_SESSION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
+
+export function isValidShareSessionTokenFormat(token: unknown): token is string {
+  return typeof token === "string" && SHARE_SESSION_TOKEN_PATTERN.test(token);
+}
+
 export function shareTokenHash(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
@@ -122,7 +128,11 @@ export function normalizeShareAnalyzeInput(body: Record<string, unknown>): Share
   if (Object.keys(body).some(key => !allowedBodyKeys.has(key))) {
     throw new ShareExtensionSessionError(400, "Unsupported share analysis field");
   }
-  if (typeof body.source_url !== "string" || Buffer.byteLength(body.source_url, "utf8") > 4_096) {
+  if (
+    typeof body.source_url !== "string"
+    || Buffer.byteLength(body.source_url, "utf8") > 4_096
+    || /[\u0000-\u001f\u007f]/.test(body.source_url)
+  ) {
     throw new ShareExtensionSessionError(400, "Invalid source_url");
   }
   let url: URL;
@@ -135,11 +145,27 @@ export function normalizeShareAnalyzeInput(body: Record<string, unknown>): Share
   }
   url.hostname = host === "twitter.com" ? "x.com" : host;
   const caption = body.caption;
-  if (caption !== undefined && (typeof caption !== "string" || caption.length > 20_000 || Buffer.byteLength(caption, "utf8") > 64_000)) {
+  if (
+    caption !== undefined
+    && (
+      typeof caption !== "string"
+      || caption.length > 20_000
+      || Buffer.byteLength(caption, "utf8") > 64_000
+      || /\u0000/.test(caption)
+    )
+  ) {
     throw new ShareExtensionSessionError(400, "Invalid caption");
   }
   const ocrText = body.ocr_text;
-  if (ocrText !== undefined && (typeof ocrText !== "string" || ocrText.length > 20_000 || Buffer.byteLength(ocrText, "utf8") > 64_000)) {
+  if (
+    ocrText !== undefined
+    && (
+      typeof ocrText !== "string"
+      || ocrText.length > 20_000
+      || Buffer.byteLength(ocrText, "utf8") > 64_000
+      || /\u0000/.test(ocrText)
+    )
+  ) {
     throw new ShareExtensionSessionError(400, "Invalid ocr_text");
   }
   if (typeof body.analysis_id !== "string" || !uuidPattern.test(body.analysis_id)) {
@@ -188,6 +214,9 @@ export class ShareExtensionSessionStore {
   }
 
   async authorize(token: string, now = new Date()): Promise<ShareExtensionSession> {
+    if (!isValidShareSessionTokenFormat(token)) {
+      throw new ShareExtensionSessionError(401, "Invalid or expired share session");
+    }
     const result = await this.pool.query(
       `/* share-extension:authorize */
        select id,owner_id,owner_subject,installation_id,expires_at

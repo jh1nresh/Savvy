@@ -2696,7 +2696,7 @@ async function handleShareExtension(
 
 function requiredShareExtensionToken(request: IncomingMessage): string {
   const header = request.headers["x-save-share-token"];
-  if (typeof header !== "string" || !header || header.length > 256) {
+  if (typeof header !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(header)) {
     throw new ShareExtensionSessionError(401, "A share session token is required");
   }
   return header;

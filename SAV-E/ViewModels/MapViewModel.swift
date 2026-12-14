@@ -2024,7 +2024,14 @@ final class MapViewModel: ObservableObject {
                     vibeTags: stamped.vibeTags,
                     accessNotes: stamped.accessNotes,
                     sourceHandle: stamped.sourceHandle,
-                    ownerSubject: stamped.ownerSubject
+                    ownerSubject: stamped.ownerSubject,
+                    openingHours: stamped.openingHours,
+                    weekdayHours: stamped.weekdayHours,
+                    openingPeriods: stamped.openingPeriods,
+                    reservable: stamped.reservable,
+                    bookingUrl: stamped.bookingUrl,
+                    bookingProvider: stamped.bookingProvider,
+                    hoursRefreshedAt: stamped.hoursRefreshedAt
                 )
             }
             reviewCandidates = localReviewCandidates()
@@ -5070,7 +5077,13 @@ final class MapViewModel: ObservableObject {
             }
             self.places[index].googleRating = self.places[index].googleRating ?? enriched.googleRating
             self.places[index].priceRange = self.places[index].priceRange ?? enriched.priceRange
-            self.places[index].openingHours = self.places[index].openingHours ?? enriched.openingHours
+            self.places[index].openingHours = enriched.openingHours ?? self.places[index].openingHours
+            self.places[index].weekdayHours = enriched.weekdayHours ?? self.places[index].weekdayHours
+            self.places[index].openingPeriods = enriched.openingPeriods ?? self.places[index].openingPeriods
+            self.places[index].reservable = self.places[index].reservable ?? enriched.reservable
+            self.places[index].bookingUrl = self.places[index].bookingUrl ?? enriched.bookingUrl
+            self.places[index].bookingProvider = self.places[index].bookingProvider ?? enriched.bookingProvider
+            self.places[index].hoursRefreshedAt = enriched.hoursRefreshedAt ?? self.places[index].hoursRefreshedAt
             let updated = self.places[index]
             if self.selectedPlace?.id == id { self.selectedPlace = updated }
             guard self.usesRemotePersistence else {
@@ -5115,7 +5128,13 @@ final class MapViewModel: ObservableObject {
         }
         merged.googleRating = merged.googleRating ?? updatedPlace.googleRating
         merged.priceRange = merged.priceRange ?? updatedPlace.priceRange
-        merged.openingHours = merged.openingHours ?? updatedPlace.openingHours
+        merged.openingHours = updatedPlace.openingHours ?? merged.openingHours
+        merged.weekdayHours = updatedPlace.weekdayHours ?? merged.weekdayHours
+        merged.openingPeriods = updatedPlace.openingPeriods ?? merged.openingPeriods
+        merged.reservable = merged.reservable ?? updatedPlace.reservable
+        merged.bookingUrl = merged.bookingUrl ?? updatedPlace.bookingUrl
+        merged.bookingProvider = merged.bookingProvider ?? updatedPlace.bookingProvider
+        merged.hoursRefreshedAt = updatedPlace.hoursRefreshedAt ?? merged.hoursRefreshedAt
 
         selectedPlace = merged
         if let index = places.firstIndex(where: { $0.id == place.id }) {
@@ -5463,6 +5482,10 @@ final class MapViewModel: ObservableObject {
         let previousPlace = places[index]
         let owner = authService.currentUserId
         let generation = authService.sessionGeneration
+        var place = place
+        if place.status == .visited, previousPlace.status != .visited, place.visitedAt == nil {
+            place.visitedAt = Date()
+        }
 
         places[index] = place
         if selectedPlace?.id == place.id {

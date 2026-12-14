@@ -296,11 +296,19 @@ nonisolated struct ShareDeliveryLink: Codable, Equatable, Sendable {
     var url: String
 }
 
+nonisolated struct ShareOpeningPeriod: Codable, Equatable, Hashable, Sendable {
+    var day: Int
+    var openMinutes: Int
+    var closeMinutes: Int
+}
+
 nonisolated struct ShareQuickFacts: Codable, Equatable, Sendable {
     var priceSummary: String? = nil
     var priceSource: String? = nil
     var openNow: Bool? = nil
     var hoursSummary: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [ShareOpeningPeriod]? = nil
     var reservable: Bool? = nil
     var websiteUrl: String? = nil
     var bookingUrl: String? = nil

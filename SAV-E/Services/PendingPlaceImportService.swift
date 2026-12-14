@@ -61,6 +61,13 @@ struct PendingSharedPlace: Codable {
     var providerPlaceId: String? = nil
     var providerMapUrl: String? = nil
     var visitStatus: String? = nil
+    var openingHours: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [SavePlaceOpeningPeriod]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: Date? = nil
 }
 
 struct RecommendedItem: Codable, Hashable {
@@ -396,6 +403,13 @@ struct PendingReviewCandidate: Codable {
     var vibeTags: [String] = []
     var accessNotes: [String] = []
     var sourceHandle: String? = nil
+    var openingHours: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [SavePlaceOpeningPeriod]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: Date? = nil
 
     init(
         ownerSubject: String? = nil,
@@ -421,7 +435,14 @@ struct PendingReviewCandidate: Codable {
         localVaultRecordID: UUID? = nil,
         googlePlaceId: String? = nil,
         googleTypes: [String] = [],
-        semanticSource: SemanticSourceIdentity? = nil
+        semanticSource: SemanticSourceIdentity? = nil,
+        openingHours: String? = nil,
+        weekdayHours: [String]? = nil,
+        openingPeriods: [SavePlaceOpeningPeriod]? = nil,
+        reservable: Bool? = nil,
+        bookingUrl: String? = nil,
+        bookingProvider: String? = nil,
+        hoursRefreshedAt: Date? = nil
     ) {
         self.ownerSubject = ownerSubject
         self.semanticSource = semanticSource
@@ -448,6 +469,13 @@ struct PendingReviewCandidate: Codable {
         self.vibeTags = vibeTags.isEmpty ? extracted.vibeTags : vibeTags
         self.accessNotes = accessNotes.isEmpty ? extracted.accessNotes : accessNotes
         self.sourceHandle = SaveSourceHandle.stored(sourceHandle) ?? extracted.sourceHandle
+        self.openingHours = openingHours
+        self.weekdayHours = weekdayHours
+        self.openingPeriods = openingPeriods
+        self.reservable = reservable
+        self.bookingUrl = bookingUrl
+        self.bookingProvider = bookingProvider
+        self.hoursRefreshedAt = hoursRefreshedAt
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -475,6 +503,13 @@ struct PendingReviewCandidate: Codable {
         case vibeTags
         case accessNotes
         case sourceHandle
+        case openingHours
+        case weekdayHours
+        case openingPeriods
+        case reservable
+        case bookingUrl
+        case bookingProvider
+        case hoursRefreshedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -506,6 +541,13 @@ struct PendingReviewCandidate: Codable {
         sourceHandle = SaveSourceHandle.stored(
             try container.decodeIfPresent(String.self, forKey: .sourceHandle)
         ) ?? extracted.sourceHandle
+        openingHours = try container.decodeIfPresent(String.self, forKey: .openingHours)
+        weekdayHours = try container.decodeIfPresent([String].self, forKey: .weekdayHours)
+        openingPeriods = try container.decodeIfPresent([SavePlaceOpeningPeriod].self, forKey: .openingPeriods)
+        reservable = try container.decodeIfPresent(Bool.self, forKey: .reservable)
+        bookingUrl = try container.decodeIfPresent(String.self, forKey: .bookingUrl)
+        bookingProvider = try container.decodeIfPresent(String.self, forKey: .bookingProvider)
+        hoursRefreshedAt = try container.decodeIfPresent(Date.self, forKey: .hoursRefreshedAt)
     }
 
     var shouldRecoverSourceOnServer: Bool {
@@ -595,6 +637,13 @@ struct PlaceReviewCandidate: Identifiable, Codable, Hashable {
     var googlePlaceId: String? = nil
     var category: PlaceCategory? = nil
     var ownerSubject: String? = nil
+    var openingHours: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [SavePlaceOpeningPeriod]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: Date? = nil
 
     init(
         id: UUID,
@@ -618,12 +667,26 @@ struct PlaceReviewCandidate: Identifiable, Codable, Hashable {
         googlePlaceId: String? = nil,
         category: PlaceCategory? = nil,
         semanticSource: SemanticSourceIdentity? = nil,
-        ownerSubject: String? = nil
+        ownerSubject: String? = nil,
+        openingHours: String? = nil,
+        weekdayHours: [String]? = nil,
+        openingPeriods: [SavePlaceOpeningPeriod]? = nil,
+        reservable: Bool? = nil,
+        bookingUrl: String? = nil,
+        bookingProvider: String? = nil,
+        hoursRefreshedAt: Date? = nil
     ) {
         self.semanticSource = semanticSource
         self.googlePlaceId = googlePlaceId
         self.category = category
         self.ownerSubject = ownerSubject
+        self.openingHours = openingHours
+        self.weekdayHours = weekdayHours
+        self.openingPeriods = openingPeriods
+        self.reservable = reservable
+        self.bookingUrl = bookingUrl
+        self.bookingProvider = bookingProvider
+        self.hoursRefreshedAt = hoursRefreshedAt
         self.id = id
         self.captureId = captureId
         self.workflowRunId = workflowRunId
@@ -671,6 +734,13 @@ struct PlaceReviewCandidate: Identifiable, Codable, Hashable {
         case googlePlaceId
         case category
         case ownerSubject
+        case openingHours
+        case weekdayHours
+        case openingPeriods
+        case reservable
+        case bookingUrl
+        case bookingProvider
+        case hoursRefreshedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -682,6 +752,13 @@ struct PlaceReviewCandidate: Identifiable, Codable, Hashable {
         googlePlaceId = try container.decodeIfPresent(String.self, forKey: .googlePlaceId)
         category = try container.decodeIfPresent(PlaceCategory.self, forKey: .category)
         ownerSubject = try container.decodeIfPresent(String.self, forKey: .ownerSubject)
+        openingHours = try container.decodeIfPresent(String.self, forKey: .openingHours)
+        weekdayHours = try container.decodeIfPresent([String].self, forKey: .weekdayHours)
+        openingPeriods = try container.decodeIfPresent([SavePlaceOpeningPeriod].self, forKey: .openingPeriods)
+        reservable = try container.decodeIfPresent(Bool.self, forKey: .reservable)
+        bookingUrl = try container.decodeIfPresent(String.self, forKey: .bookingUrl)
+        bookingProvider = try container.decodeIfPresent(String.self, forKey: .bookingProvider)
+        hoursRefreshedAt = try container.decodeIfPresent(Date.self, forKey: .hoursRefreshedAt)
         id = try container.decode(UUID.self, forKey: .id)
         captureId = try container.decodeIfPresent(UUID.self, forKey: .captureId)
         workflowRunId = try container.decodeIfPresent(UUID.self, forKey: .workflowRunId)
@@ -754,7 +831,14 @@ struct PlaceReviewCandidate: Identifiable, Codable, Hashable {
             sourceHandle: place.savedSourceHandle,
             googlePlaceId: place.googlePlaceId,
             category: place.category,
-            ownerSubject: ownerSubject
+            ownerSubject: ownerSubject,
+            openingHours: place.openingHours,
+            weekdayHours: place.weekdayHours,
+            openingPeriods: place.openingPeriods,
+            reservable: place.reservable,
+            bookingUrl: place.bookingUrl,
+            bookingProvider: place.bookingProvider,
+            hoursRefreshedAt: place.hoursRefreshedAt
         )
     }
 
@@ -1531,8 +1615,17 @@ extension Place {
             recommender: nil,
             googleRating: nil,
             googlePriceLevel: nil,
-            openingHours: nil,
-            createdAt: pendingPlace.savedAt
+            openingHours: pendingPlace.openingHours ?? pendingPlace.weekdayHours?.joined(separator: "\n"),
+            createdAt: pendingPlace.savedAt,
+            openingPeriods: pendingPlace.openingPeriods,
+            weekdayHours: pendingPlace.weekdayHours,
+            reservable: pendingPlace.reservable,
+            bookingUrl: pendingPlace.bookingUrl,
+            bookingProvider: pendingPlace.bookingProvider,
+            hoursRefreshedAt: pendingPlace.openingPeriods?.isEmpty == false
+                ? (pendingPlace.hoursRefreshedAt ?? pendingPlace.savedAt)
+                : nil,
+            visitedAt: resolvedStatus == .visited ? pendingPlace.savedAt : nil
         )
     }
 
@@ -1595,7 +1688,7 @@ extension Place {
             recommender: candidate.sourceHandle,
             googleRating: refinedMatch?.rating,
             googlePriceLevel: refinedMatch?.priceLevel,
-            openingHours: nil,
+            openingHours: candidate.openingHours ?? candidate.weekdayHours?.joined(separator: "\n"),
             createdAt: candidate.createdAt,
             visibility: .privateMemory,
             socialSignal: nil,
@@ -1604,7 +1697,16 @@ extension Place {
             vibeTags: candidate.vibeTags.nilIfEmpty,
             accessNotes: candidate.accessNotes.nilIfEmpty,
             sourceHandle: candidate.sourceHandle,
-            additionalSourceEvidence: additional.nilIfEmpty
+            additionalSourceEvidence: additional.nilIfEmpty,
+            openingPeriods: candidate.openingPeriods,
+            weekdayHours: candidate.weekdayHours,
+            reservable: candidate.reservable,
+            bookingUrl: candidate.bookingUrl,
+            bookingProvider: candidate.bookingProvider,
+            hoursRefreshedAt: candidate.openingPeriods?.isEmpty == false
+                ? (candidate.hoursRefreshedAt ?? candidate.createdAt)
+                : nil,
+            visitedAt: resolvedStatus == .visited ? candidate.createdAt : nil
         )
         place.providerMapUrl = place.confirmableProviderMapUrl
         return place

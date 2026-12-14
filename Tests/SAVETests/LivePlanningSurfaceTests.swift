@@ -4941,9 +4941,12 @@ final class LivePlanningSurfaceTests: XCTestCase {
             encoding: .utf8
         )
 
-        // Ghost PasteButton artifact must be completely gone
-        XCTAssertFalse(captureSource.contains("PasteButton"), "Ghost PasteButton artifact must be removed from SaveCaptureFlowView")
+        // Invisible ghost PasteButton opacity hack must remain gone; native PasteButton is strictly
+        // guarded behind non-prompting detectPatterns(for: [.probableWebURL]) when a URL is present.
         XCTAssertFalse(captureSource.contains(".opacity(0.015)"), "Invisible opacity hack must be removed from SaveCaptureFlowView")
+        XCTAssertTrue(captureSource.contains("UIPasteboard.general.detectPatterns(for: [.probableWebURL]"))
+        XCTAssertTrue(captureSource.contains("if hasProbableClipboardURL && trimmedText.isEmpty && !isBusy {"))
+        XCTAssertTrue(captureSource.contains("PasteButton(payloadType: String.self)"))
         XCTAssertTrue(captureSource.contains("UIPasteboard.general.string"), "Explicit tap on capture.paste must read UIPasteboard.general.string")
 
         // Preserve TextEditor so UI tests keep app.textViews["capture.input"]

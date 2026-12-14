@@ -438,8 +438,21 @@ struct SavvyMoseyHomeView: View {
         return fmt
     }()
 
+    static func reconciledCheckInDate(for place: Place, visitDates: [UUID: Date]) -> Date? {
+        switch (visitDates[place.id], place.visitedAt) {
+        case let (local?, synced?):
+            return max(local, synced)
+        case let (local?, nil):
+            return local
+        case let (nil, synced?):
+            return synced
+        case (nil, nil):
+            return nil
+        }
+    }
+
     static func effectiveWalkDate(for place: Place, visitDates: [UUID: Date]) -> Date {
-        visitDates[place.id] ?? place.createdAt
+        reconciledCheckInDate(for: place, visitDates: visitDates) ?? place.createdAt
     }
 
     /// Chronological ordering (`oldest -> newest`) so `Today` sits naturally at the far right of the walk wall.
@@ -461,7 +474,7 @@ struct SavvyMoseyHomeView: View {
         calendar: Calendar = .current
     ) -> Bool {
         visitedPlaces.contains { place in
-            guard let visitedAt = visitDates[place.id] else { return false }
+            guard let visitedAt = reconciledCheckInDate(for: place, visitDates: visitDates) else { return false }
             return calendar.isDate(visitedAt, inSameDayAs: now)
         }
     }
@@ -484,7 +497,7 @@ struct SavvyMoseyHomeView: View {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> String {
-        if let visitedAt = visitDates[place.id] {
+        if let visitedAt = reconciledCheckInDate(for: place, visitDates: visitDates) {
             if calendar.isDate(visitedAt, inSameDayAs: now) {
                 return language.localized(
                     english: "Today",
@@ -4170,12 +4183,15 @@ enum LiveMoseyStreakCalculator {
             }
         }
 
-        // 2. Merge latest per-place visit dates / createdAt timestamps for full backward compatibility
+        // 2. Merge reconciled local/synced visit dates (preserving both days on cross-device check-ins, falling back to createdAt)
         for place in places where place.status == .visited {
-            let effectiveDate = visitDates[place.id] ?? place.createdAt
-            let k = dayKey(for: effectiveDate, calendar: calendar)
-            if seenPerDay[k, default: []].insert(place.id).inserted {
-                byKey[k, default: []].append(place)
+            let checkInDates = [visitDates[place.id], place.visitedAt].compactMap { $0 }
+            let datesToCredit = checkInDates.isEmpty ? [place.createdAt] : checkInDates
+            for date in datesToCredit {
+                let k = dayKey(for: date, calendar: calendar)
+                if seenPerDay[k, default: []].insert(place.id).inserted {
+                    byKey[k, default: []].append(place)
+                }
             }
         }
 

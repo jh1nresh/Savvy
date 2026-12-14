@@ -42,8 +42,112 @@ struct Place: Identifiable, Codable, Hashable {
     var additionalSourceEvidence: [String]? = nil
     /// Optional server-side city column (`places.city`) preserved across GET/POST/PATCH.
     var city: String? = nil
+    /// Structured opening-hours spans persisted in `places.memory_meta` (zero extra Google calls on reload).
+    var openingPeriods: [SavePlaceOpeningPeriod]? = nil
+    /// Full weekday opening-hours lines persisted in `places.memory_meta`.
+    var weekdayHours: [String]? = nil
+    /// Whether Google Places / QuickFacts reported the venue as reservable.
+    var reservable: Bool? = nil
+    /// Direct booking URL (e.g. inline.app, opentable, tablecheck, resy) persisted in `places.memory_meta`.
+    var bookingUrl: String? = nil
+    /// Booking provider slug (e.g. `"inline"`, `"opentable"`) persisted in `places.memory_meta`.
+    var bookingProvider: String? = nil
+    /// Timestamp when structured hours/booking metadata was last refreshed.
+    var hoursRefreshedAt: Date? = nil
+    /// Authoritative user check-in timestamp persisted in `places.memory_meta` (synced across devices).
+    var visitedAt: Date? = nil
+    /// Structured merged source endorsements beyond the primary `sourceUrl` / `sourceHandle`.
+    var mergedSources: [PlaceSourceRecord]? = nil
 
     var savedIDs: Set<UUID> { Set([id] + (mergedPlaceIDs ?? [])) }
+
+    var savedOpeningPeriods: [SavePlaceOpeningPeriod] { openingPeriods ?? [] }
+
+    var structuredOpeningHours: SavePlaceOpeningHours? {
+        guard let openingPeriods, !openingPeriods.isEmpty else { return nil }
+        return SavePlaceOpeningHours(periods: openingPeriods)
+    }
+
+    func isOpenNow(at date: Date = Date(), calendar: Calendar = .current) -> Bool? {
+        structuredOpeningHours?.isOpen(at: date, calendar: calendar)
+    }
+
+    func nextClosingLabel(
+        at date: Date = Date(),
+        calendar: Calendar = .current,
+        language: AppLanguage = .english
+    ) -> String? {
+        structuredOpeningHours?.nextClosingLabel(at: date, calendar: calendar, language: language)
+    }
+
+    /// Deduplicated structured sources (primary + merged) for UI display and endorsement attribution.
+    var allSources: [PlaceSourceRecord] {
+        var combined: [PlaceSourceRecord] = []
+        let primaryHandle = SaveSourceHandle.displayable(sourceHandle ?? recommender)
+        let primaryURL = sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (primaryURL?.isEmpty == false) || primaryHandle != nil || sourcePlatform != .other {
+            combined.append(PlaceSourceRecord(
+                platform: sourcePlatform,
+                sourceUrl: (primaryURL?.isEmpty == false) ? primaryURL : nil,
+                handle: primaryHandle,
+                savedAt: createdAt
+            ))
+        }
+        if let mergedSources {
+            combined.append(contentsOf: mergedSources)
+        }
+        return Self.deduplicatedSourceRecords(combined)
+    }
+
+    /// Distinct endorsement count across creators and source URLs (primary + structured
+    /// `mergedSources` + legacy `additionalSourceEvidence`), deduplicating repeated saves
+    /// from the same creator or the same normalized URL. Minimum 1 for any saved place.
+    var sourceCount: Int {
+        // Fast path: 95%+ of stamps have no merged sources or extra evidence lines -> O(1), zero allocations.
+        guard (mergedSources?.isEmpty == false) || (additionalSourceEvidence?.isEmpty == false) else {
+            return 1
+        }
+        var seenHandles = Set<String>()
+        var seenURLs = Set<String>()
+        var count = 0
+
+        func register(handle rawHandle: String?, url rawURL: String?) {
+            let handle = SaveSourceHandle.displayable(rawHandle)?.lowercased()
+            let normalizedURL = rawURL.flatMap(Self.normalizedSourceIdentityURL)
+            guard handle != nil || normalizedURL != nil else { return }
+            if let handle, seenHandles.contains(handle) {
+                if let normalizedURL { seenURLs.insert(normalizedURL) }
+                return
+            }
+            if let normalizedURL, seenURLs.contains(normalizedURL) {
+                if let handle { seenHandles.insert(handle) }
+                return
+            }
+            count += 1
+            if let handle { seenHandles.insert(handle) }
+            if let normalizedURL { seenURLs.insert(normalizedURL) }
+        }
+
+        register(handle: sourceHandle ?? recommender, url: sourceUrl)
+        for source in mergedSources ?? [] {
+            register(handle: source.handle, url: source.sourceUrl)
+        }
+        // Account for legacy merges persisted only as evidence lines before structured `sources`.
+        for line in savedAdditionalSourceEvidence {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let range = trimmed.range(of: "Source URL:", options: [.anchored, .caseInsensitive]) {
+                let raw = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                register(handle: nil, url: raw)
+            } else if let range = trimmed.range(of: "Creator handle:", options: [.anchored, .caseInsensitive]) {
+                let raw = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                register(handle: raw, url: nil)
+            } else if let range = trimmed.range(of: "Source handle:", options: [.anchored, .caseInsensitive]) {
+                let raw = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                register(handle: raw, url: nil)
+            }
+        }
+        return max(1, count)
+    }
 
     func mergingSources(from other: Place) -> Place {
         var merged = self
@@ -98,6 +202,61 @@ struct Place: Identifiable, Codable, Hashable {
         merged.priceRange = priceRange ?? other.priceRange
         merged.openingHours = openingHours ?? other.openingHours
         merged.city = city ?? other.city
+
+        let otherHoursAreFresher: Bool = {
+            switch (hoursRefreshedAt, other.hoursRefreshedAt) {
+            case (nil, .some): return true
+            case (.some(let lhs), .some(let rhs)): return rhs > lhs
+            default: return false
+            }
+        }()
+        let selfHasPeriods = openingPeriods?.isEmpty == false
+        let otherHasPeriods = other.openingPeriods?.isEmpty == false
+        let tookOtherPeriods = otherHasPeriods && (!selfHasPeriods || otherHoursAreFresher)
+        if tookOtherPeriods, let otherPeriods = other.openingPeriods {
+            merged.openingPeriods = otherPeriods
+        } else {
+            merged.openingPeriods = openingPeriods ?? other.openingPeriods
+        }
+        if let otherWeekdays = other.weekdayHours, !otherWeekdays.isEmpty,
+           (weekdayHours?.isEmpty != false || otherHoursAreFresher) {
+            merged.weekdayHours = otherWeekdays
+            if merged.openingHours == nil || otherHoursAreFresher {
+                merged.openingHours = otherWeekdays.joined(separator: "\n")
+            }
+        } else {
+            merged.weekdayHours = weekdayHours ?? other.weekdayHours
+        }
+        if otherHoursAreFresher, let otherReservable = other.reservable {
+            merged.reservable = otherReservable
+        } else {
+            merged.reservable = reservable ?? other.reservable
+        }
+        merged.bookingUrl = bookingUrl ?? other.bookingUrl
+        merged.bookingProvider = bookingProvider ?? other.bookingProvider
+        if tookOtherPeriods {
+            merged.hoursRefreshedAt = other.hoursRefreshedAt
+        } else if selfHasPeriods {
+            merged.hoursRefreshedAt = hoursRefreshedAt
+        } else {
+            switch (hoursRefreshedAt, other.hoursRefreshedAt) {
+            case (.some(let lhs), .some(let rhs)):
+                merged.hoursRefreshedAt = max(lhs, rhs)
+            default:
+                merged.hoursRefreshedAt = hoursRefreshedAt ?? other.hoursRefreshedAt
+            }
+        }
+        if id == other.id {
+            merged.visitedAt = visitedAt ?? other.visitedAt
+        } else {
+            switch (visitedAt, other.visitedAt) {
+            case (.some(let lhs), .some(let rhs)):
+                merged.visitedAt = max(lhs, rhs)
+            default:
+                merged.visitedAt = visitedAt ?? other.visitedAt
+            }
+        }
+        merged.mergedSources = Self.mergingPlaceSources(primary: self, incoming: other)
         return merged
     }
 
@@ -143,7 +302,15 @@ struct Place: Identifiable, Codable, Hashable {
             sourceHandle: sourceHandle,
             mergedPlaceIDs: aliases.sorted { $0.uuidString < $1.uuidString },
             additionalSourceEvidence: additionalSourceEvidence,
-            city: city
+            city: city,
+            openingPeriods: openingPeriods,
+            weekdayHours: weekdayHours,
+            reservable: reservable,
+            bookingUrl: bookingUrl,
+            bookingProvider: bookingProvider,
+            hoursRefreshedAt: hoursRefreshedAt,
+            visitedAt: visitedAt,
+            mergedSources: mergedSources
         )
     }
 
@@ -241,6 +408,14 @@ struct Place: Identifiable, Codable, Hashable {
             || recommendedItems != nil
             || vibeTags != nil
             || accessNotes != nil
+            || openingPeriods != nil
+            || weekdayHours != nil
+            || reservable != nil
+            || bookingUrl != nil
+            || bookingProvider != nil
+            || hoursRefreshedAt != nil
+            || visitedAt != nil
+            || mergedSources != nil
         guard hasExplicitFields else { return nil }
         let additional = (additionalSourceEvidence ?? []).filter { !Self.isGeneratedEvidenceLine($0) }
         return PlaceMemoryMeta(
@@ -249,8 +424,99 @@ struct Place: Identifiable, Codable, Hashable {
             highlights: placeHighlights,
             recommended: recommendedItems,
             vibe: vibeTags,
-            access: accessNotes
+            access: accessNotes,
+            openingPeriods: openingPeriods,
+            weekdayHours: weekdayHours,
+            reservable: reservable,
+            bookingUrl: bookingUrl,
+            bookingProvider: bookingProvider,
+            hoursRefreshedAt: hoursRefreshedAt.map(PlaceMetaDateCoder.encode),
+            visitedAt: visitedAt.map(PlaceMetaDateCoder.encode),
+            sources: mergedSources
         )
+    }
+
+    private static func mergingPlaceSources(primary: Place, incoming: Place) -> [PlaceSourceRecord]? {
+        var collected: [PlaceSourceRecord] = primary.mergedSources ?? []
+        if let incomingMerged = incoming.mergedSources {
+            collected.append(contentsOf: incomingMerged)
+        }
+        if primary.id != incoming.id {
+            let incomingURL = incoming.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let incomingHandle = SaveSourceHandle.displayable(incoming.sourceHandle ?? incoming.recommender)
+            let primaryURL = primary.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let primaryHandle = SaveSourceHandle.displayable(primary.sourceHandle ?? primary.recommender)
+            let sameURL = incomingURL.flatMap(normalizedSourceIdentityURL) != nil
+                && incomingURL.flatMap(normalizedSourceIdentityURL) == primaryURL.flatMap(normalizedSourceIdentityURL)
+            let sameHandle = incomingHandle != nil && primaryHandle != nil
+                && incomingHandle!.caseInsensitiveCompare(primaryHandle!) == .orderedSame
+            if (incomingURL?.isEmpty == false || incomingHandle != nil) && !(sameURL && (incomingHandle == nil || sameHandle)) {
+                collected.append(PlaceSourceRecord(
+                    platform: incoming.sourcePlatform,
+                    sourceUrl: (incomingURL?.isEmpty == false) ? incomingURL : nil,
+                    handle: incomingHandle,
+                    savedAt: incoming.createdAt
+                ))
+            }
+        }
+        let primaryNormURL = primary.sourceUrl.flatMap(normalizedSourceIdentityURL)
+        let primaryLowerHandle = SaveSourceHandle.displayable(primary.sourceHandle ?? primary.recommender)?.lowercased()
+        let filtered = deduplicatedSourceRecords(collected).filter { record in
+            let recordURL = record.sourceUrl.flatMap(normalizedSourceIdentityURL)
+            let recordHandle = SaveSourceHandle.displayable(record.handle)?.lowercased()
+            let matchesPrimaryURL = recordURL != nil && recordURL == primaryNormURL
+            let matchesPrimaryHandle = recordHandle != nil && recordHandle == primaryLowerHandle
+            if matchesPrimaryURL && (recordHandle == nil || matchesPrimaryHandle) {
+                return false
+            }
+            if recordURL == nil && matchesPrimaryHandle {
+                return false
+            }
+            return true
+        }
+        return filtered.isEmpty ? nil : filtered
+    }
+
+    private static func deduplicatedSourceRecords(_ records: [PlaceSourceRecord]) -> [PlaceSourceRecord] {
+        var result: [PlaceSourceRecord] = []
+        var seenKeys = Set<String>()
+        for record in records {
+            let normURL = record.sourceUrl.flatMap(normalizedSourceIdentityURL) ?? ""
+            let normHandle = SaveSourceHandle.displayable(record.handle)?.lowercased() ?? ""
+            guard !normURL.isEmpty || !normHandle.isEmpty || record.platform != .other else { continue }
+            let key = "\(record.platform.rawValue)|\(normHandle)|\(normURL)"
+            if seenKeys.insert(key).inserted {
+                result.append(record)
+            }
+        }
+        return result
+    }
+
+    static func normalizedSourceIdentityURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host?.lowercased(),
+              !host.isEmpty else {
+            return nil
+        }
+        components.scheme = scheme
+        components.host = host
+        if let items = components.queryItems {
+            let filtered = items.filter { item in
+                let name = item.name.lowercased()
+                return !name.hasPrefix("utm_")
+                    && !["fbclid", "gclid", "igsh", "igshid", "mc_cid", "mc_eid"].contains(name)
+            }
+            .sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+            components.queryItems = filtered.isEmpty ? nil : filtered
+        }
+        if components.path.count > 1, components.path.hasSuffix("/") {
+            components.path.removeLast()
+        }
+        return components.url?.absoluteString
     }
 
     /// User-authored memory only. Leftover `SavvyMemory/1` envelopes written
@@ -1154,6 +1420,82 @@ extension Place {
     }
 }
 
+/// Resilient ISO-8601 date coding for `places.memory_meta` JSONB so timestamps
+/// stay identical regardless of `JSONEncoder`/`JSONDecoder` date strategies.
+nonisolated enum PlaceMetaDateCoder {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static let fractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    nonisolated(unsafe) private static let wholeSecondFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func encode(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return fractionalFormatter.string(from: date)
+    }
+
+    static func decode(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return fractionalFormatter.date(from: trimmed) ?? wholeSecondFormatter.date(from: trimmed)
+    }
+}
+
+struct PlaceSourceRecord: Codable, Equatable, Hashable, Sendable {
+    var platform: SourcePlatform
+    var sourceUrl: String?
+    var handle: String?
+    var savedAt: Date?
+
+    private enum CodingKeys: String, CodingKey {
+        case platform, sourceUrl, handle, savedAt
+    }
+
+    init(
+        platform: SourcePlatform,
+        sourceUrl: String? = nil,
+        handle: String? = nil,
+        savedAt: Date? = nil
+    ) {
+        self.platform = platform
+        self.sourceUrl = sourceUrl
+        self.handle = handle
+        self.savedAt = savedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        platform = try container.decodeIfPresent(SourcePlatform.self, forKey: .platform) ?? .other
+        sourceUrl = try container.decodeIfPresent(String.self, forKey: .sourceUrl)
+        handle = try container.decodeIfPresent(String.self, forKey: .handle)
+        if let rawISO = try? container.decodeIfPresent(String.self, forKey: .savedAt) {
+            savedAt = PlaceMetaDateCoder.decode(rawISO)
+        } else if let seconds = try? container.decodeIfPresent(Double.self, forKey: .savedAt) {
+            savedAt = Date(timeIntervalSinceReferenceDate: seconds)
+        } else {
+            savedAt = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(platform, forKey: .platform)
+        try container.encodeIfPresent(sourceUrl, forKey: .sourceUrl)
+        try container.encodeIfPresent(handle, forKey: .handle)
+        try container.encodeIfPresent(savedAt.map(PlaceMetaDateCoder.encode), forKey: .savedAt)
+    }
+}
+
 struct PlaceMemoryMeta: Codable, Equatable, Hashable {
     var v: Int = 1
     var evidence: [String]?
@@ -1161,6 +1503,14 @@ struct PlaceMemoryMeta: Codable, Equatable, Hashable {
     var recommended: [RecommendedItem]?
     var vibe: [String]?
     var access: [String]?
+    var openingPeriods: [SavePlaceOpeningPeriod]? = nil
+    var weekdayHours: [String]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: String? = nil
+    var visitedAt: String? = nil
+    var sources: [PlaceSourceRecord]? = nil
 
     static let cleared = PlaceMemoryMeta(
         v: 1,
@@ -1171,12 +1521,28 @@ struct PlaceMemoryMeta: Codable, Equatable, Hashable {
         access: []
     )
 
+    var parsedHoursRefreshedAt: Date? {
+        PlaceMetaDateCoder.decode(hoursRefreshedAt)
+    }
+
+    var parsedVisitedAt: Date? {
+        PlaceMetaDateCoder.decode(visitedAt)
+    }
+
     var isEmpty: Bool {
         (evidence ?? []).isEmpty
             && (highlights ?? []).isEmpty
             && (recommended ?? []).isEmpty
             && (vibe ?? []).isEmpty
             && (access ?? []).isEmpty
+            && (openingPeriods ?? []).isEmpty
+            && (weekdayHours ?? []).isEmpty
+            && reservable == nil
+            && (bookingUrl?.isEmpty ?? true)
+            && (bookingProvider?.isEmpty ?? true)
+            && (hoursRefreshedAt?.isEmpty ?? true)
+            && (visitedAt?.isEmpty ?? true)
+            && (sources ?? []).isEmpty
     }
 
     func jsonObject() throws -> [String: Any] {

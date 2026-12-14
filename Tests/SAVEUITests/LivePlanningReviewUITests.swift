@@ -280,6 +280,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
     private func verifyRecovery(dark: Bool, largeType: Bool = false) throws {
+        executionTimeAllowance = 210
         let theme = largeType ? "large-type" : (dark ? "dark" : "light")
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--preview-tab-saved", "--map-mode-personal", "--uitest-location-denied",

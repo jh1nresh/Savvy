@@ -872,6 +872,19 @@ struct ContentView: View {
     }
 #endif
 
+    private func finishCaptureDraftDismissal() {
+        if assistantCaptureLink != nil {
+            assistantCaptureLink = nil
+        } else {
+            pendingOnboardingClue = ""
+        }
+        suppressPendingOnboardingCaptureResume = true
+#if SAVVY_MAIN_APP
+        liveCaptureSession = nil
+#endif
+        fullScreenRoute = nil
+    }
+
     @ViewBuilder
     private func fullScreenContent(for route: SaveFullScreenRoute) -> some View {
         switch route {
@@ -931,33 +944,18 @@ struct ContentView: View {
                         candidates: mapVM.reviewCandidates
                     )
                 },
+                resolveBatchCandidates: { candidateIDs in
+                    guard pendingCaptureTripID == nil else { return [] }
+                    let idSet = Set(candidateIDs)
+                    return mapVM.reviewCandidates.filter { idSet.contains($0.id) }
+                },
                 onConfirmSingleCandidate: { candidate in
                     try await mapVM.saveReviewCandidateAsPlace(candidate)
                 },
-                onSavedSinglePlace: { _ in
-                    if assistantCaptureLink != nil {
-                        assistantCaptureLink = nil
-                    } else {
-                        pendingOnboardingClue = ""
-                    }
-                    suppressPendingOnboardingCaptureResume = true
-#if SAVVY_MAIN_APP
-                    liveCaptureSession = nil
-#endif
-                    fullScreenRoute = nil
-                },
-                onDeferSingleCandidate: { _ in
-                    if assistantCaptureLink != nil {
-                        assistantCaptureLink = nil
-                    } else {
-                        pendingOnboardingClue = ""
-                    }
-                    suppressPendingOnboardingCaptureResume = true
-#if SAVVY_MAIN_APP
-                    liveCaptureSession = nil
-#endif
-                    fullScreenRoute = nil
-                },
+                onSavedSinglePlace: { _ in finishCaptureDraftDismissal() },
+                onSavedBatchPlaces: { _ in finishCaptureDraftDismissal() },
+                onDeferSingleCandidate: { _ in finishCaptureDraftDismissal() },
+                onDeferBatchCandidates: { _ in finishCaptureDraftDismissal() },
                 initialMode: initialMode
             )
             .environment(\.appLanguageSettings, languageSettings)

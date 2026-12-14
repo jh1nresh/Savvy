@@ -45,6 +45,13 @@ struct ParsedPlace {
     var providerPlaceId: String? = nil
     var providerMapUrl: String? = nil
     var visitStatus: String? = nil
+    var openingHours: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [ShareOpeningPeriod]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: Date? = nil
 }
 
 // MARK: - Build 237 Share-as-Prompt & Screenshot Capture Models
@@ -717,6 +724,13 @@ private struct PendingSharedPlace: Codable {
     var providerPlaceId: String? = nil
     var providerMapUrl: String? = nil
     var visitStatus: String? = nil
+    var openingHours: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [ShareOpeningPeriod]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: Date? = nil
 }
 
 private struct ShareMetadata {
@@ -800,6 +814,13 @@ private struct PendingReviewCandidate: Codable {
     var evidenceDiagnostic: SocialPlaceEvidenceDiagnostic? = nil
     var isSourceOnly: Bool = false
     var reviewState: String? = nil
+    var openingHours: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [ShareOpeningPeriod]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: Date? = nil
 
     var isPlaceBearingSource: Bool {
         reviewState == "place_bearing_source"
@@ -3221,9 +3242,15 @@ struct ShareExtensionView: View {
                 let parts = [socialCaption, trimmedNote].filter { !$0.isEmpty }
                 return parts.joined(separator: "\n")
             }()
+            let singleRowFallbackQuickFacts = selection.rows.count == 1 ? selection.quickFacts : nil
             try selection.addSelected { row, sourceURL in
                 guard shareSessionStillMatches() else { throw ShareAnalysisError.sessionChanged }
                 let candidate = row.candidate
+                let quickFacts = candidate.quickFacts ?? singleRowFallbackQuickFacts
+                let joinedHours = quickFacts?.weekdayHours?.isEmpty == false
+                    ? quickFacts?.weekdayHours?.joined(separator: "\n")
+                    : quickFacts?.hoursSummary
+                let refreshedAt = (quickFacts?.openingPeriods?.isEmpty == false) ? Date() : nil
                 let candidateDishes = candidate.sanitizedDishes
                 if row.destination == .saved {
                     // Reuse the canonical handoff: the app deduplicates and
@@ -3232,13 +3259,20 @@ struct ShareExtensionView: View {
                         googlePlaceId: candidate.placeId, name: candidate.name,
                         address: candidate.address, category: candidate.category,
                         latitude: candidate.latitude!, longitude: candidate.longitude!,
-                        dishes: candidateDishes, sourceURL: sourceURL,
+                        dishes: candidateDishes, priceRange: quickFacts?.priceSummary, sourceURL: sourceURL,
                         sourceText: enrichedCaption.isEmpty ? nil : enrichedCaption, savedAt: Date(),
                         coordinateSystem: candidate.coordinateSystem,
                         locationProvider: candidate.locationProvider,
                         providerPlaceId: candidate.providerPlaceId,
                         providerMapUrl: candidate.providerMapUrl,
-                        visitStatus: planVisitIntent.rawValue)
+                        visitStatus: planVisitIntent.rawValue,
+                        openingHours: joinedHours,
+                        weekdayHours: quickFacts?.weekdayHours,
+                        openingPeriods: quickFacts?.openingPeriods,
+                        reservable: quickFacts?.reservable,
+                        bookingUrl: quickFacts?.bookingUrl,
+                        bookingProvider: quickFacts?.bookingProvider,
+                        hoursRefreshedAt: refreshedAt)
                     guard let url = appGroupFileURL(named: SAVEProductionConfig.pendingPlacesFileName),
                           appendPendingItems([place], to: url, as: PendingSharedPlace.self) else {
                         throw CocoaError(.fileWriteUnknown)
@@ -3258,7 +3292,14 @@ struct ShareExtensionView: View {
                         sourceURL: sourceURL, sourceText: enrichedCaption,
                         evidence: enrichedEvidence, confidence: candidate.confidence,
                         missingInfo: candidate.missingInfo + ["User confirmation before saving as Map Stamp"],
-                        savedAt: Date(), googlePlaceId: candidate.placeId, reviewState: "unresolved_place_candidate")
+                        savedAt: Date(), googlePlaceId: candidate.placeId, reviewState: "unresolved_place_candidate",
+                        openingHours: joinedHours,
+                        weekdayHours: quickFacts?.weekdayHours,
+                        openingPeriods: quickFacts?.openingPeriods,
+                        reservable: quickFacts?.reservable,
+                        bookingUrl: quickFacts?.bookingUrl,
+                        bookingProvider: quickFacts?.bookingProvider,
+                        hoursRefreshedAt: refreshedAt)
                     guard let url = appGroupFileURL(named: SAVEProductionConfig.pendingReviewCandidatesFileName),
                           appendPendingItems([review], to: url, as: PendingReviewCandidate.self) else {
                         throw CocoaError(.fileWriteUnknown)

@@ -5,7 +5,7 @@ import Foundation
 /// One open span in Google's `opening_hours.periods` shape.
 /// `day` is 0 = Sunday … 6 = Saturday; minutes count from midnight, and
 /// `closeMinutes` may exceed 1440 for spans that cross midnight.
-struct SavePlaceOpeningPeriod: Equatable, Codable {
+struct SavePlaceOpeningPeriod: Equatable, Hashable, Codable, Sendable {
     let day: Int
     let openMinutes: Int
     let closeMinutes: Int
@@ -26,7 +26,10 @@ struct SavePlaceOpeningPeriod: Equatable, Codable {
                 // Google encodes 24/7 as one open with no close.
                 return SavePlaceOpeningPeriod(day: openDay, openMinutes: 0, closeMinutes: 24 * 60 * 7)
             }
-            let dayOffset = (closeDay - openDay + 7) % 7
+            var dayOffset = (closeDay - openDay + 7) % 7
+            if dayOffset == 0 && closeMinutes <= openMinutes {
+                dayOffset = 1
+            }
             return SavePlaceOpeningPeriod(
                 day: openDay,
                 openMinutes: openMinutes,
@@ -46,7 +49,7 @@ struct SavePlaceOpeningPeriod: Equatable, Codable {
     }
 }
 
-struct SavePlaceOpeningHours: Equatable {
+struct SavePlaceOpeningHours: Equatable, Hashable, Sendable {
     let periods: [SavePlaceOpeningPeriod]
 
     var isAlwaysOpen: Bool {
@@ -54,19 +57,83 @@ struct SavePlaceOpeningHours: Equatable {
     }
 
     func isOpen(day: Int, atMinutes minutes: Int) -> Bool {
+        guard (0...6).contains(day), (0..<(24 * 60)).contains(minutes) else {
+            return false
+        }
         if isAlwaysOpen { return true }
         return periods.contains { period in
-            if period.day == day,
-               minutes >= period.openMinutes, minutes < period.closeMinutes {
-                return true
+            guard (0...6).contains(period.day), period.closeMinutes > period.openMinutes else {
+                return false
             }
-            // A span that started yesterday and crosses midnight.
-            let overnightMinutes = minutes + 24 * 60
-            return period.day == (day + 6) % 7
-                && period.closeMinutes > 24 * 60
-                && overnightMinutes >= period.openMinutes
-                && overnightMinutes < period.closeMinutes
+            let dayOffset = (day - period.day + 7) % 7
+            let elapsed = dayOffset * 24 * 60 + minutes
+            return elapsed >= period.openMinutes && elapsed < period.closeMinutes
         }
+    }
+
+    func isOpen(at date: Date = Date(), calendar: Calendar = .current) -> Bool {
+        let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
+        guard let weekday = components.weekday,
+              let hour = components.hour,
+              let minute = components.minute else {
+            return false
+        }
+        let day = (weekday - 1 + 7) % 7
+        return isOpen(day: day, atMinutes: hour * 60 + minute)
+    }
+
+    /// Returns the closing wall-clock `(hour, minute)` (0...23, 0...59) of the
+    /// active span if currently open and not 24/7; `nil` if closed or always open.
+    func nextClosingTime(at date: Date = Date(), calendar: Calendar = .current) -> (hour: Int, minute: Int)? {
+        if isAlwaysOpen { return nil }
+        let components = calendar.dateComponents([.weekday, .hour, .minute], from: date)
+        guard let weekday = components.weekday,
+              let hour = components.hour,
+              let minute = components.minute else {
+            return nil
+        }
+        let day = (weekday - 1 + 7) % 7
+        let minutes = hour * 60 + minute
+        var bestRemaining: Int?
+        var bestCloseMinuteOfDay: Int?
+        for period in periods {
+            guard (0...6).contains(period.day), period.closeMinutes > period.openMinutes else { continue }
+            let dayOffset = (day - period.day + 7) % 7
+            let elapsed = dayOffset * 24 * 60 + minutes
+            guard elapsed >= period.openMinutes && elapsed < period.closeMinutes else { continue }
+            let remaining = period.closeMinutes - elapsed
+            if bestRemaining == nil || remaining > bestRemaining! {
+                bestRemaining = remaining
+                bestCloseMinuteOfDay = period.closeMinutes % (24 * 60)
+            }
+        }
+        guard let closeMinuteOfDay = bestCloseMinuteOfDay else { return nil }
+        return (hour: closeMinuteOfDay / 60, minute: closeMinuteOfDay % 60)
+    }
+
+    func nextClosingLabel(
+        at date: Date = Date(),
+        calendar: Calendar = .current,
+        language: AppLanguage = .english
+    ) -> String? {
+        if isAlwaysOpen {
+            return language.localized(
+                english: "Open 24 hours",
+                traditionalChinese: "24 小時營業",
+                simplifiedChinese: "24 小时营业",
+                japanese: "24時間営業",
+                korean: "24시간 영업"
+            )
+        }
+        guard let closing = nextClosingTime(at: date, calendar: calendar) else { return nil }
+        let formatted = String(format: "%02d:%02d", closing.hour, closing.minute)
+        return language.localized(
+            english: "Closes \(formatted)",
+            traditionalChinese: "營業至 \(formatted)",
+            simplifiedChinese: "营业至 \(formatted)",
+            japanese: "\(formatted)まで営業",
+            korean: "\(formatted)까지 영업"
+        )
     }
 
     /// Itinerary days carry no calendar date, so "open at this slot" is only
@@ -83,16 +150,24 @@ protocol TripHoursProviding: Sendable {
     func openingHours(for place: Place) async -> SavePlaceOpeningHours?
 }
 
-/// Fetches structured hours from Google Place Details. Best-effort: any miss
-/// (no Google place ID, no key, offline, no periods) is simply unknown hours.
+/// Fetches fresh structured hours from persisted `Place.openingPeriods` first,
+/// refreshing from Google Place Details when missing or expired (keeping persisted
+/// schedules as an offline fallback). Best-effort: any miss is unknown hours.
 struct GoogleTripHoursService: TripHoursProviding {
     var placesService: GooglePlacesServiceProtocol = GooglePlacesService.shared
+    var now: @Sendable () -> Date = { Date() }
 
     func openingHours(for place: Place) async -> SavePlaceOpeningHours? {
-        guard let googlePlaceId = place.googlePlaceId, !googlePlaceId.isEmpty else { return nil }
+        let persisted = place.structuredOpeningHours
+        if let persisted, !PlaceBusinessEnricher.needsStructuredHoursRefresh(place, now: now()) {
+            return persisted
+        }
+        guard let googlePlaceId = place.googlePlaceId, !googlePlaceId.isEmpty else {
+            return persisted
+        }
         guard let details = try? await placesService.getPlaceDetails(placeId: googlePlaceId),
               let periods = details.openingPeriods, !periods.isEmpty else {
-            return nil
+            return persisted
         }
         return SavePlaceOpeningHours(periods: periods)
     }

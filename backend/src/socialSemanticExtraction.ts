@@ -4,11 +4,17 @@ import { createHash } from "node:crypto";
 export interface SemanticField { value: string; quote: string; source: "caption" | "ocr" }
 export interface SemanticPlaceMoney { currencyCode?: string; units?: string }
 export interface SemanticPlacePriceRange { startPrice?: SemanticPlaceMoney; endPrice?: SemanticPlaceMoney }
+export interface SemanticOpeningPeriod {
+  day: number;
+  openMinutes: number;
+  closeMinutes: number;
+}
 export interface SemanticPlaceDetails {
   priceLevel?: string;
   priceRange?: SemanticPlacePriceRange;
   openNow?: boolean;
   weekdayDescriptions?: string[];
+  openingPeriods?: SemanticOpeningPeriod[];
   websiteUri?: string;
   internationalPhoneNumber?: string;
   nationalPhoneNumber?: string;
@@ -261,6 +267,52 @@ function sanitizePlacePriceRange(value: unknown): SemanticPlacePriceRange | unde
   if (!startPrice && !endPrice) return undefined;
   return { ...(startPrice ? { startPrice } : {}), ...(endPrice ? { endPrice } : {}) };
 }
+function sanitizeOpeningPeriods(value: unknown): SemanticOpeningPeriod[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const periods: SemanticOpeningPeriod[] = [];
+  for (const entry of value.slice(0, 28)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const raw = entry as Record<string, unknown>;
+    if (
+      typeof raw.day === "number" && Number.isInteger(raw.day) && raw.day >= 0 && raw.day <= 6
+      && typeof raw.openMinutes === "number" && Number.isInteger(raw.openMinutes) && raw.openMinutes >= 0 && raw.openMinutes < 1440
+      && typeof raw.closeMinutes === "number" && Number.isInteger(raw.closeMinutes) && raw.closeMinutes > raw.openMinutes && raw.closeMinutes <= 10080
+    ) {
+      periods.push({ day: raw.day, openMinutes: raw.openMinutes, closeMinutes: raw.closeMinutes });
+    }
+  }
+  return periods.length > 0 ? periods : undefined;
+}
+function parsePlacesV1OpeningPeriods(rawPeriods: unknown): SemanticOpeningPeriod[] | undefined {
+  if (!Array.isArray(rawPeriods)) return undefined;
+  const parsed: SemanticOpeningPeriod[] = [];
+  for (const period of rawPeriods.slice(0, 28)) {
+    if (!period || typeof period !== "object" || Array.isArray(period)) continue;
+    const open = (period as any).open;
+    if (!open || typeof open !== "object") continue;
+    const openDay = open.day;
+    const openHour = typeof open.hour === "number" ? open.hour : 0;
+    const openMinute = typeof open.minute === "number" ? open.minute : 0;
+    if (!Number.isInteger(openDay) || openDay < 0 || openDay > 6) continue;
+    if (!Number.isInteger(openHour) || openHour < 0 || openHour > 23) continue;
+    if (!Number.isInteger(openMinute) || openMinute < 0 || openMinute > 59) continue;
+    const openMinutes = openHour * 60 + openMinute;
+    const close = (period as any).close;
+    if (!close || typeof close !== "object" || !Number.isInteger(close.day)) {
+      parsed.push({ day: openDay, openMinutes: 0, closeMinutes: 24 * 60 * 7 });
+      continue;
+    }
+    const closeDay = close.day;
+    const closeHour = typeof close.hour === "number" ? close.hour : 0;
+    const closeMinute = typeof close.minute === "number" ? close.minute : 0;
+    if (closeDay < 0 || closeDay > 6 || !Number.isInteger(closeHour) || closeHour < 0 || closeHour > 23 || !Number.isInteger(closeMinute) || closeMinute < 0 || closeMinute > 59) continue;
+    let dayOffset = (closeDay - openDay + 7) % 7;
+    const closeClock = closeHour * 60 + closeMinute;
+    if (dayOffset === 0 && closeClock <= openMinutes) dayOffset = 1;
+    parsed.push({ day: openDay, openMinutes, closeMinutes: dayOffset * 24 * 60 + closeClock });
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
 function sanitizePlaceDetails(value: unknown): SemanticPlaceDetails | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
@@ -277,6 +329,8 @@ function sanitizePlaceDetails(value: unknown): SemanticPlaceDetails | undefined 
       .filter((entry): entry is string => entry !== undefined);
     if (descriptions.length > 0) details.weekdayDescriptions = descriptions;
   }
+  const openingPeriods = sanitizeOpeningPeriods(raw.openingPeriods);
+  if (openingPeriods) details.openingPeriods = openingPeriods;
   const websiteUri = boundedString(raw.websiteUri, 512);
   if (websiteUri) details.websiteUri = websiteUri;
   const internationalPhoneNumber = boundedString(raw.internationalPhoneNumber, 40);
@@ -293,6 +347,7 @@ function sanitizePlaceDetails(value: unknown): SemanticPlaceDetails | undefined 
 }
 function placesV1Details(item: any): SemanticPlaceDetails | undefined {
   const openingHours = item?.currentOpeningHours ?? item?.regularOpeningHours;
+  const rawPeriods = item?.regularOpeningHours?.periods ?? item?.currentOpeningHours?.periods ?? openingHours?.periods;
   return sanitizePlaceDetails({
     priceLevel: item?.priceLevel,
     priceRange: item?.priceRange,
@@ -300,6 +355,7 @@ function placesV1Details(item: any): SemanticPlaceDetails | undefined {
       ? item.currentOpeningHours.openNow
       : item?.regularOpeningHours?.openNow,
     weekdayDescriptions: item?.currentOpeningHours?.weekdayDescriptions ?? item?.regularOpeningHours?.weekdayDescriptions ?? openingHours?.weekdayDescriptions,
+    openingPeriods: parsePlacesV1OpeningPeriods(rawPeriods),
     websiteUri: item?.websiteUri,
     internationalPhoneNumber: item?.internationalPhoneNumber,
     nationalPhoneNumber: item?.nationalPhoneNumber,

@@ -47,6 +47,16 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
     var ownerSubject: String?
     // Parked candidates and explicit local review decisions retain their full context.
     var parkedReviewCandidate: PlaceReviewCandidate? = nil
+    // Structured hours/booking/visit/source metadata preserved across local vault round-trips.
+    var openingHours: String? = nil
+    var weekdayHours: [String]? = nil
+    var openingPeriods: [SavePlaceOpeningPeriod]? = nil
+    var reservable: Bool? = nil
+    var bookingUrl: String? = nil
+    var bookingProvider: String? = nil
+    var hoursRefreshedAt: Date? = nil
+    var visitedAt: Date? = nil
+    var mergedSources: [PlaceSourceRecord]? = nil
 
     init(
         id: UUID = UUID(),
@@ -78,7 +88,16 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         businessPhotoUrls: [String]? = nil,
         mergedPlaceIDs: [UUID]? = nil,
         semanticSource: SemanticSourceIdentity? = nil,
-        ownerSubject: String? = nil
+        ownerSubject: String? = nil,
+        openingHours: String? = nil,
+        weekdayHours: [String]? = nil,
+        openingPeriods: [SavePlaceOpeningPeriod]? = nil,
+        reservable: Bool? = nil,
+        bookingUrl: String? = nil,
+        bookingProvider: String? = nil,
+        hoursRefreshedAt: Date? = nil,
+        visitedAt: Date? = nil,
+        mergedSources: [PlaceSourceRecord]? = nil
     ) {
         self.id = id
         self.state = state
@@ -111,6 +130,15 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         self.businessPhotoUrls = GooglePlacesPhotoURL.persistableStrings(businessPhotoUrls)
         self.mergedPlaceIDs = mergedPlaceIDs
         self.ownerSubject = ownerSubject
+        self.openingHours = openingHours
+        self.weekdayHours = weekdayHours
+        self.openingPeriods = openingPeriods
+        self.reservable = reservable
+        self.bookingUrl = bookingUrl
+        self.bookingProvider = bookingProvider
+        self.hoursRefreshedAt = hoursRefreshedAt
+        self.visitedAt = visitedAt
+        self.mergedSources = mergedSources
     }
 
     nonisolated var displayTitle: String {
@@ -151,6 +179,15 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         case mergedPlaceIDs
         case ownerSubject
         case parkedReviewCandidate
+        case openingHours
+        case weekdayHours
+        case openingPeriods
+        case reservable
+        case bookingUrl
+        case bookingProvider
+        case hoursRefreshedAt
+        case visitedAt
+        case mergedSources
     }
 
     init(from decoder: Decoder) throws {
@@ -193,5 +230,14 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         )
         ownerSubject = try container.decodeIfPresent(String.self, forKey: .ownerSubject)
         parkedReviewCandidate = try container.decodeIfPresent(PlaceReviewCandidate.self, forKey: .parkedReviewCandidate)
+        openingHours = try container.decodeIfPresent(String.self, forKey: .openingHours)
+        weekdayHours = try container.decodeIfPresent([String].self, forKey: .weekdayHours)
+        openingPeriods = try container.decodeIfPresent([SavePlaceOpeningPeriod].self, forKey: .openingPeriods)
+        reservable = try container.decodeIfPresent(Bool.self, forKey: .reservable)
+        bookingUrl = try container.decodeIfPresent(String.self, forKey: .bookingUrl)
+        bookingProvider = try container.decodeIfPresent(String.self, forKey: .bookingProvider)
+        hoursRefreshedAt = try container.decodeIfPresent(Date.self, forKey: .hoursRefreshedAt)
+        visitedAt = try container.decodeIfPresent(Date.self, forKey: .visitedAt)
+        mergedSources = try container.decodeIfPresent([PlaceSourceRecord].self, forKey: .mergedSources)
     }
 }

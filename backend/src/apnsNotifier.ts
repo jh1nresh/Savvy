@@ -110,8 +110,11 @@ export function normalizeDevicePushTokenValue(value: unknown): string {
   if (typeof value !== "string") {
     throw new DevicePushTokenError(400, "device_token must be a hex string");
   }
+  if (value.length > 512 || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new DevicePushTokenError(400, "Invalid device_token format");
+  }
   const normalized = value.trim().replace(/[\s<>-]/g, "").toLowerCase();
-  if (!DEVICE_TOKEN_PATTERN.test(normalized)) {
+  if (!DEVICE_TOKEN_PATTERN.test(normalized) || normalized.length % 2 !== 0) {
     throw new DevicePushTokenError(400, "Invalid device_token format");
   }
   return normalized;

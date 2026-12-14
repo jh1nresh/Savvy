@@ -417,3 +417,50 @@ test("server routes and SQL migration enforce membership 403 rejection, item del
   assert.match(migration, /primary key \(list_item_id, user_id\)/i);
   assert.match(migration, /alter table public\.list_item_votes enable row level security/i);
 });
+
+test("overlord hardening canonicalizes antimeridian ±180, guards control-char place IDs, and keeps pre-sorted coSaverUserIds isolated", () => {
+  // Antimeridian ±180 and -0/+0 canonicalization
+  const eastAnti = deriveNormalizedPlaceKey({ name: "Fiji Cove", latitude: -16.8, longitude: 179.9999 });
+  const westAnti = deriveNormalizedPlaceKey({ name: "Fiji Cove", latitude: -16.8, longitude: -179.9999 });
+  assert.equal(eastAnti, "loc:fiji cove|-16.800|180.000");
+  assert.equal(eastAnti, westAnti);
+  assert.equal(
+    deriveNormalizedPlaceKey({ name: "Fiji Cove", latitude: -16.8, longitude: 180 }),
+    deriveNormalizedPlaceKey({ name: "Fiji Cove", latitude: -16.8, longitude: -180 }),
+  );
+  assert.equal(
+    deriveNormalizedPlaceKey({ name: "Equator Cafe", latitude: -0.0001, longitude: 0.0001 }),
+    "loc:equator cafe|0.000|0.000",
+  );
+
+  // Hostile google_place_id or provider_place_id with control chars/whitespace/oversized length falls through safely
+  assert.equal(
+    deriveNormalizedPlaceKey({
+      google_place_id: "ChIJ\u0000evil\r\n",
+      name: "Clean Ramen",
+      latitude: 25.033,
+      longitude: 121.565,
+    }),
+    "loc:clean ramen|25.033|121.565",
+  );
+  assert.equal(
+    deriveNormalizedPlaceKey({
+      location_provider: "apple\tmaps",
+      provider_place_id: "id-1",
+      name: "Clean Ramen",
+      latitude: 25.033,
+      longitude: 121.565,
+    }),
+    "loc:clean ramen|25.033|121.565",
+  );
+
+  // Pre-sorted overlap cache returns independent array copies per enriched item
+  const sharedPayload = { name: "Shared Ramen", latitude: 25.033, longitude: 121.565 };
+  const enriched = enrichListItemRows([
+    { id: "1", payload: sharedPayload, added_by: "user-b", created_at: "2026-12-14T00:00:00Z" },
+    { id: "2", payload: sharedPayload, added_by: "user-a", created_at: "2026-12-14T00:01:00Z" },
+  ]);
+  assert.deepEqual(enriched[0].coSaverUserIds, ["user-a", "user-b"]);
+  assert.deepEqual(enriched[1].coSaverUserIds, ["user-a", "user-b"]);
+  assert.notEqual(enriched[0].coSaverUserIds, enriched[1].coSaverUserIds);
+});

@@ -463,3 +463,42 @@ test("server routes and SQL migration wire async jobs and push tokens with prope
   assert.match(migration, /alter table public\.share_extension_async_jobs enable row level security/i);
   assert.match(migration, /alter table public\.device_push_tokens enable row level security/i);
 });
+
+test("overlord hardening rejects conflicting idempotency aliases and control/NUL chars in URL, caption, and ocr_text", () => {
+  assert.throws(
+    () => normalizeShareAsyncJobCreateInput({
+      source_url: "https://instagram.com/p/abc",
+      idempotency_key: "key-one",
+      idempotencyKey: "key-two",
+    }),
+    (err: unknown) => err instanceof ShareAsyncJobError && err.status === 400,
+  );
+
+  for (const badUrl of [
+    "https://insta\r\ngram.com/p/abc",
+    "https://instagram.com/p/abc\r\nX-Injected: 1",
+    "https://instagram.com/p/abc\tinjected",
+    "https://instagram.com/p/abc\u0000evil",
+  ]) {
+    assert.throws(
+      () => normalizeShareAsyncJobCreateInput({ source_url: badUrl }),
+      (err: unknown) => err instanceof ShareAsyncJobError && err.status === 400,
+      `Must reject control-char URL: ${JSON.stringify(badUrl)}`,
+    );
+  }
+
+  assert.throws(
+    () => normalizeShareAsyncJobCreateInput({
+      source_url: "https://instagram.com/p/abc",
+      caption: "safe\u0000nul",
+    }),
+    (err: unknown) => err instanceof ShareAsyncJobError && err.status === 400,
+  );
+  assert.throws(
+    () => normalizeShareAsyncJobCreateInput({
+      source_url: "https://instagram.com/p/abc",
+      ocr_text: "safe\u0000nul",
+    }),
+    (err: unknown) => err instanceof ShareAsyncJobError && err.status === 400,
+  );
+});

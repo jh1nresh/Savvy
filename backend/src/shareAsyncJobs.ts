@@ -150,7 +150,11 @@ export function normalizeShareAsyncJobCreateInput(
     throw new ShareAsyncJobError(400, "Conflicting source_url fields");
   }
   const rawSourceUrl = body.source_url ?? body.sourceUrl;
-  if (typeof rawSourceUrl !== "string" || Buffer.byteLength(rawSourceUrl, "utf8") > 4_096) {
+  if (
+    typeof rawSourceUrl !== "string"
+    || Buffer.byteLength(rawSourceUrl, "utf8") > 4_096
+    || /[\u0000-\u001f\u007f]/.test(rawSourceUrl)
+  ) {
     throw new ShareAsyncJobError(400, "Invalid source_url");
   }
   let parsedUrl: URL;
@@ -178,7 +182,12 @@ export function normalizeShareAsyncJobCreateInput(
   if (
     caption !== undefined
     && caption !== null
-    && (typeof caption !== "string" || caption.length > 20_000 || Buffer.byteLength(caption, "utf8") > 64_000)
+    && (
+      typeof caption !== "string"
+      || caption.length > 20_000
+      || Buffer.byteLength(caption, "utf8") > 64_000
+      || /\u0000/.test(caption)
+    )
   ) {
     throw new ShareAsyncJobError(400, "Invalid caption");
   }
@@ -194,13 +203,25 @@ export function normalizeShareAsyncJobCreateInput(
   if (
     ocrText !== undefined
     && ocrText !== null
-    && (typeof ocrText !== "string" || ocrText.length > 20_000 || Buffer.byteLength(ocrText, "utf8") > 64_000)
+    && (
+      typeof ocrText !== "string"
+      || ocrText.length > 20_000
+      || Buffer.byteLength(ocrText, "utf8") > 64_000
+      || /\u0000/.test(ocrText)
+    )
   ) {
     throw new ShareAsyncJobError(400, "Invalid ocr_text");
   }
 
   if (Array.isArray(headerIdempotencyKey)) {
     throw new ShareAsyncJobError(400, "Duplicate Idempotency-Key header");
+  }
+  if (
+    body.idempotency_key !== undefined
+    && body.idempotencyKey !== undefined
+    && body.idempotency_key !== body.idempotencyKey
+  ) {
+    throw new ShareAsyncJobError(400, "Conflicting idempotency_key fields");
   }
   const bodyKey = body.idempotency_key ?? body.idempotencyKey;
   if (bodyKey !== undefined && bodyKey !== null && typeof bodyKey !== "string") {

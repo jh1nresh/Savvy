@@ -264,3 +264,21 @@ test("device push token normalizer and store validate hex tokens and enforce own
   assert.equal(removed, true);
   assert.match(calls[1].sql, /where user_id = \$1 and device_token = \$2/);
 });
+
+test("overlord hardening rejects odd-length, oversized whitespace-padded, and control-char device push tokens", () => {
+  const hostileTokens: unknown[] = [
+    "a".repeat(33),
+    "a".repeat(258),
+    " ".repeat(20_000) + "a".repeat(64),
+    `${"a".repeat(32)}\u0000${"b".repeat(32)}`,
+    `${"a".repeat(32)}\r\n${"b".repeat(32)}`,
+    "../3/device/escape",
+  ];
+  for (const token of hostileTokens) {
+    assert.throws(
+      () => normalizeDevicePushTokenValue(token),
+      (err: unknown) => err instanceof DevicePushTokenError && err.status === 400,
+      `Must reject hostile push token: ${String(token).slice(0, 40)}`,
+    );
+  }
+});

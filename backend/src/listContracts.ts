@@ -174,9 +174,16 @@ function finiteNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-function roundedCoord(value: number): string {
-  const rounded = Math.round(value * 1_000) / 1_000;
-  return (Object.is(rounded, -0) ? 0 : rounded).toFixed(3);
+function roundedCoord(value: number, isLongitude = false): string {
+  let rounded = Math.round(value * 1_000) / 1_000;
+  if (Object.is(rounded, -0)) rounded = 0;
+  if (isLongitude && rounded === -180) rounded = 180;
+  return rounded.toFixed(3);
+}
+
+function safeIdentifierToken(value: string | null): string | null {
+  if (!value || value.length > 256 || /[\u0000-\u001f\u007f\s]/.test(value)) return null;
+  return value;
 }
 
 function firstNonEmptyString(values: readonly unknown[]): string | null {
@@ -196,11 +203,11 @@ export function deriveNormalizedPlaceKey(payload: unknown): string | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const record = payload as Record<string, unknown>;
 
-  const explicitGoogleId = firstNonEmptyString([
+  const explicitGoogleId = safeIdentifierToken(firstNonEmptyString([
     record.google_place_id,
     record.googlePlaceId,
     record.googlePlaceID,
-  ]);
+  ]));
   if (explicitGoogleId && !uuidPattern.test(explicitGoogleId)) {
     return `gpid:${explicitGoogleId.toLowerCase()}`;
   }
@@ -221,12 +228,12 @@ export function deriveNormalizedPlaceKey(payload: unknown): string | null {
     return `gpid:${promotedGoogleId.toLowerCase()}`;
   }
 
-  const provider = firstNonEmptyString([record.location_provider, record.locationProvider]);
-  const providerPlaceId = firstNonEmptyString([
+  const provider = safeIdentifierToken(firstNonEmptyString([record.location_provider, record.locationProvider]));
+  const providerPlaceId = safeIdentifierToken(firstNonEmptyString([
     record.provider_place_id,
     record.providerPlaceId,
     record.providerPlaceID,
-  ]);
+  ]));
   if (provider && providerPlaceId) {
     return `prov:${provider.toLowerCase()}:${providerPlaceId.toLowerCase()}`;
   }
@@ -243,7 +250,7 @@ export function deriveNormalizedPlaceKey(payload: unknown): string | null {
     && Math.abs(lng) <= 180
     && !(lat === 0 && lng === 0)
   ) {
-    return `loc:${name}|${roundedCoord(lat)}|${roundedCoord(lng)}`;
+    return `loc:${name}|${roundedCoord(lat)}|${roundedCoord(lng, true)}`;
   }
 
   const address = normalizedVenueText(record.address ?? record.subtitle);
@@ -542,13 +549,18 @@ export function enrichListItemRows(rawItems: readonly JsonObject[]): JsonObject[
     }
   }
 
+  const sortedCoSaversByKey = new Map<string, string[]>();
+  for (const [key, set] of coSaversByKey) {
+    sortedCoSaversByKey.set(key, [...set].sort());
+  }
+
   const enriched: JsonObject[] = new Array(rawItems.length);
   for (let i = 0; i < rawItems.length; i += 1) {
     const item = rawItems[i];
     const key = keys[i];
     const addedBy = stringOrNull(item.added_by);
     const coSaverUserIds = key
-      ? [...(coSaversByKey.get(key) ?? [])].sort()
+      ? (sortedCoSaversByKey.get(key)?.slice() ?? [])
       : addedBy
         ? [addedBy]
         : [];

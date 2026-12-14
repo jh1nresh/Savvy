@@ -872,7 +872,10 @@ export function checkShareExtensionExplicitConfirmationBoundary(shareExtensionSo
     // 2. saveSocialSelection() must NEVER be auto-invoked inside lifecycle hooks or analysis completion.
     const forbiddenAutoScopes = [
       ...LIFECYCLE_CLOSURE_PATTERNS,
-      { label: "analyzeShareLink/parseShareLink", re: /\bfunc\s+(?:analyzeShareLink|analyzeSocialLink|parseInput|loadSharedContent)\s*\([^)]*\)(?:\s*async)?\s*\{/g },
+      {
+        label: "analysis/extraction handler",
+        re: /\bfunc\s+(?:analyzeSharedSocialURL|extractAndParse|analyzeShareLink|analyzeSocialLink|parseInput|loadSharedContent)\s*\([^)]*\)(?:\s*async)?(?:\s*throws)?\s*\{/g,
+      },
     ];
     for (const { label, re } of forbiddenAutoScopes) {
       re.lastIndex = 0;

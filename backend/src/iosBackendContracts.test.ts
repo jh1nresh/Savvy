@@ -273,8 +273,10 @@ test("checkShareExtensionExplicitConfirmationBoundary catches direct /places wri
         SharePicker(onConfirm: saveSocialSelection)
           .onAppear { loadSharedContent() }
       }
-      private func analyzeShareLink() async {
+      private func analyzeSharedSocialURL(_ sourceURL: String) async {
         let endpoint = base + "/v0/share-extension/analyze"
+        socialSelection = nil
+        selectionError = nil
         _ = endpoint
       }
       private func saveSocialSelection() {}
@@ -298,6 +300,7 @@ test("checkShareExtensionExplicitConfirmationBoundary catches direct /places wri
   });
   assert.equal(autoRes.errors.length, 1);
   assert.match(autoRes.errors[0], /silent auto-confirm/);
+  assert.match(autoRes.errors[0], /analysis\/extraction handler/);
 });
 
 test("checkNoHardcodedSecretLiterals catches credential prefixes in Swift/TS and ignores comments", () => {
@@ -367,6 +370,38 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
     assert.equal(parsed.totalErrors, 0);
     assert.equal(parsed.totalWarnings, 0);
 
+    // Tracked drift probe: known baseline drift passes default mode with warnings, fails --fail-on-drift
+    writeFileSync(
+      join(fixtureRoot, "SAV-EShareExtension/ShareViewController.swift"),
+      `private func isSocialURL(_ url: URL) -> Bool { let domains = ["instagram.com", "threads.net", "dianping.com"]; return !domains.isEmpty }\nprivate func saveSocialSelection() { let p = PendingSharedPlace(name: "a", dishes: candidate.dishes) }\n`,
+    );
+    const trackedDriftOut = execFileSync(
+      process.execPath,
+      [checkerScriptPath, "--root", fixtureRoot, "--json"],
+      { encoding: "utf8" },
+    );
+    const trackedDriftParsed = JSON.parse(trackedDriftOut);
+    assert.equal(trackedDriftParsed.ok, true);
+    assert.equal(trackedDriftParsed.totalErrors, 0);
+    assert.ok(trackedDriftParsed.totalWarnings >= 1);
+
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [checkerScriptPath, "--root", fixtureRoot, "--fail-on-drift", "--json"],
+          { encoding: "utf8", stdio: "pipe" },
+        ),
+      (err: unknown) => {
+        const e = err as { status?: number; stdout?: string };
+        assert.equal(e.status, 1);
+        const body = JSON.parse(String(e.stdout ?? "{}"));
+        assert.equal(body.ok, false);
+        assert.equal(body.totalErrors, trackedDriftParsed.totalWarnings);
+        return true;
+      },
+    );
+
     // Negative probe: inject an unbudgeted domain drift into fixture ShareViewController.swift
     writeFileSync(
       join(fixtureRoot, "SAV-EShareExtension/ShareViewController.swift"),
@@ -393,26 +428,39 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
   }
 });
 
-test("CLI exits 0 on live repo default mode and 1 on --fail-on-drift", () => {
+test("CLI exits 0 on live repo default mode and matches remaining drift under --fail-on-drift", () => {
   const repoRoot = resolve(checkerScriptPath, "../../..");
   const okOut = execFileSync(process.execPath, [checkerScriptPath, "--root", repoRoot, "--json"], {
     encoding: "utf8",
   });
-  assert.equal(JSON.parse(okOut).ok, true);
+  const defaultBody = JSON.parse(okOut);
+  assert.equal(defaultBody.ok, true);
+  assert.equal(defaultBody.totalErrors, 0);
 
-  assert.throws(
-    () =>
-      execFileSync(process.execPath, [checkerScriptPath, "--root", repoRoot, "--fail-on-drift", "--json"], {
-        encoding: "utf8",
-        stdio: "pipe",
-      }),
-    (err: unknown) => {
-      const e = err as { status?: number; stdout?: string };
-      assert.equal(e.status, 1);
-      const body = JSON.parse(String(e.stdout ?? "{}"));
-      assert.equal(body.ok, false);
-      assert.ok(body.totalErrors >= 2);
-      return true;
-    },
-  );
+  if (defaultBody.totalWarnings > 0) {
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, [checkerScriptPath, "--root", repoRoot, "--fail-on-drift", "--json"], {
+          encoding: "utf8",
+          stdio: "pipe",
+        }),
+      (err: unknown) => {
+        const e = err as { status?: number; stdout?: string };
+        assert.equal(e.status, 1);
+        const body = JSON.parse(String(e.stdout ?? "{}"));
+        assert.equal(body.ok, false);
+        assert.equal(body.totalErrors, defaultBody.totalWarnings);
+        return true;
+      },
+    );
+  } else {
+    const strictOut = execFileSync(
+      process.execPath,
+      [checkerScriptPath, "--root", repoRoot, "--fail-on-drift", "--json"],
+      { encoding: "utf8" },
+    );
+    const strictBody = JSON.parse(strictOut);
+    assert.equal(strictBody.ok, true);
+    assert.equal(strictBody.totalErrors, 0);
+  }
 });

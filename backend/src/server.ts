@@ -121,7 +121,9 @@ import {
   clipListPlaceIdentities,
   clipListSaveResponse,
   existingPlaceMatchingClipIdentity,
+  parkOverCapPlacesInReviewInbox,
   planClipListSave,
+  type ParkedReviewCandidateSummary,
 } from "./clipListSave.js";
 import {
   communityRecommendationSignal,
@@ -138,6 +140,7 @@ import {
   unfollowByRelationshipId,
 } from "./followList.js";
 import {
+  canDeleteListItem,
   formatListItemRow,
   formatListMemberRow,
   formatListRow,
@@ -146,16 +149,21 @@ import {
   clipListPlacesBodyMaxBytes,
   listBodyMaxBytes,
   listForMember,
+  listItemPayloadToPlaceCandidate,
+  listItemVoteSummary,
   listMaxItems,
   listMembersForViewer,
   listShareURL,
   listsForMember,
   memberRole,
+  normalizeListCloneInput,
   normalizeListCreate,
   normalizeListItemCreate,
+  normalizeListItemId,
   normalizeListJoin,
   normalizeListMemberUserId,
   normalizeListShareCode,
+  normalizeListVoteInput,
   normalizeShareCodeCreate,
   publicListForShareCode,
   referralShareURL,
@@ -306,6 +314,23 @@ import {
   ShareExtensionSessionError,
   ShareExtensionSessionStore,
 } from "./shareExtensionSessions.js";
+import {
+  ApnsNotifier,
+  DevicePushTokenError,
+  DevicePushTokenStore,
+  normalizeDevicePushTokenInput,
+  normalizeDevicePushTokenValue,
+} from "./apnsNotifier.js";
+import {
+  createShareAsyncExtractionExecutor,
+  formatShareAsyncJobAccepted,
+  formatShareAsyncJobDetail,
+  normalizeShareAsyncJobCreateInput,
+  SHARE_ASYNC_JOB_MAX_BODY_BYTES,
+  ShareAsyncJobError,
+  ShareAsyncJobRunner,
+  ShareAsyncJobStore,
+} from "./shareAsyncJobs.js";
 
 type JsonBody = Record<string, unknown>;
 type QueryValue = string | number | boolean | Date | string[] | JsonBody | JsonBody[] | null;
@@ -800,6 +825,31 @@ const jsonbFields = new Set([
 
 const analysisUsageStore = new AnalysisUsageStore(pool);
 const shareExtensionSessionStore = new ShareExtensionSessionStore(pool);
+const devicePushTokenStore = new DevicePushTokenStore(pool);
+const apnsNotifier = new ApnsNotifier();
+const shareAsyncJobStore = new ShareAsyncJobStore(pool);
+const shareAsyncJobRunner = new ShareAsyncJobRunner({
+  store: shareAsyncJobStore,
+  pushTokenStore: devicePushTokenStore,
+  apnsNotifier,
+  executeExtraction: createShareAsyncExtractionExecutor({
+    analysisUsageStore,
+    ownerCacheForUser: (userId) => new LinkPlaceIntelligence(pool).ownerCache(userId),
+    publicCache: publicUrlExtractionCache,
+    search: costOptimizedPlaceSearch,
+    lookupSavedPlaceIds: async (userId, verifiedPlaceIds) => {
+      const { rows } = await pool.query(
+        "select google_place_id from places where user_id = $1 and google_place_id = any($2::text[])",
+        [userId, verifiedPlaceIds],
+      );
+      return new Set(
+        rows
+          .map((row) => (typeof row.google_place_id === "string" ? row.google_place_id.trim() : ""))
+          .filter(Boolean),
+      );
+    },
+  }),
+});
 const handleFunnelAnalyticsEvent = createFunnelAnalyticsHandler();
 
 createServer(async (request, response) => {
@@ -959,6 +1009,9 @@ createServer(async (request, response) => {
     // Share Extension credentials are deliberately route-scoped. Session
     // creation accepts a real Privy bearer; later calls accept only the
     // revocable restricted token and never pass through resolveUserId().
+    if (isV0 && resource === "share-extension" && id === "async-jobs") {
+      return await handleShareAsyncJobs(request, response, segments.slice(2));
+    }
     if (isV0 && resource === "share-extension") {
       return await handleShareExtension(request, response, segments.slice(1));
     }
@@ -1184,8 +1237,14 @@ createServer(async (request, response) => {
       return await handleFollows(request, response, id, url, userId, isV0);
     }
     if (isV0 && resource === "shared-place-links") return await handleSharedPlaceLinks(request, response, id, userId);
+    if (isV0 && resource === "devices" && id === "push-token" && segments.length === 2) {
+      return await handleDevicePushToken(request, response, url, userId);
+    }
     if (isV0 && resource === "lists" && segments.length <= 4) {
       return await handleLists(request, response, id, segments[2], segments[3], userId);
+    }
+    if (isV0 && resource === "lists" && segments.length === 5 && segments[2] === "items" && segments[4] === "vote") {
+      return await handleListItemVote(request, response, id, segments[3], userId);
     }
     if (isV0 && resource === "list-joins" && !id) {
       return await handleListJoins(request, response, userId);
@@ -1263,6 +1322,7 @@ createServer(async (request, response) => {
   }
 }).listen(Number(process.env.PORT ?? 3000), () => {
   console.log(`Savvy backend listening on ${process.env.PORT ?? 3000}`);
+  shareAsyncJobRunner.startRecoveryLoop();
 });
 
 async function handlePlaceResolve(request: IncomingMessage, response: ServerResponse, userId: string): Promise<void> {
@@ -1613,6 +1673,8 @@ async function saveClipListPlaces(
   response: ServerResponse,
   userId: string,
   items: unknown,
+  extraFields?: Record<string, unknown>,
+  options?: { parkOverCap?: boolean; listId?: string; captureTitle?: string },
 ): Promise<void> {
   if (!Array.isArray(items) || items.length === 0) {
     return sendJson(response, { error: "places required" }, 400);
@@ -1668,10 +1730,27 @@ async function saveClipListPlaces(
       inserted.push(rows[0]);
     }
 
+    let parked: ParkedReviewCandidateSummary[] = [];
+    if (options?.parkOverCap && plan.overCapItems.length > 0) {
+      parked = await parkOverCapPlacesInReviewInbox(client, userId, plan.overCapItems, {
+        listId: options.listId,
+        captureTitle: options.captureTitle,
+      });
+    }
+
     await assertSavedPlaceGrowthAllowed(client, userId, savedPlaceCountBefore);
     await client.query("commit");
     await publicSourceIntake?.afterSave(...inserted);
-    return sendJson(response, clipListSaveResponse(plan, inserted), 201);
+    return sendJson(response, {
+      ...(extraFields ?? {}),
+      ...clipListSaveResponse(plan, inserted),
+      ...(options?.parkOverCap
+        ? {
+            parked_to_review: parked.length,
+            parked,
+          }
+        : {}),
+    }, 201);
   } catch (error) {
     await client.query("rollback");
     throw error;
@@ -2567,6 +2646,108 @@ async function handleRecommendationOutcomes(
 
 class AnalysisProviderError extends Error { constructor(readonly upstreamStatus:number) { super("Upstream provider failed"); } }
 
+async function handleShareAsyncJobs(
+  request: IncomingMessage,
+  response: ServerResponse,
+  segments: string[],
+): Promise<void> {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  try {
+    let userId: string;
+    let ownerSubject: string;
+    if (request.headers["x-save-share-token"] !== undefined) {
+      const token = requiredShareExtensionToken(request);
+      const session = await shareExtensionSessionStore.authorize(token);
+      userId = session.ownerId;
+      ownerSubject = session.ownerSubject;
+    } else {
+      const identity = await resolveUserIdentity(request);
+      userId = identity.userId;
+      ownerSubject = identity.ownerSubject;
+      await ensureProfile(userId);
+    }
+
+    if (segments.length === 0) {
+      if (request.method !== "POST") {
+        return sendJson(response, { error: "Method not allowed" }, 405);
+      }
+      const body = await readJson(request, SHARE_ASYNC_JOB_MAX_BODY_BYTES);
+      const input = normalizeShareAsyncJobCreateInput(body, request.headers["idempotency-key"]);
+      const { job, deduped } = await shareAsyncJobStore.enqueue(userId, input, { ownerSubject });
+      if (!deduped || shareAsyncJobRunner.shouldScheduleRecovered(job)) {
+        shareAsyncJobRunner.schedule(job, input);
+      }
+      return sendJson(response, formatShareAsyncJobAccepted(job, deduped), 202);
+    }
+
+    if (segments.length === 1) {
+      if (request.method !== "GET") {
+        return sendJson(response, { error: "Method not allowed" }, 405);
+      }
+      const job = await shareAsyncJobStore.getForOwner(segments[0], userId);
+      if (!job) return sendJson(response, { error: "Async share job not found" }, 404);
+      return sendJson(response, formatShareAsyncJobDetail(job));
+    }
+
+    return sendJson(response, { error: "Not found" }, 404);
+  } catch (error) {
+    if (error instanceof ShareAsyncJobError || error instanceof ShareExtensionSessionError) {
+      return sendJson(
+        response,
+        { error: error.message, ...(error.code ? { code: error.code } : {}) },
+        error.status,
+      );
+    }
+    if (isMissingRelationError(error)) {
+      return sendJson(response, { error: "Async share jobs are unavailable" }, 503);
+    }
+    throw error;
+  }
+}
+
+async function handleDevicePushToken(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  userId: string,
+): Promise<void> {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  try {
+    if (request.method === "POST") {
+      const body = await readJson(request, 2_048);
+      const input = normalizeDevicePushTokenInput(body);
+      const record = await devicePushTokenStore.upsert(userId, input);
+      return sendJson(response, {
+        registered: true,
+        platform: record.platform,
+        environment: record.environment,
+        updated_at: record.updatedAt,
+      });
+    }
+    if (request.method === "DELETE") {
+      const body = await readJson(request, 2_048);
+      const rawToken = body.device_token
+        ?? body.deviceToken
+        ?? url.searchParams.get("device_token")
+        ?? url.searchParams.get("deviceToken");
+      const token = normalizeDevicePushTokenValue(rawToken);
+      await devicePushTokenStore.remove(userId, token);
+      return sendJson(response, null, 204);
+    }
+    return sendJson(response, { error: "Method not allowed" }, 405);
+  } catch (error) {
+    if (error instanceof DevicePushTokenError) {
+      return sendJson(response, { error: error.message }, error.status);
+    }
+    if (isMissingRelationError(error)) {
+      return sendJson(response, { error: "Device push tokens are unavailable" }, 503);
+    }
+    throw error;
+  }
+}
+
 async function handleShareExtension(
   request: IncomingMessage,
   response: ServerResponse,
@@ -2629,7 +2810,10 @@ async function handleShareExtension(
             semanticSourceText: input.caption,
             ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
           }, undefined, undefined, {
-            includeMediaEvidence: false,
+            includeMediaEvidence: true,
+            preferPublicFetchBeforeClientCaption: true,
+            mediaRecoveryPolicy: "zero_verified_venues",
+            mediaRecoveryTimeoutMs: 12_000,
             semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
               cache: composeLayeredExtractionCache({
                 ownerCache,
@@ -2693,7 +2877,7 @@ async function handleShareExtension(
 
 function requiredShareExtensionToken(request: IncomingMessage): string {
   const header = request.headers["x-save-share-token"];
-  if (typeof header !== "string" || !header || header.length > 256) {
+  if (typeof header !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(header)) {
     throw new ShareExtensionSessionError(401, "A share session token is required");
   }
   return header;
@@ -4017,6 +4201,95 @@ function poolListQuery(sql: string, values: readonly unknown[]): Promise<{ rows:
   return pool.query(sql, [...values] as QueryValue[]);
 }
 
+async function handleListItemVote(
+  request: IncomingMessage,
+  response: ServerResponse,
+  listId: string | undefined,
+  rawItemId: string | undefined,
+  userId: string,
+): Promise<void> {
+  response.setHeader("Cache-Control", "private, no-store");
+  response.setHeader("Vary", "Authorization");
+  if (request.method !== "POST" && request.method !== "DELETE") {
+    return sendJson(response, { error: "Unsupported list item vote route" }, 405);
+  }
+  if (!listId || !isUuid(listId)) throw new ApiError(404, "List not found");
+  const itemId = normalizeListItemId(rawItemId);
+  if (!itemId) throw new ApiError(404, "List item not found");
+
+  const role = await memberRole(listId, userId, poolListQuery);
+  if (!role) return sendJson(response, { error: "You must be a member of this list to vote" }, 403);
+
+  const { rows: itemRows } = await pool.query(
+    "select id::text as id from list_items where id = $1 and list_id = $2 limit 1",
+    [itemId, listId],
+  );
+  if (!itemRows[0]) throw new ApiError(404, "List item not found");
+
+  if (request.method === "POST") {
+    let voteInput: ReturnType<typeof normalizeListVoteInput>;
+    try {
+      voteInput = normalizeListVoteInput(await readJson(request, 2_048));
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      const message = error instanceof Error ? error.message : "Invalid vote payload";
+      return sendJson(response, { error: message }, 400);
+    }
+
+    if (voteInput.toggle) {
+      const client = await pool.connect();
+      let transactionFinished = false;
+      try {
+        await client.query("begin");
+        const deleted = await client.query(
+          `delete from list_item_votes
+           where list_id = $1 and list_item_id = $2 and user_id = $3
+           returning list_item_id`,
+          [listId, itemId, userId],
+        );
+        if (deleted.rows.length === 0) {
+          await client.query(
+            `insert into list_item_votes (list_id, list_item_id, user_id)
+             values ($1, $2, $3)
+             on conflict (list_item_id, user_id) do nothing`,
+            [listId, itemId, userId],
+          );
+        }
+        const summary = await listItemVoteSummary(
+          listId,
+          itemId,
+          userId,
+          (sql, values) => client.query(sql, [...values] as QueryValue[]),
+        );
+        await client.query("commit");
+        transactionFinished = true;
+        return sendJson(response, summary);
+      } catch (error) {
+        if (!transactionFinished) await rollbackQuietly(client);
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+
+    await pool.query(
+      `insert into list_item_votes (list_id, list_item_id, user_id)
+       values ($1, $2, $3)
+       on conflict (list_item_id, user_id) do nothing`,
+      [listId, itemId, userId],
+    );
+    const summary = await listItemVoteSummary(listId, itemId, userId, poolListQuery);
+    return sendJson(response, summary);
+  }
+
+  await pool.query(
+    "delete from list_item_votes where list_id = $1 and list_item_id = $2 and user_id = $3",
+    [listId, itemId, userId],
+  );
+  const summary = await listItemVoteSummary(listId, itemId, userId, poolListQuery);
+  return sendJson(response, summary);
+}
+
 async function handleLists(
   request: IncomingMessage,
   response: ServerResponse,
@@ -4205,13 +4478,33 @@ async function handleLists(
       }
 
       const { rows } = await client.query(
-        `insert into list_items (list_id, added_by, payload)
-         values ($1, $2, $3)
-         returning id::text as id, payload, added_by, created_at`,
-        [listId, userId, JSON.stringify(item.payload)],
+        `insert into list_items (list_id, added_by, payload, normalized_place_key)
+         values ($1, $2, $3, $4)
+         returning id::text as id, payload, added_by, normalized_place_key, created_at`,
+        [listId, userId, JSON.stringify(item.payload), item.normalizedPlaceKey],
       );
       await client.query("update lists set updated_at = now() where id = $1", [listId]);
-      const responseBody = formatListItemRow(asObject(rows[0]));
+      let coSaverUserIds: string[] = [userId];
+      if (item.normalizedPlaceKey) {
+        const { rows: overlapRows } = await client.query(
+          `select distinct added_by
+           from list_items
+           where list_id = $1 and normalized_place_key = $2 and added_by is not null
+           order by added_by`,
+          [listId, item.normalizedPlaceKey],
+        );
+        coSaverUserIds = overlapRows
+          .map((row) => (typeof row.added_by === "string" ? row.added_by : ""))
+          .filter(Boolean);
+      }
+      const responseBody = formatListItemRow(asObject(rows[0]), {
+        normalizedPlaceKey: item.normalizedPlaceKey,
+        overlapCount: coSaverUserIds.length,
+        coSaverUserIds,
+        isOverlapping: coSaverUserIds.length >= 2,
+        voteCount: 0,
+        viewerVoted: false,
+      });
       await client.query("commit");
       transactionFinished = true;
       return sendJson(response, responseBody, 201);
@@ -4221,6 +4514,94 @@ async function handleLists(
     } finally {
       client.release();
     }
+  }
+
+  if (request.method === "DELETE" && listId && sub === "items" && subId) {
+    if (!isUuid(listId)) throw new ApiError(404, "List not found");
+    const itemId = normalizeListItemId(subId);
+    if (!itemId) throw new ApiError(404, "List item not found");
+
+    const role = await memberRole(listId, userId, poolListQuery);
+    if (!role) return sendJson(response, { error: "Not a member of this list" }, 403);
+
+    const { rows: existing } = await pool.query(
+      "select id::text as id, added_by from list_items where id = $1 and list_id = $2 limit 1",
+      [itemId, listId],
+    );
+    if (!existing[0]) throw new ApiError(404, "List item not found");
+
+    const itemAddedBy = typeof existing[0].added_by === "string" ? existing[0].added_by : null;
+    if (!canDeleteListItem({ viewerRole: role, viewerUserId: userId, itemAddedBy })) {
+      return sendJson(response, { error: "Only the list owner or item author can delete this item" }, 403);
+    }
+
+    await pool.query("delete from list_items where id = $1 and list_id = $2", [itemId, listId]);
+    await pool.query("update lists set updated_at = now() where id = $1", [listId]);
+    return sendJson(response, null, 204);
+  }
+
+  if (request.method === "POST" && listId && sub === "clone-to-my-map" && !subId) {
+    if (!isUuid(listId)) throw new ApiError(404, "List not found");
+    let cloneInput: ReturnType<typeof normalizeListCloneInput>;
+    try {
+      cloneInput = normalizeListCloneInput(await readJson(request, listBodyMaxBytes));
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      const message = error instanceof Error ? error.message : "Invalid clone payload";
+      return sendJson(response, { error: message }, 400);
+    }
+
+    const role = await memberRole(listId, userId, poolListQuery);
+    if (!role) return sendJson(response, { error: "Not a member of this list" }, 403);
+
+    const { rows: itemRows } = cloneInput.itemIds
+      ? await pool.query(
+          `select
+             li.id::text as id,
+             li.payload,
+             src.provider_place_id as source_provider_place_id,
+             src.provider_map_url as source_provider_map_url
+           from list_items li
+           left join places src
+             on src.user_id = li.added_by
+            and (li.payload->>'sourceID') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+            and src.id = (li.payload->>'sourceID')::uuid
+           where li.list_id = $1 and li.id = any($2::uuid[])
+           order by li.created_at, li.id`,
+          [listId, cloneInput.itemIds],
+        )
+      : await pool.query(
+          `select
+             li.id::text as id,
+             li.payload,
+             src.provider_place_id as source_provider_place_id,
+             src.provider_map_url as source_provider_map_url
+           from list_items li
+           left join places src
+             on src.user_id = li.added_by
+            and (li.payload->>'sourceID') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+            and src.id = (li.payload->>'sourceID')::uuid
+           where li.list_id = $1
+           order by li.created_at, li.id`,
+          [listId],
+        );
+
+    const candidates = itemRows
+      .map((row) => listItemPayloadToPlaceCandidate(row.payload, {
+        sourceProviderPlaceId: typeof row.source_provider_place_id === "string" ? row.source_provider_place_id : null,
+        sourceProviderMapUrl: typeof row.source_provider_map_url === "string" ? row.source_provider_map_url : null,
+      }))
+      .filter((place): place is JsonBody => place !== null);
+    if (candidates.length === 0) {
+      return sendJson(response, { error: "No valid places to clone from list" }, 400);
+    }
+    return await saveClipListPlaces(
+      response,
+      userId,
+      candidates,
+      { listId },
+      { parkOverCap: true, listId },
+    );
   }
 
   if (request.method === "POST" && listId && sub === "share-codes" && !subId) {
@@ -6979,22 +7360,29 @@ async function verifiedBearerPrivySubject(token: string): Promise<string> {
   return await verifiedPrivySubject(token);
 }
 
-async function resolveUserId(request: IncomingMessage): Promise<string> {
+async function resolveUserIdentity(
+  request: IncomingMessage,
+): Promise<{ userId: string; ownerSubject: string }> {
   const header = request.headers.authorization ?? "";
   const token = header.match(/^Bearer\s+(.+)$/i)?.[1];
   if (token) {
     const privySubject = await verifiedBearerPrivySubject(token);
-    return await profileIdForPrivySubject(privySubject);
+    const userId = await profileIdForPrivySubject(privySubject);
+    return { userId, ownerSubject: privySubject };
   }
 
   const guestToken = request.headers["x-save-guest-token"] ?? request.headers["x-wanderly-guest-token"];
   const normalizedGuestToken = Array.isArray(guestToken) ? guestToken[0] : guestToken;
   if (typeof normalizedGuestToken === "string") {
     const guestUserId = userIdFromGuestSessionToken(normalizedGuestToken, guestSessionSecret);
-    if (guestUserId) return guestUserId;
+    if (guestUserId) return { userId: guestUserId, ownerSubject: guestUserId };
   }
 
   throw new ApiError(401, "Missing bearer token or guest session");
+}
+
+async function resolveUserId(request: IncomingMessage): Promise<string> {
+  return (await resolveUserIdentity(request)).userId;
 }
 
 async function profileIdForPrivySubject(privySubject: string): Promise<string> {

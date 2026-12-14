@@ -213,7 +213,7 @@ def check_free_cap_parity(
 
 
 def check_onboarding_paywall_gate(save_app_swift: str, onboarding_view_swift: str) -> list[str]:
-    """Verify dismissible post-onboarding offer presents once via AppStorage and skips replay."""
+    """Verify dismissible post-onboarding offer presents once via AppStorage, skips replay, and waits for first save."""
     violations: list[str] = []
     for label, text in (
         ("SaveApp.swift", save_app_swift),
@@ -225,6 +225,16 @@ def check_onboarding_paywall_gate(save_app_swift: str, onboarding_view_swift: st
             violations.append(f"{label} missing `!isReplay && !hasSeenOnboardingPaywall` guard")
         if "trigger: .onboardingOffer" not in text:
             violations.append(f"{label} missing `trigger: .onboardingOffer` paywall presentation")
+    if "savedPlaceCount >= 1" not in save_app_swift:
+        violations.append(
+            "SaveApp.swift missing `savedPlaceCount >= 1` first-save guard (must never fire cold at 0 saved places)"
+        )
+    if "previousSavedPlaceCount == 0" not in save_app_swift:
+        violations.append(
+            "SaveApp.swift missing `previousSavedPlaceCount == 0` guard (must not ambush returning accounts)"
+        )
+    if "!isPro" not in save_app_swift:
+        violations.append("SaveApp.swift missing `!isPro` guard on post-onboarding paywall")
     return violations
 
 
@@ -424,14 +434,22 @@ class MonetizationContractNegativeProofTests(unittest.TestCase):
         self.assertTrue(any("savvy.pro.monthly" in v for v in violations), violations)
 
     def test_negative_catches_broken_onboarding_paywall_guard(self):
-        save_app = (ROOT / "SAV-E/App/SaveApp.swift").read_text(encoding="utf-8").replace(
-            "!isReplay && !hasSeenOnboardingPaywall", "true"
+        save_app = (
+            (ROOT / "SAV-E/App/SaveApp.swift")
+            .read_text(encoding="utf-8")
+            .replace("!isReplay && !hasSeenOnboardingPaywall", "true")
+            .replace("savedPlaceCount >= 1", "true")
+            .replace("previousSavedPlaceCount == 0", "true")
+            .replace("!isPro", "true")
         )
         onboarding = (ROOT / "SAV-E/Views/Onboarding/OnboardingView.swift").read_text(encoding="utf-8").replace(
             '@AppStorage("savvy.hasSeenOnboardingPaywall")', ""
         )
         violations = check_onboarding_paywall_gate(save_app, onboarding)
         self.assertTrue(any("SaveApp.swift" in v for v in violations), violations)
+        self.assertTrue(any("savedPlaceCount >= 1" in v for v in violations), violations)
+        self.assertTrue(any("previousSavedPlaceCount == 0" in v for v in violations), violations)
+        self.assertTrue(any("!isPro" in v for v in violations), violations)
         self.assertTrue(any("OnboardingView.swift" in v for v in violations), violations)
 
     def test_negative_catches_unwired_funnel_telemetry_or_missing_pii_guard(self):

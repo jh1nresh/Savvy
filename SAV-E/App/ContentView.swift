@@ -588,7 +588,7 @@ struct ContentView: View {
         .onChange(of: drawerVM.mapAction) { _, action in
             if let action { mapVM.apply(action) }
         }
-        .sheet(isPresented: $presentsClipListConfirmation) {
+        .sheet(isPresented: $presentsClipListConfirmation, onDismiss: notifyPresentationChromeDidClearIfIdle) {
             clipListConfirmation
         }
         .onAppear {
@@ -1414,7 +1414,10 @@ struct ContentView: View {
         guard suppressChromeDismissSideEffects,
               occupyingExclusiveChrome == .none,
               let pendingChromePresentation
-        else { return }
+        else {
+            notifyPresentationChromeDidClearIfIdle()
+            return
+        }
 
         self.pendingChromePresentation = nil
         Task { @MainActor in
@@ -1422,6 +1425,16 @@ struct ContentView: View {
             suppressChromeDismissSideEffects = false
             activateChromePresentation(pendingChromePresentation)
         }
+    }
+
+    private func notifyPresentationChromeDidClearIfIdle() {
+        let hasPendingOnboardingCapture = !suppressPendingOnboardingCaptureResume
+            && !pendingOnboardingClue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !suppressChromeDismissSideEffects,
+              occupyingExclusiveChrome == .none,
+              !presentsClipListConfirmation,
+              !hasPendingOnboardingCapture else { return }
+        NotificationCenter.default.post(name: SaveFirstPlaceSavedNotification.chromeDidClear, object: nil)
     }
 
     private func openReviewCandidate(
@@ -2316,6 +2329,7 @@ struct ContentView: View {
         guard let pendingDetail else {
             mapVM.clearSelectedMapObject()
             resumePendingOnboardingCaptureIfNeeded()
+            notifyPresentationChromeDidClearIfIdle()
             return
         }
 
@@ -2352,6 +2366,7 @@ struct ContentView: View {
         }
 #endif
         resumePendingOnboardingCaptureIfNeeded()
+        notifyPresentationChromeDidClearIfIdle()
     }
 
     private func resumePendingOnboardingCaptureIfNeeded() {

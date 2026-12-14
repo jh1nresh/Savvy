@@ -828,6 +828,51 @@ struct ShareAnalysisCandidate: Decodable, Equatable, Sendable {
     var providerMapUrl: String? = nil
     var quickFacts: ShareQuickFacts? = nil
     var suggestedActions: [String]? = nil
+    var dishes: [String]? = nil
+
+    var sanitizedDishes: [String] {
+        guard let raw = dishes, !raw.isEmpty else { return [] }
+        let normalizedVenueName = Self.normalizedDishComparisonKey(name)
+        var seen: Set<String> = []
+        var result: [String] = []
+        for entry in raw {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 80 else { continue }
+            guard !Self.containsDisallowedDishContent(trimmed) else { continue }
+            let key = Self.normalizedDishComparisonKey(trimmed)
+            guard !key.isEmpty, key != normalizedVenueName else { continue }
+            guard seen.insert(key).inserted else { continue }
+            result.append(trimmed)
+            if result.count >= 8 { break }
+        }
+        return result
+    }
+
+    private static func normalizedDishComparisonKey(_ value: String) -> String {
+        value.precomposedStringWithCompatibilityMapping
+            .lowercased()
+            .replacingOccurrences(of: "臺", with: "台")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+    }
+
+    private static func containsDisallowedDishContent(_ value: String) -> Bool {
+        if value.contains("<") || value.contains(">") { return true }
+        let lower = value.lowercased()
+        if lower.contains("http://") || lower.contains("https://") || lower.contains("javascript:") || lower.contains("data:") {
+            return true
+        }
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x1F || v == 0x7F
+                || (v >= 0x200B && v <= 0x200F)
+                || (v >= 0x202A && v <= 0x202E)
+                || (v >= 0x2066 && v <= 0x2069) {
+                return true
+            }
+        }
+        return false
+    }
 
     var isVerified: Bool {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

@@ -271,6 +271,32 @@ enum SaveSourceHandle {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return value.hasPrefix("http://") || value.hasPrefix("https://") || value.hasPrefix("www.")
     }
+
+    /// Extracts the first explicit `http://` or `https://` URL with a valid dotted host
+    /// anywhere in `raw` (including mixed IG/Threads/XHS/Google Maps share text).
+    /// Rejects bare domain-like text without an explicit `http(s)://` scheme and non-HTTP schemes.
+    static func firstHTTPURL(in raw: String) -> String? {
+        guard !raw.isEmpty, let detector = sharedHTTPLinkDetector else { return nil }
+        let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        for match in detector.matches(in: raw, options: [], range: range) {
+            guard let url = match.url,
+                  let matchedRange = Range(match.range, in: raw) else { continue }
+            let matchedText = raw[matchedRange].lowercased()
+            guard matchedText.hasPrefix("http://") || matchedText.hasPrefix("https://"),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = url.host,
+                  !host.isEmpty else { continue }
+            let hostLabels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard hostLabels.count >= 2, hostLabels.allSatisfy({ !$0.isEmpty }) else { continue }
+            return url.absoluteString
+        }
+        return nil
+    }
+
+    static func containsHTTPURL(_ raw: String) -> Bool {
+        firstHTTPURL(in: raw) != nil
+    }
 }
 
 struct SocialPlaceEvidenceDiagnostic: Codable, Hashable {
@@ -1655,7 +1681,7 @@ private func sourceURL(from evidence: [String]) -> String? {
     // Explicit provenance wins over URLs inside quoted caption text, including
     // evidence merged before the source marker was added.
     for line in evidence {
-        if let url = firstHTTPURL(in: line) { return url }
+        if let url = SaveSourceHandle.firstHTTPURL(in: line) { return url }
     }
     return nil
 }
@@ -1663,19 +1689,6 @@ private func sourceURL(from evidence: [String]) -> String? {
 private let sharedHTTPLinkDetector: NSDataDetector? = try? NSDataDetector(
     types: NSTextCheckingResult.CheckingType.link.rawValue
 )
-
-private func firstHTTPURL(in text: String) -> String? {
-    guard let detector = sharedHTTPLinkDetector else { return nil }
-    let range = NSRange(text.startIndex..<text.endIndex, in: text)
-    return detector
-        .matches(in: text, options: [], range: range)
-        .compactMap(\.url)
-        .first { url in
-            guard let scheme = url.scheme?.lowercased() else { return false }
-            return scheme == "http" || scheme == "https"
-        }?
-        .absoluteString
-}
 
 private func isHTTPURL(_ value: String) -> Bool {
     guard let url = URL(string: value), let scheme = url.scheme?.lowercased() else { return false }

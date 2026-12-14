@@ -31,6 +31,8 @@ struct LivePlanningMapRoot: View {
     let onSignOut: (() -> Void)?
     let onCapture: () -> Void
     let onCaptureLink: ((String) -> Void)?
+    let onCapturePhoto: (() -> Void)?
+    let onCaptureEmptyPaste: (() -> Void)?
     private let usesCustomDependencies: Bool
     private let usesCanonicalConsensusDiscovery: Bool
     private let currentSession: @MainActor () -> Bool
@@ -138,10 +140,13 @@ struct LivePlanningMapRoot: View {
          onSignOut: (() -> Void)? = nil,
          onCapture: @escaping () -> Void,
          onCaptureLink: ((String) -> Void)? = nil,
+         onCapturePhoto: (() -> Void)? = nil,
+         onCaptureEmptyPaste: (() -> Void)? = nil,
          dependencies: LivePlanningDependencies? = nil) {
         self.mapVM = mapVM; self.ownerSubject = ownerSubject; self.sessionGeneration = sessionGeneration
         self.onOpenAccount = onOpenAccount; self.onSignOut = onSignOut
         self.onCapture = onCapture; self.onCaptureLink = onCaptureLink
+        self.onCapturePhoto = onCapturePhoto; self.onCaptureEmptyPaste = onCaptureEmptyPaste
         self.usesCustomDependencies = (dependencies != nil)
         self.usesCanonicalConsensusDiscovery = (dependencies == nil || dependencies?.consensusStore != nil)
         _consensusStore = ObservedObject(wrappedValue: dependencies?.consensusStore ?? CanonicalSocialConsensusStore.shared)
@@ -2102,14 +2107,23 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleSavedPasteLinkTap() {
-        let clipboardURL = LiveSavedCaptureClipboard.extractFirstHTTPURL(from: UIPasteboard.general.string)
+        let pasteAction = LiveSavedCaptureClipboard.resolvePasteAction()
         withAnimation(moseyGlassAnimation) {
             bottomDockMode.dismiss()
         }
-        if let clipboardURL, let onCaptureLink {
-            onCaptureLink(clipboardURL)
-        } else {
-            onCapture()
+        switch pasteAction {
+        case .captureLink(let value):
+            if let onCaptureLink {
+                onCaptureLink(value)
+            } else {
+                onCapture()
+            }
+        case .emptyClipboard:
+            if let onCaptureEmptyPaste {
+                onCaptureEmptyPaste()
+            } else {
+                onCapture()
+            }
         }
     }
 
@@ -2558,6 +2572,14 @@ struct LivePlanningMapRoot: View {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             onCapture()
                         },
+                        onCapturePhoto: {
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                            if let onCapturePhoto {
+                                onCapturePhoto()
+                            } else {
+                                onCapture()
+                            }
+                        },
                         onOpenReviewInbox: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             reviewInboxPresented = true
@@ -2587,6 +2609,14 @@ struct LivePlanningMapRoot: View {
                         onCapturePhotoOrManual: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             onCapture()
+                        },
+                        onCapturePhoto: {
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                            if let onCapturePhoto {
+                                onCapturePhoto()
+                            } else {
+                                onCapture()
+                            }
                         }
                     )
                 } else {

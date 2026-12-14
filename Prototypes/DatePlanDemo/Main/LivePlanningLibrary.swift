@@ -6182,20 +6182,29 @@ struct LiveAssistantGroundingPlacesCard: View {
 /// Pure helper extracting the first explicit `http(s)://` URL from clipboard text
 /// (read strictly on explicit user tap, NEVER on menu expand).
 enum LiveSavedCaptureClipboard {
+    enum PasteAction: Equatable {
+        case captureLink(String)
+        case emptyClipboard
+    }
+
     static func extractFirstHTTPURL(from rawText: String?) -> String? {
-        guard let rawText, !rawText.isEmpty else { return nil }
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
-            return nil
+        guard let rawText else { return nil }
+        return SaveSourceHandle.firstHTTPURL(in: rawText)
+    }
+
+    /// Reads clipboard only on explicit tap, checking `hasStrings` first to avoid
+    /// unnecessary iOS paste prompts when clipboard is empty or non-text.
+    static func resolvePasteAction(
+        hasStrings: () -> Bool = { UIPasteboard.general.hasStrings },
+        readString: () -> String? = { UIPasteboard.general.string }
+    ) -> PasteAction {
+        guard hasStrings(), let raw = readString() else { return .emptyClipboard }
+        if let url = extractFirstHTTPURL(from: raw) {
+            return .captureLink(url)
         }
-        let range = NSRange(rawText.startIndex..<rawText.endIndex, in: rawText)
-        for match in detector.matches(in: rawText, options: [], range: range) {
-            guard let url = match.url,
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https",
-                  url.host != nil else { continue }
-            return url.absoluteString
-        }
-        return nil
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .emptyClipboard }
+        return .captureLink(trimmed)
     }
 }
 
@@ -6215,6 +6224,7 @@ struct LiveSavedUpwardGlassSheet: View {
     let onResetFilters: () -> Void
     let onPasteLinkFromClipboard: () -> Void
     let onCapturePhotoOrManual: () -> Void
+    var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
 
     @Environment(\.appLanguageSettings) private var language
@@ -6334,7 +6344,7 @@ struct LiveSavedUpwardGlassSheet: View {
                         title: copy("Import screenshot / photo", "匯入截圖 / 照片找店", "导入截图 / 照片找店", "スクショ / 写真を取り込む", "스크린샷 / 사진 가져오기"),
                         subtitle: nil,
                         id: "live.saved.glass.capture.photo",
-                        action: onCapturePhotoOrManual
+                        action: onCapturePhoto ?? onCapturePhotoOrManual
                     )
                     actionRow(
                         icon: "magnifyingglass",
@@ -6760,6 +6770,7 @@ struct LiveMapUpwardGlassSheet: View {
     let onResetFilters: () -> Void
     let onPasteLinkFromClipboard: () -> Void
     let onCapturePhotoOrManual: () -> Void
+    var onCapturePhoto: (() -> Void)? = nil
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -6974,7 +6985,7 @@ struct LiveMapUpwardGlassSheet: View {
                         title: copy("Import screenshot or photo", "從截圖 / 照片匯入", "从截图 / 照片导入", "スクショ・写真から取り込む", "스크린샷 / 사진에서 가져오기"),
                         subtitle: copy("Extract place clues for review", "從截圖擷取地點線索待確認", "从截图提取地点线索待确认", "画像から場所の手がかりを抽出して確認", "이미지에서 장소 단서를 추출해 확인해요"),
                         id: "live.map.glass.add.photo",
-                        action: onCapturePhotoOrManual
+                        action: onCapturePhoto ?? onCapturePhotoOrManual
                     )
                     addMenuRow(
                         icon: "magnifyingglass",
@@ -8804,6 +8815,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onResetFilters: () -> Void
     let onPasteLinkFromClipboard: () -> Void
     let onCapturePhotoOrManual: () -> Void
+    var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
     var onImportStarterPack: (() -> Void)? = nil
     var overrideViewMode: LiveSavedViewMode? = nil
@@ -8928,7 +8940,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                 // Compact Quick Capture strip (explicit-tap clipboard read only)
                 HStack(spacing: 8) {
                     quickCapturePill(icon: "link.badge.plus", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"), prominent: true, id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
-                    quickCapturePill(icon: "photo", title: copy("Screenshot", "截圖", "截图", "スクショ", "스크린샷"), prominent: false, id: "live.saved.glass.capture.photo", action: onCapturePhotoOrManual)
+                    quickCapturePill(icon: "photo", title: copy("Screenshot", "截圖", "截图", "スクショ", "스크린샷"), prominent: false, id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
                     quickCapturePill(icon: "plus", title: copy("Manual", "手動新增", "手动添加", "手動追加", "직접 추가"), prominent: false, id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
                 }
 

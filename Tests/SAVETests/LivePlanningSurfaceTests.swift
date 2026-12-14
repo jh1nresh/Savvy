@@ -7379,6 +7379,321 @@ final class LivePlanningSurfaceTests: XCTestCase {
             "Re-issuing same external target after user pan must re-center map"
         )
     }
+
+    func testMixedSocialShareTextURLDetectionAndAIQuotaSubmissionPolicy() {
+        let validMixedCases: [(input: String, expectedHost: String)] = [
+            ("https://www.instagram.com/p/ABC123/", "www.instagram.com"),
+            ("這家超好吃 https://www.instagram.com/reel/C8xYz123/?igsh=abc 必點豚骨", "www.instagram.com"),
+            ("超好吃咖啡廳https://www.threads.com/@foodie/post/ABC123def", "www.threads.com"),
+            ("74 台北探店发布了一篇小红书笔记 😆 http://xhslink.com/m/5aBcDeFgHiJ 复制打开", "xhslink.com"),
+            ("週末去這裡\nhttps://maps.app.goo.gl/xyz12345\n一定要預約", "maps.app.goo.gl"),
+            ("Check out HTTPS://MAPS.GOOGLE.COM/?q=Taipei", "maps.google.com"),
+            ("Share https://savvy.jeezlabs.io/p/AbC123_x with friends", "savvy.jeezlabs.io")
+        ]
+
+        for testCase in validMixedCases {
+            let extracted = SaveSourceHandle.firstHTTPURL(in: testCase.input)
+            XCTAssertNotNil(extracted, "Expected HTTP(S) URL in: \(testCase.input)")
+            if let extracted, let url = URL(string: extracted) {
+                XCTAssertEqual(url.host?.lowercased(), testCase.expectedHost, "Input: \(testCase.input)")
+            }
+            XCTAssertTrue(
+                SaveSourceHandle.containsHTTPURL(testCase.input),
+                "containsHTTPURL must accept mixed social text: \(testCase.input)"
+            )
+            XCTAssertTrue(
+                SaveCaptureFlowView.canSubmit(draft: testCase.input, isBusy: false, isAIQuotaExhausted: true),
+                "Mixed social link must stay submittable when AI quota is exhausted: \(testCase.input)"
+            )
+            XCTAssertTrue(
+                SaveCaptureFlowView.canSubmit(draft: testCase.input, isBusy: false, isAIQuotaExhausted: false)
+            )
+            XCTAssertFalse(
+                SaveCaptureFlowView.canSubmit(draft: testCase.input, isBusy: true, isAIQuotaExhausted: false),
+                "Busy state must always block duplicate submit"
+            )
+        }
+
+        let nonLinkCases: [String] = [
+            "",
+            "   \n\t  ",
+            "興波咖啡 台北市中正區忠孝東路二段27號",
+            "Visit Mr.Li at best.bar in Taipei",
+            "Try cafe.tw or a.co sometime",
+            "javascript:alert(1)",
+            "mailto:hello@savvy.app",
+            "ftp://example.com/place",
+            "https://",
+            "http://localhost/place",
+            "https://notadottedhost/abc",
+            "http://..."
+        ]
+
+        for nonLink in nonLinkCases {
+            XCTAssertNil(
+                SaveSourceHandle.firstHTTPURL(in: nonLink),
+                "Must reject non-HTTP or bare-domain text: \(nonLink)"
+            )
+            XCTAssertFalse(
+                SaveSourceHandle.containsHTTPURL(nonLink),
+                "containsHTTPURL must reject: \(nonLink)"
+            )
+            XCTAssertFalse(
+                SaveCaptureFlowView.canSubmit(draft: nonLink, isBusy: false, isAIQuotaExhausted: true),
+                "Pure non-URL text must still respect AI quota exhaustion gate: \(nonLink)"
+            )
+            let trimmed = nonLink.trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertEqual(
+                SaveCaptureFlowView.canSubmit(draft: nonLink, isBusy: false, isAIQuotaExhausted: false),
+                !trimmed.isEmpty,
+                "Non-empty plain text stays submittable while AI quota is available: \(nonLink)"
+            )
+        }
+    }
+
+    func testCaptureInitialModeSingleFireAndClipboardPasteFeedback() {
+        // 1. Screenshot shortcut (.photoPicker) fires exactly once and never re-triggers after dismiss.
+        var photoGate = SaveCaptureInitialModeGate()
+        XCTAssertEqual(
+            photoGate.consume(
+                mode: .photoPicker,
+                isGoogleTakeoutPresented: false,
+                isBusy: false,
+                hasPendingSingleCandidate: false,
+                hasInitialText: false
+            ),
+            .openPhotoPicker
+        )
+        XCTAssertTrue(photoGate.hasConsumed)
+        XCTAssertEqual(
+            photoGate.consume(
+                mode: .photoPicker,
+                isGoogleTakeoutPresented: false,
+                isBusy: false,
+                hasPendingSingleCandidate: false,
+                hasInitialText: false
+            ),
+            .none,
+            "Dismissing PhotosPicker without picking a photo must never re-trigger auto-launch"
+        )
+
+        // 2. Manual entry (.standard) never auto-launches PhotosPicker.
+        var manualGate = SaveCaptureInitialModeGate()
+        XCTAssertEqual(
+            manualGate.consume(
+                mode: .standard,
+                isGoogleTakeoutPresented: false,
+                isBusy: false,
+                hasPendingSingleCandidate: false,
+                hasInitialText: false
+            ),
+            .none
+        )
+
+        // 3. Empty-clipboard launch shows feedback once when draft is empty, never overwrites pre-filled text.
+        var emptyPasteGate = SaveCaptureInitialModeGate()
+        XCTAssertEqual(
+            emptyPasteGate.consume(
+                mode: .emptyClipboardFeedback,
+                isGoogleTakeoutPresented: false,
+                isBusy: false,
+                hasPendingSingleCandidate: false,
+                hasInitialText: false
+            ),
+            .showEmptyClipboardFeedback
+        )
+        XCTAssertEqual(
+            emptyPasteGate.consume(
+                mode: .emptyClipboardFeedback,
+                isGoogleTakeoutPresented: false,
+                isBusy: false,
+                hasPendingSingleCandidate: false,
+                hasInitialText: false
+            ),
+            .none
+        )
+
+        var prefilledPasteGate = SaveCaptureInitialModeGate()
+        XCTAssertEqual(
+            prefilledPasteGate.consume(
+                mode: .emptyClipboardFeedback,
+                isGoogleTakeoutPresented: false,
+                isBusy: false,
+                hasPendingSingleCandidate: false,
+                hasInitialText: true
+            ),
+            .none
+        )
+
+        // 4. Busy / Takeout / Single-candidate states suppress side effects without prematurely consuming.
+        var deferredGate = SaveCaptureInitialModeGate()
+        XCTAssertEqual(
+            deferredGate.consume(
+                mode: .photoPicker,
+                isGoogleTakeoutPresented: true,
+                isBusy: false,
+                hasPendingSingleCandidate: false,
+                hasInitialText: false
+            ),
+            .none
+        )
+        XCTAssertFalse(deferredGate.hasConsumed)
+
+        // 5. Clipboard helpers guard with hasStrings BEFORE reading UIPasteboard.string.
+        var readCallsWhenEmpty = 0
+        XCTAssertEqual(
+            SaveCaptureClipboardAction.readTrimmedText(
+                hasStrings: { false },
+                readString: {
+                    readCallsWhenEmpty += 1
+                    return "https://example.com"
+                }
+            ),
+            .emptyClipboard
+        )
+        XCTAssertEqual(readCallsWhenEmpty, 0, "Must never read pasteboard string when hasStrings is false")
+
+        XCTAssertEqual(
+            SaveCaptureClipboardAction.readTrimmedText(hasStrings: { true }, readString: { "   \n\t  " }),
+            .emptyClipboard
+        )
+        XCTAssertEqual(
+            SaveCaptureClipboardAction.readTrimmedText(hasStrings: { true }, readString: { nil }),
+            .emptyClipboard
+        )
+        XCTAssertEqual(
+            SaveCaptureClipboardAction.readTrimmedText(
+                hasStrings: { true },
+                readString: { "  這家超好吃 https://www.threads.com/@foodie/post/123 \n" }
+            ),
+            .pasted("這家超好吃 https://www.threads.com/@foodie/post/123")
+        )
+
+        var savedReadCallsWhenEmpty = 0
+        XCTAssertEqual(
+            LiveSavedCaptureClipboard.resolvePasteAction(
+                hasStrings: { false },
+                readString: {
+                    savedReadCallsWhenEmpty += 1
+                    return "https://www.instagram.com/p/ABC/"
+                }
+            ),
+            .emptyClipboard
+        )
+        XCTAssertEqual(savedReadCallsWhenEmpty, 0)
+        XCTAssertEqual(
+            LiveSavedCaptureClipboard.resolvePasteAction(
+                hasStrings: { true },
+                readString: { "這家超好吃 https://www.instagram.com/p/ABC/ 推" }
+            ),
+            .captureLink("https://www.instagram.com/p/ABC/")
+        )
+        XCTAssertEqual(
+            LiveSavedCaptureClipboard.resolvePasteAction(
+                hasStrings: { true },
+                readString: { "  興波咖啡 Simple Kaffa  " }
+            ),
+            .captureLink("興波咖啡 Simple Kaffa")
+        )
+        XCTAssertEqual(
+            LiveSavedCaptureClipboard.resolvePasteAction(hasStrings: { true }, readString: { "  \n " }),
+            .emptyClipboard
+        )
+
+        // 6. All 5 languages provide non-empty localized empty-clipboard feedback.
+        let languages: [AppLanguage] = [.english, .traditionalChinese, .simplifiedChinese, .japanese, .korean]
+        for lang in languages {
+            let general = SaveCaptureClipboardAction.emptyClipboardMessage(language: lang, forGoogleMapsList: false)
+            let maps = SaveCaptureClipboardAction.emptyClipboardMessage(language: lang, forGoogleMapsList: true)
+            XCTAssertFalse(general.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(maps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertNotEqual(general, maps)
+        }
+    }
+
+    func testLivePlaceDetailShareFallbackForInvalidCoordinatesAndPrivateNoteSafety() async throws {
+        let invalidCoords: [(lat: Double, lng: Double)] = [
+            (0, 0),
+            (.nan, 121.5295),
+            (25.0442, .nan),
+            (91.0, 121.5295),
+            (-91.0, 121.5295),
+            (25.0442, 181.0),
+            (25.0442, -181.0),
+            (.infinity, 121.5295),
+            (25.0442, -.infinity)
+        ]
+
+        let privateNote = "SUPER_SECRET_PRIVATE_NOTE_NEVER_SHARE"
+        for coord in invalidCoords {
+            var place = fixtures[0]
+            place.latitude = coord.lat
+            place.longitude = coord.lng
+            place.note = privateNote
+
+            XCTAssertNil(
+                LivePlaceShortLinkResolver.fallbackURL(for: place),
+                "Invalid coords (\(coord.lat), \(coord.lng)) must not produce a broken share URL"
+            )
+
+            var creatorCalls = 0
+            let cache = LivePlaceShortLinkCache()
+            let resolved = await LivePlaceShortLinkResolver.resolve(
+                for: place,
+                isSaved: true,
+                cache: cache,
+                creator: { _, _ in
+                    creatorCalls += 1
+                    return URL(string: "https://savvy.jeezlabs.io/p/ShouldNotRun")!
+                }
+            )
+            XCTAssertNil(resolved)
+            XCTAssertEqual(creatorCalls, 0, "Invalid coords must not call short-link backend")
+
+            let target = LivePlaceShortLinkResolver.shareTarget(
+                for: place,
+                resolvedURL: nil,
+                displayName: place.name,
+                displayAddress: place.address
+            )
+            switch target {
+            case .plainText(let text, let subject):
+                XCTAssertEqual(subject, place.name)
+                XCTAssertTrue(text.contains(place.name), "Plain-text fallback must include place name")
+                XCTAssertFalse(text.contains("http"), "Invalid-coord fallback must stay plain text without broken URL")
+                XCTAssertFalse(text.contains(privateNote), "Plain-text fallback must never leak private notes")
+            case .url(let url, _):
+                XCTFail("Expected plain-text share fallback for invalid coords (\(coord.lat), \(coord.lng)), got URL \(url)")
+            }
+        }
+
+        // Valid coordinates produce a canonical URL share target, preferring prefetched short URL.
+        let validPlace = fixtures[0]
+        let defaultTarget = LivePlaceShortLinkResolver.shareTarget(
+            for: validPlace,
+            resolvedURL: nil,
+            displayName: validPlace.name,
+            displayAddress: validPlace.address
+        )
+        switch defaultTarget {
+        case .url(let url, let subject):
+            XCTAssertEqual(subject, validPlace.name)
+            XCTAssertEqual(url.host?.lowercased(), LivePlaceShortLinkResolver.canonicalShareHost)
+        case .plainText:
+            XCTFail("Valid place coordinates must share canonical Savvy URL")
+        }
+
+        let shortURL = try XCTUnwrap(URL(string: "https://savvy.jeezlabs.io/p/Short99"))
+        XCTAssertEqual(
+            LivePlaceShortLinkResolver.shareTarget(
+                for: validPlace,
+                resolvedURL: shortURL,
+                displayName: validPlace.name,
+                displayAddress: validPlace.address
+            ),
+            .url(shortURL, subject: validPlace.name)
+        )
+    }
 }
 
 @MainActor

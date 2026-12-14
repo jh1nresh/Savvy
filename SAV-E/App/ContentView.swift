@@ -114,7 +114,7 @@ enum SaveRootRoute: Hashable {
 }
 
 private enum SaveFullScreenRoute: Identifiable {
-    case capture
+    case capture(initialMode: SaveCaptureInitialMode = .standard)
     case placeDetail(MapDetailDrawerItem)
 
     var id: String {
@@ -315,7 +315,7 @@ struct ContentView: View {
         _rootPath = State(initialValue: [])
         let onboardingClue = pendingOnboardingClue.wrappedValue
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        _fullScreenRoute = State(initialValue: onboardingClue.isEmpty || hasInitialReceipt ? nil : .capture)
+        _fullScreenRoute = State(initialValue: onboardingClue.isEmpty || hasInitialReceipt ? nil : .capture())
         _fullScreenCandidateActionID = State(initialValue: nil)
         _fullScreenMapCandidateActionID = State(initialValue: nil)
         _fullScreenActionError = State(initialValue: nil)
@@ -398,6 +398,14 @@ struct ContentView: View {
                             assistantCaptureLink = trimmed
                         }
                         openDrawer(.addLink, tripID: nil)
+                    },
+                    onCapturePhoto: {
+                        assistantCaptureLink = nil
+                        openDrawer(.addLink, tripID: nil, captureMode: .photoPicker)
+                    },
+                    onCaptureEmptyPaste: {
+                        assistantCaptureLink = nil
+                        openDrawer(.addLink, tripID: nil, captureMode: .emptyClipboardFeedback)
                     },
                     dependencies: livePlanningDependencies
                 )
@@ -867,7 +875,7 @@ struct ContentView: View {
     @ViewBuilder
     private func fullScreenContent(for route: SaveFullScreenRoute) -> some View {
         switch route {
-        case .capture:
+        case .capture(let initialMode):
             SaveCaptureFlowView(
                 tripName: captureTripName,
                 initialText: assistantCaptureLink ?? pendingOnboardingClue,
@@ -949,7 +957,8 @@ struct ContentView: View {
                     liveCaptureSession = nil
 #endif
                     fullScreenRoute = nil
-                }
+                },
+                initialMode: initialMode
             )
             .environment(\.appLanguageSettings, languageSettings)
 #if SAVVY_MAIN_APP
@@ -1283,7 +1292,8 @@ struct ContentView: View {
         _ target: DrawerLaunchTarget,
         tripID: UUID?,
         initialQuery: String? = nil,
-        focusesSearch: Bool = true
+        focusesSearch: Bool = true,
+        captureMode: SaveCaptureInitialMode = .standard
     ) {
         guard incomingPlaceReceipt == nil else { return }
         invalidateExactSearchRequest()
@@ -1295,7 +1305,7 @@ struct ContentView: View {
         switch target {
         case .addLink:
             suppressPendingOnboardingCaptureResume = false
-            presentExclusiveCover(.capture)
+            presentExclusiveCover(.capture(initialMode: captureMode))
             return
         case .review, .saved:
             // Review and saved clues are the Saves pocket, now a child of Home.
@@ -2285,7 +2295,7 @@ struct ContentView: View {
             try? await Task.sleep(nanoseconds: 250_000_000)
             openPassport()
             try? await Task.sleep(nanoseconds: 20_000_000)
-            presentExclusiveCover(.capture)
+            presentExclusiveCover(.capture())
         }
 #endif
     }
@@ -2362,7 +2372,7 @@ struct ContentView: View {
                   fullScreenRoute == nil,
                   !isRootSheetPresented
             else { return }
-            fullScreenRoute = .capture
+            fullScreenRoute = .capture()
         }
     }
 

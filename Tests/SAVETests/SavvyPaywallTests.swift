@@ -1113,6 +1113,59 @@ final class SavvyPaywallTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testPaywallLayoutMetricsKeepLegalFooterAboveHomeIndicatorAcrossViewports() {
+        let spaceMD = SaveSpace.md
+        let spaceLG = SaveSpace.lg
+        let deviceViewports: [(name: String, fullHeight: CGFloat, safeTop: CGFloat, safeBottom: CGFloat)] = [
+            ("iPhone SE", 667, 20, 0),
+            ("iPhone 14", 844, 47, 34),
+            ("iPhone 15/16 Pro", 852, 59, 34),
+            ("iPhone 18 Pro", 874, 62, 34),
+            ("iPhone 16 Pro Max", 956, 62, 34),
+            ("Sheet presentation", 780, 0, 0)
+        ]
+
+        for viewport in deviceViewports {
+            let hero = SavvyPaywallLayoutMetrics.heroHeight(
+                fullHeight: viewport.fullHeight,
+                safeTop: viewport.safeTop
+            )
+            let bottomPadding = SavvyPaywallLayoutMetrics.bottomContentPadding(
+                safeBottom: viewport.safeBottom
+            )
+
+            XCTAssertTrue(hero.isFinite, "\(viewport.name): heroHeight must be finite")
+            XCTAssertGreaterThanOrEqual(hero, 240, "\(viewport.name): heroHeight minimum")
+            XCTAssertLessThanOrEqual(hero, 300, "\(viewport.name): heroHeight cap leaves room for legal footer")
+            XCTAssertGreaterThanOrEqual(
+                hero,
+                viewport.safeTop + 206,
+                "\(viewport.name): heroHeight must clear status bar / Dynamic Island"
+            )
+
+            XCTAssertTrue(bottomPadding.isFinite, "\(viewport.name): bottomPadding must be finite")
+            XCTAssertGreaterThanOrEqual(
+                bottomPadding,
+                viewport.safeBottom + spaceMD,
+                "\(viewport.name): legal footer must keep >= SaveSpace.md breathing room above home indicator"
+            )
+            XCTAssertGreaterThanOrEqual(
+                bottomPadding,
+                spaceLG,
+                "\(viewport.name): legal footer must keep >= SaveSpace.lg clearance on zero-safe-bottom surfaces"
+            )
+        }
+
+        // Adversarial non-finite and negative geometry inputs stay finite and safe.
+        for badValue: CGFloat in [-100, -1, 0, .nan, .infinity, -.infinity] {
+            let hero = SavvyPaywallLayoutMetrics.heroHeight(fullHeight: badValue, safeTop: badValue)
+            let bottom = SavvyPaywallLayoutMetrics.bottomContentPadding(safeBottom: badValue)
+            XCTAssertTrue(hero.isFinite && hero >= 240 && hero <= 300)
+            XCTAssertTrue(bottom.isFinite && bottom >= spaceLG)
+        }
+    }
+
     // MARK: - Helpers
 
     private static func makeAnnualPlan() -> SavvyPaywallPlan {

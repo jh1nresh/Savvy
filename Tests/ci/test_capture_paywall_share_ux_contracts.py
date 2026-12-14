@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Deterministic CI contracts for Capture, Paste, Paywall, and Place Detail Share UX.
+
+Locks the 4 real Simulator QA UX fixes against silent regressions in <0.05s
+(Python stdlib only; runs on both Ubuntu CI and macOS):
+1. Screenshot shortcut (`截圖`) auto-opens PhotosPicker in 1 tap via dedicated
+   `onCapturePhoto` -> `.photoPicker` -> single-fire `SaveCaptureInitialModeGate`.
+2. Paste Link (`貼上連結`) guards clipboard reads with `hasStrings`, gives explicit
+   empty-clipboard feedback + warning haptic, and never reintroduces ghost `PasteButton`.
+3. Mixed social share text (`"這家超好吃 https://..."`) stays submittable when AI
+   quota is exhausted via `SaveSourceHandle.containsHTTPURL` (explicit scheme + dotted host).
+4. `SavvyPaywallView` maintains comfortable bottom legal safe-area clearance and
+   `LivePlaceDetail` falls back to plain-text `ShareLink` when coordinates are invalid.
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CAPTURE_VIEW = ROOT / "SAV-E/Views/Capture/SaveCaptureFlowView.swift"
+PENDING_IMPORT = ROOT / "SAV-E/Services/PendingPlaceImportService.swift"
+CONTENT_VIEW = ROOT / "SAV-E/App/ContentView.swift"
+LIBRARY_VIEW = ROOT / "Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"
+MAP_ROOT_VIEW = ROOT / "Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"
+PAYWALL_VIEW = ROOT / "SAV-E/Views/Paywall/SavvyPaywallView.swift"
+PLACE_DETAIL_VIEW = ROOT / "Prototypes/DatePlanDemo/Main/LivePlaceDetail.swift"
+
+
+class CapturePaywallShareUXContractTests(unittest.TestCase):
+    longMessage = False
+
+    def test_01_screenshot_shortcut_distinct_from_manual_and_single_fire(self) -> None:
+        library = LIBRARY_VIEW.read_text(encoding="utf-8")
+        map_root = MAP_ROOT_VIEW.read_text(encoding="utf-8")
+        content = CONTENT_VIEW.read_text(encoding="utf-8")
+        capture = CAPTURE_VIEW.read_text(encoding="utf-8")
+
+        # Every photo shortcut occurrence must route through `onCapturePhoto ?? onCapturePhotoOrManual`,
+        # never collapsing directly onto `onCapturePhotoOrManual`.
+        self.assertNotRegex(
+            library,
+            r'id:\s*"live\.(saved\.glass\.capture|map\.glass\.add)\.photo",\s*action:\s*onCapturePhotoOrManual\b',
+            "Photo shortcut must never collapse directly onto onCapturePhotoOrManual",
+        )
+        saved_photo_matches = re.findall(
+            r'id:\s*"live\.saved\.glass\.capture\.photo",\s*action:\s*onCapturePhoto\s*\?\?\s*onCapturePhotoOrManual',
+            library,
+        )
+        self.assertGreaterEqual(
+            len(saved_photo_matches),
+            2,
+            "Both LiveSavedUpwardGlassSheet and LiveSavedV2ToolsUpwardSheet photo pills must wire to onCapturePhoto",
+        )
+        self.assertRegex(
+            library,
+            r'id:\s*"live\.saved\.glass\.capture\.manual",\s*action:\s*onCapturePhotoOrManual',
+            "LiveSavedV2ToolsUpwardSheet manual pill must remain wired to onCapturePhotoOrManual",
+        )
+        self.assertRegex(
+            library,
+            r'id:\s*"live\.map\.glass\.add\.photo",\s*action:\s*onCapturePhoto\s*\?\?\s*onCapturePhotoOrManual',
+            "LiveMapUpwardGlassSheet photo row must wire to onCapturePhoto",
+        )
+
+        # LivePlanningMapRoot -> ContentView -> SaveCaptureFlowView must pass photoPicker mode.
+        self.assertIn("let onCapturePhoto: (() -> Void)?", map_root)
+        self.assertGreaterEqual(
+            map_root.count("onCapturePhoto: {"),
+            2,
+            "LivePlanningMapRoot must pass onCapturePhoto to both Saved and Map upward sheets",
+        )
+        self.assertIn("captureMode: .photoPicker", content)
+        self.assertIn("initialMode: initialMode", content)
+
+        # SaveCaptureFlowView must use single-fire SaveCaptureInitialModeGate.
+        self.assertIn("var initialMode: SaveCaptureInitialMode = .standard", capture)
+        self.assertIn("initialModeGate.consume(", capture)
+        self.assertIn("case .openPhotoPicker:", capture)
+        self.assertIn("hasConsumed = true", capture)
+
+    def test_02_paste_link_guards_has_strings_and_reports_empty_clipboard(self) -> None:
+        capture = CAPTURE_VIEW.read_text(encoding="utf-8")
+        library = LIBRARY_VIEW.read_text(encoding="utf-8")
+        map_root = MAP_ROOT_VIEW.read_text(encoding="utf-8")
+        content = CONTENT_VIEW.read_text(encoding="utf-8")
+
+        # SaveCaptureFlowView paste row must not be a silent no-op and must never use PasteButton.
+        self.assertNotIn("PasteButton", capture)
+        self.assertRegex(
+            capture,
+            r'identifier:\s*"capture\.paste"\s*\)\s*\{\s*pasteFromClipboard\(\)\s*\}',
+            "capture.paste must delegate to pasteFromClipboard()",
+        )
+        self.assertIn("UIPasteboard.general.hasStrings", capture)
+        self.assertIn("case .emptyClipboard:", capture)
+        self.assertIn("SaveCaptureClipboardAction.emptyClipboardMessage(", capture)
+
+        # LivePlanningMapRoot paste shortcut must guard hasStrings and route empty clipboard feedback.
+        self.assertIn("UIPasteboard.general.hasStrings", library)
+        self.assertIn("LiveSavedCaptureClipboard.resolvePasteAction()", map_root)
+        self.assertIn("case .emptyClipboard:", map_root)
+        self.assertIn("captureMode: .emptyClipboardFeedback", content)
+
+    def test_03_mixed_social_share_text_uses_contains_http_url_under_ai_quota(self) -> None:
+        capture = CAPTURE_VIEW.read_text(encoding="utf-8")
+        pending = PENDING_IMPORT.read_text(encoding="utf-8")
+
+        # Must NOT regress to prefix-only SaveSourceHandle.looksLikeURL anywhere in SaveCaptureFlowView.
+        self.assertNotIn(
+            "SaveSourceHandle.looksLikeURL(",
+            capture,
+            "SaveCaptureFlowView must not use prefix-only looksLikeURL for mixed social share text",
+        )
+        self.assertIn("SaveSourceHandle.containsHTTPURL(", capture)
+
+        # Extractor must require explicit http(s):// on matched range + dotted host labels
+        # so NSDataDetector bare-domain matches (e.g. 'Mr.Li', 'best.bar') cannot bypass quota.
+        self.assertIn("static func firstHTTPURL(in raw: String) -> String?", pending)
+        self.assertIn('matchedText.hasPrefix("http://") || matchedText.hasPrefix("https://")', pending)
+        self.assertIn("hostLabels.count >= 2", pending)
+
+    def test_04_paywall_bottom_clearance_and_place_detail_share_fallback(self) -> None:
+        paywall = PAYWALL_VIEW.read_text(encoding="utf-8")
+        detail = PLACE_DETAIL_VIEW.read_text(encoding="utf-8")
+
+        # Paywall must compute bottom clearance via SavvyPaywallLayoutMetrics (never flush max(safeBottom, md)).
+        self.assertNotIn(
+            ".padding(.bottom, max(safeBottom, SaveSpace.md))",
+            paywall,
+            "SavvyPaywallView must not sit flush at max(safeBottom, SaveSpace.md)",
+        )
+        self.assertIn("SavvyPaywallLayoutMetrics.bottomContentPadding(safeBottom: safeBottom)", paywall)
+        self.assertIn("max(inset + SaveSpace.md, SaveSpace.lg)", paywall)
+
+        # LivePlaceDetail top-bar live.place.share must never disappear when shareURL is nil.
+        self.assertNotRegex(
+            detail,
+            r"if\s+let\s+shareURL\s*\{\s*ShareLink\(",
+            "LivePlaceDetail must not conditionally hide live.place.share when shareURL is nil",
+        )
+        self.assertIn("LivePlaceShortLinkResolver.shareTarget(", detail)
+        self.assertIn("case .plainText(", detail)
+        self.assertGreaterEqual(
+            detail.count('.accessibilityIdentifier("live.place.share")'),
+            2,
+            "Both URL and plain-text ShareLink branches must preserve live.place.share",
+        )
+        self.assertIn("payload.lat != 0 || payload.lng != 0", detail)
+
+
+if __name__ == "__main__":
+    unittest.main()

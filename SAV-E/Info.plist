@@ -46,12 +46,18 @@
 	<array>
 		<string>comgooglemaps</string>
 	</array>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Optional: if you enable nearby reminders in Settings, Savvy checks your saved places on-device to remind you when an open saved spot is nearby. Background location coordinates are never uploaded to servers.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Savvy needs your location to show nearby places on the map.</string>
+	<string>Savvy uses your location while using the app to show nearby saved places on the map. Optional background proximity reminders are opt-in only, run on-device, and never upload background coordinates to servers.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>DisplayFont/Caveat-SemiBold.ttf</string>
 		<string>DisplayFont/Iansui-SavvySubset.ttf</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

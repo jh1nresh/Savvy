@@ -1110,21 +1110,33 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
 
         var renamedP2 = p2
         renamedP2.name = "Second Cafe Renamed"
-        let afterDeletingCurrent = picker.reconciled(with: [renamedP2])
+        let afterDeletingCurrent = picker.reconciled(
+            with: [renamedP2],
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
         XCTAssertEqual(afterDeletingCurrent?.candidates.count, 1)
         XCTAssertEqual(afterDeletingCurrent?.current?.id, p2.id)
         XCTAssertEqual(afterDeletingCurrent?.current?.pin.place.name, "Second Cafe Renamed")
-        XCTAssertNil(afterDeletingCurrent?.reconciled(with: []))
+        XCTAssertNil(afterDeletingCurrent?.reconciled(with: [], now: wednesday1PM, calendar: utcCalendar))
 
         // Checking in a nearby pick as .visited must also remove it and advance to remaining unvisited picks.
         var visitedP1 = p1
         visitedP1.status = .visited
-        let afterCheckingInCurrent = picker.reconciled(with: [visitedP1, renamedP2])
+        let afterCheckingInCurrent = picker.reconciled(
+            with: [visitedP1, renamedP2],
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
         XCTAssertEqual(afterCheckingInCurrent?.candidates.count, 1)
         XCTAssertEqual(afterCheckingInCurrent?.current?.id, p2.id)
         var visitedP2 = renamedP2
         visitedP2.status = .visited
-        XCTAssertNil(afterCheckingInCurrent?.reconciled(with: [visitedP1, visitedP2]))
+        XCTAssertNil(afterCheckingInCurrent?.reconciled(
+            with: [visitedP1, visitedP2],
+            now: wednesday1PM,
+            calendar: utcCalendar
+        ))
 
         // Micro-route draft refreshes updated stop metadata and invalidates when any stop is deleted.
         let draft = LiveMicroRoutePlanner.plan(
@@ -1325,6 +1337,100 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
         print("[100x-bench] N=200 filter+descriptor+cacheKey: \(String(format: "%.3f", perBatchMs)) ms/batch (50 runs = \(String(format: "%.2f", totalMs)) ms, filteredTotal=\(filteredTotal), acc=\(signatureAccumulator))")
         XCTAssertGreaterThan(filteredTotal, 0)
         XCTAssertLessThan(perBatchMs, 25.0, "200-pin filter + descriptor batch exceeded 25ms frame budget")
+    }
+
+    func testOpenNearbyPickerRevalidatesOpeningHoursOnReconcileAndShuffle() throws {
+        let calendar = utcCalendar
+        let earlySpot = makePlace(
+            name: "Early Close Bistro",
+            status: .wantToGo,
+            latOffset: 0.001,
+            openingPeriods: openWednesdayPeriods(openMinutes: 11 * 60, closeMinutes: 20 * 60)
+        )
+        let midSpot = makePlace(
+            name: "Mid Close Cafe",
+            category: .cafe,
+            status: .wantToGo,
+            latOffset: 0.002,
+            openingPeriods: openWednesdayPeriods(openMinutes: 11 * 60, closeMinutes: 22 * 60)
+        )
+        let lateSpot = makePlace(
+            name: "Late Night Bar",
+            category: .bar,
+            status: .wantToGo,
+            latOffset: 0.003,
+            openingPeriods: openWednesdayPeriods(openMinutes: 11 * 60, closeMinutes: 23 * 60 + 30)
+        )
+        let allPlaces = [earlySpot, midSpot, lateSpot]
+
+        // At 13:00 UTC, all 3 spots are open; current pick is Early Close Bistro.
+        let initial = LiveOpenNearbyPickerState.build(
+            from: allPlaces,
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: calendar,
+            language: .traditionalChinese
+        )
+        XCTAssertEqual(initial.candidates.map(\.id), [earlySpot.id, midSpot.id, lateSpot.id])
+        XCTAssertEqual(initial.current?.id, earlySpot.id)
+
+        // At 20:30 UTC (after Early Close Bistro closed at 20:00), foreground reconcile drops it.
+        let wednesday830PM = try XCTUnwrap(
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 20, minute: 30))
+        )
+        let reconciledAfterEarlyClose = try XCTUnwrap(
+            initial.reconciled(with: allPlaces, now: wednesday830PM, calendar: calendar, language: .traditionalChinese)
+        )
+        XCTAssertEqual(reconciledAfterEarlyClose.candidates.map(\.id), [midSpot.id, lateSpot.id])
+        XCTAssertEqual(reconciledAfterEarlyClose.current?.id, midSpot.id)
+
+        // Tapping "Next pick" at 20:30 UTC when Early Close Bistro was still current advances directly to unseen Mid Close Cafe without skipping it.
+        let shuffledAfterCurrentClosed = try XCTUnwrap(
+            initial.advancingPickAfterReconciling(
+                with: allPlaces,
+                now: wednesday830PM,
+                calendar: calendar,
+                language: .traditionalChinese
+            )
+        )
+        XCTAssertEqual(shuffledAfterCurrentClosed.picked.id, midSpot.id)
+        XCTAssertEqual(shuffledAfterCurrentClosed.state.candidates.map(\.id), [midSpot.id, lateSpot.id])
+
+        // At 22:15 UTC (Mid Close Cafe has also closed at 22:00), shuffling skips Mid Close Cafe and picks Late Night Bar.
+        let wednesday1015PM = try XCTUnwrap(
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 22, minute: 15))
+        )
+        let shuffledAfterMidClosed = try XCTUnwrap(
+            shuffledAfterCurrentClosed.state.advancingPickAfterReconciling(
+                with: allPlaces,
+                now: wednesday1015PM,
+                calendar: calendar,
+                language: .traditionalChinese
+            )
+        )
+        XCTAssertEqual(shuffledAfterMidClosed.picked.id, lateSpot.id)
+        XCTAssertFalse(shuffledAfterMidClosed.state.canShuffle)
+
+        // At 23:45 UTC (all venues closed), both reconcile and shuffle return nil so no closed venue can be recommended.
+        let wednesday1145PM = try XCTUnwrap(
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 23, minute: 45))
+        )
+        XCTAssertNil(
+            shuffledAfterMidClosed.state.reconciled(
+                with: allPlaces,
+                now: wednesday1145PM,
+                calendar: calendar,
+                language: .traditionalChinese
+            )
+        )
+        XCTAssertNil(
+            shuffledAfterMidClosed.state.advancingPickAfterReconciling(
+                with: allPlaces,
+                now: wednesday1145PM,
+                calendar: calendar,
+                language: .traditionalChinese
+            )
+        )
     }
 }
 #endif

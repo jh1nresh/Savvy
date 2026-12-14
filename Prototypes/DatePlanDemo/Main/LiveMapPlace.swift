@@ -1779,43 +1779,27 @@ struct LiveOpenNearbyPickerState: Equatable {
         return candidates[restartIndex]
     }
 
-    /// Reconciles captured candidates against the latest saved places: removes deleted,
-    /// visited, or unmappable places and refreshes surviving snapshots. Returns `nil` when none remain.
-    func reconciled(with places: [Place]) -> Self? {
+    /// Reconciles captured candidates against the latest saved places and current time: removes deleted,
+    /// visited, closed, or unmappable places and refreshes surviving snapshots. Returns `nil` when none remain.
+    func reconciled(
+        with places: [Place],
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        language: AppLanguage = .traditionalChinese
+    ) -> Self? {
+        guard let openSlot = Self.timeSlot(at: now, calendar: calendar) else { return nil }
         let byID = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let previousCurrentID = current?.id
         let remaining: [LiveOpenNearbyCandidate] = candidates.compactMap { candidate in
-            guard let freshPlace = byID[candidate.id],
-                  freshPlace.status == .wantToGo,
-                  let freshPin = LiveMapPlace.saved(freshPlace) else { return nil }
-            let dishes = Array(
-                freshPlace.savedRecommendedItems
-                    .map(\.displayText)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                    .prefix(3)
-            )
-            let highlight: String? = {
-                if let firstHighlight = freshPlace.savedPlaceHighlights
-                    .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-                    .first(where: { !$0.isEmpty }) {
-                    return firstHighlight
-                }
-                if let note = freshPlace.userFacingNote?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !note.isEmpty {
-                    let firstLine = note.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    return firstLine.isEmpty ? nil : firstLine
-                }
-                return nil
-            }()
-            return LiveOpenNearbyCandidate(
-                pin: freshPin,
+            guard let freshPlace = byID[candidate.id] else { return nil }
+            return Self.makeCandidate(
+                from: freshPlace,
                 distanceMeters: candidate.distanceMeters,
                 walkingMinutes: candidate.walkingMinutes,
-                closingLabel: candidate.closingLabel,
-                topDishes: dishes,
-                highlight: highlight,
-                sourceCount: freshPlace.sourceCount
+                openSlot: openSlot,
+                now: now,
+                calendar: calendar,
+                language: language
             )
         }
         guard !remaining.isEmpty else { return nil }
@@ -1831,6 +1815,38 @@ struct LiveOpenNearbyPickerState: Equatable {
         return updated
     }
 
+    /// Revalidates surviving candidates against `places` and `now` before advancing to the next pick.
+    /// Returns `nil` when no eligible open unvisited candidates remain.
+    func advancingPickAfterReconciling(
+        with places: [Place],
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        language: AppLanguage = .traditionalChinese
+    ) -> (state: Self, picked: LiveOpenNearbyCandidate)? {
+        let previousCurrentID = current?.id
+        let previousSeenIDs = seenIDs
+        guard var reconciled = reconciled(
+            with: places,
+            now: now,
+            calendar: calendar,
+            language: language
+        ) else {
+            return nil
+        }
+
+        let picked: LiveOpenNearbyCandidate?
+        if reconciled.current?.id == previousCurrentID {
+            picked = reconciled.nextPick()
+        } else if let current = reconciled.current,
+                  !previousSeenIDs.contains(current.id) || !reconciled.canShuffle {
+            picked = current
+        } else {
+            picked = reconciled.nextPick()
+        }
+        guard let picked else { return nil }
+        return (reconciled, picked)
+    }
+
     static func build(
         from places: [Place],
         referenceCoordinate: CLLocationCoordinate2D,
@@ -1840,65 +1856,24 @@ struct LiveOpenNearbyPickerState: Equatable {
         maxWalkMeters: Double = 1_500.0
     ) -> Self {
         guard referenceCoordinate.latitude.isFinite,
-              referenceCoordinate.longitude.isFinite else {
+              referenceCoordinate.longitude.isFinite,
+              let openSlot = timeSlot(at: now, calendar: calendar) else {
             return Self(candidates: [])
         }
-        let comps = calendar.dateComponents([.weekday, .hour, .minute], from: now)
-        guard let weekday = comps.weekday,
-              let hour = comps.hour,
-              let minute = comps.minute else {
-            return Self(candidates: [])
-        }
-        let day = (weekday - 1 + 7) % 7
-        let minutes = hour * 60 + minute
         let cosLat = max(0.2, cos(referenceCoordinate.latitude * .pi / 180.0))
 
         var eligible: [LiveOpenNearbyCandidate] = []
         for place in places {
-            guard place.status == .wantToGo,
-                  let periods = place.openingPeriods,
-                  !periods.isEmpty else { continue }
-            let hours = SavePlaceOpeningHours(periods: periods)
-            guard hours.isOpen(day: day, atMinutes: minutes),
-                  let pin = LiveMapPlace.saved(place) else { continue }
-
-            let coord = pin.coordinate
-            let dLat = (coord.latitude - referenceCoordinate.latitude) * 111_320.0
-            let dLon = (coord.longitude - referenceCoordinate.longitude) * 111_320.0 * cosLat
-            let dist = hypot(dLat, dLon)
-            guard dist.isFinite, dist <= maxWalkMeters else { continue }
-
-            let closingLabel = hours.nextClosingLabel(at: now, calendar: calendar, language: language)
-            let dishes = Array(
-                place.savedRecommendedItems
-                    .map(\.displayText)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                    .prefix(3)
-            )
-            let highlight: String? = {
-                if let firstHighlight = place.savedPlaceHighlights
-                    .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-                    .first(where: { !$0.isEmpty }) {
-                    return firstHighlight
-                }
-                if let note = place.userFacingNote?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !note.isEmpty {
-                    let firstLine = note.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    return firstLine.isEmpty ? nil : firstLine
-                }
-                return nil
-            }()
-
-            eligible.append(LiveOpenNearbyCandidate(
-                pin: pin,
-                distanceMeters: dist,
-                walkingMinutes: LiveMapFieldFilterEngine.walkingMinutes(forMeters: dist),
-                closingLabel: closingLabel,
-                topDishes: dishes,
-                highlight: highlight,
-                sourceCount: place.sourceCount
-            ))
+            if let candidate = makeCandidate(
+                from: place,
+                referenceCoordinate: (referenceCoordinate, cosLat, maxWalkMeters),
+                openSlot: openSlot,
+                now: now,
+                calendar: calendar,
+                language: language
+            ) {
+                eligible.append(candidate)
+            }
         }
 
         eligible.sort { lhs, rhs in
@@ -1915,6 +1890,83 @@ struct LiveOpenNearbyPickerState: Equatable {
         }
 
         return Self(candidates: eligible)
+    }
+
+    private static func timeSlot(at now: Date, calendar: Calendar) -> (day: Int, minutes: Int)? {
+        let comps = calendar.dateComponents([.weekday, .hour, .minute], from: now)
+        guard let weekday = comps.weekday,
+              let hour = comps.hour,
+              let minute = comps.minute else {
+            return nil
+        }
+        return (day: (weekday - 1 + 7) % 7, minutes: hour * 60 + minute)
+    }
+
+    private static func makeCandidate(
+        from place: Place,
+        distanceMeters: Double? = nil,
+        walkingMinutes: Int? = nil,
+        referenceCoordinate: (coord: CLLocationCoordinate2D, cosLat: Double, maxWalkMeters: Double)? = nil,
+        openSlot: (day: Int, minutes: Int),
+        now: Date,
+        calendar: Calendar,
+        language: AppLanguage
+    ) -> LiveOpenNearbyCandidate? {
+        guard place.status == .wantToGo,
+              let periods = place.openingPeriods,
+              !periods.isEmpty else { return nil }
+        let hours = SavePlaceOpeningHours(periods: periods)
+        guard hours.isOpen(day: openSlot.day, atMinutes: openSlot.minutes),
+              let pin = LiveMapPlace.saved(place) else { return nil }
+
+        let resolvedDistance: Double
+        let resolvedWalkMinutes: Int
+        if let distanceMeters, let walkingMinutes {
+            resolvedDistance = distanceMeters
+            resolvedWalkMinutes = walkingMinutes
+        } else if let ref = referenceCoordinate {
+            let coord = pin.coordinate
+            let dLat = (coord.latitude - ref.coord.latitude) * 111_320.0
+            let dLon = (coord.longitude - ref.coord.longitude) * 111_320.0 * ref.cosLat
+            let dist = hypot(dLat, dLon)
+            guard dist.isFinite, dist <= ref.maxWalkMeters else { return nil }
+            resolvedDistance = dist
+            resolvedWalkMinutes = LiveMapFieldFilterEngine.walkingMinutes(forMeters: dist)
+        } else {
+            return nil
+        }
+
+        let closingLabel = hours.nextClosingLabel(at: now, calendar: calendar, language: language)
+        let dishes = Array(
+            place.savedRecommendedItems
+                .map(\.displayText)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(3)
+        )
+        let highlight: String? = {
+            if let firstHighlight = place.savedPlaceHighlights
+                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .first(where: { !$0.isEmpty }) {
+                return firstHighlight
+            }
+            if let note = place.userFacingNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !note.isEmpty {
+                let firstLine = note.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return firstLine.isEmpty ? nil : firstLine
+            }
+            return nil
+        }()
+
+        return LiveOpenNearbyCandidate(
+            pin: pin,
+            distanceMeters: resolvedDistance,
+            walkingMinutes: resolvedWalkMinutes,
+            closingLabel: closingLabel,
+            topDishes: dishes,
+            highlight: highlight,
+            sourceCount: place.sourceCount
+        )
     }
 }
 

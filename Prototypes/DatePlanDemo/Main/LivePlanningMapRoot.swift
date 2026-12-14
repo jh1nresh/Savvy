@@ -757,7 +757,7 @@ struct LivePlanningMapRoot: View {
         .onAppear {
             isMounted = true
             reloadSavedChatThreads()
-            resumeMicroRouteIfNeeded()
+            resumeQuickPlansOnActive()
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--preview-tab-saved") {
                 destination = .saved
@@ -830,7 +830,7 @@ struct LivePlanningMapRoot: View {
             if phase != .active {
                 suspendPlanning()
             } else {
-                resumeMicroRouteIfNeeded()
+                resumeQuickPlansOnActive()
             }
         }
         .onChange(of: mapVM.places) { _, _ in
@@ -1192,13 +1192,22 @@ struct LivePlanningMapRoot: View {
     }
 
     private func shuffleOpenNearbyPicker() {
-        guard var state = openNearbyPicker else { return }
+        guard sessionIsCurrent, let state = openNearbyPicker else { return }
         SaveHaptics.select()
-        if let next = state.nextPick() {
+        if let (nextState, picked) = state.advancingPickAfterReconciling(
+            with: mapVM.places,
+            now: Date(),
+            calendar: .current,
+            language: language.language
+        ) {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                openNearbyPicker = state
+                openNearbyPicker = nextState
             }
-            focusCamera(on: next.pin.coordinate)
+            focusCamera(on: picked.pin.coordinate)
+        } else {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                openNearbyPicker = LiveOpenNearbyPickerState(candidates: [])
+            }
         }
     }
 
@@ -1269,6 +1278,15 @@ struct LivePlanningMapRoot: View {
         }
     }
 
+    private func resumeQuickPlansOnActive() {
+        guard sessionIsCurrent, scenePhase == .active else { return }
+        if microRouteDraft != nil {
+            resumeMicroRouteIfNeeded()
+        } else {
+            reconcileQuickPlansWithSavedPlaces()
+        }
+    }
+
     private func resumeMicroRouteIfNeeded() {
         guard sessionIsCurrent, scenePhase == .active, microRouteDraft != nil else { return }
         reconcileQuickPlansWithSavedPlaces()
@@ -1287,8 +1305,13 @@ struct LivePlanningMapRoot: View {
 
     private func reconcileQuickPlansWithSavedPlaces() {
         let currentPlaces = mapVM.places
-        if let picker = openNearbyPicker {
-            openNearbyPicker = picker.reconciled(with: currentPlaces)
+        if let picker = openNearbyPicker, !picker.isEmpty {
+            openNearbyPicker = picker.reconciled(
+                with: currentPlaces,
+                now: Date(),
+                calendar: .current,
+                language: language.language
+            )
         }
         if let draft = microRouteDraft {
             if let reconciled = draft.reconciled(with: currentPlaces) {

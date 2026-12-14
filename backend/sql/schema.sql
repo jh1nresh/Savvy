@@ -2237,6 +2237,7 @@ create index if not exists idx_public_url_extraction_cache_expires
 create table if not exists share_extension_async_jobs (
     id uuid primary key default gen_random_uuid(),
     user_id text not null references profiles(id) on delete cascade,
+    owner_subject text,
     source_url text not null,
     caption text,
     ocr_text text,
@@ -2256,6 +2257,8 @@ create table if not exists share_extension_async_jobs (
     constraint share_extension_async_jobs_request_hash_check check (request_hash ~ '^[0-9a-f]{64}$')
 );
 
+alter table share_extension_async_jobs
+    add column if not exists owner_subject text;
 alter table share_extension_async_jobs
     add column if not exists ocr_text text;
 alter table share_extension_async_jobs

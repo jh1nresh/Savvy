@@ -452,11 +452,24 @@ export async function publicListForShareCode(
         'id', li.id::text,
         'payload', li.payload,
         'normalized_place_key', li.normalized_place_key,
+        'saver_slot', li.saver_slot,
         'overlap_count', coalesce(o.overlap_count, 0),
         'vote_count', coalesce(v.vote_count, 0),
         'created_at', li.created_at
       ) order by li.created_at, li.id)
-      from list_items li
+      from (
+        select
+          id,
+          payload,
+          normalized_place_key,
+          created_at,
+          case
+            when added_by is not null then dense_rank() over (order by added_by)
+            else null
+          end as saver_slot
+        from list_items
+        where list_id = l.id
+      ) li
       left join (
         select
           normalized_place_key,
@@ -473,7 +486,6 @@ export async function publicListForShareCode(
         where list_id = l.id
         group by list_item_id
       ) v on v.list_item_id = li.id
-      where li.list_id = l.id
     ),
     '[]'::json
   ) as items
@@ -491,16 +503,66 @@ export function formatPublicListPreview(row: JsonObject): JsonObject {
   const rawItems = (Array.isArray(row.items) ? row.items : [])
     .filter((item): item is JsonObject => Boolean(item) && typeof item === "object" && !Array.isArray(item));
 
-  const items: JsonObject[] = [];
+  const parsedItems: Array<{
+    item: JsonObject;
+    payload: JsonObject;
+    normalizedPlaceKey: string | null;
+    saverSlot: number | null;
+    addedBy: string | null;
+  }> = [];
+  const slotSaversByKey = new Map<string, Set<number>>();
+  const fallbackAddedByKey = new Map<string, Set<string>>();
+
   for (const item of rawItems) {
     const payload = item.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) continue;
     const normalizedPlaceKey = stringOrNull(item.normalized_place_key)
       ?? deriveNormalizedPlaceKey(payload);
-    const overlapCount = nonNegativeInt(item.overlap_count ?? item.overlapCount);
+    const rawSlot = item.saver_slot ?? item.saverSlot;
+    const saverSlot = typeof rawSlot === "number" && Number.isInteger(rawSlot) && rawSlot > 0
+      ? rawSlot
+      : typeof rawSlot === "string" && /^\d+$/.test(rawSlot.trim()) && Number(rawSlot.trim()) > 0
+        ? Number(rawSlot.trim())
+        : null;
+    const addedBy = stringOrNull(item.added_by ?? item.addedBy);
+
+    if (normalizedPlaceKey) {
+      if (saverSlot !== null) {
+        let slots = slotSaversByKey.get(normalizedPlaceKey);
+        if (!slots) {
+          slots = new Set<number>();
+          slotSaversByKey.set(normalizedPlaceKey, slots);
+        }
+        slots.add(saverSlot);
+      } else if (addedBy) {
+        let savers = fallbackAddedByKey.get(normalizedPlaceKey);
+        if (!savers) {
+          savers = new Set<string>();
+          fallbackAddedByKey.set(normalizedPlaceKey, savers);
+        }
+        savers.add(addedBy);
+      }
+    }
+
+    parsedItems.push({
+      item,
+      payload: payload as JsonObject,
+      normalizedPlaceKey,
+      saverSlot,
+      addedBy,
+    });
+  }
+
+  const items: JsonObject[] = [];
+  for (const { item, payload, normalizedPlaceKey } of parsedItems) {
+    const sqlOverlapCount = nonNegativeInt(item.overlap_count ?? item.overlapCount);
+    const slotCount = normalizedPlaceKey ? (slotSaversByKey.get(normalizedPlaceKey)?.size ?? 0) : 0;
+    const addedByCount = normalizedPlaceKey ? (fallbackAddedByKey.get(normalizedPlaceKey)?.size ?? 0) : 0;
+    const derivedOverlapCount = slotCount > 0 ? slotCount : (addedByCount >= 2 ? addedByCount : 0);
+    const overlapCount = Math.max(sqlOverlapCount, derivedOverlapCount);
     const voteCount = nonNegativeInt(item.vote_count ?? item.voteCount);
     items.push({
-      ...(payload as JsonObject),
+      ...payload,
       normalizedPlaceKey,
       overlapCount,
       coSaverUserIds: [],

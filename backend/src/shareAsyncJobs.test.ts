@@ -24,6 +24,7 @@ import type { ApnsSendRequest, DevicePushTokenRecord } from "./apnsNotifier.js";
 type StoredJobRow = {
   id: string;
   user_id: string;
+  owner_subject: string | null;
   source_url: string;
   caption: string | null;
   ocr_text: string | null;
@@ -50,8 +51,9 @@ function createInMemoryAsyncJobDb() {
       }
 
       if (sql.includes("/* share-async-jobs:enqueue-idempotent */")) {
-        const [userId, sourceUrl, caption, ocrText, idempotencyKey, requestHash] = values as [
+        const [userId, ownerSubject, sourceUrl, caption, ocrText, idempotencyKey, requestHash] = values as [
           string,
+          string | null,
           string,
           string | null,
           string | null,
@@ -67,6 +69,7 @@ function createInMemoryAsyncJobDb() {
         const row: StoredJobRow = {
           id: randomUUID(),
           user_id: userId,
+          owner_subject: ownerSubject,
           source_url: sourceUrl,
           caption,
           ocr_text: ocrText,
@@ -107,8 +110,9 @@ function createInMemoryAsyncJobDb() {
       }
 
       if (sql.includes("/* share-async-jobs:enqueue */")) {
-        const [userId, sourceUrl, caption, ocrText, requestHash] = values as [
+        const [userId, ownerSubject, sourceUrl, caption, ocrText, requestHash] = values as [
           string,
+          string | null,
           string,
           string | null,
           string | null,
@@ -118,6 +122,7 @@ function createInMemoryAsyncJobDb() {
         const row: StoredJobRow = {
           id: randomUUID(),
           user_id: userId,
+          owner_subject: ownerSubject,
           source_url: sourceUrl,
           caption,
           ocr_text: ocrText,
@@ -806,4 +811,86 @@ test("process restart recovery persists OCR input and reclaims queued and expire
   assert.equal(staleAfter?.leaseExpiresAt, null);
   assert.equal(activeAfter?.status, "processing", "unexpired active lease must not be interrupted");
   assert.equal(restartedRunner.shouldScheduleRecovered(queuedAfter!), false);
+});
+
+test("async extraction preserves Privy ownerSubject distinct from internal profile userId across enqueue and restart recovery", async () => {
+  const { db } = createInMemoryAsyncJobDb();
+  const store = new ShareAsyncJobStore(db);
+  const internalProfileId = "profile_01J_INTERNAL";
+  const privyOwnerSubject = "did:privy:cly_subject_42";
+
+  const fakeUsageStore = {
+    async start() {
+      return {
+        limitsEnabled: true,
+        tier: "free",
+        usedToday: 1,
+        dailyLimit: 20,
+        remainingToday: 19,
+        dayKey: "2026-08-20",
+        analysisBudgetUsd: 1,
+        dailyAccountBudgetUsd: 5,
+        dailyGlobalBudgetUsd: 50,
+      };
+    },
+    async reserveOperation() {},
+    async finish() {},
+  } as unknown as AnalysisUsageStore;
+
+  const executor = createShareAsyncExtractionExecutor({
+    analysisUsageStore: fakeUsageStore,
+    ownerCacheForUser: () => ({
+      async load() {
+        return null;
+      },
+      async save() {},
+    }),
+    publicCache: {
+      async lookup() {
+        return null;
+      },
+      async store() {},
+    } as never,
+    search: {} as never,
+    lookupSavedPlaceIds: async () => new Set<string>(),
+    runRecovery: async () => ({
+      candidates: [
+        {
+          name: "Ramen Nagi",
+          address: "Tokyo",
+          category: "Restaurant",
+          latitude: 35.69,
+          longitude: 139.7,
+          confidence: 0.9,
+          evidence: [],
+        },
+      ],
+      receipt: {
+        status: "review_candidate",
+        sourceUrl: "https://www.instagram.com/reel/SUBJECT1/",
+        sourcePlatform: "instagram",
+      },
+    } as never),
+  });
+
+  const input = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/SUBJECT1/",
+    caption: "Ramen Nagi",
+    idempotency_key: "subject-preserve-1",
+  });
+  const { job } = await store.enqueue(internalProfileId, input, { ownerSubject: privyOwnerSubject });
+  assert.equal(job.userId, internalProfileId);
+  assert.equal(job.ownerSubject, privyOwnerSubject);
+
+  const runner = new ShareAsyncJobRunner({
+    store,
+    executeExtraction: executor,
+    logger: () => {},
+  });
+  assert.equal(await runner.recoverPendingJobs(), 1);
+
+  const completed = await store.getForOwner(job.id, internalProfileId);
+  assert.equal(completed?.status, "ready_for_review");
+  assert.equal(completed?.resultPayload?.owner_subject, privyOwnerSubject);
+  assert.notEqual(completed?.resultPayload?.owner_subject, internalProfileId);
 });

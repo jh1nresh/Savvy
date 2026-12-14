@@ -690,3 +690,66 @@ test("clone-to-my-map parks over-cap places in caller Review / Unplaced inbox wi
     parked.map((p) => p.id),
   );
 });
+
+test("public shared preview counts pre-migration null normalized_place_key items alongside newly saved items without leaking member IDs", () => {
+  const preview = formatPublicListPreview({
+    id: "550e8400-e29b-41d4-a716-446655440000",
+    title: "Legacy + New Overlap",
+    note: null,
+    viewer_role: "viewer",
+    created_at: "2026-08-20T00:00:00Z",
+    updated_at: "2026-08-20T00:00:00Z",
+    items: [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        payload: { title: "Afuri", googlePlaceId: "ChIJ_AFURI" },
+        normalized_place_key: null,
+        saver_slot: 1,
+        overlap_count: 0,
+        vote_count: 2,
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        payload: { title: "Afuri", googlePlaceId: "ChIJ_AFURI" },
+        normalized_place_key: "gpid:chij_afuri",
+        saver_slot: 2,
+        overlap_count: 1,
+        vote_count: 0,
+      },
+      {
+        id: "33333333-3333-4333-8333-333333333333",
+        payload: { title: "Kato", latitude: 34.035, longitude: -118.238 },
+        normalized_place_key: null,
+        saver_slot: 1,
+        overlap_count: 0,
+        vote_count: 0,
+      },
+      {
+        id: "44444444-4444-4444-8444-444444444444",
+        payload: { title: "Kato", latitude: 34.035, longitude: -118.238 },
+        normalized_place_key: null,
+        saver_slot: 1,
+        overlap_count: 0,
+        vote_count: 0,
+      },
+    ],
+  });
+  const list = preview.list as Record<string, unknown>;
+  const items = list.items as Array<Record<string, unknown>>;
+  assert.equal(items.length, 4);
+  // Pre-migration item + newly added item by two distinct savers -> overlapCount === 2 on both
+  assert.equal(items[0].normalizedPlaceKey, "gpid:chij_afuri");
+  assert.equal(items[0].overlapCount, 2);
+  assert.equal(items[0].isOverlapping, true);
+  assert.equal(items[1].overlapCount, 2);
+  assert.equal(items[1].isOverlapping, true);
+  // Same member saving legacy item twice -> overlapCount === 1, not overlapping
+  assert.equal(items[2].normalizedPlaceKey, "loc:kato|34.035|-118.238");
+  assert.equal(items[2].overlapCount, 1);
+  assert.equal(items[2].isOverlapping, false);
+  assert.equal(items[3].overlapCount, 1);
+  assert.equal(items[3].isOverlapping, false);
+  // No saver_slot or user IDs leak in public response
+  assert.equal(JSON.stringify(preview).includes("saver_slot"), false);
+  assert.equal(JSON.stringify(preview).includes("saverSlot"), false);
+});

@@ -94,6 +94,7 @@ export type ShareAsyncJobCreateInput = {
 export type ShareAsyncJobRecord = {
   id: string;
   userId: string;
+  ownerSubject: string | null;
   sourceUrl: string;
   caption: string | null;
   ocrText: string | null;
@@ -116,6 +117,7 @@ export type ShareAsyncJobEnqueueResult = {
 export type ShareAsyncExtractionExecutor = (input: {
   jobId: string;
   userId: string;
+  ownerSubject?: string;
   sourceUrl: string;
   caption?: string;
   ocrText?: string;
@@ -272,11 +274,12 @@ export class ShareAsyncJobStore {
   async enqueue(
     userId: string,
     input: ShareAsyncJobCreateInput,
-    options: { dedupWindowMs?: number; now?: Date } = {},
+    options: { dedupWindowMs?: number; now?: Date; ownerSubject?: string } = {},
   ): Promise<ShareAsyncJobEnqueueResult> {
     if (!userId.trim()) {
       throw new ShareAsyncJobError(401, "Authenticated user id is required");
     }
+    const ownerSubject = options.ownerSubject?.trim() || userId;
     const requestHash = shareAsyncJobRequestHash(input);
     const now = options.now ?? new Date();
     const dedupWindowMs = options.dedupWindowMs ?? SHARE_ASYNC_JOB_DEDUP_WINDOW_MS;
@@ -285,15 +288,16 @@ export class ShareAsyncJobStore {
       const inserted = await this.db.query(
         `/* share-async-jobs:enqueue-idempotent */
          insert into share_extension_async_jobs (
-           user_id, source_url, caption, ocr_text, idempotency_key, request_hash, status
+           user_id, owner_subject, source_url, caption, ocr_text, idempotency_key, request_hash, status
          )
-         values ($1, $2, $3, $4, $5, $6, 'queued')
+         values ($1, $2, $3, $4, $5, $6, $7, 'queued')
          on conflict (user_id, idempotency_key) where idempotency_key is not null do nothing
-         returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+         returning id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
                    request_hash, status, result_payload, place_count, error_code,
                    lease_expires_at, created_at, updated_at`,
         [
           userId,
+          ownerSubject,
           input.sourceUrl,
           input.caption ?? null,
           input.ocrText ?? null,
@@ -307,7 +311,7 @@ export class ShareAsyncJobStore {
 
       const existing = await this.db.query(
         `/* share-async-jobs:lookup-idempotent */
-         select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+         select id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
                 request_hash, status, result_payload, place_count, error_code,
                 lease_expires_at, created_at, updated_at
          from share_extension_async_jobs
@@ -334,7 +338,7 @@ export class ShareAsyncJobStore {
       const cutoff = new Date(now.getTime() - dedupWindowMs);
       const recent = await this.db.query(
         `/* share-async-jobs:lookup-recent */
-         select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+         select id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
                 request_hash, status, result_payload, place_count, error_code,
                 lease_expires_at, created_at, updated_at
          from share_extension_async_jobs
@@ -354,13 +358,13 @@ export class ShareAsyncJobStore {
     const inserted = await this.db.query(
       `/* share-async-jobs:enqueue */
        insert into share_extension_async_jobs (
-         user_id, source_url, caption, ocr_text, idempotency_key, request_hash, status
+         user_id, owner_subject, source_url, caption, ocr_text, idempotency_key, request_hash, status
        )
-       values ($1, $2, $3, $4, null, $5, 'queued')
-       returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+       values ($1, $2, $3, $4, $5, null, $6, 'queued')
+       returning id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
                  request_hash, status, result_payload, place_count, error_code,
                  lease_expires_at, created_at, updated_at`,
-      [userId, input.sourceUrl, input.caption ?? null, input.ocrText ?? null, requestHash],
+      [userId, ownerSubject, input.sourceUrl, input.caption ?? null, input.ocrText ?? null, requestHash],
     );
     return { job: jobFromRow(inserted.rows[0]), deduped: false };
   }
@@ -397,7 +401,7 @@ export class ShareAsyncJobStore {
     const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? SHARE_ASYNC_JOB_DEFAULT_RECOVERY_BATCH_SIZE)));
     const { rows } = await this.db.query(
       `/* share-async-jobs:list-recoverable */
-       select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+       select id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
               request_hash, status, result_payload, place_count, error_code,
               lease_expires_at, created_at, updated_at
        from share_extension_async_jobs
@@ -431,7 +435,7 @@ export class ShareAsyncJobStore {
            lease_expires_at = null,
            updated_at = now()
        where id = $1 and status in ('queued', 'processing')
-       returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+       returning id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
                  request_hash, status, result_payload, place_count, error_code,
                  lease_expires_at, created_at, updated_at`,
       [jobId, serialized, safeCount],
@@ -450,7 +454,7 @@ export class ShareAsyncJobStore {
            lease_expires_at = null,
            updated_at = now()
        where id = $1 and status in ('queued', 'processing')
-       returning id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+       returning id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
                  request_hash, status, result_payload, place_count, error_code,
                  lease_expires_at, created_at, updated_at`,
       [jobId, boundedCode],
@@ -463,7 +467,7 @@ export class ShareAsyncJobStore {
     if (!UUID_PATTERN.test(jobId)) return null;
     const { rows } = await this.db.query(
       `/* share-async-jobs:get-owner */
-       select id::text as id, user_id, source_url, caption, ocr_text, idempotency_key,
+       select id::text as id, user_id, owner_subject, source_url, caption, ocr_text, idempotency_key,
               request_hash, status, result_payload, place_count, error_code,
               lease_expires_at, created_at, updated_at
        from share_extension_async_jobs
@@ -638,6 +642,7 @@ export class ShareAsyncJobRunner {
         (signal) => this.deps.executeExtraction({
           jobId: job.id,
           userId: job.userId,
+          ownerSubject: job.ownerSubject ?? job.userId,
           sourceUrl: input.sourceUrl,
           caption: input.caption,
           ocrText: input.ocrText,
@@ -719,7 +724,7 @@ export function createShareAsyncExtractionExecutor(deps: {
   runRecovery?: typeof runSourceSearchRecovery;
 }): ShareAsyncExtractionExecutor {
   const executeRecovery = deps.runRecovery ?? runSourceSearchRecovery;
-  return async ({ jobId, userId, sourceUrl, caption, ocrText, signal }) => {
+  return async ({ jobId, userId, ownerSubject, sourceUrl, caption, ocrText, signal }) => {
     let analysisId = jobId;
     let usageStarted = false;
     let usageFinished = false;
@@ -800,7 +805,8 @@ export function createShareAsyncExtractionExecutor(deps: {
         : undefined;
       // Async Share Extension jobs land candidates as ready_for_review only;
       // explicit user confirmation in the app is required before writing to places.
-      return shareExtensionAnalysisResponse(userId, recovery, { savedPlaceIds });
+      const responseSubject = ownerSubject?.trim() || userId;
+      return shareExtensionAnalysisResponse(responseSubject, recovery, { savedPlaceIds });
     } catch (error) {
       await finishUsage(signal.aborted ? "cancelled" : "failed", false);
       throw error;
@@ -866,6 +872,9 @@ function jobFromRow(row: Record<string, unknown> | undefined): ShareAsyncJobReco
   return {
     id: row.id,
     userId: row.user_id,
+    ownerSubject: typeof row.owner_subject === "string" && row.owner_subject.trim()
+      ? row.owner_subject.trim()
+      : null,
     sourceUrl: row.source_url,
     caption: typeof row.caption === "string" ? row.caption : null,
     ocrText: typeof row.ocr_text === "string" ? row.ocr_text : null,

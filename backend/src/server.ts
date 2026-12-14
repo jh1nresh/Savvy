@@ -2655,12 +2655,16 @@ async function handleShareAsyncJobs(
   response.setHeader("Referrer-Policy", "no-referrer");
   try {
     let userId: string;
+    let ownerSubject: string;
     if (request.headers["x-save-share-token"] !== undefined) {
       const token = requiredShareExtensionToken(request);
       const session = await shareExtensionSessionStore.authorize(token);
       userId = session.ownerId;
+      ownerSubject = session.ownerSubject;
     } else {
-      userId = await resolveUserId(request);
+      const identity = await resolveUserIdentity(request);
+      userId = identity.userId;
+      ownerSubject = identity.ownerSubject;
       await ensureProfile(userId);
     }
 
@@ -2670,7 +2674,7 @@ async function handleShareAsyncJobs(
       }
       const body = await readJson(request, SHARE_ASYNC_JOB_MAX_BODY_BYTES);
       const input = normalizeShareAsyncJobCreateInput(body, request.headers["idempotency-key"]);
-      const { job, deduped } = await shareAsyncJobStore.enqueue(userId, input);
+      const { job, deduped } = await shareAsyncJobStore.enqueue(userId, input, { ownerSubject });
       if (!deduped || shareAsyncJobRunner.shouldScheduleRecovered(job)) {
         shareAsyncJobRunner.schedule(job, input);
       }
@@ -7337,22 +7341,29 @@ async function verifiedBearerPrivySubject(token: string): Promise<string> {
   return await verifiedPrivySubject(token);
 }
 
-async function resolveUserId(request: IncomingMessage): Promise<string> {
+async function resolveUserIdentity(
+  request: IncomingMessage,
+): Promise<{ userId: string; ownerSubject: string }> {
   const header = request.headers.authorization ?? "";
   const token = header.match(/^Bearer\s+(.+)$/i)?.[1];
   if (token) {
     const privySubject = await verifiedBearerPrivySubject(token);
-    return await profileIdForPrivySubject(privySubject);
+    const userId = await profileIdForPrivySubject(privySubject);
+    return { userId, ownerSubject: privySubject };
   }
 
   const guestToken = request.headers["x-save-guest-token"] ?? request.headers["x-wanderly-guest-token"];
   const normalizedGuestToken = Array.isArray(guestToken) ? guestToken[0] : guestToken;
   if (typeof normalizedGuestToken === "string") {
     const guestUserId = userIdFromGuestSessionToken(normalizedGuestToken, guestSessionSecret);
-    if (guestUserId) return guestUserId;
+    if (guestUserId) return { userId: guestUserId, ownerSubject: guestUserId };
   }
 
   throw new ApiError(401, "Missing bearer token or guest session");
+}
+
+async function resolveUserId(request: IncomingMessage): Promise<string> {
+  return (await resolveUserIdentity(request)).userId;
 }
 
 async function profileIdForPrivySubject(privySubject: string): Promise<string> {

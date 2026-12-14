@@ -798,9 +798,9 @@ struct ProfileView: View {
             }
             .padding(.vertical, 8)
             Divider().overlay(ProfileEditsPalette.hairline)
-            nearbyWakeupToggleRow
-            Divider().overlay(ProfileEditsPalette.hairline)
             if !PrivyAuthService.shared.isReviewerDemo {
+                nearbyWakeupToggleRow
+                Divider().overlay(ProfileEditsPalette.hairline)
                 compactButton(
                     icon: "arrow.left.arrow.right",
                     title: languageSettings.localized(

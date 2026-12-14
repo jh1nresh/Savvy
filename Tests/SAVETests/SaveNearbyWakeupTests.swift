@@ -836,6 +836,76 @@ final class SaveNearbyWakeupTests: XCTestCase {
         XCTAssertEqual(fakeScheduler.scheduledContents.count, 1)
     }
 
+    func testInFlightOptInInvalidatedByAccountChangeOrDisableBeforeResuming() async {
+        let suiteName = "savvy.wakeup.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let stateStore = InMemorySaveNearbyWakeupStateStore()
+        let fakeMonitor = FakeGeofenceMonitor(
+            lastKnownLocation: CLLocation(latitude: Self.taipeiAnchor.latitude, longitude: Self.taipeiAnchor.longitude)
+        )
+        let suspendingScheduler = SuspendingWakeupNotificationScheduler()
+        let now = Self.fixedDate(hour: 14, minute: 0)
+
+        let userAPlaces = [
+            makePlace(name: "User A Cafe 1", latitude: 25.0331, longitude: 121.5655),
+            makePlace(name: "User A Cafe 2", latitude: 25.0335, longitude: 121.5659)
+        ]
+
+        let manager = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: stateStore,
+            monitor: fakeMonitor,
+            notificationScheduler: suspendingScheduler,
+            nowProvider: { now },
+            calendarProvider: { Self.utcCalendar },
+            languageProvider: { .english }
+        )
+
+        // Scenario 1: Account switches while notification permission prompt is awaiting completion.
+        let switchTask = Task {
+            await manager.setEnabled(true, places: userAPlaces, ownerID: "user-A")
+        }
+        await suspendingScheduler.waitUntilRequestStarted()
+        manager.handleAccountChange(currentUserId: "user-B")
+        suspendingScheduler.resumeAuthorization(granted: true)
+
+        let switchResult = await switchTask.value
+        XCTAssertFalse(switchResult, "Stale opt-in from user-A must abort after account switch")
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertFalse(defaults.bool(forKey: SaveNearbyWakeupManager.enabledDefaultsKey))
+        XCTAssertEqual(fakeMonitor.monitoredRegions.count, 0)
+        XCTAssertFalse(fakeMonitor.isMonitoringSignificantChanges)
+
+        // Scenario 2: User signs out (nil) while notification prompt is suspended.
+        let signOutTask = Task {
+            await manager.setEnabled(true, places: userAPlaces, ownerID: "user-B")
+        }
+        await suspendingScheduler.waitUntilRequestStarted()
+        manager.handleAccountChange(currentUserId: nil)
+        suspendingScheduler.resumeAuthorization(granted: true)
+
+        let signOutResult = await signOutTask.value
+        XCTAssertFalse(signOutResult, "Stale opt-in must abort after sign-out")
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertEqual(fakeMonitor.monitoredRegions.count, 0)
+
+        // Scenario 3: User toggles OFF while an earlier toggle-ON prompt is suspended.
+        let disableTask = Task {
+            await manager.setEnabled(true, places: userAPlaces, ownerID: "user-B")
+        }
+        await suspendingScheduler.waitUntilRequestStarted()
+        let offResult = await manager.setEnabled(false, places: userAPlaces, ownerID: "user-B")
+        XCTAssertFalse(offResult)
+        suspendingScheduler.resumeAuthorization(granted: true)
+
+        let staleOnResult = await disableTask.value
+        XCTAssertFalse(staleOnResult, "Stale toggle-ON must not re-enable after user toggled OFF")
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertEqual(fakeMonitor.monitoredRegions.count, 0)
+    }
+
     // MARK: - 7. /100x Hot-Path Latency Benchmark (N=500 & N=2,000)
 
     func testHotPathSelectionBenchmarkAt500And2000Places() {
@@ -950,6 +1020,44 @@ private final class FakeWakeupNotificationScheduler: SaveWakeupNotificationSched
 
     func requestAuthorization() async -> Bool {
         authStatus == .authorized
+    }
+
+    func schedule(_ content: SaveNearbyWakeupNotificationContent) async throws {
+        scheduledContents.append(content)
+    }
+}
+
+@MainActor
+private final class SuspendingWakeupNotificationScheduler: SaveWakeupNotificationScheduling {
+    var authStatus: UNAuthorizationStatus = .authorized
+    var scheduledContents: [SaveNearbyWakeupNotificationContent] = []
+    private var authContinuation: CheckedContinuation<Bool, Never>?
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        authStatus
+    }
+
+    func requestAuthorization() async -> Bool {
+        await withCheckedContinuation { continuation in
+            authContinuation = continuation
+            startedContinuation?.resume()
+            startedContinuation = nil
+        }
+    }
+
+    func waitUntilRequestStarted() async {
+        if authContinuation != nil { return }
+        await withCheckedContinuation { continuation in
+            startedContinuation = continuation
+        }
+    }
+
+    func resumeAuthorization(granted: Bool) {
+        authStatus = granted ? .authorized : .denied
+        let cont = authContinuation
+        authContinuation = nil
+        cont?.resume(returning: granted)
     }
 
     func schedule(_ content: SaveNearbyWakeupNotificationContent) async throws {

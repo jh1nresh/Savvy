@@ -1219,6 +1219,8 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
     private var cachedPlacesByID: [UUID: Place] = [:]
     private var cachedGeoPoints: [SaveNearbyWakeupGeoPoint] = []
     private var lastAnchorCoordinate: CLLocationCoordinate2D?
+    private var activeOwnerID: String?
+    private var optInGeneration: UInt64 = 0
 
     var fenceRadiusMeters: CLLocationDistance {
         get {
@@ -1302,6 +1304,9 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         ownerID: String? = nil,
         currentLocation: CLLocation? = nil
     ) async -> Bool {
+        optInGeneration &+= 1
+        let generation = optInGeneration
+
         if !enabled {
             isEnabled = false
             blockedByDeniedNotifications = false
@@ -1317,8 +1322,16 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
             return false
         }
 
+        if let ownerID {
+            activeOwnerID = ownerID
+        }
+
         let grantedNotifications = await notificationScheduler.requestAuthorization()
         let status = await notificationScheduler.authorizationStatus()
+
+        guard generation == optInGeneration else {
+            return false
+        }
         notificationAuthorizationStatus = status
 
         guard grantedNotifications && status != .denied else {
@@ -1353,6 +1366,9 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
             }
         }
 
+        if let ownerID {
+            activeOwnerID = ownerID
+        }
         updatePlaceCache(places)
         if isEnabled {
             snapshotStore.save(places: places, ownerID: ownerID)
@@ -1370,9 +1386,11 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
     }
 
     func handleAccountChange(currentUserId: String?) {
-        let previousOwner = snapshotStore.loadOwnerID()
+        optInGeneration &+= 1
+        let previousOwner = activeOwnerID ?? snapshotStore.loadOwnerID()
         let didSwitchOrSignOut = currentUserId == nil
             || (previousOwner != nil && previousOwner != currentUserId)
+        activeOwnerID = currentUserId
         guard didSwitchOrSignOut else { return }
 
         pendingOpenedPlaceID = nil
@@ -1489,7 +1507,11 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         locationSpeed: CLLocationSpeed? = nil
     ) async -> SaveNearbyWakeupDecision {
         guard isEnabled else { return .suppressedDisabled }
+        let generation = optInGeneration
         let notifStatus = await notificationScheduler.authorizationStatus()
+        guard generation == optInGeneration, isEnabled else {
+            return .suppressedDisabled
+        }
         notificationAuthorizationStatus = notifStatus
         guard notifStatus != .denied else {
             blockedByDeniedNotifications = true

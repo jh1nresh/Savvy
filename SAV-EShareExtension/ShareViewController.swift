@@ -3250,7 +3250,7 @@ struct ShareExtensionView: View {
                 let joinedHours = quickFacts?.weekdayHours?.isEmpty == false
                     ? quickFacts?.weekdayHours?.joined(separator: "\n")
                     : quickFacts?.hoursSummary
-                let refreshedAt = (joinedHours != nil || quickFacts?.openingPeriods?.isEmpty == false || quickFacts?.reservable != nil || quickFacts?.bookingUrl != nil) ? Date() : nil
+                let refreshedAt = (quickFacts?.openingPeriods?.isEmpty == false) ? Date() : nil
                 let candidateDishes = candidate.sanitizedDishes
                 if row.destination == .saved {
                     // Reuse the canonical handoff: the app deduplicates and

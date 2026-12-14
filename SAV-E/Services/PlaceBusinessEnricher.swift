@@ -114,7 +114,7 @@ enum PlaceBusinessEnricher {
         if let bookingProvider = update.bookingProvider {
             updated.bookingProvider = updated.bookingProvider ?? bookingProvider
         }
-        if let refreshedAt = update.hoursRefreshedAt {
+        if let refreshedAt = update.hoursRefreshedAt, update.openingPeriods?.isEmpty == false {
             updated.hoursRefreshedAt = refreshedAt
         }
         return updated
@@ -305,7 +305,7 @@ enum PlaceBusinessEnricher {
             reservable: details?.reservable,
             bookingUrl: booking?.url,
             bookingProvider: booking?.provider,
-            hoursRefreshedAt: hasStructuredMeta ? now : nil,
+            hoursRefreshedAt: openingPeriods != nil ? now : nil,
             resolvedGooglePlaceId: resolvedGooglePlaceId,
             replacedProviderMatch: replacedProviderMatch
         )

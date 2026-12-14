@@ -1622,7 +1622,9 @@ extension Place {
             reservable: pendingPlace.reservable,
             bookingUrl: pendingPlace.bookingUrl,
             bookingProvider: pendingPlace.bookingProvider,
-            hoursRefreshedAt: pendingPlace.hoursRefreshedAt ?? ((pendingPlace.openingPeriods?.isEmpty == false || pendingPlace.weekdayHours?.isEmpty == false || pendingPlace.openingHours != nil) ? pendingPlace.savedAt : nil),
+            hoursRefreshedAt: pendingPlace.openingPeriods?.isEmpty == false
+                ? (pendingPlace.hoursRefreshedAt ?? pendingPlace.savedAt)
+                : nil,
             visitedAt: resolvedStatus == .visited ? pendingPlace.savedAt : nil
         )
     }
@@ -1701,7 +1703,9 @@ extension Place {
             reservable: candidate.reservable,
             bookingUrl: candidate.bookingUrl,
             bookingProvider: candidate.bookingProvider,
-            hoursRefreshedAt: candidate.hoursRefreshedAt ?? ((candidate.openingPeriods?.isEmpty == false || candidate.weekdayHours?.isEmpty == false || candidate.openingHours != nil) ? candidate.createdAt : nil),
+            hoursRefreshedAt: candidate.openingPeriods?.isEmpty == false
+                ? (candidate.hoursRefreshedAt ?? candidate.createdAt)
+                : nil,
             visitedAt: resolvedStatus == .visited ? candidate.createdAt : nil
         )
         place.providerMapUrl = place.confirmableProviderMapUrl

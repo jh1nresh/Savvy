@@ -210,8 +210,10 @@ struct Place: Identifiable, Codable, Hashable {
             default: return false
             }
         }()
-        if let otherPeriods = other.openingPeriods, !otherPeriods.isEmpty,
-           (openingPeriods?.isEmpty != false || otherHoursAreFresher) {
+        let selfHasPeriods = openingPeriods?.isEmpty == false
+        let otherHasPeriods = other.openingPeriods?.isEmpty == false
+        let tookOtherPeriods = otherHasPeriods && (!selfHasPeriods || otherHoursAreFresher)
+        if tookOtherPeriods, let otherPeriods = other.openingPeriods {
             merged.openingPeriods = otherPeriods
         } else {
             merged.openingPeriods = openingPeriods ?? other.openingPeriods
@@ -232,11 +234,17 @@ struct Place: Identifiable, Codable, Hashable {
         }
         merged.bookingUrl = bookingUrl ?? other.bookingUrl
         merged.bookingProvider = bookingProvider ?? other.bookingProvider
-        switch (hoursRefreshedAt, other.hoursRefreshedAt) {
-        case (.some(let lhs), .some(let rhs)):
-            merged.hoursRefreshedAt = max(lhs, rhs)
-        default:
-            merged.hoursRefreshedAt = hoursRefreshedAt ?? other.hoursRefreshedAt
+        if tookOtherPeriods {
+            merged.hoursRefreshedAt = other.hoursRefreshedAt
+        } else if selfHasPeriods {
+            merged.hoursRefreshedAt = hoursRefreshedAt
+        } else {
+            switch (hoursRefreshedAt, other.hoursRefreshedAt) {
+            case (.some(let lhs), .some(let rhs)):
+                merged.hoursRefreshedAt = max(lhs, rhs)
+            default:
+                merged.hoursRefreshedAt = hoursRefreshedAt ?? other.hoursRefreshedAt
+            }
         }
         if id == other.id {
             merged.visitedAt = visitedAt ?? other.visitedAt

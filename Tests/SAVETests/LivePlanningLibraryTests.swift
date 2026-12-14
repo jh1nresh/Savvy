@@ -2179,6 +2179,68 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertEqual(fewerRefreshed.hoursRefreshedAt, now)
     }
 
+    func testPlaceBusinessEnricherDoesNotAdvanceHoursRefreshedAtWithoutOpeningPeriods() async throws {
+        final class StubNoPeriodsDetailsService: GooglePlacesServiceProtocol {
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] { [] }
+            func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
+                GooglePlaceDetails(
+                    placeId: placeId,
+                    name: "MUME",
+                    formattedAddress: "No. 28, Siwei Rd, Da'an District, Taipei",
+                    latitude: 25.0352,
+                    longitude: 121.5488,
+                    rating: 4.7,
+                    priceLevel: 4,
+                    openingHours: ["Tuesday: 6:00 – 11:00 PM"],
+                    phoneNumber: "02 2700 0901",
+                    websiteUrl: "https://inline.app/booking/mume",
+                    photoReferences: nil,
+                    types: ["restaurant"],
+                    openingPeriods: nil,
+                    reservable: true
+                )
+            }
+            func photoURL(reference: String, maxWidth: Int) -> URL? { nil }
+        }
+
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let expiredRefreshedAt = now.addingTimeInterval(-45 * 86_400)
+        let expiredPeriods = [SavePlaceOpeningPeriod(day: 1, openMinutes: 11 * 60, closeMinutes: 21 * 60)]
+        var place = savedPlace(name: "MUME", address: "No. 28, Siwei Rd, Da'an District, Taipei", lat: 25.0352, lon: 121.5488, category: .food, status: .wantToGo)
+        place.googlePlaceId = "ChIJ_mume"
+        place.businessPhotoUrls = (0..<5).map { "https://example.com/photo-\($0).jpg" }
+        place.googleRating = 4.7
+        place.priceRange = "$$$$"
+        place.openingHours = "Monday: 11:00 AM – 9:00 PM"
+        place.weekdayHours = ["Monday: 11:00 AM – 9:00 PM"]
+        place.openingPeriods = expiredPeriods
+        place.hoursRefreshedAt = expiredRefreshedAt
+
+        let enrichedResult = await PlaceBusinessEnricher.enrich(
+            place,
+            service: StubNoPeriodsDetailsService(),
+            mapsPlatformAllowed: true,
+            now: now
+        )
+        let result = try XCTUnwrap(enrichedResult)
+        // Booking metadata is still applied, while retained expired periods stay expired.
+        XCTAssertEqual(result.reservable, true)
+        XCTAssertEqual(result.bookingUrl, "https://inline.app/booking/mume")
+        XCTAssertEqual(result.bookingProvider, "inline")
+        XCTAssertEqual(result.openingPeriods, expiredPeriods)
+        XCTAssertEqual(result.hoursRefreshedAt, expiredRefreshedAt)
+        XCTAssertTrue(PlaceBusinessEnricher.needsStructuredHoursRefresh(result, now: now))
+
+        // Merging a newly shared place without openingPeriods must also keep retained periods expired.
+        var incomingNoPeriods = savedPlace(name: "MUME", address: "No. 28, Siwei Rd, Da'an District, Taipei", lat: 25.0352, lon: 121.5488, category: .food, status: .wantToGo)
+        incomingNoPeriods.googlePlaceId = "ChIJ_mume"
+        incomingNoPeriods.hoursRefreshedAt = now
+        let merged = place.mergingSources(from: incomingNoPeriods)
+        XCTAssertEqual(merged.openingPeriods, expiredPeriods)
+        XCTAssertEqual(merged.hoursRefreshedAt, expiredRefreshedAt)
+        XCTAssertTrue(PlaceBusinessEnricher.needsStructuredHoursRefresh(merged, now: now))
+    }
+
     func testShareQuickFactsPreservedAcrossPendingSharedPlaceAndReviewCandidate() {
         let periods = [SavePlaceOpeningPeriod(day: 5, openMinutes: 11 * 60, closeMinutes: 22 * 60)]
         let pending = PendingSharedPlace(

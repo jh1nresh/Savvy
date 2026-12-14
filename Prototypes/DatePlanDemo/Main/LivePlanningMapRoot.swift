@@ -1240,7 +1240,7 @@ struct LivePlanningMapRoot: View {
 
     private var heatZones: [LiveMapHeatZone] {
         guard showsHeatZones else { return [] }
-        let publicVenues = exploreState.wantsDiscovery(hasSelectedList: false)
+        let publicVenues = exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList)
             ? (discovery.page?.venues ?? [])
             : []
         let activeSavedPlaces = pins.filter { $0.origin == .saved }.map(\.place)
@@ -1254,7 +1254,7 @@ struct LivePlanningMapRoot: View {
         LiveInteractiveMapSurface(
             position: $camera, pins: pins, routes: [], isInteractive: mapCanSelect,
             activePinID: selected?.id, friends: [],
-            publicVenues: exploreState.wantsDiscovery(hasSelectedList: false) ? (discovery.page?.venues ?? []) : [],
+            publicVenues: exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) ? (discovery.page?.venues ?? []) : [],
             heatZones: heatZones,
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
@@ -1523,7 +1523,7 @@ struct LivePlanningMapRoot: View {
                 }
                 .accessibilityIdentifier("live.map.heatZones.toggle")
             }
-            if destination == .map && exploreState.wantsDiscovery(hasSelectedList: false) {
+            if destination == .map && exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) {
                 if discovery.unavailable || discovery.paginationFailed {
                     Button {
                         discoveryReload &+= 1

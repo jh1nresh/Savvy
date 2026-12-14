@@ -129,6 +129,53 @@ final class SavePushTokenCoordinator {
 final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private weak var chainedNotificationDelegate: (any UNUserNotificationCenterDelegate)?
 
+    enum NotificationTapRoute: Equatable {
+        case asyncReviewJob(URL)
+        case unhandled
+    }
+
+    /// Cold-launch buffer for APNs `share_async_job_ready` notification taps that arrive
+    /// before SwiftUI attaches `.onReceive(SaveReviewJobNotification.didReceiveDeepLinkURL)`.
+    @MainActor
+    private(set) static var pendingReviewJobDeepLinkURL: URL?
+
+    @MainActor
+    static func bufferReviewJobDeepLink(_ url: URL) {
+        pendingReviewJobDeepLinkURL = url
+    }
+
+    @MainActor
+    static func consumePendingReviewJobDeepLinkURL() -> URL? {
+        defer { pendingReviewJobDeepLinkURL = nil }
+        return pendingReviewJobDeepLinkURL
+    }
+
+    static func presentationOptions(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions? {
+        if (userInfo["type"] as? String) == "share_async_job_ready" {
+            return [.banner, .list, .sound]
+        }
+        return nil
+    }
+
+    static func resolveNotificationTapRoute(
+        userInfo: [AnyHashable: Any],
+        actionIdentifier: String
+    ) -> NotificationTapRoute {
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else {
+            return .unhandled
+        }
+        if let raw = userInfo["deepLink"] as? String,
+           let url = URL(string: raw),
+           ShareAsyncJobDeepLink.jobID(from: url) != nil {
+            return .asyncReviewJob(url)
+        }
+        if let jobID = userInfo["jobId"] as? String,
+           let url = ShareAsyncJobDeepLink.url(for: jobID) {
+            return .asyncReviewJob(url)
+        }
+        return .unhandled
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -158,8 +205,8 @@ final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let userInfo = notification.request.content.userInfo
-        if (userInfo["type"] as? String) == "share_async_job_ready" {
-            completionHandler([.banner, .sound])
+        if let options = Self.presentationOptions(for: userInfo) {
+            completionHandler(options)
             return
         }
         if let chained = chainedNotificationDelegate,
@@ -176,18 +223,10 @@ final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
-        let deepLinkURL: URL? = {
-            if let raw = userInfo["deepLink"] as? String, let url = URL(string: raw),
-               ShareAsyncJobDeepLink.jobID(from: url) != nil {
-                return url
-            }
-            if let jobID = userInfo["jobId"] as? String {
-                return ShareAsyncJobDeepLink.url(for: jobID)
-            }
-            return nil
-        }()
-        if let deepLinkURL {
+        switch Self.resolveNotificationTapRoute(userInfo: userInfo, actionIdentifier: response.actionIdentifier) {
+        case .asyncReviewJob(let deepLinkURL):
             Task { @MainActor in
+                Self.bufferReviewJobDeepLink(deepLinkURL)
                 NotificationCenter.default.post(
                     name: SaveReviewJobNotification.didReceiveDeepLinkURL,
                     object: deepLinkURL
@@ -195,6 +234,8 @@ final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
             }
             completionHandler()
             return
+        case .unhandled:
+            break
         }
         if let chained = chainedNotificationDelegate,
            chained.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))) {
@@ -522,7 +563,8 @@ struct SaveApp: App {
         }
         .onOpenURL(perform: handleIncomingURL)
         .onReceive(NotificationCenter.default.publisher(for: SaveReviewJobNotification.didReceiveDeepLinkURL)) { notification in
-            guard let url = notification.object as? URL else { return }
+            let buffered = SaveAppDelegate.consumePendingReviewJobDeepLinkURL()
+            guard let url = (notification.object as? URL) ?? buffered else { return }
             handleIncomingURL(url)
         }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
@@ -1281,6 +1323,10 @@ struct SaveApp: App {
     private func restorePendingShare() {
         if lastAccountUserId == nil {
             lastAccountUserId = authService.currentUserId
+        }
+        if let pendingReviewJobURL = SaveAppDelegate.consumePendingReviewJobDeepLinkURL() {
+            handleIncomingURL(pendingReviewJobURL)
+            return
         }
         guard incomingPlaceReceipt == nil else { return }
         if let payload = PendingShareStore.load(), let url = URL(string: payload.url) {

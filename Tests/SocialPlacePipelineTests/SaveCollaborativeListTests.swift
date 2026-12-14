@@ -1,6 +1,7 @@
 import CoreLocation
 import SwiftUI
 import UIKit
+import UserNotifications
 import XCTest
 @testable import SAVE
 
@@ -1937,6 +1938,85 @@ final class SaveCollaborativeListTests: XCTestCase {
         // Verify APNs token hex formatting
         let tokenData = Data([0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x0A])
         XCTAssertEqual(SavePushTokenCoordinator.hexToken(from: tokenData), "deadbeef010a")
+    }
+
+    @MainActor
+    func testOverlordReplaySeedAppDelegateColdLaunchAndNotificationActionGuard() {
+        let jobUUID = "11111111-2222-4333-8444-555555555555"
+        let asyncPayload: [AnyHashable: Any] = [
+            "type": "share_async_job_ready",
+            "jobId": jobUUID,
+            "deepLink": "savvy://review-job/\(jobUUID)",
+        ]
+        let jobIDOnlyPayload: [AnyHashable: Any] = [
+            "type": "share_async_job_ready",
+            "jobId": jobUUID,
+        ]
+
+        // 1. Async review job notification presents banner/list/sound in foreground; unrelated returns nil.
+        XCTAssertEqual(SaveAppDelegate.presentationOptions(for: asyncPayload), [.banner, .list, .sound])
+        XCTAssertNil(SaveAppDelegate.presentationOptions(for: ["other": "value"]))
+
+        // 2. Dismiss action must NEVER route to the review job.
+        XCTAssertEqual(
+            SaveAppDelegate.resolveNotificationTapRoute(
+                userInfo: asyncPayload,
+                actionIdentifier: UNNotificationDismissActionIdentifier
+            ),
+            .unhandled
+        )
+
+        // 3. Default tap resolves async review job from deepLink or jobId and rejects invalid payloads.
+        let expectedURL = URL(string: "savvy://review-job/\(jobUUID)")!
+        XCTAssertEqual(
+            SaveAppDelegate.resolveNotificationTapRoute(
+                userInfo: asyncPayload,
+                actionIdentifier: UNNotificationDefaultActionIdentifier
+            ),
+            .asyncReviewJob(expectedURL)
+        )
+        XCTAssertEqual(
+            SaveAppDelegate.resolveNotificationTapRoute(
+                userInfo: jobIDOnlyPayload,
+                actionIdentifier: UNNotificationDefaultActionIdentifier
+            ),
+            .asyncReviewJob(expectedURL)
+        )
+        XCTAssertEqual(
+            SaveAppDelegate.resolveNotificationTapRoute(
+                userInfo: ["jobId": "not-a-uuid", "deepLink": "https://evil.com/review-job/\(jobUUID)"],
+                actionIdentifier: UNNotificationDefaultActionIdentifier
+            ),
+            .unhandled
+        )
+
+        // 4. Cold-launch deep-link buffer preserves URL until consumed once.
+        _ = SaveAppDelegate.consumePendingReviewJobDeepLinkURL()
+        SaveAppDelegate.bufferReviewJobDeepLink(expectedURL)
+        XCTAssertEqual(SaveAppDelegate.pendingReviewJobDeepLinkURL, expectedURL)
+        XCTAssertEqual(SaveAppDelegate.consumePendingReviewJobDeepLinkURL(), expectedURL)
+        XCTAssertNil(SaveAppDelegate.consumePendingReviewJobDeepLinkURL())
+    }
+
+    @MainActor
+    func testOverlordReplaySeedCollaborativeListMapDiscoveryIsolation() throws {
+        var state = LiveExploreSourceState()
+        state.select(.all)
+        XCTAssertTrue(state.wantsDiscovery(hasSelectedList: false))
+
+        state.openTripList()
+        XCTAssertTrue(state.isActiveListIsolated(hasSelectedList: true))
+        XCTAssertFalse(state.wantsDiscovery(hasSelectedList: true))
+
+        let rootSource = try source(at: "Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift")
+        XCTAssertFalse(
+            rootSource.contains("exploreState.wantsDiscovery(hasSelectedList: false)"),
+            "LivePlanningMapRoot must pass hasActiveCollaborativeList so public discovery never bleeds over an active collaborative list"
+        )
+        XCTAssertTrue(
+            rootSource.contains("exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList)"),
+            "LivePlanningMapRoot must gate heat zones and public venues on hasActiveCollaborativeList"
+        )
     }
 
     private func source(at relativePath: String) throws -> String {

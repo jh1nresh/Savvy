@@ -26,6 +26,17 @@ protocol LiveOutingBackend {
     func joinCollaborativeList(code: String) async throws -> SaveCollaborativeListServerRow
     func createListShareCode(listID: UUID, role: SaveListRole) async throws -> (code: String, url: URL)
     func addCollaborativeListItem(listID: UUID, payload: SaveListItem) async throws
+    func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse
+    func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws
+}
+
+extension LiveOutingBackend {
+    func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse {
+        throw SupabaseError.notConfigured
+    }
+    func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws {
+        throw SupabaseError.notConfigured
+    }
 }
 
 extension SupabaseService: LiveOutingBackend {}
@@ -199,6 +210,12 @@ final class LiveOutingModel: ObservableObject {
                 throw OutingError.message("清單權限已變更，請重新載入。")
             }
             result.invite = grant.url
+            if let title = result.choices.first(where: { $0.id == selected })?.title {
+                SharePartnerHandoffCache.save(SharePartnerListSummary(
+                    listTitle: title,
+                    shareURL: grant.url.absoluteString
+                ))
+            }
             return result
         }
     }
@@ -222,6 +239,77 @@ final class LiveOutingModel: ObservableObject {
             self.pendingReloadListID = selected
             return try await self.snapshot(selected: selected, ticket: ticket)
         }
+    }
+
+    /// Toggles the current viewer's heart vote on an item in the active collaborative list.
+    /// Applies optimistic UI update and rolls back on server failure without clearing the list.
+    func toggleVote(itemID: UUID) async {
+        guard !isSuspended, sessionIsCurrent,
+              let listID = selectedListID,
+              let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let previous = items[index]
+        let optimistic = MapViewModel.optimisticallyToggledVote(previous)
+        let ticket = revision
+        items[index] = optimistic
+        error = nil
+        do {
+            let response = try await SAVEPendingImportSessionScope.$current.withValue(
+                (generation: sessionGeneration, owner: ownerSubject)
+            ) {
+                try await service.toggleListItemVote(listID: listID, itemID: itemID)
+            }
+            guard !isSuspended, ticket == revision, sessionIsCurrent,
+                  let currentIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
+            items[currentIndex].voteCount = max(0, response.voteCount)
+            items[currentIndex].viewerVoted = response.viewerVoted
+        } catch {
+            guard !isSuspended, ticket == revision, sessionIsCurrent,
+                  let currentIndex = items.firstIndex(where: { $0.id == itemID }) else { return }
+            items[currentIndex].voteCount = previous.voteCount
+            items[currentIndex].viewerVoted = previous.viewerVoted
+            self.error = Self.userFacingErrorMessage(for: error)
+        }
+    }
+
+    /// Deletes an item from the active collaborative list (`DELETE /v0/lists/:id/items/:itemId`),
+    /// rolling back optimistically if the server rejects it (e.g. non-owner/non-author 403).
+    func deleteItem(itemID: UUID) async {
+        guard !isSuspended, sessionIsCurrent,
+              let listID = selectedListID,
+              let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let previousItems = items
+        let ticket = revision
+        items.remove(at: index)
+        error = nil
+        do {
+            try await SAVEPendingImportSessionScope.$current.withValue(
+                (generation: sessionGeneration, owner: ownerSubject)
+            ) {
+                try await service.deleteCollaborativeListItem(listID: listID, itemID: itemID)
+            }
+            guard !isSuspended, ticket == revision, sessionIsCurrent else { return }
+            if let choiceIdx = lists.firstIndex(where: { $0.id == listID }) {
+                let current = lists[choiceIdx]
+                lists[choiceIdx] = LiveOutingChoice(
+                    id: current.id,
+                    title: current.title,
+                    role: current.role,
+                    itemCount: max(0, current.itemCount - 1)
+                )
+            }
+        } catch {
+            guard !isSuspended, ticket == revision, sessionIsCurrent else { return }
+            items = previousItems
+            self.error = Self.userFacingErrorMessage(for: error)
+        }
+    }
+
+    func canDelete(_ item: SaveListItem) -> Bool {
+        guard sessionIsCurrent, let selectedListID else { return false }
+        if lists.first(where: { $0.id == selectedListID })?.role == .owner {
+            return true
+        }
+        return item.addedByUserId == ownerSubject
     }
 
     /// Call when leaving this surface. In-flight requests lose publication
@@ -410,7 +498,13 @@ final class LiveOutingModel: ObservableObject {
                 }
                 // Server membership supplies attribution, not client-authored names.
                 let name = roster.first(where: { $0.id == entry.added_by })?.displayName ?? "成員"
-                guard let venue = try? Self.venueOnly(payload, id: id, addedBy: name, addedAt: addedAt) else {
+                guard let venue = try? Self.venueOnly(
+                    payload,
+                    id: id,
+                    addedBy: name,
+                    addedAt: addedAt,
+                    serverRow: entry
+                ) else {
                     unmapped += 1
                     continue
                 }
@@ -421,7 +515,13 @@ final class LiveOutingModel: ObservableObject {
         return Snapshot(choices: choices, selected: selected, items: venues, members: roster, unmappedItemCount: unmapped)
     }
 
-    private static func venueOnly(_ payload: SaveListItem, id: UUID, addedBy: String, addedAt: Date) throws -> SaveListItem {
+    private static func venueOnly(
+        _ payload: SaveListItem,
+        id: UUID,
+        addedBy: String,
+        addedAt: Date,
+        serverRow: SaveCollaborativeListServerItemRow? = nil
+    ) throws -> SaveListItem {
         let title = payload.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, payload.latitude.isFinite, payload.longitude.isFinite,
               (-90...90).contains(payload.latitude), (-180...180).contains(payload.longitude),
@@ -445,6 +545,10 @@ final class LiveOutingModel: ObservableObject {
         guard validProvenance else {
             throw OutingError.message("這個地點的位置資訊尚未確認，暫時無法加入地圖清單。")
         }
+        let overlapCount = max(1, serverRow?.overlapCount ?? payload.overlapCount)
+        let isOverlapping = (serverRow?.isOverlapping ?? payload.isOverlapping) || overlapCount >= 2
+        let voteCount = max(0, serverRow?.voteCount ?? payload.voteCount)
+        let viewerVoted = serverRow?.viewerVoted ?? payload.viewerVoted
         return SaveListItem(
             id: id, source: .mapCandidate, sourceID: "outing:\(id.uuidString)",
             title: title, subtitle: payload.subtitle,
@@ -452,7 +556,14 @@ final class LiveOutingModel: ObservableObject {
             rating: nil, reviewCount: nil, sourceURL: nil, photoURLs: [], note: nil,
             addedByDisplayName: addedBy, addedAt: addedAt,
             coordinateSystem: system,
-            locationProvider: payload.locationProvider
+            locationProvider: payload.locationProvider,
+            addedByUserId: serverRow?.added_by ?? payload.addedByUserId,
+            normalizedPlaceKey: serverRow?.normalizedPlaceKey ?? payload.normalizedPlaceKey,
+            overlapCount: overlapCount,
+            coSaverUserIds: serverRow?.coSaverUserIds ?? payload.coSaverUserIds,
+            isOverlapping: isOverlapping,
+            voteCount: voteCount,
+            viewerVoted: viewerVoted
         )
     }
 

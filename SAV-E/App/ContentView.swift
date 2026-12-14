@@ -644,6 +644,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: SaveCollaborativeListNotification.didJoin)) { _ in
             mapVM.reloadCollaborativeLists()
         }
+        .onReceive(NotificationCenter.default.publisher(for: SaveReviewJobNotification.didReceiveCandidates)) { _ in
+            Task { await mapVM.handleSceneDidBecomeActive() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .saveMemoryPreferencesDidChange)) { _ in
 #if SAVVY_MAIN_APP
             guard !usesLiveReviewFixture else { return }

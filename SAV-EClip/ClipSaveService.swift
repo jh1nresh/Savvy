@@ -22,6 +22,9 @@ struct ClipPlaceDraft: Equatable {
     var locationProvider: String? = nil
     var providerMapURL: String? = nil
     var googlePlaceId: String? = nil
+    var overlapCount: Int = 1
+    var isOverlapping: Bool = false
+    var voteCount: Int = 0
 
         var listSaveItem: ClipListSaveItem {
             ClipListSaveItem(
@@ -101,7 +104,10 @@ struct ClipPlaceDraft: Equatable {
             coordinateSystem: item.coordinateSystem,
             locationProvider: item.locationProvider,
             providerMapURL: item.providerMapUrl,
-            googlePlaceId: item.googlePlaceId
+            googlePlaceId: item.googlePlaceId,
+            overlapCount: item.overlapCount,
+            isOverlapping: item.isOverlapping,
+            voteCount: item.voteCount
         )
     }
 }

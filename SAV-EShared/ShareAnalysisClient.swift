@@ -131,13 +131,13 @@ nonisolated enum SaveSharedAIConsent {
 
 enum ShareAnalysisError: LocalizedError {
     case sessionUnavailable, sessionChanged, serviceUnavailable, noPlaceEvidence, analysisFailed
-    case usageLimit, analysisInProgress, timedOut, networkUnavailable, aiConsentRequired
+    case usageLimit, analysisInProgress, idempotencyConflict, timedOut, networkUnavailable, aiConsentRequired
     case sourceUnavailable(reason: String?)
 
     /// Retrying cannot repair missing evidence, an exhausted allowance, unconsented AI, or a stale session.
     var offersImmediateRetry: Bool {
         switch self {
-        case .sourceUnavailable, .noPlaceEvidence, .usageLimit, .sessionUnavailable, .sessionChanged, .aiConsentRequired:
+        case .sourceUnavailable, .noPlaceEvidence, .usageLimit, .sessionUnavailable, .sessionChanged, .aiConsentRequired, .idempotencyConflict:
             return false
         case .serviceUnavailable, .analysisFailed, .analysisInProgress, .timedOut, .networkUnavailable:
             return true
@@ -235,6 +235,14 @@ extension ShareAnalysisError {
                 simplifiedChinese: "此次分析仍在处理中。请稍后重试，或先保存来源。",
                 japanese: "この解析はまだ処理中です。少ししてから再試行するか、元情報を保存してください。",
                 korean: "이 분석은 아직 진행 중입니다. 잠시 후 다시 시도하거나 출처를 먼저 보관해 주세요."
+            )
+        case .idempotencyConflict:
+            return language.localized(
+                english: "A different background analysis request already used this key. Share again to retry.",
+                traditionalChinese: "背景解析請求識別碼衝突，請重新分享再試。",
+                simplifiedChinese: "后台解析请求标识冲突，请重新分享再试。",
+                japanese: "バックグラウンド解析の識別キーが競合しました。もう一度共有してください。",
+                korean: "백그라운드 분석 요청 키가 충돌했어요. 다시 공유해 주세요."
             )
         case .timedOut:
             return language.localized(
@@ -918,9 +926,152 @@ struct ShareAnalysisResponse: Decodable, Sendable {
     }
 }
 
+struct ShareAsyncJobEnqueueResponse: Codable, Equatable, Sendable {
+    var jobId: String
+    var status: String
+    var deduped: Bool?
+}
+
+nonisolated enum ShareAsyncJobStatus: String, Codable, Equatable, Sendable {
+    case queued
+    case processing
+    case readyForReview = "ready_for_review"
+    case failed
+}
+
+struct ShareAsyncJobStatusResponse: Decodable, Sendable {
+    struct ResultPayload: Decodable, Sendable {
+        var ownerSubject: String?
+        var candidates: [ShareAnalysisCandidate]?
+        var receipt: ShareAnalysisResponse.Receipt?
+        var suggestedActions: [String]?
+
+        enum CodingKeys: String, CodingKey {
+            case ownerSubject = "owner_subject"
+            case candidates, receipt, suggestedActions
+        }
+    }
+
+    var jobId: String
+    var status: String
+    var sourceUrl: String?
+    var caption: String?
+    var placeCount: Int?
+    var candidates: [ShareAnalysisCandidate]?
+    var receipt: ShareAnalysisResponse.Receipt?
+    var semanticStatus: String?
+    var quickFacts: ShareQuickFacts?
+    var suggestedActions: [String]?
+    var resultPayload: ResultPayload?
+    var errorCode: String?
+    var deepLink: String?
+    var createdAt: String?
+    var updatedAt: String?
+
+    var parsedStatus: ShareAsyncJobStatus? {
+        ShareAsyncJobStatus(rawValue: status)
+    }
+
+    var resolvedCandidates: [ShareAnalysisCandidate] {
+        if let candidates, !candidates.isEmpty {
+            return candidates
+        }
+        return resultPayload?.candidates ?? []
+    }
+
+    var resolvedOwnerSubject: String? {
+        resultPayload?.ownerSubject
+    }
+
+    var resolvedSuggestedActions: [String]? {
+        suggestedActions ?? resultPayload?.suggestedActions
+    }
+}
+
+nonisolated enum ShareAsyncJobDeepLink {
+    static let host = "review-job"
+
+    /// Strictly parses `savvy://review-job/<uuid>` (or supported custom scheme).
+    /// Rejects missing host, wrong host, embedded credentials, extra path segments,
+    /// or non-UUID job identifiers.
+    static func jobID(from url: URL) -> String? {
+        guard SAVEProductionConfig.supportsCustomURLScheme(url),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.host?.lowercased() == host,
+              components.user == nil,
+              components.password == nil,
+              components.port == nil else {
+            return nil
+        }
+        let rawPath = components.path
+        guard rawPath.hasPrefix("/") else { return nil }
+        let segments = rawPath.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count == 1 else { return nil }
+        let candidate = String(segments[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty, let uuid = UUID(uuidString: candidate) else {
+            return nil
+        }
+        return uuid.uuidString.lowercased()
+    }
+
+    static func url(for jobID: String) -> URL? {
+        guard let uuid = UUID(uuidString: jobID.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return nil
+        }
+        return URL(string: "savvy://\(host)/\(uuid.uuidString.lowercased())")
+    }
+}
+
+/// Lightweight App Group handoff cache exposing the active collaborative list's
+/// share link (no PII) so the Share Extension can offer 1-tap partner sharing.
+nonisolated struct SharePartnerListSummary: Codable, Equatable, Sendable {
+    var listTitle: String
+    var shareURL: String
+}
+
+nonisolated enum SharePartnerHandoffCache {
+    static let defaultsKey = "savvy.share.partnerListSummary.v1"
+
+    static var appGroupDefaults: UserDefaults? {
+        UserDefaults(suiteName: SAVEProductionConfig.appGroupSuiteName)
+    }
+
+    static func load(in defaults: UserDefaults? = appGroupDefaults) -> SharePartnerListSummary? {
+        guard let data = defaults?.data(forKey: defaultsKey),
+              let summary = try? JSONDecoder().decode(SharePartnerListSummary.self, from: data),
+              !summary.listTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              ShareHandoffResolver.sanitizedHTTPSURL(summary.shareURL) != nil else {
+            return nil
+        }
+        return summary
+    }
+
+    static func save(_ summary: SharePartnerListSummary?, in defaults: UserDefaults? = appGroupDefaults) {
+        guard let summary,
+              !summary.listTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              ShareHandoffResolver.sanitizedHTTPSURL(summary.shareURL) != nil,
+              let data = try? JSONEncoder().encode(summary) else {
+            defaults?.removeObject(forKey: defaultsKey)
+            return
+        }
+        defaults?.set(data, forKey: defaultsKey)
+    }
+}
+
 struct ShareAnalysisClient: Sendable {
     var session: URLSession = .shared
     var aiConsentCheck: (@Sendable () -> Bool)? = nil
+
+    /// App Group-scoped background URLSessionConfiguration for Share Extension async handoffs.
+    static func backgroundSessionConfiguration(
+        identifier: String = "com.wanderly.app.share-async-jobs"
+    ) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.background(withIdentifier: identifier)
+        config.sharedContainerIdentifier = SAVEProductionConfig.appGroupSuiteName
+        config.isDiscretionary = false
+        config.sessionSendsLaunchEvents = true
+        return config
+    }
 
     func issue(bearer: String, ownerSubject: String, installationID: String, apiBaseURL: String) async throws -> ShareAnalysisCredential {
         var request = try request(base: apiBaseURL, path: "sessions", method: "POST")
@@ -975,6 +1126,82 @@ struct ShareAnalysisClient: Sendable {
         return result
     }
 
+    /// Enqueues an asynchronous background extraction job (`POST /v0/share-extension/async-jobs`, `202 Accepted`).
+    /// Never auto-confirms places: completed jobs always route to `Plan to review` via `savvy://review-job/<jobId>`.
+    func enqueueAsyncJob(
+        sourceURL: String,
+        caption: String? = nil,
+        ocrText: String? = nil,
+        idempotencyKey: String? = nil,
+        credential: ShareAnalysisCredential
+    ) async throws -> ShareAsyncJobEnqueueResponse {
+        if let aiConsentCheck, !aiConsentCheck() {
+            throw ShareAnalysisError.aiConsentRequired
+        }
+        guard credential.isUsable() else { throw ShareAnalysisError.sessionUnavailable }
+        var request = try request(base: credential.apiBaseURL, path: "async-jobs", method: "POST")
+        request.timeoutInterval = 15
+        request.setValue(credential.token, forHTTPHeaderField: "x-save-share-token")
+        var payload: [String: Any] = [
+            "source_url": sourceURL,
+        ]
+        if let trimmedCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedCaption.isEmpty {
+            payload["caption"] = trimmedCaption
+        }
+        if let trimmedOCR = ocrText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedOCR.isEmpty {
+            payload["ocr_text"] = trimmedOCR
+        }
+        if let trimmedKey = idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedKey.isEmpty {
+            payload["idempotency_key"] = trimmedKey
+            request.setValue(trimmedKey, forHTTPHeaderField: "Idempotency-Key")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let data = try await send(request)
+        return try JSONDecoder().decode(ShareAsyncJobEnqueueResponse.self, from: data)
+    }
+
+    /// Fetches status and review candidates for an async share job (`GET /v0/share-extension/async-jobs/:id`)
+    /// using the Share Extension scoped token.
+    func fetchAsyncJob(
+        jobId: String,
+        credential: ShareAnalysisCredential
+    ) async throws -> ShareAsyncJobStatusResponse {
+        guard credential.isUsable() else { throw ShareAnalysisError.sessionUnavailable }
+        guard let normalizedID = UUID(uuidString: jobId.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased() else {
+            throw ShareAnalysisError.serviceUnavailable
+        }
+        var request = try request(base: credential.apiBaseURL, path: "async-jobs/\(normalizedID)", method: "GET")
+        request.setValue(credential.token, forHTTPHeaderField: "x-save-share-token")
+        let data = try await send(request)
+        let decoded = try JSONDecoder().decode(ShareAsyncJobStatusResponse.self, from: data)
+        if let owner = decoded.resolvedOwnerSubject, owner != credential.ownerSubject {
+            throw ShareAnalysisError.sessionChanged
+        }
+        return decoded
+    }
+
+    /// Fetches status and review candidates for an async share job (`GET /v0/share-extension/async-jobs/:id`)
+    /// using the main app's Privy Bearer token.
+    func fetchAsyncJob(
+        jobId: String,
+        bearer: String,
+        apiBaseURL: String
+    ) async throws -> ShareAsyncJobStatusResponse {
+        guard !bearer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ShareAnalysisError.sessionUnavailable
+        }
+        guard let normalizedID = UUID(uuidString: jobId.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased() else {
+            throw ShareAnalysisError.serviceUnavailable
+        }
+        var request = try request(base: apiBaseURL, path: "async-jobs/\(normalizedID)", method: "GET")
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        let data = try await send(request)
+        return try JSONDecoder().decode(ShareAsyncJobStatusResponse.self, from: data)
+    }
+
     private func request(base: String, path: String, method: String) throws -> URLRequest {
         guard let origin = URL(string: base), origin.scheme == "https", origin.host != nil,
               origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil,
@@ -1009,6 +1236,7 @@ struct ShareAnalysisClient: Sendable {
         if http.statusCode == 409 {
             if code == "analysis_failed" { throw ShareAnalysisError.analysisFailed }
             if code == "analysis_in_progress" { throw ShareAnalysisError.analysisInProgress }
+            if code == "idempotency_conflict" { throw ShareAnalysisError.idempotencyConflict }
         }
         guard (200..<300).contains(http.statusCode), data.count <= 1_000_000 else { throw ShareAnalysisError.serviceUnavailable }
         return data

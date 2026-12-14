@@ -77,6 +77,12 @@ protocol SupabaseServiceProtocol {
     func removeListMember(listID: UUID, userID: String) async throws
     func fetchListShareCodes(listID: UUID) async throws -> [SaveListShareCodeInfoRow]
     func revokeListShareCode(listID: UUID, code: String) async throws
+    func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse
+    func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws
+    func cloneCollaborativeListToMyMap(listID: UUID, itemIDs: [UUID]?) async throws -> SaveListCloneToMyMapResponse
+    func fetchShareAsyncJob(jobId: String) async throws -> ShareAsyncJobStatusResponse
+    func registerDevicePushToken(_ deviceToken: String, platform: String, environment: String) async throws
+    func unregisterDevicePushToken(_ deviceToken: String) async throws
     func fetchMyReferral() async throws -> (code: String, url: URL)
 }
 
@@ -146,6 +152,20 @@ extension SupabaseServiceProtocol {
     func saveClipListPlaces(_ items: [[String: Any]]) async throws -> (Int, Data) {
         throw SupabaseError.notConfigured
     }
+    func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse {
+        throw SupabaseError.notConfigured
+    }
+    func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws {
+        throw SupabaseError.notConfigured
+    }
+    func cloneCollaborativeListToMyMap(listID: UUID, itemIDs: [UUID]?) async throws -> SaveListCloneToMyMapResponse {
+        throw SupabaseError.notConfigured
+    }
+    func fetchShareAsyncJob(jobId: String) async throws -> ShareAsyncJobStatusResponse {
+        throw SupabaseError.notConfigured
+    }
+    func registerDevicePushToken(_ deviceToken: String, platform: String = "ios", environment: String) async throws {}
+    func unregisterDevicePushToken(_ deviceToken: String) async throws {}
 }
 
 // MARK: - Implementation
@@ -1350,6 +1370,88 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
             path: "/v0/lists/\(listID.uuidString.lowercased())/share-codes/\(encodedCode)",
             method: "DELETE"
         )
+    }
+
+    /// Toggles the caller's heart vote on a collaborative list item
+    /// (`POST /v0/lists/:id/items/:itemId/vote` with `{ "toggle": true }`).
+    func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse {
+        guard isConfigured else { throw SupabaseError.notConfigured }
+
+        let body = try Self.jsonBody(["toggle": true])
+        let data = try await request(
+            path: "/v0/lists/\(listID.uuidString.lowercased())/items/\(itemID.uuidString.lowercased())/vote",
+            method: "POST",
+            body: body
+        )
+        return try JSONDecoder.supabase.decode(SaveListItemVoteResponse.self, from: data)
+    }
+
+    /// Deletes a collaborative list item (`DELETE /v0/lists/:id/items/:itemId` → 204).
+    /// Allowed only for the list owner or the item's `added_by` author.
+    func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws {
+        guard isConfigured else { throw SupabaseError.notConfigured }
+
+        try await request(
+            path: "/v0/lists/\(listID.uuidString.lowercased())/items/\(itemID.uuidString.lowercased())",
+            method: "DELETE"
+        )
+    }
+
+    /// Clones collaborative list items into the caller's personal map
+    /// (`POST /v0/lists/:id/clone-to-my-map`), respecting the 15-place free cap.
+    func cloneCollaborativeListToMyMap(listID: UUID, itemIDs: [UUID]? = nil) async throws -> SaveListCloneToMyMapResponse {
+        guard isConfigured else { throw SupabaseError.notConfigured }
+
+        var payload: [String: Any] = [:]
+        if let itemIDs, !itemIDs.isEmpty {
+            payload["item_ids"] = itemIDs.map { $0.uuidString.lowercased() }
+        }
+        let body = try Self.jsonBody(payload)
+        let data = try await request(
+            path: "/v0/lists/\(listID.uuidString.lowercased())/clone-to-my-map",
+            method: "POST",
+            body: body
+        )
+        return try JSONDecoder.supabase.decode(SaveListCloneToMyMapResponse.self, from: data)
+    }
+
+    // MARK: - Async Share Extension Jobs & Push Tokens
+
+    /// Fetches status and candidates for an owner-scoped async Share Extension job
+    /// (`GET /v0/share-extension/async-jobs/:id`).
+    func fetchShareAsyncJob(jobId: String) async throws -> ShareAsyncJobStatusResponse {
+        guard isConfigured else { throw SupabaseError.notConfigured }
+        guard let normalized = UUID(uuidString: jobId.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased() else {
+            throw SupabaseError.recordNotFound
+        }
+        let data = try await request(path: "/v0/share-extension/async-jobs/\(normalized)")
+        return try JSONDecoder.supabase.decode(ShareAsyncJobStatusResponse.self, from: data)
+    }
+
+    /// Registers an APNs device token for the authenticated user (`POST /v0/devices/push-token`).
+    func registerDevicePushToken(
+        _ deviceToken: String,
+        platform: String = "ios",
+        environment: String
+    ) async throws {
+        guard isConfigured else { return }
+        let trimmed = deviceToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let body = try Self.jsonBody([
+            "device_token": trimmed,
+            "platform": platform,
+            "environment": environment,
+        ])
+        _ = try await request(path: "/v0/devices/push-token", method: "POST", body: body)
+    }
+
+    /// Removes an APNs device token on sign-out (`DELETE /v0/devices/push-token`).
+    func unregisterDevicePushToken(_ deviceToken: String) async throws {
+        guard isConfigured else { return }
+        let trimmed = deviceToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let body = try Self.jsonBody(["device_token": trimmed])
+        _ = try await request(path: "/v0/devices/push-token", method: "DELETE", body: body)
     }
 
     /// Mints (first call) or returns the caller's own referral code + URL.

@@ -1503,6 +1503,442 @@ final class SaveCollaborativeListTests: XCTestCase {
         return texts
     }
 
+    // MARK: - P2/P3 Collaborative Overlap, Heart Voting, Deletion, Clone & Async Share Job Tests
+
+    @MainActor
+    func testSaveListItemDecodesLegacyAndEnrichedServerRows() throws {
+        // Legacy item JSON without overlap/vote fields must decode with safe defaults.
+        let legacyJSON = """
+        {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "source": "savedPlace",
+          "sourceID": "place-1",
+          "title": "Onibus Coffee",
+          "subtitle": "Nakameguro, Tokyo",
+          "latitude": 35.644,
+          "longitude": 139.699,
+          "photoURLs": [],
+          "addedByDisplayName": "Mina",
+          "addedAt": 0
+        }
+        """
+        let legacyItem = try JSONDecoder().decode(SaveListItem.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacyItem.normalizedPlaceKey)
+        XCTAssertEqual(legacyItem.overlapCount, 1)
+        XCTAssertEqual(legacyItem.coSaverUserIds, [])
+        XCTAssertFalse(legacyItem.isOverlapping)
+        XCTAssertEqual(legacyItem.voteCount, 0)
+        XCTAssertFalse(legacyItem.viewerVoted)
+        XCTAssertNil(legacyItem.addedByUserId)
+
+        // Enriched server row from GET /v0/lists merges overlap + vote metadata & server item ID.
+        let serverListJSON = """
+        {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "title": "Tokyo Together",
+          "note": "Autumn trip",
+          "owner_id": "user-a",
+          "viewer_role": "editor",
+          "created_at": "2026-08-20T00:00:00Z",
+          "updated_at": "2026-08-20T00:01:00Z",
+          "items": [
+            {
+              "id": "33333333-3333-4333-8333-333333333333",
+              "added_by": "user-b",
+              "created_at": "2026-08-20T00:00:30Z",
+              "normalizedPlaceKey": "gpid:ChIJ-onibus",
+              "overlapCount": 2,
+              "coSaverUserIds": ["user-a", "user-b"],
+              "isOverlapping": true,
+              "voteCount": 4,
+              "viewerVoted": true,
+              "payload": \(legacyJSON)
+            }
+          ]
+        }
+        """
+        let serverRow = try JSONDecoder().decode(SaveCollaborativeListServerRow.self, from: Data(serverListJSON.utf8))
+        let list = try XCTUnwrap(SaveCollaborativeList(serverRow: serverRow))
+        XCTAssertEqual(list.items.count, 1)
+        let enriched = try XCTUnwrap(list.items.first)
+        XCTAssertEqual(enriched.id, UUID(uuidString: "33333333-3333-4333-8333-333333333333"))
+        XCTAssertEqual(enriched.addedByUserId, "user-b")
+        XCTAssertEqual(enriched.normalizedPlaceKey, "gpid:ChIJ-onibus")
+        XCTAssertEqual(enriched.overlapCount, 2)
+        XCTAssertEqual(enriched.coSaverUserIds, ["user-a", "user-b"])
+        XCTAssertTrue(enriched.isOverlapping)
+        XCTAssertEqual(enriched.voteCount, 4)
+        XCTAssertTrue(enriched.viewerVoted)
+
+        // Public share links must never leak member PII (coSaverUserIds / addedByUserId / viewerVoted).
+        let shareURL = try XCTUnwrap(list.shareURL(role: .viewer))
+        let decodedPublic = try XCTUnwrap(SaveSharedListPayload.from(url: shareURL))
+        let publicItem = try XCTUnwrap(decodedPublic.list.items.first)
+        XCTAssertEqual(publicItem.coSaverUserIds, [])
+        XCTAssertNil(publicItem.addedByUserId)
+        XCTAssertFalse(publicItem.viewerVoted)
+        XCTAssertEqual(publicItem.overlapCount, 2)
+        XCTAssertTrue(publicItem.isOverlapping)
+        XCTAssertEqual(publicItem.voteCount, 4)
+    }
+
+    @MainActor
+    func testOptimisticVoteToggleInvariantsAndRollbackOnError() async throws {
+        // Property check across counts 0...30 and both initial vote states.
+        for initialCount in 0...30 {
+            for initialVoted in [false, true] {
+                let item = SaveListItem(
+                    id: UUID(),
+                    source: .savedPlace,
+                    sourceID: "p-\(initialCount)-\(initialVoted)",
+                    title: "Test Cafe",
+                    subtitle: "Taipei",
+                    latitude: 25.04,
+                    longitude: 121.54,
+                    voteCount: initialCount,
+                    viewerVoted: initialVoted
+                )
+                let toggled = MapViewModel.optimisticallyToggledVote(item)
+                XCTAssertEqual(toggled.viewerVoted, !initialVoted)
+                XCTAssertGreaterThanOrEqual(toggled.voteCount, 0)
+                if initialVoted {
+                    XCTAssertEqual(toggled.voteCount, max(0, initialCount - 1))
+                } else {
+                    XCTAssertEqual(toggled.voteCount, initialCount + 1)
+                }
+                if !initialVoted || initialCount > 0 {
+                    let roundTripped = MapViewModel.optimisticallyToggledVote(toggled)
+                    XCTAssertEqual(roundTripped.viewerVoted, initialVoted)
+                    XCTAssertEqual(roundTripped.voteCount, initialCount)
+                }
+            }
+        }
+
+        // Verify remote success & failure rollback against mocked SupabaseService HTTP responses.
+        let listID = UUID()
+        let itemID = UUID()
+        let suiteName = "vote-rollback-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [P2MockURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+        let supabase = SupabaseService(
+            apiBaseURL: "https://api.savvy.test",
+            session: mockSession,
+            accessTokenProvider: { "test-bearer-token" }
+        )
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = MapViewModel(
+            supabaseService: supabase,
+            saveLocalVaultService: SaveLocalVaultService(
+                overrideVaultURL: directory.appendingPathComponent("vault.json")
+            ),
+            collaborativeListStore: SaveCollaborativeListStore(defaults: defaults),
+            usesRemotePersistence: true
+        )
+        let initialItem = SaveListItem(
+            id: itemID,
+            source: .savedPlace,
+            sourceID: "place-vote",
+            title: "Rufous Coffee",
+            subtitle: "Taipei",
+            latitude: 25.03,
+            longitude: 121.54,
+            voteCount: 2,
+            viewerVoted: false
+        )
+        vm.collaborativeLists = [
+            SaveCollaborativeList(id: listID, title: "Taipei Weekend", items: [initialItem], serverBacked: true)
+        ]
+
+        // 1) Failure -> rollback to voteCount=2, viewerVoted=false
+        let votePath = "/v0/lists/\(listID.uuidString.lowercased())/items/\(itemID.uuidString.lowercased())/vote"
+        let itemPath = "/v0/lists/\(listID.uuidString.lowercased())/items/\(itemID.uuidString.lowercased())"
+        var sawVoteFailRequest = false
+        P2MockURLProtocol.handler = { request in
+            if request.httpMethod == "GET", request.url?.path == "/v0/lists" {
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data("[]".utf8))
+            }
+            if request.url?.path == votePath {
+                XCTAssertEqual(request.httpMethod, "POST")
+                sawVoteFailRequest = true
+                let response = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
+                return (response, Data(#"{"error":"boom"}"#.utf8))
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("[]".utf8))
+        }
+        do {
+            _ = try await vm.toggleVote(listID: listID, itemID: itemID)
+            XCTFail("Expected server 500 to throw")
+        } catch {
+            // Expected
+        }
+        XCTAssertTrue(sawVoteFailRequest)
+        XCTAssertEqual(vm.collaborativeLists.first?.items.first?.voteCount, 2)
+        XCTAssertEqual(vm.collaborativeLists.first?.items.first?.viewerVoted, false)
+
+        // 2) Success -> applies authoritative server response
+        var sawVoteSuccessRequest = false
+        P2MockURLProtocol.handler = { request in
+            if request.url?.path == votePath {
+                XCTAssertEqual(request.httpMethod, "POST")
+                sawVoteSuccessRequest = true
+                let body = """
+                {"listId":"\(listID.uuidString.lowercased())","itemId":"\(itemID.uuidString.lowercased())","voteCount":5,"viewerVoted":true}
+                """
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data(body.utf8))
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("[]".utf8))
+        }
+        let voteRes = try await vm.toggleVote(listID: listID, itemID: itemID)
+        XCTAssertTrue(sawVoteSuccessRequest)
+        XCTAssertEqual(voteRes.voteCount, 5)
+        XCTAssertTrue(voteRes.viewerVoted)
+        XCTAssertEqual(vm.collaborativeLists.first?.items.first?.voteCount, 5)
+        XCTAssertEqual(vm.collaborativeLists.first?.items.first?.viewerVoted, true)
+
+        // 3) Delete failure (403) -> rolls back deleted item; Delete 204 -> removes item
+        var sawDeleteForbidden = false
+        P2MockURLProtocol.handler = { request in
+            if request.url?.path == itemPath {
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                sawDeleteForbidden = true
+                let response = HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!
+                return (response, Data(#"{"error":"forbidden"}"#.utf8))
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("[]".utf8))
+        }
+        do {
+            try await vm.deleteListItem(listID: listID, itemID: itemID)
+            XCTFail("Expected 403 to throw")
+        } catch {
+            // Expected
+        }
+        XCTAssertTrue(sawDeleteForbidden)
+        XCTAssertEqual(vm.collaborativeLists.first?.items.count, 1)
+
+        var sawDeleteSuccess = false
+        P2MockURLProtocol.handler = { request in
+            if request.url?.path == itemPath {
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                sawDeleteSuccess = true
+                let response = HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!
+                return (response, Data())
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("[]".utf8))
+        }
+        try await vm.deleteListItem(listID: listID, itemID: itemID)
+        XCTAssertTrue(sawDeleteSuccess)
+        XCTAssertTrue(vm.collaborativeLists.first?.items.isEmpty == true)
+    }
+
+    @MainActor
+    func testOverlapSortingPrioritizesOverlappingThenVotesDeterministically() {
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let items = [
+            SaveListItem(id: UUID(), source: .savedPlace, sourceID: "a", title: "Single High Votes", subtitle: "Taipei", latitude: 25.01, longitude: 121.51, addedAt: baseDate, overlapCount: 1, isOverlapping: false, voteCount: 9),
+            SaveListItem(id: UUID(), source: .savedPlace, sourceID: "b", title: "Overlap 2 Low Votes", subtitle: "Taipei", latitude: 25.02, longitude: 121.52, addedAt: baseDate.addingTimeInterval(10), overlapCount: 2, isOverlapping: true, voteCount: 1),
+            SaveListItem(id: UUID(), source: .savedPlace, sourceID: "c", title: "Overlap 3 Mid Votes", subtitle: "Taipei", latitude: 25.03, longitude: 121.53, addedAt: baseDate.addingTimeInterval(5), overlapCount: 3, isOverlapping: true, voteCount: 2),
+            SaveListItem(id: UUID(), source: .savedPlace, sourceID: "d", title: "Overlap 2 High Votes", subtitle: "Taipei", latitude: 25.04, longitude: 121.54, addedAt: baseDate.addingTimeInterval(2), overlapCount: 2, isOverlapping: true, voteCount: 5),
+            SaveListItem(id: UUID(), source: .savedPlace, sourceID: "e", title: "Single Low Votes", subtitle: "Taipei", latitude: 25.05, longitude: 121.55, addedAt: baseDate.addingTimeInterval(20), overlapCount: 1, isOverlapping: false, voteCount: 0),
+        ]
+
+        let sorted = SaveCollaborativeList.sortedByOverlapAndVotes(items)
+        XCTAssertEqual(sorted.map(\.title), [
+            "Overlap 3 Mid Votes",
+            "Overlap 2 High Votes",
+            "Overlap 2 Low Votes",
+            "Single High Votes",
+            "Single Low Votes",
+        ])
+        // Determinism property: sorting any permutation produces the exact same order.
+        XCTAssertEqual(
+            SaveCollaborativeList.sortedByOverlapAndVotes(items.reversed()).map(\.id),
+            sorted.map(\.id)
+        )
+    }
+
+    @MainActor
+    func testCloneToMyMapCapAccountingAndServerDecode() throws {
+        let listID = UUID()
+        // 13 existing places, free cap = 15, cloning 5 items (1 already saved + 4 new) -> 2 saved, 1 already, 2 over cap, 0 remaining.
+        let existing: [Place] = (0..<13).map { index in
+            var p = place(name: "Saved Spot \(index)", category: .food)
+            p.latitude = 25.01 + Double(index) * 0.01
+            p.longitude = 121.50 + Double(index) * 0.01
+            p.googlePlaceId = "gpid-existing-\(index)"
+            return p
+        }
+        let duplicateItem = SaveListItem.from(place: existing[0])
+        let newItems: [SaveListItem] = (0..<4).map { index in
+            SaveListItem(
+                id: UUID(),
+                source: .mapCandidate,
+                sourceID: "new-\(index)",
+                title: "New Spot \(index)",
+                subtitle: "District \(index)",
+                latitude: 24.50 + Double(index) * 0.05,
+                longitude: 120.50 + Double(index) * 0.05,
+                googlePlaceId: "gpid-new-\(index)"
+            )
+        }
+        let allItems = [duplicateItem] + newItems
+
+        let freePlan = MapViewModel.planLocalCloneToMyMap(
+            listID: listID,
+            items: allItems,
+            existingPlaces: existing,
+            isPro: false,
+            freeLimit: 15
+        )
+        XCTAssertEqual(freePlan.response.newlySaved, 2)
+        XCTAssertEqual(freePlan.response.alreadySaved, 1)
+        XCTAssertEqual(freePlan.response.overCap, 2)
+        XCTAssertEqual(freePlan.response.remaining, 0)
+        XCTAssertEqual(freePlan.response.limit, 15)
+        XCTAssertEqual(freePlan.toSave.count, 2)
+        XCTAssertEqual(
+            freePlan.response.newlySaved + freePlan.response.alreadySaved + freePlan.response.overCap,
+            allItems.count
+        )
+
+        let proPlan = MapViewModel.planLocalCloneToMyMap(
+            listID: listID,
+            items: allItems,
+            existingPlaces: existing,
+            isPro: true,
+            freeLimit: 15
+        )
+        XCTAssertEqual(proPlan.response.newlySaved, 4)
+        XCTAssertEqual(proPlan.response.alreadySaved, 1)
+        XCTAssertEqual(proPlan.response.overCap, 0)
+
+        // Verify server response snake_case decode matches backend contract.
+        let serverJSON = """
+        {"listId":"\(listID.uuidString.lowercased())","newly_saved":2,"already_saved":1,"over_cap":1,"remaining":0,"limit":15}
+        """
+        let decoded = try JSONDecoder().decode(SaveListCloneToMyMapResponse.self, from: Data(serverJSON.utf8))
+        XCTAssertEqual(decoded.newlySaved, 2)
+        XCTAssertEqual(decoded.alreadySaved, 1)
+        XCTAssertEqual(decoded.overCap, 1)
+        XCTAssertEqual(decoded.remaining, 0)
+        XCTAssertEqual(decoded.limit, 15)
+    }
+
+    @MainActor
+    func testShareAsyncJobEnqueueFetchAndDeepLinkParser() async throws {
+        // 1) Deep-link parser: valid + malformed inputs
+        let validUUID = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+        let parsed = ShareAsyncJobDeepLink.jobID(from: try XCTUnwrap(URL(string: "savvy://review-job/\(validUUID)")))
+        XCTAssertEqual(parsed, validUUID.lowercased())
+
+        let invalidURLs = [
+            "savvy://review-job",
+            "savvy://review-job/",
+            "savvy://review-job/not-a-uuid",
+            "savvy://review-job/\(validUUID)/extra",
+            "savvy://list/\(validUUID)",
+            "savvy:///\(validUUID)",
+            "https://savvy.jeezlabs.io/review-job/\(validUUID)",
+            "savvy://user@review-job/\(validUUID)",
+            "savvy://review-job:443/\(validUUID)",
+        ]
+        for raw in invalidURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertNil(ShareAsyncJobDeepLink.jobID(from: url), "Expected rejection for \(raw)")
+        }
+
+        // 2) ShareAnalysisClient enqueueAsyncJob (202 Accepted) + fetchAsyncJob decoding
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [P2MockURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+        let client = ShareAnalysisClient(session: mockSession, aiConsentCheck: { true })
+        let credential = ShareAnalysisCredential(
+            token: "scoped-share-token",
+            ownerSubject: "user-owner",
+            expiresAt: Date().addingTimeInterval(3600),
+            apiBaseURL: "https://api.savvy.test"
+        )
+
+        var capturedIdempotencyHeader: String?
+        P2MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/v0/share-extension/async-jobs")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-save-share-token"), "scoped-share-token")
+            capturedIdempotencyHeader = request.value(forHTTPHeaderField: "Idempotency-Key")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"jobId":"a1b2c3d4-e5f6-4789-abcd-0123456789ab","status":"queued"}"#.utf8))
+        }
+        let enqueued = try await client.enqueueAsyncJob(
+            sourceURL: "https://www.instagram.com/reel/abc123/",
+            caption: "Best ramen in Taipei",
+            ocrText: "麺屋一燈",
+            idempotencyKey: "idem-key-1",
+            credential: credential
+        )
+        XCTAssertEqual(enqueued.jobId, validUUID.lowercased())
+        XCTAssertEqual(enqueued.status, "queued")
+        XCTAssertEqual(capturedIdempotencyHeader, "idem-key-1")
+
+        // Fetch completed job and verify mapper produces PendingReviewCandidates (never auto-confirmed Places)
+        P2MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/v0/share-extension/async-jobs/\(validUUID.lowercased())")
+            let body = """
+            {
+              "jobId": "\(validUUID.lowercased())",
+              "status": "ready_for_review",
+              "sourceUrl": "https://www.instagram.com/reel/abc123/",
+              "caption": "Must try ramen",
+              "placeCount": 1,
+              "candidates": [
+                {
+                  "name": "Menya Itto",
+                  "address": "Taipei, Taiwan",
+                  "latitude": 25.052,
+                  "longitude": 121.525,
+                  "placeId": "ChIJ-menya",
+                  "types": ["restaurant"],
+                  "evidence": ["Matched from IG reel"],
+                  "confidence": 0.91,
+                  "missingInfo": [],
+                  "dishes": ["Tsukemen"]
+                }
+              ],
+              "resultPayload": {
+                "owner_subject": "user-owner"
+              },
+              "deepLink": "savvy://review-job/\(validUUID.lowercased())"
+            }
+            """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(body.utf8))
+        }
+        let fetched = try await client.fetchAsyncJob(jobId: validUUID, credential: credential)
+        XCTAssertEqual(fetched.parsedStatus, .readyForReview)
+        XCTAssertEqual(fetched.resolvedCandidates.count, 1)
+
+        let reviewCandidates = SaveAsyncJobReviewMapper.reviewCandidates(from: fetched, ownerSubject: "user-owner")
+        XCTAssertEqual(reviewCandidates.count, 1)
+        XCTAssertEqual(reviewCandidates.first?.candidateName, "Menya Itto")
+        XCTAssertEqual(reviewCandidates.first?.reviewState, "unresolved_place_candidate")
+        XCTAssertEqual(reviewCandidates.first?.ownerSubject, "user-owner")
+        XCTAssertTrue(reviewCandidates.first?.evidence.contains("Must-order dishes: Tsukemen") == true)
+
+        // Verify APNs token hex formatting
+        let tokenData = Data([0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x0A])
+        XCTAssertEqual(SavePushTokenCoordinator.hexToken(from: tokenData), "deadbeef010a")
+    }
+
     private func source(at relativePath: String) throws -> String {
         try String(contentsOf: repositoryRoot.appendingPathComponent(relativePath), encoding: .utf8)
     }
@@ -1755,4 +2191,28 @@ private final class DistantSameNameGooglePlacesService: GooglePlacesServiceProto
     func photoURL(reference: String, maxWidth: Int) -> URL? {
         URL(string: "https://example.com/other-branch.jpg")
     }
+}
+
+private final class P2MockURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (response, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

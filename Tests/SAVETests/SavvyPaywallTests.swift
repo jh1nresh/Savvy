@@ -1313,6 +1313,40 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
+    func testAppIntentsEnforceAIConsentAndBlockScreenshotCaptureWhenUnconsented() async throws {
+        ShareConsentTestURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let unconsentedPlan = await ScreenshotPromptCaptureClient.capturePlan(
+            jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            caption: "Simple Kaffa Taipei",
+            bearerToken: "test-bearer-token",
+            apiBaseURL: "https://api.example.test",
+            locale: "en",
+            session: session,
+            aiConsentCheck: { false }
+        )
+        XCTAssertNil(unconsentedPlan, "Unconsented screenshot intent must not call Gemini Vision")
+        XCTAssertEqual(
+            ShareConsentTestURLProtocol.requestCount,
+            0,
+            "Unconsented ScreenshotPromptCaptureClient.capturePlan must send zero HTTP requests"
+        )
+
+        let intentURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("SAV-E/Intents/SavePlaceFromURLIntent.swift")
+        let intentSource = try String(contentsOf: intentURL, encoding: .utf8)
+        XCTAssertTrue(intentSource.contains("guard SaveAIConsentStore.shared.hasConsented else"))
+        XCTAssertTrue(intentSource.contains("if SaveAIConsentStore.shared.hasConsented,"))
+        XCTAssertTrue(intentSource.contains("aiConsentCheck: @Sendable () -> Bool = { SaveSharedAIConsent.isGranted() }"))
+    }
+
+    @MainActor
     func testReviewerDemoStoreKitOnlyActivatesInSandboxOrXcodeAndFailsClosedInProduction() async {
         XCTAssertEqual(SaveStoreKitService.reviewerDemoOwnerID, ReviewDemo.userId)
 

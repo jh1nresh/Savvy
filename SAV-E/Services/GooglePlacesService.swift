@@ -42,10 +42,47 @@ struct GooglePlaceDetails: Codable {
     /// Structured `opening_hours.periods`, when Google returns them. The flat
     /// `openingHours` strings stay for display; the planner needs these.
     var openingPeriods: [SavePlaceOpeningPeriod]? = nil
+    /// Whether Google Places reports this venue accepts reservations.
+    var reservable: Bool? = nil
     /// Session-only photo records with `html_attributions`. Never persist.
     var photos: [GooglePlacePhoto]? = nil
     /// Place Details `url` (legacy) / `googleMapsUri` (new). Session-only.
     var googleMapsUri: String? = nil
+}
+
+/// Pure classifier matching backend `shareQuickFacts.ts` booking domains so
+/// already-paid Google Places `websiteUri` values persist booking URLs cleanly.
+nonisolated enum SaveBookingURLClassifier {
+    private static let exactBookingHosts: [(domain: String, provider: String)] = [
+        ("inline.app", "inline"),
+        ("tablecheck.com", "tablecheck"),
+        ("tabelog.com", "tabelog"),
+        ("resy.com", "resy"),
+        ("sevenrooms.com", "sevenrooms"),
+        ("eztable.com", "eztable"),
+    ]
+
+    static func classify(_ rawURL: String?) -> (url: String, provider: String)? {
+        guard let trimmed = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.count <= 512,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(),
+              host.contains(".") else {
+            return nil
+        }
+        for entry in exactBookingHosts {
+            if host == entry.domain || host.hasSuffix(".\(entry.domain)") {
+                return (url.absoluteString, entry.provider)
+            }
+        }
+        if host.range(of: #"^(?:[a-z0-9-]+\.)*opentable\.[a-z]{2,3}(?:\.[a-z]{2})?$"#, options: .regularExpression) != nil {
+            return (url.absoluteString, "opentable")
+        }
+        return nil
+    }
 }
 
 struct GooglePlacePhoto: Codable, Hashable {
@@ -1196,7 +1233,7 @@ final class GooglePlacesService: GooglePlacesServiceProtocol {
             throw GooglePlacesError.noResults
         }
         let request = newAPIRequest(path: "places/\(placeId)", apiKey: apiKey,
-            fields: "id,displayName,formattedAddress,location,rating,priceLevel,regularOpeningHours,nationalPhoneNumber,websiteUri,photos,types,googleMapsUri")
+            fields: "id,displayName,formattedAddress,location,rating,priceLevel,regularOpeningHours,nationalPhoneNumber,websiteUri,photos,types,googleMapsUri,reservable")
         let (data, response) = try await territoryCheckedData(for: request)
         let payload = try GooglePlacesNewPayload.object(data: data, response: response)
         guard payload["id"] as? String == placeId else { throw GooglePlacesError.noResults }
@@ -1223,6 +1260,7 @@ final class GooglePlacesService: GooglePlacesServiceProtocol {
             openingPeriods: SavePlaceOpeningPeriod.periods(
                 fromGooglePeriods: openingHours?["periods"] as? [[String: Any]]
             ),
+            reservable: result["reservable"] as? Bool,
             photos: photos,
             googleMapsUri: result["url"] as? String
         )
@@ -1310,7 +1348,7 @@ enum GooglePlacesNewPayload {
         for (old, new) in [("place_id", "id"), ("formatted_address", "formattedAddress"),
             ("rating", "rating"), ("user_ratings_total", "userRatingCount"),
             ("formatted_phone_number", "nationalPhoneNumber"), ("website", "websiteUri"),
-            ("types", "types"), ("url", "googleMapsUri")] {
+            ("types", "types"), ("url", "googleMapsUri"), ("reservable", "reservable")] {
             result[old] = value[new]
         }
         result["name"] = (value["displayName"] as? [String: Any])?["text"]

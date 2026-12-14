@@ -439,7 +439,7 @@ struct SavvyMoseyHomeView: View {
     }()
 
     static func effectiveWalkDate(for place: Place, visitDates: [UUID: Date]) -> Date {
-        visitDates[place.id] ?? place.createdAt
+        visitDates[place.id] ?? place.visitedAt ?? place.createdAt
     }
 
     /// Chronological ordering (`oldest -> newest`) so `Today` sits naturally at the far right of the walk wall.
@@ -461,7 +461,7 @@ struct SavvyMoseyHomeView: View {
         calendar: Calendar = .current
     ) -> Bool {
         visitedPlaces.contains { place in
-            guard let visitedAt = visitDates[place.id] else { return false }
+            guard let visitedAt = visitDates[place.id] ?? place.visitedAt else { return false }
             return calendar.isDate(visitedAt, inSameDayAs: now)
         }
     }
@@ -484,7 +484,7 @@ struct SavvyMoseyHomeView: View {
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> String {
-        if let visitedAt = visitDates[place.id] {
+        if let visitedAt = visitDates[place.id] ?? place.visitedAt {
             if calendar.isDate(visitedAt, inSameDayAs: now) {
                 return language.localized(
                     english: "Today",

@@ -87,8 +87,13 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         map_root = MAP_ROOT_VIEW.read_text(encoding="utf-8")
         content = CONTENT_VIEW.read_text(encoding="utf-8")
 
-        # SaveCaptureFlowView paste row must not be a silent no-op and must never use PasteButton.
-        self.assertNotIn("PasteButton", capture)
+        # SaveCaptureFlowView uses zero-prompt PasteButton ONLY when guarded by
+        # non-prompting `detectPatterns(for: [.probableWebURL])` (never a disabled
+        # ghost button on an empty pasteboard), while keeping `capture.paste`
+        # delegating to `pasteFromClipboard()` with explicit empty-clipboard feedback.
+        self.assertIn("UIPasteboard.general.detectPatterns(for: [.probableWebURL]", capture)
+        self.assertIn("if hasProbableClipboardURL && trimmedText.isEmpty && !isBusy {", capture)
+        self.assertIn("PasteButton(payloadType: String.self)", capture)
         self.assertRegex(
             capture,
             r'identifier:\s*"capture\.paste"\s*\)\s*\{\s*pasteFromClipboard\(\)\s*\}',
@@ -98,8 +103,10 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         self.assertIn("case .emptyClipboard:", capture)
         self.assertIn("SaveCaptureClipboardAction.emptyClipboardMessage(", capture)
 
-        # LivePlanningMapRoot paste shortcut must guard hasStrings and route empty clipboard feedback.
+        # LivePlanningMapRoot paste shortcut must guard hasStrings, offer non-prompting
+        # URL detection, and route empty clipboard feedback.
         self.assertIn("UIPasteboard.general.hasStrings", library)
+        self.assertIn("UIPasteboard.general.detectPatterns(for: [.probableWebURL]", library)
         self.assertIn("LiveSavedCaptureClipboard.resolvePasteAction()", map_root)
         self.assertIn("case .emptyClipboard:", map_root)
         self.assertIn("captureMode: .emptyClipboardFeedback", content)

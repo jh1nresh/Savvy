@@ -61,6 +61,108 @@ final class TripHoursAnnotatorTests: XCTestCase {
         XCTAssertFalse(hours.isOpen(day: 0, atMinutes: 180))
     }
 
+    func testOpeningHoursBoundaryCasesMidnight24hClosedAndOutOfRange() {
+        // Same-day rollover encoding (close <= open) maps to next day.
+        let sameDayRollover = SavePlaceOpeningPeriod.periods(fromGooglePeriods: [
+            ["open": ["day": 2, "time": "1800"], "close": ["day": 2, "time": "0000"]],
+        ])
+        XCTAssertEqual(sameDayRollover, [SavePlaceOpeningPeriod(day: 2, openMinutes: 1080, closeMinutes: 1440)])
+
+        // Exact open/close boundaries & Sunday midnight rollover (Sat 22:00 -> Sun 02:30).
+        let hours = SavePlaceOpeningHours(periods: [
+            SavePlaceOpeningPeriod(day: 6, openMinutes: 22 * 60, closeMinutes: 24 * 60 + 150),
+        ])
+        XCTAssertFalse(hours.isOpen(day: 6, atMinutes: 22 * 60 - 1))
+        XCTAssertTrue(hours.isOpen(day: 6, atMinutes: 22 * 60))
+        XCTAssertTrue(hours.isOpen(day: 0, atMinutes: 0), "Midnight exact rollover must be open")
+        XCTAssertTrue(hours.isOpen(day: 0, atMinutes: 149))
+        XCTAssertFalse(hours.isOpen(day: 0, atMinutes: 150), "Exact close minute must be closed")
+        XCTAssertFalse(hours.isOpen(day: 1, atMinutes: 720), "Closed weekday must return false")
+        XCTAssertFalse(hours.isOpen(day: -1, atMinutes: 720), "Out-of-range day must return false")
+        XCTAssertFalse(hours.isOpen(day: 7, atMinutes: 720), "Out-of-range day must return false")
+        XCTAssertFalse(hours.isOpen(day: 6, atMinutes: -1), "Out-of-range minute must return false")
+        XCTAssertFalse(hours.isOpen(day: 6, atMinutes: 1440), "Out-of-range minute must return false")
+    }
+
+    func testOpeningHoursTimezoneBoundariesAndNextClosingLabel() throws {
+        // Open daily 11:00–22:00 local time.
+        let periods = (0...6).map { SavePlaceOpeningPeriod(day: $0, openMinutes: 11 * 60, closeMinutes: 22 * 60) }
+        var place = makePlace("Taipei Ramen")
+        place.openingPeriods = periods
+
+        // 2026-06-03T06:30:00Z -> 14:30 in Asia/Taipei (open), 23:30 prev day in America/Los_Angeles (closed).
+        let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-06-03T06:30:00Z"))
+        var taipeiCal = Calendar(identifier: .gregorian)
+        taipeiCal.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Taipei"))
+        var laCal = Calendar(identifier: .gregorian)
+        laCal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+
+        XCTAssertEqual(place.isOpenNow(at: instant, calendar: taipeiCal), true)
+        XCTAssertEqual(place.nextClosingLabel(at: instant, calendar: taipeiCal, language: .english), "Closes 22:00")
+        XCTAssertEqual(place.nextClosingLabel(at: instant, calendar: taipeiCal, language: .traditionalChinese), "營業至 22:00")
+        XCTAssertEqual(place.isOpenNow(at: instant, calendar: laCal), false)
+        XCTAssertNil(place.nextClosingLabel(at: instant, calendar: laCal, language: .english))
+
+        // 24/7 venue reports open always + 24h closing label.
+        var allDay = makePlace("24h Diner")
+        allDay.openingPeriods = [SavePlaceOpeningPeriod(day: 0, openMinutes: 0, closeMinutes: 24 * 60 * 7)]
+        XCTAssertEqual(allDay.isOpenNow(at: instant, calendar: laCal), true)
+        XCTAssertEqual(allDay.nextClosingLabel(at: instant, calendar: laCal, language: .english), "Open 24 hours")
+        XCTAssertEqual(allDay.nextClosingLabel(at: instant, calendar: laCal, language: .traditionalChinese), "24 小時營業")
+
+        // Unknown hours (no periods) returns nil.
+        let unknown = makePlace("No Hours Yet")
+        XCTAssertNil(unknown.isOpenNow(at: instant, calendar: taipeiCal))
+        XCTAssertNil(unknown.nextClosingLabel(at: instant, calendar: taipeiCal))
+    }
+
+    func testOpeningHoursExhaustiveWeekPropertyAndClosingConsistency() throws {
+        // Mon–Thu 11:30–14:30 & 17:30–21:30, Fri–Sat 18:00–02:00 next day, Sun closed.
+        let periods = [1, 2, 3, 4].flatMap { day in
+            [
+                SavePlaceOpeningPeriod(day: day, openMinutes: 11 * 60 + 30, closeMinutes: 14 * 60 + 30),
+                SavePlaceOpeningPeriod(day: day, openMinutes: 17 * 60 + 30, closeMinutes: 21 * 60 + 30),
+            ]
+        } + [
+            SavePlaceOpeningPeriod(day: 5, openMinutes: 18 * 60, closeMinutes: 26 * 60),
+            SavePlaceOpeningPeriod(day: 6, openMinutes: 18 * 60, closeMinutes: 26 * 60),
+        ]
+        let hours = SavePlaceOpeningHours(periods: periods)
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        // 2026-06-07 is Sunday 00:00 UTC.
+        let sundayMidnight = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-06-07T00:00:00Z"))
+
+        let start = CFAbsoluteTimeGetCurrent()
+        var openMinutesTotal = 0
+        for offsetMinute in 0..<(7 * 1440) {
+            let date = sundayMidnight.addingTimeInterval(TimeInterval(offsetMinute * 60))
+            let day = offsetMinute / 1440
+            let minute = offsetMinute % 1440
+            let openByInts = hours.isOpen(day: day, atMinutes: minute)
+            let openByDate = hours.isOpen(at: date, calendar: utcCal)
+            XCTAssertEqual(openByInts, openByDate, "Date and (day, minute) evaluation diverged at offset \(offsetMinute)")
+            let closing = hours.nextClosingTime(at: date, calendar: utcCal)
+            XCTAssertEqual(openByDate, closing != nil, "nextClosingTime must exist iff open at offset \(offsetMinute)")
+            if openByInts { openMinutesTotal += 1 }
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        // 4 weekdays * 420m (1680) + 2 weekend nights * 480m (960) = 2640 open minutes.
+        XCTAssertEqual(openMinutesTotal, 2640)
+        XCTAssertLessThan(elapsedMs, 2000.0, "10,080 evaluations took \(elapsedMs)ms")
+    }
+
+    func testGoogleTripHoursServiceReusesPersistedOpeningPeriodsWithoutNetwork() async {
+        var place = makePlace("Cached Hours Ramen")
+        place.openingPeriods = [SavePlaceOpeningPeriod(day: 1, openMinutes: 660, closeMinutes: 1260)]
+        let failingService = CountingFailGooglePlacesService()
+        let service = GoogleTripHoursService(placesService: failingService)
+
+        let resolved = await service.openingHours(for: place)
+        XCTAssertEqual(resolved?.periods, place.openingPeriods)
+        XCTAssertEqual(failingService.detailCalls, 0, "Persisted openingPeriods must avoid Google Places API calls")
+    }
+
     // MARK: - Annotation
 
     func testAnnotationClearsHoursRiskWhenOpenEveryDay() async {
@@ -249,4 +351,16 @@ private struct NeverRespondingHoursProvider: TripHoursProviding {
         try? await Task.sleep(nanoseconds: 60_000_000_000)
         return nil
     }
+}
+
+private final class CountingFailGooglePlacesService: GooglePlacesServiceProtocol {
+    var detailCalls = 0
+    func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] {
+        throw GooglePlacesError.noResults
+    }
+    func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
+        detailCalls += 1
+        throw GooglePlacesError.noResults
+    }
+    func photoURL(reference: String, maxWidth: Int) -> URL? { nil }
 }

@@ -10,6 +10,7 @@ import ImageIO
 struct SaveCaptureFlowView: View {
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     let tripName: String?
     let initialText: String
     let existingPlaces: [Place]
@@ -20,9 +21,12 @@ struct SaveCaptureFlowView: View {
     let onCancel: () -> Void
     let onSearchNearby: () -> Void
     var resolveSingleCandidate: (([UUID]) -> PlaceReviewCandidate?)? = nil
+    var resolveBatchCandidates: (([UUID]) -> [PlaceReviewCandidate])? = nil
     var onConfirmSingleCandidate: ((PlaceReviewCandidate) async throws -> Place)? = nil
     var onSavedSinglePlace: ((Place) -> Void)? = nil
+    var onSavedBatchPlaces: (([Place]) -> Void)? = nil
     var onDeferSingleCandidate: (([UUID]) -> Void)? = nil
+    var onDeferBatchCandidates: (([UUID]) -> Void)? = nil
     var initialMode: SaveCaptureInitialMode = .standard
     var photoLoadTimeoutNanoseconds: UInt64 = SaveCaptureFlowView.defaultPhotoLoadTimeoutNanoseconds
     @State private var sharedText = ""
@@ -33,6 +37,12 @@ struct SaveCaptureFlowView: View {
     @State private var pendingSingleCandidateIDs: [UUID] = []
     @State private var isConfirmingSinglePlace = false
     @State private var singlePlaceHandled = false
+    @State private var pendingBatchPlan: SaveCaptureBatchConfirmPolicy.BatchPlan?
+    @State private var batchSelectedIDs: Set<UUID> = []
+    @State private var isConfirmingBatch = false
+    @State private var batchHandled = false
+    @State private var batchResultSummary: String?
+    @State private var hasProbableClipboardURL = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var isPhotoPickerPresented = false
     @State private var initialModeGate = SaveCaptureInitialModeGate()
@@ -92,7 +102,7 @@ struct SaveCaptureFlowView: View {
                     .photosPicker(isPresented: $isPhotoPickerPresented, selection: $selectedPhoto, matching: .images)
             }
         }
-        .interactiveDismissDisabled(isConfirmingSinglePlace)
+        .interactiveDismissDisabled(isConfirmingSinglePlace || isConfirmingBatch)
         .presentationDetents([Self.raisedMediumDetent, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         .presentationBackground(Appearance.paper)
@@ -116,11 +126,18 @@ struct SaveCaptureFlowView: View {
             await entitlements.refresh()
         }
         .task {
+            await refreshClipboardURLHint()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await refreshClipboardURLHint() }
+        }
+        .task {
             let effect = initialModeGate.consume(
                 mode: initialMode,
                 isGoogleTakeoutPresented: isGoogleTakeoutPresented,
                 isBusy: isBusy,
-                hasPendingSingleCandidate: pendingSingleCandidate != nil,
+                hasPendingSingleCandidate: pendingSingleCandidate != nil || pendingBatchPlan != nil,
                 hasInitialText: !initialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
             switch effect {
@@ -133,7 +150,8 @@ struct SaveCaptureFlowView: View {
                 guard !Task.isCancelled,
                       !isGoogleTakeoutPresented,
                       !isBusy,
-                      pendingSingleCandidate == nil else { return }
+                      pendingSingleCandidate == nil,
+                      pendingBatchPlan == nil else { return }
                 isPhotoPickerPresented = true
             case .showEmptyClipboardFeedback:
                 SaveHaptics.warning()
@@ -164,8 +182,14 @@ struct SaveCaptureFlowView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         if let candidate = pendingSingleCandidate {
                             singlePlaceConfirmCard(candidate)
+                        } else if let batchPlan = pendingBatchPlan {
+                            batchPlaceConfirmCard(batchPlan)
                         } else {
                             inputField
+
+                            if hasProbableClipboardURL && trimmedText.isEmpty && !isBusy {
+                                clipboardURLPasteHintBar
+                            }
 
                             optionRows
 
@@ -252,7 +276,7 @@ struct SaveCaptureFlowView: View {
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
 
-                if pendingSingleCandidate == nil {
+                if pendingSingleCandidate == nil && pendingBatchPlan == nil {
                     // Keep Save as a real sibling. A bottom `safeAreaInset`
                     // painted over Import file so the in-sheet Postal swap
                     // never ran (run 40041793245 hierarchy: both frames
@@ -393,6 +417,8 @@ struct SaveCaptureFlowView: View {
                     onCancel()
                 } else if pendingSingleCandidate != nil {
                     deferSinglePlaceConfirmation()
+                } else if pendingBatchPlan != nil {
+                    deferBatchPlaceConfirmation()
                 } else {
                     onCancel()
                 }
@@ -402,7 +428,7 @@ struct SaveCaptureFlowView: View {
                     .contentShape(Circle())
             }
             .savvyPressFeedback()
-            .disabled(isConfirmingSinglePlace)
+            .disabled(isConfirmingSinglePlace || isConfirmingBatch)
             .accessibilityLabel(localized(
                 "Close capture",
                 "關閉新增線索",
@@ -751,6 +777,67 @@ struct SaveCaptureFlowView: View {
         .accessibilityIdentifier("capture.importGoogleTakeout")
     }
 
+    private var clipboardURLPasteHintBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "link.badge.plus")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Appearance.ink)
+                .accessibilityHidden(true)
+
+            Text(localized(
+                "Link detected on clipboard",
+                "偵測到剪貼簿連結",
+                "检测到剪贴板链接",
+                "クリップボードにリンクがあります",
+                "클립보드에 링크가 있어요"
+            ))
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Appearance.muted)
+            .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            // Guarded by non-prompting `detectPatterns(for: [.probableWebURL])` so
+            // PasteButton only appears when a URL is present (zero iOS "Allow Paste"
+            // alert, and never rendered as a disabled ghost on an empty pasteboard).
+            PasteButton(payloadType: String.self) { strings in
+                handleZeroPromptPaste(strings)
+            }
+            .buttonBorderShape(.capsule)
+            .labelStyle(.titleAndIcon)
+            .tint(Appearance.ink)
+            .accessibilityIdentifier("capture.clipboardURLPasteButton")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .background(Appearance.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Appearance.border, lineWidth: 0.5)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.clipboardURLHint")
+    }
+
+    private func refreshClipboardURLHint() async {
+        let detected = await SaveCaptureClipboardAction.detectProbableWebURL()
+        guard !Task.isCancelled else { return }
+        hasProbableClipboardURL = detected
+    }
+
+    private func handleZeroPromptPaste(_ strings: [String]) {
+        guard let pasted = SaveCaptureClipboardAction.firstValidPastedText(from: strings) else {
+            SaveHaptics.warning()
+            errorMessage = SaveCaptureClipboardAction.emptyClipboardMessage(language: languageSettings.language)
+            return
+        }
+        SaveHaptics.tap()
+        sharedText = pasted
+        errorMessage = nil
+        hasProbableClipboardURL = false
+    }
+
     private func pasteFromClipboard() {
         switch SaveCaptureClipboardAction.readTrimmedText() {
         case .pasted(let value):
@@ -923,7 +1010,7 @@ struct SaveCaptureFlowView: View {
         }
     }
 
-    private var isBusy: Bool { isAnalyzing || isReadingPhoto || isConfirmingSinglePlace }
+    private var isBusy: Bool { isAnalyzing || isReadingPhoto || isConfirmingSinglePlace || isConfirmingBatch }
 
 #if DEBUG
     private var forcesQuotaExhausted: Bool {
@@ -1107,6 +1194,33 @@ struct SaveCaptureFlowView: View {
                     }
                     return
                 }
+                if let resolveBatchCandidates,
+                   onConfirmSingleCandidate != nil {
+                    let candidates = resolveBatchCandidates(candidateIDs)
+                    if let plan = SaveCaptureBatchConfirmPolicy.batchPlan(
+                        importedIDs: candidateIDs,
+                        candidates: candidates,
+                        existingPlaces: existingPlaces
+                    ) {
+                        isInputFocused = false
+                        batchHandled = false
+                        batchResultSummary = nil
+                        let defaultSelected = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
+                            for: plan,
+                            existingSavedCount: existingPlaces.count,
+                            isPro: entitlements.tier.allowsUnlimitedSavedPlaces
+                        )
+                        SaveHaptics.select()
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                            pendingBatchPlan = plan
+                            batchSelectedIDs = defaultSelected
+                            if plan.eligibleCandidates.count > 3 {
+                                detent = .large
+                            }
+                        }
+                        return
+                    }
+                }
                 SaveHaptics.select()
                 onComplete(candidateIDs)
             } catch is CancellationError {
@@ -1206,6 +1320,366 @@ struct SaveCaptureFlowView: View {
         } else {
             onCancel()
         }
+    }
+
+    private func deferBatchPlaceConfirmation() {
+        let ids = pendingBatchPlan?.allImportedIDs ?? []
+        pendingBatchPlan = nil
+        batchSelectedIDs = []
+        batchHandled = false
+        batchResultSummary = nil
+        if let onDeferBatchCandidates {
+            onDeferBatchCandidates(ids)
+        } else if let onDeferSingleCandidate {
+            onDeferSingleCandidate(ids)
+        } else {
+            onCancel()
+        }
+    }
+
+    private func confirmBatchPlaces(_ plan: SaveCaptureBatchConfirmPolicy.BatchPlan) {
+        guard !isConfirmingBatch, let onConfirmSingleCandidate else { return }
+        let selected = plan.eligibleCandidates.filter { batchSelectedIDs.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        isConfirmingBatch = true
+        errorMessage = nil
+        batchResultSummary = nil
+        Task {
+            defer { isConfirmingBatch = false }
+            var savedPlaces: [Place] = []
+            var parkedCount = 0
+            var alreadySavedCount = 0
+            var failedCount = 0
+
+            for candidate in selected {
+                do {
+                    let saved = try await onConfirmSingleCandidate(candidate)
+                    savedPlaces.append(saved)
+                } catch ReviewCandidateError.alreadySavedMapStamp {
+                    alreadySavedCount += 1
+                } catch SavePlaceLimitError.parkedInUnplacedInbox {
+                    parkedCount += 1
+                } catch {
+                    failedCount += 1
+                }
+            }
+
+            if !savedPlaces.isEmpty && parkedCount == 0 && failedCount == 0 {
+                SaveHaptics.stamp()
+                pendingBatchPlan = nil
+                batchSelectedIDs = []
+                if let onSavedBatchPlaces {
+                    onSavedBatchPlaces(savedPlaces)
+                } else if let first = savedPlaces.first, let onSavedSinglePlace {
+                    onSavedSinglePlace(first)
+                } else {
+                    onCancel()
+                }
+                return
+            }
+
+            batchHandled = true
+            if parkedCount > 0 {
+                SaveHaptics.warning()
+                let limit = SAVEProAccessPolicy.freeSavedPlaceLimit
+                let pinned = savedPlaces.count
+                batchResultSummary = pinned > 0
+                    ? localized(
+                        "Pinned \(pinned) places. Free \(limit)-place limit reached; \(parkedCount) kept safely in To review.",
+                        "已釘上 \(pinned) 個地點。已達免費 \(limit) 個上限，其餘 \(parkedCount) 家已保留在待確認清單。",
+                        "已钉上 \(pinned) 个地点。已达免费 \(limit) 个上限，其余 \(parkedCount) 家已保留在待确认列表。",
+                        "\(pinned)件を保存しました。無料上限（\(limit)件）に達したため、\(parkedCount)件を確認待ちに残しました。",
+                        "\(pinned)곳을 저장했어요. 무료 \(limit)곳 한도에 도달해 \(parkedCount)곳은 확인 대기에 보관했어요."
+                    )
+                    : localized(
+                        "Free \(limit)-place limit reached. \(parkedCount) places kept safely in To review.",
+                        "已達免費 \(limit) 個收藏上限，\(parkedCount) 家店已保留在待確認清單中。",
+                        "已达免费 \(limit) 个收藏上限，\(parkedCount) 家店已保留在待确认列表中。",
+                        "無料保存の上限（\(limit)件）に達しました。\(parkedCount)件を確認待ちに残しています。",
+                        "무료 저장 한도(\(limit)곳)에 도달했어요. \(parkedCount)곳을 확인 대기에 보관했어요."
+                    )
+            } else if failedCount > 0 {
+                SaveHaptics.warning()
+                errorMessage = localized(
+                    "Pinned \(savedPlaces.count) places; \(failedCount) could not be saved right now and remain in To review.",
+                    "已釘上 \(savedPlaces.count) 個地點，另有 \(failedCount) 筆暫時無法儲存，已保留在待確認清單。",
+                    "已钉上 \(savedPlaces.count) 个地点，另有 \(failedCount) 条暂时无法保存，已保留在待确认列表。",
+                    "\(savedPlaces.count)件を保存しました。\(failedCount)件は保存できず確認待ちに残っています。",
+                    "\(savedPlaces.count)곳을 저장했고, \(failedCount)곳은 저장하지 못해 확인 대기에 남겼어요."
+                )
+            } else if alreadySavedCount > 0 {
+                SaveHaptics.select()
+                batchResultSummary = localized(
+                    "All selected places were already in your Saved map.",
+                    "勾選的地點都已在你的收藏地圖中。",
+                    "勾选的地点都已在你的收藏地图中。",
+                    "選択した場所はすでにすべて保存済みです。",
+                    "선택한 장소가 모두 이미 저장되어 있어요."
+                )
+            }
+        }
+    }
+
+    private func batchPlaceConfirmCard(_ plan: SaveCaptureBatchConfirmPolicy.BatchPlan) -> some View {
+        let budget = SaveCaptureBatchConfirmPolicy.budget(
+            selectedIDs: batchSelectedIDs,
+            plan: plan,
+            existingSavedCount: existingPlaces.count,
+            isPro: entitlements.tier.allowsUnlimitedSavedPlaces
+        )
+        let allSelected = batchSelectedIDs.count == plan.eligibleCandidates.count
+
+        return VStack(alignment: .leading, spacing: SaveSpace.md) {
+            HStack(spacing: 8) {
+                Text(localized(
+                    "Found \(plan.eligibleCandidates.count) places",
+                    "找到 \(plan.eligibleCandidates.count) 家店",
+                    "找到 \(plan.eligibleCandidates.count) 家店",
+                    "\(plan.eligibleCandidates.count) 件のお店が見つかりました",
+                    "\(plan.eligibleCandidates.count)곳의 장소를 찾았어요"
+                ))
+                .font(.headline.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(Appearance.ink)
+                .accessibilityIdentifier("capture.batchConfirm.title")
+
+                Spacer(minLength: 6)
+
+                if !batchHandled {
+                    Button {
+                        SaveHaptics.select()
+                        if allSelected {
+                            batchSelectedIDs = []
+                        } else {
+                            batchSelectedIDs = Set(plan.eligibleCandidates.map(\.id))
+                        }
+                    } label: {
+                        Text(allSelected
+                             ? localized("Clear all", "取消全選", "取消全选", "すべて解除", "전체 해제")
+                             : localized("Select all", "全選", "全选", "すべて選択", "전체 선택"))
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .foregroundStyle(Appearance.ink)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(Color.white, in: Capsule())
+                            .overlay(Capsule().stroke(Appearance.border, lineWidth: 0.5))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isConfirmingBatch)
+                    .accessibilityIdentifier("capture.batchConfirm.toggleAll")
+                }
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(plan.eligibleCandidates.enumerated()), id: \.element.id) { idx, candidate in
+                    let isSelected = batchSelectedIDs.contains(candidate.id)
+                    let isExisting = plan.alreadySavedIDs.contains(candidate.id)
+                    let category = SaveCaptureQuickConfirmPolicy.displayCategory(for: candidate)
+                    let cleanAddress = candidate.address.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let subtitle = cleanAddress.isEmpty ? (candidate.city ?? "") : cleanAddress
+
+                    Button {
+                        guard !isConfirmingBatch, !batchHandled else { return }
+                        SaveHaptics.select()
+                        if isSelected {
+                            batchSelectedIDs.remove(candidate.id)
+                        } else {
+                            batchSelectedIDs.insert(candidate.id)
+                        }
+                    } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(isSelected ? Appearance.ink : Appearance.disabledInk)
+                                .frame(width: 24, height: 24)
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(candidate.name.trimmingCharacters(in: .whitespacesAndNewlines))
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundStyle(Appearance.ink)
+                                        .lineLimit(1)
+                                    if isExisting {
+                                        Text(localized(
+                                            "Merge source",
+                                            "已收藏・合併來源",
+                                            "已收藏·合并来源",
+                                            "保存済み・出典統合",
+                                            "저장됨 · 출처 통합"
+                                        ))
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                        .foregroundStyle(Appearance.muted)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.white, in: Capsule())
+                                        .overlay(Capsule().stroke(Appearance.border, lineWidth: 0.5))
+                                    }
+                                }
+                                if !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(Appearance.muted)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Image(systemName: category.iconName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Appearance.muted)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 52, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isConfirmingBatch || batchHandled)
+                    .accessibilityIdentifier("capture.batchConfirm.row.\(idx)")
+
+                    if idx < plan.eligibleCandidates.count - 1 {
+                        Rectangle()
+                            .fill(Appearance.border)
+                            .frame(height: 0.5)
+                            .padding(.leading, 48)
+                    }
+                }
+            }
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Appearance.border, lineWidth: 0.5)
+            )
+
+            if budget.exceedsFreeCap && !batchHandled {
+                Text(localized(
+                    "Free \(budget.freeLimit)-place limit: \(budget.willConfirmDirectlyCount) will pin to map, and \(budget.willParkInReviewCount) will stay safely in To review.",
+                    "免費上限 \(budget.freeLimit) 個地點：前 \(budget.willConfirmDirectlyCount) 家將釘上地圖，其餘 \(budget.willParkInReviewCount) 家保留在待確認清單。",
+                    "免费上限 \(budget.freeLimit) 个地点：前 \(budget.willConfirmDirectlyCount) 家将钉上地图，其余 \(budget.willParkInReviewCount) 家保留在待确认列表。",
+                    "無料枠（\(budget.freeLimit)件）のため、\(budget.willConfirmDirectlyCount)件を地図に保存し、\(budget.willParkInReviewCount)件は確認待ちに残します。",
+                    "무료 한도(\(budget.freeLimit)곳)에 따라 \(budget.willConfirmDirectlyCount)곳은 지도에 저장하고 \(budget.willParkInReviewCount)곳은 확인 대기에 보관해요."
+                ))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Appearance.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("capture.batchConfirm.capNotice")
+            }
+
+            if !plan.needsReviewCandidates.isEmpty && !batchHandled {
+                Text(localized(
+                    "\(plan.needsReviewCandidates.count) more mention(s) still need an exact address and are kept in To review.",
+                    "另有 \(plan.needsReviewCandidates.count) 筆地點仍需確認地址，已先保留在待確認清單。",
+                    "另有 \(plan.needsReviewCandidates.count) 条地点仍需确认地址，已先保留在待确认列表。",
+                    "ほか \(plan.needsReviewCandidates.count) 件は住所の確認が必要なため確認待ちに残しています。",
+                    "나머지 \(plan.needsReviewCandidates.count)곳은 주소 확인이 필요해 확인 대기에 보관했어요."
+                ))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Appearance.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let batchResultSummary {
+                Text(batchResultSummary)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Appearance.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("capture.batchConfirm.summary")
+            }
+
+            VStack(spacing: SaveSpace.sm) {
+                if batchHandled {
+                    Button {
+                        SaveHaptics.tap()
+                        deferBatchPlaceConfirmation()
+                    } label: {
+                        Text(localized("Done", "完成", "完成", "完了", "완료"))
+                            .font(Appearance.strong(15.5))
+                            .foregroundStyle(Appearance.actionInk)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: controlHeight)
+                            .background(Appearance.action, in: Capsule())
+                    }
+                    .savvyPressFeedback(prominent: true)
+                    .accessibilityIdentifier("capture.batchConfirm.done")
+                } else {
+                    let count = budget.selectedCount
+                    Button {
+                        SaveHaptics.tap()
+                        confirmBatchPlaces(plan)
+                    } label: {
+                        HStack(spacing: SaveSpace.xs) {
+                            if isConfirmingBatch {
+                                ProgressView().tint(Appearance.actionInk)
+                            } else {
+                                Image(systemName: "mappin.and.ellipse")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Text(isConfirmingBatch
+                                 ? localized("Pinning…", "釘上地圖中…", "钉上地图中…", "保存中…", "저장 중…")
+                                 : localized(
+                                     "Pin to map (\(count))",
+                                     "釘上地圖 (\(count))",
+                                     "钉上地图 (\(count))",
+                                     "地図に保存 (\(count))",
+                                     "지도에 저장 (\(count))"
+                                 ))
+                            .monospacedDigit()
+                        }
+                        .font(Appearance.strong(15.5))
+                        .foregroundStyle(count > 0 ? Appearance.actionInk : Appearance.disabledButtonInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: controlHeight)
+                        .background(count > 0 ? Appearance.action : Appearance.pill, in: Capsule())
+                    }
+                    .disabled(count == 0 || isConfirmingBatch)
+                    .savvyPressFeedback(prominent: true)
+                    .accessibilityIdentifier("capture.batchConfirm.save")
+
+                    Button {
+                        SaveHaptics.tap()
+                        deferBatchPlaceConfirmation()
+                    } label: {
+                        Text(localized(
+                            "Cancel · Review later",
+                            "取消・稍後確認",
+                            "取消·稍后确认",
+                            "キャンセル・あとで確認",
+                            "취소 · 나중에 확인"
+                        ))
+                        .font(Appearance.strong(15))
+                        .foregroundStyle(Appearance.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: controlHeight)
+                        .background(Color.white, in: Capsule())
+                        .overlay(Capsule().stroke(Appearance.border, lineWidth: 0.5))
+                    }
+                    .disabled(isConfirmingBatch)
+                    .savvyPressFeedback()
+                    .accessibilityIdentifier("capture.batchConfirm.defer")
+                }
+            }
+        }
+        .padding(SaveSpace.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Appearance.card,
+            in: RoundedRectangle(cornerRadius: Appearance.cardRadius, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: Appearance.cardRadius, style: .continuous)
+                .stroke(Appearance.border, lineWidth: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.batchConfirm.card")
     }
 
     private func singlePlaceConfirmCard(_ candidate: PlaceReviewCandidate) -> some View {
@@ -1429,6 +1903,33 @@ enum SaveCaptureClipboardAction {
         return .pasted(trimmed)
     }
 
+    /// Non-prompting clipboard URL check via `UIPasteboard.general.detectPatterns(for: [.probableWebURL])`.
+    /// Never reads `.string` on foreground or appear, so iOS 16+ never shows an unsolicited "Allow Paste" alert.
+    static func detectProbableWebURL(
+        detect: (@escaping (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
+            UIPasteboard.general.detectPatterns(for: [.probableWebURL], completionHandler: completion)
+        }
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            detect { result in
+                switch result {
+                case .success(let patterns):
+                    continuation.resume(returning: patterns.contains(.probableWebURL))
+                case .failure:
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+    }
+
+    static func firstValidPastedText(from strings: [String]) -> String? {
+        for raw in strings {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
     static func emptyClipboardMessage(language: AppLanguage, forGoogleMapsList: Bool = false) -> String {
         if forGoogleMapsList {
             return language.localized(
@@ -1520,6 +2021,136 @@ enum SaveCaptureQuickConfirmPolicy {
     static func displayCategory(for candidate: PlaceReviewCandidate) -> PlaceCategory {
         if let category = candidate.category { return category }
         return PlaceCategory.inferred(from: "\(candidate.name) \(candidate.address)")
+    }
+}
+
+/// Pure eligibility & free-cap budget policy for multi-place batch confirmation
+/// inside `SaveCaptureFlowView` (e.g. Threads / XHS / IG list posts with 2–10 venues).
+/// Respects explicit user confirmation (`AGENTS.md`) and `SAVEProAccessPolicy.freeSavedPlaceLimit`:
+/// merging onto an existing stamp never burns a free slot, and over-cap selections park safely in Review.
+enum SaveCaptureBatchConfirmPolicy {
+    struct BatchPlan: Equatable {
+        let eligibleCandidates: [PlaceReviewCandidate]
+        let needsReviewCandidates: [PlaceReviewCandidate]
+        let alreadySavedIDs: Set<UUID>
+        let allImportedIDs: [UUID]
+
+        var totalImportedCount: Int {
+            eligibleCandidates.count + needsReviewCandidates.count
+        }
+    }
+
+    struct SelectionBudget: Equatable {
+        let selectedCount: Int
+        let existingSavedCount: Int
+        let freeLimit: Int
+        let isPro: Bool
+        let newSlotsNeeded: Int
+        let remainingFreeSlots: Int?
+        let willConfirmDirectlyCount: Int
+        let willParkInReviewCount: Int
+
+        var exceedsFreeCap: Bool {
+            willParkInReviewCount > 0
+        }
+    }
+
+    static func batchPlan(
+        importedIDs: [UUID],
+        candidates: [PlaceReviewCandidate],
+        existingPlaces: [Place]
+    ) -> BatchPlan? {
+        var uniqueIDs: [UUID] = []
+        var seen = Set<UUID>()
+        for id in importedIDs where seen.insert(id).inserted {
+            uniqueIDs.append(id)
+        }
+        let orderedCandidates = uniqueIDs.compactMap { id in
+            candidates.first(where: { $0.id == id })
+        }
+        var eligible: [PlaceReviewCandidate] = []
+        var needsReview: [PlaceReviewCandidate] = []
+        for candidate in orderedCandidates {
+            if SaveCaptureQuickConfirmPolicy.isEligibleSinglePlace(candidate) {
+                eligible.append(candidate)
+            } else {
+                needsReview.append(candidate)
+            }
+        }
+        guard eligible.count >= 2 else { return nil }
+
+        var alreadySavedIDs = Set<UUID>()
+        for candidate in eligible {
+            let projected = Place.from(candidate)
+            if existingPlaces.contains(where: { $0.matches(projected) }) {
+                alreadySavedIDs.insert(candidate.id)
+            }
+        }
+        return BatchPlan(
+            eligibleCandidates: eligible,
+            needsReviewCandidates: needsReview,
+            alreadySavedIDs: alreadySavedIDs,
+            allImportedIDs: uniqueIDs
+        )
+    }
+
+    static func defaultSelectedIDs(
+        for plan: BatchPlan,
+        existingSavedCount: Int,
+        isPro: Bool,
+        freeLimit: Int = SAVEProAccessPolicy.freeSavedPlaceLimit
+    ) -> Set<UUID> {
+        if isPro {
+            return Set(plan.eligibleCandidates.map(\.id))
+        }
+        var selected = Set<UUID>()
+        var remainingNewSlots = max(0, freeLimit - existingSavedCount)
+        for candidate in plan.eligibleCandidates {
+            if plan.alreadySavedIDs.contains(candidate.id) {
+                selected.insert(candidate.id)
+            } else if remainingNewSlots > 0 {
+                selected.insert(candidate.id)
+                remainingNewSlots -= 1
+            }
+        }
+        return selected
+    }
+
+    static func budget(
+        selectedIDs: Set<UUID>,
+        plan: BatchPlan,
+        existingSavedCount: Int,
+        isPro: Bool,
+        freeLimit: Int = SAVEProAccessPolicy.freeSavedPlaceLimit
+    ) -> SelectionBudget {
+        let validSelected = plan.eligibleCandidates.filter { selectedIDs.contains($0.id) }
+        let mergeCount = validSelected.filter { plan.alreadySavedIDs.contains($0.id) }.count
+        let newSlotsNeeded = validSelected.count - mergeCount
+        if isPro {
+            return SelectionBudget(
+                selectedCount: validSelected.count,
+                existingSavedCount: existingSavedCount,
+                freeLimit: freeLimit,
+                isPro: true,
+                newSlotsNeeded: newSlotsNeeded,
+                remainingFreeSlots: nil,
+                willConfirmDirectlyCount: validSelected.count,
+                willParkInReviewCount: 0
+            )
+        }
+        let remaining = max(0, freeLimit - existingSavedCount)
+        let directNew = min(newSlotsNeeded, remaining)
+        let parked = max(0, newSlotsNeeded - directNew)
+        return SelectionBudget(
+            selectedCount: validSelected.count,
+            existingSavedCount: existingSavedCount,
+            freeLimit: freeLimit,
+            isPro: false,
+            newSlotsNeeded: newSlotsNeeded,
+            remainingFreeSlots: remaining,
+            willConfirmDirectlyCount: mergeCount + directNew,
+            willParkInReviewCount: parked
+        )
     }
 }
 

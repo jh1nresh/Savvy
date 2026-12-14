@@ -1753,6 +1753,386 @@ final class LivePlanningLibraryTests: XCTestCase {
         }
     }
 
+    // MARK: - P0-2 Persist Structured Place Data, SourceCount, PasteButton & Batch Confirm
+
+    func testPlaceMemoryMetaRoundTripAndLegacyCompatibility() throws {
+        let refreshedAt = Date(timeIntervalSince1970: 1_765_000_000.25)
+        let visitedAt = Date(timeIntervalSince1970: 1_765_100_000.5)
+        var place = savedPlace(
+            name: "山海樓",
+            address: "台北市中正區仁愛路二段94號",
+            lat: 25.0385,
+            lon: 121.5295,
+            category: .food,
+            status: .visited
+        )
+        place.sourceUrl = "https://www.threads.net/@taipeieats/post/abc1"
+        place.sourcePlatform = .threads
+        place.sourceHandle = "taipeieats"
+        place.openingPeriods = [
+            SavePlaceOpeningPeriod(day: 1, openMinutes: 11 * 60 + 30, closeMinutes: 14 * 60 + 30),
+            SavePlaceOpeningPeriod(day: 1, openMinutes: 17 * 60 + 30, closeMinutes: 22 * 60),
+        ]
+        place.weekdayHours = [
+            "Monday: 11:30 AM – 2:30 PM, 5:30 – 10:00 PM",
+            "Tuesday: 11:30 AM – 2:30 PM, 5:30 – 10:00 PM",
+        ]
+        place.reservable = true
+        place.bookingUrl = "https://inline.app/booking/mountain-and-sea-house"
+        place.bookingProvider = "inline"
+        place.hoursRefreshedAt = refreshedAt
+        place.visitedAt = visitedAt
+        place.mergedSources = [
+            PlaceSourceRecord(
+                platform: .instagram,
+                sourceUrl: "https://www.instagram.com/p/xyz999/",
+                handle: "foodie_bob",
+                savedAt: Date(timeIntervalSince1970: 1_765_050_000)
+            )
+        ]
+
+        let meta = try XCTUnwrap(place.memoryMetaForPersistence())
+        XCTAssertFalse(meta.isEmpty)
+        let jsonObject = try meta.jsonObject()
+        let serialized = try JSONSerialization.data(withJSONObject: jsonObject)
+        let decodedMeta = try JSONDecoder.supabase.decode(PlaceMemoryMeta.self, from: serialized)
+
+        XCTAssertEqual(decodedMeta.openingPeriods, place.openingPeriods)
+        XCTAssertEqual(decodedMeta.weekdayHours, place.weekdayHours)
+        XCTAssertEqual(decodedMeta.reservable, true)
+        XCTAssertEqual(decodedMeta.bookingUrl, "https://inline.app/booking/mountain-and-sea-house")
+        XCTAssertEqual(decodedMeta.bookingProvider, "inline")
+        XCTAssertEqual(try XCTUnwrap(decodedMeta.parsedHoursRefreshedAt).timeIntervalSince1970, refreshedAt.timeIntervalSince1970, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(decodedMeta.parsedVisitedAt).timeIntervalSince1970, visitedAt.timeIntervalSince1970, accuracy: 0.01)
+        XCTAssertEqual(decodedMeta.sources?.count, 1)
+        XCTAssertEqual(decodedMeta.sources?.first?.handle, "foodie_bob")
+        XCTAssertEqual(place.sourceCount, 2)
+
+        // Legacy memory_meta JSON without any P0-2 keys must still decode cleanly.
+        let legacyJSON = #"{"v":1,"highlights":["Private rooms"],"vibe":["classic"]}"#
+        let legacyDecoded = try JSONDecoder.supabase.decode(PlaceMemoryMeta.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacyDecoded.highlights, ["Private rooms"])
+        XCTAssertEqual(legacyDecoded.vibe, ["classic"])
+        XCTAssertNil(legacyDecoded.openingPeriods)
+        XCTAssertNil(legacyDecoded.reservable)
+        XCTAssertNil(legacyDecoded.bookingUrl)
+        XCTAssertNil(legacyDecoded.parsedVisitedAt)
+        XCTAssertNil(legacyDecoded.sources)
+    }
+
+    func testPlaceMergingSourcesDedupsSameCreatorAndCountsDistinctCreatorsWithoutBurningSlot() {
+        var first = savedPlace(name: "雙月食品社", address: "台北市中正區青島東路6-2號", lat: 25.0442, lon: 121.5228, category: .food, status: .wantToGo)
+        first.googlePlaceId = "ChIJ_shuangyue"
+        first.sourcePlatform = .threads
+        first.sourceUrl = "https://www.threads.net/@alice/post/1?utm_source=ig"
+        first.sourceHandle = "alice"
+        first.recommender = "alice"
+
+        // Same creator, different URL -> must NOT inflate sourceCount.
+        var sameCreatorDifferentPost = savedPlace(name: "雙月食品社", address: "台北市中正區青島東路6-2號", lat: 25.0442, lon: 121.5228, category: .food, status: .wantToGo)
+        sameCreatorDifferentPost.googlePlaceId = "ChIJ_shuangyue"
+        sameCreatorDifferentPost.sourcePlatform = .instagram
+        sameCreatorDifferentPost.sourceUrl = "https://www.instagram.com/p/alice2/"
+        sameCreatorDifferentPost.sourceHandle = "ALICE"
+
+        let mergedSameCreator = first.mergingSources(from: sameCreatorDifferentPost)
+        XCTAssertEqual(mergedSameCreator.sourceCount, 1, "Same creator across two posts must dedupe to 1 endorsement")
+
+        // Different creator -> increments sourceCount to 2 and consolidates to 1 place (never burns 2nd free slot).
+        var secondCreator = savedPlace(name: "雙月食品社", address: "台北市中正區青島東路6-2號", lat: 25.0442, lon: 121.5228, category: .food, status: .wantToGo)
+        secondCreator.googlePlaceId = "ChIJ_shuangyue"
+        secondCreator.sourcePlatform = .xiaohongshu
+        secondCreator.sourceUrl = "https://www.xiaohongshu.com/explore/9988"
+        secondCreator.sourceHandle = "bob_eats"
+        secondCreator.reservable = true
+        secondCreator.bookingUrl = "https://inline.app/booking/shuangyue"
+        secondCreator.bookingProvider = "inline"
+
+        let consolidated = Place.consolidated([first, sameCreatorDifferentPost, secondCreator])
+        XCTAssertEqual(consolidated.count, 1, "Merging across creators must stay 1 saved place slot")
+        let combined = consolidated[0]
+        XCTAssertEqual(combined.sourceCount, 2)
+        XCTAssertEqual(combined.reservable, true)
+        XCTAssertEqual(combined.bookingUrl, "https://inline.app/booking/shuangyue")
+        XCTAssertEqual(combined.bookingProvider, "inline")
+
+        // Anonymous distinct URLs count separately; same URL with tracking query params dedupes.
+        var anon1 = savedPlace(name: "Anon Cafe", address: "Taipei", lat: 25.03, lon: 121.54, category: .cafe, status: .wantToGo)
+        anon1.googlePlaceId = "ChIJ_anon"
+        anon1.sourceUrl = "https://www.threads.net/t/postA?utm_medium=share"
+        var anon1Dup = savedPlace(name: "Anon Cafe", address: "Taipei", lat: 25.03, lon: 121.54, category: .cafe, status: .wantToGo)
+        anon1Dup.googlePlaceId = "ChIJ_anon"
+        anon1Dup.sourceUrl = "https://www.threads.net/t/postA/?igshid=abc"
+        var anon2 = savedPlace(name: "Anon Cafe", address: "Taipei", lat: 25.03, lon: 121.54, category: .cafe, status: .wantToGo)
+        anon2.googlePlaceId = "ChIJ_anon"
+        anon2.sourceUrl = "https://www.threads.net/t/postB"
+
+        XCTAssertEqual(anon1.mergingSources(from: anon1Dup).sourceCount, 1)
+        XCTAssertEqual(anon1.mergingSources(from: anon2).sourceCount, 2)
+    }
+
+    func testVisitedAtPersistedOnPlaceWorksWhenLocalVisitStoreIsEmpty() {
+        let now = Date(timeIntervalSince1970: 1_765_500_000)
+        var visited = savedPlace(name: "Visited Bakery", address: "Taipei", lat: 25.03, lon: 121.54, category: .cafe, status: .visited)
+        visited.visitedAt = now
+
+        XCTAssertEqual(SavvyMoseyHomeView.effectiveWalkDate(for: visited, visitDates: [:]), now)
+        XCTAssertTrue(SavvyMoseyHomeView.hasCheckedInToday(in: [visited], visitDates: [:], now: now))
+        XCTAssertEqual(
+            SavvyMoseyHomeView.cardDateLabel(for: visited, visitDates: [:], language: .english, now: now),
+            "Today"
+        )
+    }
+
+    func testPlaceBusinessEnricherPersistsAllWeekdayHoursPeriodsReservableAndBooking() async throws {
+        var place = savedPlace(name: "MUME", address: "No. 28, Siwei Rd, Da'an District, Taipei", lat: 25.0352, lon: 121.5488, category: .food, status: .wantToGo)
+        place.googlePlaceId = "ChIJ_mume"
+
+        final class StubRichDetailsService: GooglePlacesServiceProtocol {
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] { [] }
+            func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
+                GooglePlaceDetails(
+                    placeId: placeId,
+                    name: "MUME",
+                    formattedAddress: "No. 28, Siwei Rd, Da'an District, Taipei",
+                    latitude: 25.0352,
+                    longitude: 121.5488,
+                    rating: 4.7,
+                    priceLevel: 4,
+                    openingHours: [
+                        "Monday: Closed",
+                        "Tuesday: 6:00 – 11:00 PM",
+                        "Wednesday: 6:00 – 11:00 PM",
+                    ],
+                    phoneNumber: "02 2700 0901",
+                    websiteUrl: "https://inline.app/booking/mume",
+                    photoReferences: nil,
+                    types: ["restaurant"],
+                    openingPeriods: [
+                        SavePlaceOpeningPeriod(day: 2, openMinutes: 18 * 60, closeMinutes: 23 * 60),
+                        SavePlaceOpeningPeriod(day: 3, openMinutes: 18 * 60, closeMinutes: 23 * 60),
+                    ],
+                    reservable: true
+                )
+            }
+            func photoURL(reference: String, maxWidth: Int) -> URL? { nil }
+        }
+
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let enrichedResult = await PlaceBusinessEnricher.enrich(
+            place,
+            service: StubRichDetailsService(),
+            mapsPlatformAllowed: true,
+            now: now
+        )
+        let enriched = try XCTUnwrap(enrichedResult)
+        XCTAssertEqual(enriched.weekdayHours?.count, 3)
+        XCTAssertTrue(enriched.openingHours?.contains("Tuesday: 6:00 – 11:00 PM") == true)
+        XCTAssertTrue(enriched.openingHours?.contains("Wednesday: 6:00 – 11:00 PM") == true)
+        XCTAssertEqual(enriched.openingPeriods?.count, 2)
+        XCTAssertEqual(enriched.reservable, true)
+        XCTAssertEqual(enriched.bookingUrl, "https://inline.app/booking/mume")
+        XCTAssertEqual(enriched.bookingProvider, "inline")
+        XCTAssertEqual(enriched.hoursRefreshedAt, now)
+    }
+
+    func testShareQuickFactsPreservedAcrossPendingSharedPlaceAndReviewCandidate() {
+        let periods = [SavePlaceOpeningPeriod(day: 5, openMinutes: 11 * 60, closeMinutes: 22 * 60)]
+        let pending = PendingSharedPlace(
+            ownerSubject: "user-1",
+            googlePlaceId: "ChIJ_qf",
+            name: "QuickFacts Bistro",
+            address: "Taipei",
+            category: "food",
+            latitude: 25.033,
+            longitude: 121.565,
+            dishes: ["Truffle Pasta"],
+            priceRange: "$$$",
+            sourceURL: "https://www.instagram.com/p/qf1/",
+            sourceText: nil,
+            savedAt: Date(timeIntervalSince1970: 1_766_100_000),
+            openingHours: "Friday: 11:00 AM – 10:00 PM",
+            weekdayHours: ["Friday: 11:00 AM – 10:00 PM"],
+            openingPeriods: periods,
+            reservable: true,
+            bookingUrl: "https://www.tablecheck.com/shops/qf-bistro/reserve",
+            bookingProvider: "tablecheck",
+            hoursRefreshedAt: Date(timeIntervalSince1970: 1_766_100_000)
+        )
+        let fromPending = Place.from(pending)
+        XCTAssertEqual(fromPending.openingPeriods, periods)
+        XCTAssertEqual(fromPending.weekdayHours, ["Friday: 11:00 AM – 10:00 PM"])
+        XCTAssertEqual(fromPending.reservable, true)
+        XCTAssertEqual(fromPending.bookingUrl, "https://www.tablecheck.com/shops/qf-bistro/reserve")
+        XCTAssertEqual(fromPending.bookingProvider, "tablecheck")
+
+        // Parking into Unplaced inbox and restoring preserves every structured field.
+        let parked = PlaceReviewCandidate.unplacedInboxItem(from: fromPending, ownerSubject: "user-1")
+        let restored = Place.from(parked)
+        XCTAssertEqual(restored.openingPeriods, periods)
+        XCTAssertEqual(restored.reservable, true)
+        XCTAssertEqual(restored.bookingUrl, "https://www.tablecheck.com/shops/qf-bistro/reserve")
+        XCTAssertEqual(restored.bookingProvider, "tablecheck")
+    }
+
+    func testZeroPromptClipboardDetectionAndPastedStringsHelpers() async {
+        let detectedTrue = await SaveCaptureClipboardAction.detectProbableWebURL { completion in
+            completion(.success([.probableWebURL]))
+        }
+        XCTAssertTrue(detectedTrue)
+
+        let detectedFalse = await SaveCaptureClipboardAction.detectProbableWebURL { completion in
+            completion(.success([]))
+        }
+        XCTAssertFalse(detectedFalse)
+
+        let liveDetected = await LiveSavedCaptureClipboard.detectProbableWebURL { completion in
+            completion(.success([.probableWebURL]))
+        }
+        XCTAssertTrue(liveDetected)
+
+        XCTAssertEqual(
+            SaveCaptureClipboardAction.firstValidPastedText(from: ["  ", "https://www.threads.net/@a/post/1 "]),
+            "https://www.threads.net/@a/post/1"
+        )
+        XCTAssertNil(SaveCaptureClipboardAction.firstValidPastedText(from: ["", " \n "]))
+
+        XCTAssertEqual(
+            LiveSavedCaptureClipboard.resolvePastedStrings(["推爆這家 https://maps.app.goo.gl/xyz123"]),
+            .captureLink("https://maps.app.goo.gl/xyz123")
+        )
+        XCTAssertEqual(
+            LiveSavedCaptureClipboard.resolvePastedStrings(["   "]),
+            .emptyClipboard
+        )
+    }
+
+    func testSaveCaptureBatchConfirmPolicySingleMultiAndFreeCapBoundaries() {
+        let c1 = candidate(name: "Shop 1", address: "1 Road, Taipei")
+        let c2 = candidate(name: "Shop 2", address: "2 Road, Taipei")
+        let c3 = candidate(name: "Shop 3", address: "3 Road, Taipei")
+        let c4 = candidate(name: "Shop 4", address: "4 Road, Taipei")
+        let c5 = candidate(name: "Shop 5", address: "5 Road, Taipei")
+        let unresolved = PlaceReviewCandidate(
+            id: UUID(),
+            captureId: nil,
+            name: "Source clue",
+            address: "",
+            city: nil,
+            latitude: nil,
+            longitude: nil,
+            evidence: [],
+            confidence: nil,
+            missingInfo: ["Exact place"],
+            status: "source_only",
+            createdAt: Date()
+        )
+
+        // 1 place -> nil (uses single-place quick confirm instead of batch sheet).
+        XCTAssertNil(
+            SaveCaptureBatchConfirmPolicy.batchPlan(
+                importedIDs: [c1.id],
+                candidates: [c1],
+                existingPlaces: []
+            )
+        )
+
+        // 5 eligible places + 1 unresolved -> batch plan partitions cleanly.
+        let plan = SaveCaptureBatchConfirmPolicy.batchPlan(
+            importedIDs: [c1.id, c2.id, c3.id, c4.id, c5.id, unresolved.id],
+            candidates: [c1, c2, c3, c4, c5, unresolved],
+            existingPlaces: []
+        )
+        XCTAssertEqual(plan?.eligibleCandidates.count, 5)
+        XCTAssertEqual(plan?.needsReviewCandidates.count, 1)
+
+        // Free user with 2 saved places (limit 15) -> all 5 pre-selected, 0 parked.
+        let underCapDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
+            for: plan!,
+            existingSavedCount: 2,
+            isPro: false,
+            freeLimit: 15
+        )
+        XCTAssertEqual(underCapDefault.count, 5)
+        let underCapBudget = SaveCaptureBatchConfirmPolicy.budget(
+            selectedIDs: underCapDefault,
+            plan: plan!,
+            existingSavedCount: 2,
+            isPro: false,
+            freeLimit: 15
+        )
+        XCTAssertEqual(underCapBudget.willConfirmDirectlyCount, 5)
+        XCTAssertEqual(underCapBudget.willParkInReviewCount, 0)
+        XCTAssertFalse(underCapBudget.exceedsFreeCap)
+
+        // Free user with 12 saved places (3 slots left) -> default selects 3; selecting all 5 discloses 3 direct + 2 parked.
+        let nearCapDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
+            for: plan!,
+            existingSavedCount: 12,
+            isPro: false,
+            freeLimit: 15
+        )
+        XCTAssertEqual(nearCapDefault.count, 3)
+        let allFiveSelected = Set([c1.id, c2.id, c3.id, c4.id, c5.id])
+        let overCapBudget = SaveCaptureBatchConfirmPolicy.budget(
+            selectedIDs: allFiveSelected,
+            plan: plan!,
+            existingSavedCount: 12,
+            isPro: false,
+            freeLimit: 15
+        )
+        XCTAssertEqual(overCapBudget.willConfirmDirectlyCount, 3)
+        XCTAssertEqual(overCapBudget.willParkInReviewCount, 2)
+        XCTAssertTrue(overCapBudget.exceedsFreeCap)
+
+        // Merging onto existing places does NOT consume free slots!
+        let existingMatchingC1 = savedPlace(name: "Shop 1", address: "1 Road, Taipei", lat: 25.03, lon: 121.54, category: .food, status: .wantToGo)
+        let planWithMerge = SaveCaptureBatchConfirmPolicy.batchPlan(
+            importedIDs: [c1.id, c2.id, c3.id, c4.id, c5.id],
+            candidates: [c1, c2, c3, c4, c5],
+            existingPlaces: [existingMatchingC1]
+        )!
+        XCTAssertTrue(planWithMerge.alreadySavedIDs.contains(c1.id))
+        let mergeCapDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
+            for: planWithMerge,
+            existingSavedCount: 13,
+            isPro: false,
+            freeLimit: 15
+        )
+        // 1 merge (0 slots) + 2 remaining new slots = 3 selected!
+        XCTAssertEqual(mergeCapDefault.count, 3)
+        XCTAssertTrue(mergeCapDefault.contains(c1.id))
+        let mergeBudget = SaveCaptureBatchConfirmPolicy.budget(
+            selectedIDs: mergeCapDefault,
+            plan: planWithMerge,
+            existingSavedCount: 13,
+            isPro: false,
+            freeLimit: 15
+        )
+        XCTAssertEqual(mergeBudget.newSlotsNeeded, 2)
+        XCTAssertEqual(mergeBudget.willConfirmDirectlyCount, 3)
+        XCTAssertEqual(mergeBudget.willParkInReviewCount, 0)
+
+        // Pro user past 15 places -> all 5 pre-selected, 0 parked.
+        let proDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
+            for: plan!,
+            existingSavedCount: 25,
+            isPro: true,
+            freeLimit: 15
+        )
+        XCTAssertEqual(proDefault.count, 5)
+        let proBudget = SaveCaptureBatchConfirmPolicy.budget(
+            selectedIDs: proDefault,
+            plan: plan!,
+            existingSavedCount: 25,
+            isPro: true,
+            freeLimit: 15
+        )
+        XCTAssertEqual(proBudget.willConfirmDirectlyCount, 5)
+        XCTAssertEqual(proBudget.willParkInReviewCount, 0)
+        XCTAssertFalse(proBudget.exceedsFreeCap)
+    }
+
     private func savedPlace(name: String, address: String, lat: Double, lon: Double,
                             category: PlaceCategory, status: PlaceStatus) -> Place {
         Place(id: UUID(), name: name, address: address, latitude: lat, longitude: lon,

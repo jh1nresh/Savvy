@@ -6206,6 +6206,40 @@ enum LiveSavedCaptureClipboard {
         guard !trimmed.isEmpty else { return .emptyClipboard }
         return .captureLink(trimmed)
     }
+
+    /// Resolves strings delivered by SwiftUI native `PasteButton(payloadType: String.self)`
+    /// (zero iOS 16+ "Allow Paste" alert).
+    static func resolvePastedStrings(_ strings: [String]) -> PasteAction {
+        for raw in strings {
+            if let url = extractFirstHTTPURL(from: raw) {
+                return .captureLink(url)
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return .captureLink(trimmed)
+            }
+        }
+        return .emptyClipboard
+    }
+
+    /// Non-prompting clipboard URL pattern probe via `UIPasteboard.general.detectPatterns`.
+    /// NEVER reads `.string` on menu expand or foreground.
+    static func detectProbableWebURL(
+        detect: (@escaping (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
+            UIPasteboard.general.detectPatterns(for: [.probableWebURL], completionHandler: completion)
+        }
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            detect { result in
+                switch result {
+                case .success(let patterns):
+                    continuation.resume(returning: patterns.contains(.probableWebURL))
+                case .failure:
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+    }
 }
 
 /// Floating upward Liquid Glass sheet for Tab 2 (`收藏`):
@@ -8814,6 +8848,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onSelectCategory: (PlaceCategory?) -> Void
     let onResetFilters: () -> Void
     let onPasteLinkFromClipboard: () -> Void
+    var onCapturePastedLink: ((String) -> Void)? = nil
     let onCapturePhotoOrManual: () -> Void
     var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
@@ -8824,6 +8859,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var viewModeNS
+    @State private var hasProbableClipboardURL = false
 
     private func copy(
         _ english: String,
@@ -8938,10 +8974,49 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                 Divider().overlay(EditsPalette.hairline)
 
                 // Compact Quick Capture strip (explicit-tap clipboard read only)
+                if hasProbableClipboardURL, let onCapturePastedLink {
+                    HStack(spacing: 8) {
+                        Image(systemName: "link.badge.plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(EditsPalette.ink)
+                            .accessibilityHidden(true)
+                        Text(copy(
+                            "Link on clipboard",
+                            "剪貼簿有連結",
+                            "剪贴板有链接",
+                            "クリップボードにリンク",
+                            "클립보드에 링크 있음"
+                        ))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(EditsPalette.muted)
+                        .lineLimit(1)
+                        Spacer(minLength: 4)
+                        PasteButton(payloadType: String.self) { strings in
+                            if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
+                                SaveHaptics.tap()
+                                onCapturePastedLink(value)
+                            }
+                        }
+                        .buttonBorderShape(.capsule)
+                        .tint(EditsPalette.ink)
+                        .accessibilityIdentifier("live.saved.glass.capture.pasteButton")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(EditsPalette.hairline, lineWidth: 0.5)
+                    )
+                }
+
                 HStack(spacing: 8) {
                     quickCapturePill(icon: "link.badge.plus", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"), prominent: true, id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
                     quickCapturePill(icon: "photo", title: copy("Screenshot", "截圖", "截图", "スクショ", "스크린샷"), prominent: false, id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
                     quickCapturePill(icon: "plus", title: copy("Manual", "手動新增", "手动添加", "手動追加", "직접 추가"), prominent: false, id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
+                }
+                .task {
+                    hasProbableClipboardURL = await LiveSavedCaptureClipboard.detectProbableWebURL()
                 }
 
                 if let onImportStarterPack {

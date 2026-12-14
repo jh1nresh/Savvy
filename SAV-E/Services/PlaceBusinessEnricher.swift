@@ -12,6 +12,12 @@ enum PlaceBusinessEnricher {
         let rating: Double?
         let priceRange: String?
         let openingHours: String?
+        let weekdayHours: [String]?
+        let openingPeriods: [SavePlaceOpeningPeriod]?
+        let reservable: Bool?
+        let bookingUrl: String?
+        let bookingProvider: String?
+        let hoursRefreshedAt: Date?
         let resolvedGooglePlaceId: String?
         let replacedProviderMatch: Bool
     }
@@ -28,6 +34,17 @@ enum PlaceBusinessEnricher {
             place.openingHours == nil
     }
 
+    /// Whether structured opening hours (`openingPeriods`) are missing or older than `maxAge`.
+    static func needsStructuredHoursRefresh(
+        _ place: Place,
+        now: Date = Date(),
+        maxAge: TimeInterval = 30 * 86_400
+    ) -> Bool {
+        guard let periods = place.openingPeriods, !periods.isEmpty else { return true }
+        guard let refreshed = place.hoursRefreshedAt else { return true }
+        return now.timeIntervalSince(refreshed) >= maxAge
+    }
+
     /// Returns a place with freshly enriched fields merged in, or `nil` if no
     /// new details were found. Existing photos stay first unless a stale Google
     /// ID was rebound to a tighter match.
@@ -35,14 +52,15 @@ enum PlaceBusinessEnricher {
         _ place: Place,
         service: GooglePlacesServiceProtocol = GooglePlacesService.shared,
         refreshPhotos: Bool = false,
-        mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed()
+        mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed(),
+        now: Date = Date()
     ) async -> Place? {
 #if DEBUG && SAVVY_MAIN_APP && targetEnvironment(simulator)
         if LivePlanningReviewFixture.isRequested { return nil }
 #endif
         guard mapsPlatformAllowed else { return nil }
         guard refreshPhotos || needsEnrichment(place) else { return nil }
-        guard let update = await businessDetails(for: place, service: service) else { return nil }
+        guard let update = await businessDetails(for: place, service: service, now: now) else { return nil }
 
         var updated = place
         if !update.photoRecords.isEmpty {
@@ -66,7 +84,33 @@ enum PlaceBusinessEnricher {
         }
         updated.googleRating = updated.googleRating ?? update.rating
         updated.priceRange = updated.priceRange ?? update.priceRange
-        updated.openingHours = updated.openingHours ?? update.openingHours
+        // Persist ALL weekday lines instead of truncating to a single day; upgrade
+        // legacy single-line hours when a full multi-day schedule arrives.
+        if let fullHours = update.openingHours {
+            let existingLineCount = updated.openingHours?.components(separatedBy: .newlines).filter { !$0.isEmpty }.count ?? 0
+            let newLineCount = fullHours.components(separatedBy: .newlines).filter { !$0.isEmpty }.count
+            if updated.openingHours == nil || newLineCount > existingLineCount {
+                updated.openingHours = fullHours
+            }
+        }
+        if let weekdayHours = update.weekdayHours, !weekdayHours.isEmpty {
+            updated.weekdayHours = weekdayHours
+        }
+        if let openingPeriods = update.openingPeriods, !openingPeriods.isEmpty {
+            updated.openingPeriods = openingPeriods
+        }
+        if let reservable = update.reservable {
+            updated.reservable = updated.reservable ?? reservable
+        }
+        if let bookingUrl = update.bookingUrl {
+            updated.bookingUrl = updated.bookingUrl ?? bookingUrl
+        }
+        if let bookingProvider = update.bookingProvider {
+            updated.bookingProvider = updated.bookingProvider ?? bookingProvider
+        }
+        if let refreshedAt = update.hoursRefreshedAt {
+            updated.hoursRefreshedAt = refreshedAt
+        }
         return updated
     }
 
@@ -166,7 +210,8 @@ enum PlaceBusinessEnricher {
 
     private static func businessDetails(
         for place: Place,
-        service: GooglePlacesServiceProtocol
+        service: GooglePlacesServiceProtocol,
+        now: Date
     ) async -> Update? {
         var details: GooglePlaceDetails?
         var fallbackMatch: GooglePlaceMatch?
@@ -217,11 +262,27 @@ enum PlaceBusinessEnricher {
         )
         let photoURLs = photoRecords.map(\.url)
         let priceLevel = details?.priceLevel ?? fallbackMatch?.priceLevel
+        let weekdayLines: [String]? = {
+            let cleaned = (details?.openingHours ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return cleaned.isEmpty ? nil : cleaned
+        }()
+        let joinedOpeningHours = weekdayLines?.joined(separator: "\n")
+        let openingPeriods: [SavePlaceOpeningPeriod]? = {
+            guard let periods = details?.openingPeriods, !periods.isEmpty else { return nil }
+            return periods
+        }()
+        let booking = SaveBookingURLClassifier.classify(details?.websiteUrl)
+        let hasStructuredMeta = joinedOpeningHours != nil
+            || openingPeriods != nil
+            || details?.reservable != nil
+            || booking != nil
         let hasDetails = !photoURLs.isEmpty ||
             details?.rating != nil ||
             fallbackMatch?.rating != nil ||
             priceLevel != nil ||
-            details?.openingHours?.isEmpty == false
+            hasStructuredMeta
         guard hasDetails else { return nil }
 
         let replacedProviderMatch = place.googlePlaceId != nil
@@ -232,7 +293,13 @@ enum PlaceBusinessEnricher {
             photoRecords: photoRecords,
             rating: details?.rating ?? fallbackMatch?.rating,
             priceRange: priceLevel.map { String(repeating: "$", count: max(1, $0)) },
-            openingHours: details?.openingHours?.first,
+            openingHours: joinedOpeningHours,
+            weekdayHours: weekdayLines,
+            openingPeriods: openingPeriods,
+            reservable: details?.reservable,
+            bookingUrl: booking?.url,
+            bookingProvider: booking?.provider,
+            hoursRefreshedAt: hasStructuredMeta ? now : nil,
             resolvedGooglePlaceId: resolvedGooglePlaceId,
             replacedProviderMatch: replacedProviderMatch
         )

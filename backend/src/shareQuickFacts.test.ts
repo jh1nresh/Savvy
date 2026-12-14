@@ -307,3 +307,41 @@ test("multi-venue posts never borrow global caption price or booking URL across 
 test("buildCandidateQuickFacts returns undefined when no grounded facts exist", () => {
   assert.equal(buildCandidateQuickFacts({ venueName: "Unknown Cafe", needsBranchConfirmation: true }), undefined);
 });
+
+test("buildCandidateQuickFacts preserves full weekdayHours and openingPeriods from already-paid Google Places details", () => {
+  const facts = buildCandidateQuickFacts({
+    venueName: "深夜拉麵",
+    matchedPlace: {
+      id: "ChIJ_late_ramen",
+      name: "深夜拉麵",
+      address: "台北市大安區仁愛路四段10號",
+      latitude: 25.037,
+      longitude: 121.55,
+      types: ["ramen_restaurant"],
+      details: {
+        openNow: true,
+        reservable: true,
+        websiteUri: "https://inline.app/booking/late-ramen",
+        weekdayDescriptions: [
+          "Monday: 5:00 PM – 2:00 AM",
+          "Tuesday: 5:00 PM – 2:00 AM",
+        ],
+        openingPeriods: [
+          { day: 1, openMinutes: 17 * 60, closeMinutes: 26 * 60 },
+          { day: 2, openMinutes: 17 * 60, closeMinutes: 26 * 60 },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(facts?.weekdayHours, [
+    "Monday: 5:00 PM – 2:00 AM",
+    "Tuesday: 5:00 PM – 2:00 AM",
+  ]);
+  assert.deepEqual(facts?.openingPeriods, [
+    { day: 1, openMinutes: 1020, closeMinutes: 1560 },
+    { day: 2, openMinutes: 1020, closeMinutes: 1560 },
+  ]);
+  assert.equal(facts?.reservable, true);
+  assert.equal(facts?.bookingUrl, "https://inline.app/booking/late-ramen");
+  assert.equal(facts?.bookingProvider, "inline");
+});

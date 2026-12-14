@@ -768,6 +768,10 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
            let placeID = candidate.googlePlaceId, !placeID.isEmpty {
             evidence.append(["google_place_id": placeID, "google_types": candidate.googleTypes])
         }
+        if let quickFactsPayload = PlaceCandidateQuickFactsPayload.from(candidate),
+           let quickFactsObject = try? quickFactsPayload.jsonObject() {
+            evidence.append(["quick_facts_v1": quickFactsObject])
+        }
         if let original = candidate.semanticSource, !original.name.isEmpty, !original.address.isEmpty {
             var fields: [String: Any] = ["name": original.name, "address": original.address]
             if let branch = original.branch { fields["branch"] = branch }
@@ -2386,7 +2390,7 @@ private struct PlaceRow: Codable {
             recommender: recommender,
             googleRating: google_rating,
             googlePriceLevel: google_price_level,
-            openingHours: opening_hours,
+            openingHours: opening_hours ?? meta?.weekdayHours?.joined(separator: "\n"),
             createdAt: memoryCollectionDate(created_at),
             visibility: visibility.flatMap(PlaceVisibility.init(rawValue:)),
             socialSignal: social_signal?.toSignal(),
@@ -2395,7 +2399,15 @@ private struct PlaceRow: Codable {
             vibeTags: vibe,
             accessNotes: access,
             additionalSourceEvidence: additional,
-            city: city
+            city: city,
+            openingPeriods: meta?.openingPeriods,
+            weekdayHours: meta?.weekdayHours,
+            reservable: meta?.reservable,
+            bookingUrl: meta?.bookingUrl,
+            bookingProvider: meta?.bookingProvider,
+            hoursRefreshedAt: meta?.parsedHoursRefreshedAt,
+            visitedAt: meta?.parsedVisitedAt,
+            mergedSources: meta?.sources
         )
     }
 
@@ -2617,9 +2629,55 @@ private struct PlaceCandidateRow: Codable {
         if scopes.count == 1, let scope = scopes.first, SaveCorrectionLearning.validScope(scope) {
             candidate.correctionScopeKey = scope
         }
+        if let quickFacts = (evidence ?? []).compactMap(\.quick_facts_v1).last {
+            candidate.openingHours = quickFacts.openingHours
+            candidate.weekdayHours = quickFacts.weekdayHours
+            candidate.openingPeriods = quickFacts.openingPeriods
+            candidate.reservable = quickFacts.reservable
+            candidate.bookingUrl = quickFacts.bookingUrl
+            candidate.bookingProvider = quickFacts.bookingProvider
+            candidate.hoursRefreshedAt = PlaceMetaDateCoder.decode(quickFacts.hoursRefreshedAt)
+        }
         candidate.supersededByCandidateID = superseded_by_candidate_id
         candidate.supersededByCandidateIDs = superseded_by_candidate_ids ?? []
         return candidate
+    }
+}
+
+private struct PlaceCandidateQuickFactsPayload: Codable {
+    var openingHours: String?
+    var weekdayHours: [String]?
+    var openingPeriods: [SavePlaceOpeningPeriod]?
+    var reservable: Bool?
+    var bookingUrl: String?
+    var bookingProvider: String?
+    var hoursRefreshedAt: String?
+
+    static func from(_ candidate: PendingReviewCandidate) -> PlaceCandidateQuickFactsPayload? {
+        let hasAny = candidate.openingHours != nil
+            || candidate.weekdayHours?.isEmpty == false
+            || candidate.openingPeriods?.isEmpty == false
+            || candidate.reservable != nil
+            || candidate.bookingUrl != nil
+            || candidate.bookingProvider != nil
+            || candidate.hoursRefreshedAt != nil
+        guard hasAny else { return nil }
+        return PlaceCandidateQuickFactsPayload(
+            openingHours: candidate.openingHours,
+            weekdayHours: candidate.weekdayHours,
+            openingPeriods: candidate.openingPeriods,
+            reservable: candidate.reservable,
+            bookingUrl: candidate.bookingUrl,
+            bookingProvider: candidate.bookingProvider,
+            hoursRefreshedAt: candidate.hoursRefreshedAt.map(PlaceMetaDateCoder.encode)
+        )
+    }
+
+    func jsonObject() throws -> [String: Any] {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(self)
+        return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
     }
 }
 
@@ -2629,6 +2687,7 @@ private struct PlaceCandidateEvidenceRow: Codable {
     let google_place_id: String?
     let google_types: [String]?
     let semantic_source: SemanticSourceIdentity?
+    let quick_facts_v1: PlaceCandidateQuickFactsPayload?
 }
 
 private struct TripRow: Codable {

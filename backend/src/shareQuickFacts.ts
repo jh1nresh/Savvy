@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import type {
   SemanticField,
   SemanticMapPlace,
+  SemanticOpeningPeriod,
   SemanticPlaceDetails,
   SemanticPlacePriceRange,
 } from "./socialSemanticExtraction.js";
@@ -29,6 +30,8 @@ export type ShareQuickFacts = {
   priceSource?: SharePriceSource;
   openNow?: boolean;
   hoursSummary?: string;
+  weekdayHours?: string[];
+  openingPeriods?: SemanticOpeningPeriod[];
   reservable?: boolean;
   websiteUrl?: string;
   bookingUrl?: string;
@@ -392,6 +395,18 @@ export function buildCandidateQuickFacts(input: {
   );
   if (hoursSummary) {
     facts.hoursSummary = hoursSummary;
+  }
+  if (Array.isArray(details?.weekdayDescriptions) && details.weekdayDescriptions.length > 0) {
+    const cleanWeekdays = details.weekdayDescriptions
+      .map(entry => entry.trim().replace(/\s+/g, " "))
+      .filter(Boolean)
+      .slice(0, 7);
+    if (cleanWeekdays.length > 0) {
+      facts.weekdayHours = cleanWeekdays;
+    }
+  }
+  if (Array.isArray(details?.openingPeriods) && details.openingPeriods.length > 0) {
+    facts.openingPeriods = details.openingPeriods;
   }
 
   if (typeof details?.reservable === "boolean") {

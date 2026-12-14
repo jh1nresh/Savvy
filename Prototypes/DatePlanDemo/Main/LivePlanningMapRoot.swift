@@ -2568,6 +2568,14 @@ struct LivePlanningMapRoot: View {
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: { clearFilters() },
                         onPasteLinkFromClipboard: handleSavedPasteLinkTap,
+                        onCapturePastedLink: { value in
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                            if let onCaptureLink {
+                                onCaptureLink(value)
+                            } else {
+                                onCapture()
+                            }
+                        },
                         onCapturePhotoOrManual: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             onCapture()
@@ -3172,7 +3180,9 @@ struct LivePlanningMapRoot: View {
         guard var updated = mapVM.places.first(where: { $0.id == place.id }) else {
             throw CancellationError()
         }
+        let visitTimestamp = Date()
         updated.status = .visited
+        updated.visitedAt = visitTimestamp
         if let cleanNote = LivePlaceNotePersistence.normalize(note) {
             let legacy = LivePlaceNotePersistence.split(rawNote: updated.note, sourceURL: updated.sourceUrl).legacyMetadata
             updated.note = LivePlaceNotePersistence.recombine(
@@ -3190,7 +3200,7 @@ struct LivePlanningMapRoot: View {
                 try Task.checkCancellation()
                 guard sessionIsCurrent else { throw ReviewCandidateError.signInRequired }
                 try await mapVM.updatePlace(updated)
-                SaveVisitDateStore.shared.recordVisit(for: updated.id, at: Date(), ownerSubject: ownerSubject)
+                SaveVisitDateStore.shared.recordVisit(for: updated.id, at: visitTimestamp, ownerSubject: ownerSubject)
                 SaveAppStoreReviewPrompt.shared.requestIfEligible(
                     for: .visitedStamp,
                     isReviewerDemo: authService.isReviewerDemo
@@ -3211,7 +3221,11 @@ struct LivePlanningMapRoot: View {
               let pin = selected, pin.origin == .saved, pin.place.id == placeID,
               var place = mapVM.places.first(where: { $0.id == placeID }),
               place.status != status else { return }
+        let visitTimestamp = status == .visited ? Date() : nil
         place.status = status
+        if let visitTimestamp {
+            place.visitedAt = visitTimestamp
+        }
         savingPinID = pin.id
         saveError = nil
         saveOperation = Task { @MainActor in
@@ -3220,8 +3234,8 @@ struct LivePlanningMapRoot: View {
                 try Task.checkCancellation()
                 guard sessionIsCurrent else { throw ReviewCandidateError.signInRequired }
                 try await mapVM.updatePlace(place)
-                if status == .visited {
-                    SaveVisitDateStore.shared.recordVisit(for: placeID, at: Date(), ownerSubject: ownerSubject)
+                if status == .visited, let visitTimestamp {
+                    SaveVisitDateStore.shared.recordVisit(for: placeID, at: visitTimestamp, ownerSubject: ownerSubject)
                     SaveAppStoreReviewPrompt.shared.requestIfEligible(
                         for: .visitedStamp,
                         isReviewerDemo: authService.isReviewerDemo

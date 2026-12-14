@@ -31,6 +31,29 @@ nonisolated enum SaveStoreKitProductLoadError: Error, Equatable, Sendable {
     case timedOut
 }
 
+nonisolated enum SaveStoreEnvironment: Equatable, Sendable {
+    case production
+    case sandbox
+    case xcode
+    case unknown
+
+    /// Reviewer Demo has no Privy JWT for `appAccountToken` binding; local
+    /// tokenless StoreKit activation is strictly restricted to Sandbox / Xcode
+    /// test environments and must fail closed in Production.
+    var allowsReviewerDemoLocalActivation: Bool {
+        self == .sandbox || self == .xcode
+    }
+
+    init(_ environment: AppStore.Environment) {
+        switch environment {
+        case .production: self = .production
+        case .sandbox: self = .sandbox
+        case .xcode: self = .xcode
+        default: self = .unknown
+        }
+    }
+}
+
 /// Only constructed from locally verified StoreKit results in production.
 nonisolated struct SaveStoreTransaction: Sendable {
     let productID: String
@@ -39,6 +62,7 @@ nonisolated struct SaveStoreTransaction: Sendable {
     let revocationDate: Date?
     let transactionID: UInt64?
     let originalTransactionID: UInt64?
+    let environment: SaveStoreEnvironment
     let finish: @Sendable () async -> Void
 
     init(
@@ -48,6 +72,7 @@ nonisolated struct SaveStoreTransaction: Sendable {
         revocationDate: Date?,
         transactionID: UInt64? = nil,
         originalTransactionID: UInt64? = nil,
+        environment: SaveStoreEnvironment = .production,
         finish: @escaping @Sendable () async -> Void
     ) {
         self.productID = productID
@@ -56,6 +81,7 @@ nonisolated struct SaveStoreTransaction: Sendable {
         self.revocationDate = revocationDate
         self.transactionID = transactionID
         self.originalTransactionID = originalTransactionID
+        self.environment = environment
         self.finish = finish
     }
 
@@ -67,6 +93,7 @@ nonisolated struct SaveStoreTransaction: Sendable {
         revocationDate = transaction.revocationDate
         transactionID = transaction.id
         originalTransactionID = transaction.originalID
+        environment = SaveStoreEnvironment(transaction.environment)
         finish = { await transaction.finish() }
     }
 }
@@ -106,6 +133,8 @@ final class SaveStoreKitService {
     private let purchasingAvailable: () -> Bool
     private let now: () -> Date
     private let loadAccountToken: () async throws -> UUID
+    private let isReviewerDemo: () -> Bool
+    private let loadAppEnvironment: () async -> SaveStoreEnvironment
     private let userDefaults: UserDefaults
     private let onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)?
     private let fetchStoreProducts: @MainActor () async throws -> [Product]
@@ -117,6 +146,27 @@ final class SaveStoreKitService {
 
     private static let pendingProductsDefaultsPrefix = "savvy.storekit.pending_purchase_products.v1."
     private static let trackedTransactionIDsDefaultsKey = "savvy.storekit.tracked_purchase_tx_ids.v1"
+    static let reviewerDemoOwnerID = "review-demo"
+
+    private static func defaultIsReviewerDemo() -> Bool {
+        #if SAVE_ENTITLEMENT_HOST_CHECK
+        return false
+        #else
+        return PrivyAuthService.shared.isReviewerDemo
+        #endif
+    }
+
+    private static func defaultLoadAppEnvironment() async -> SaveStoreEnvironment {
+        #if SAVE_ENTITLEMENT_HOST_CHECK
+        return .production
+        #else
+        guard let verification = try? await AppTransaction.shared,
+              case .verified(let appTransaction) = verification else {
+            return .unknown
+        }
+        return SaveStoreEnvironment(appTransaction.environment)
+        #endif
+    }
 
     /// Injected so tests can observe registration without a network call.
     private let registerTransaction: (String) async throws -> SaveEntitlementResponse
@@ -148,6 +198,8 @@ final class SaveStoreKitService {
         loadAccountToken: @escaping () async throws -> UUID = {
             try await SupabaseService.shared.fetchPurchaseAccountToken()
         },
+        isReviewerDemo: @escaping () -> Bool = { SaveStoreKitService.defaultIsReviewerDemo() },
+        loadAppEnvironment: @escaping () async -> SaveStoreEnvironment = { await SaveStoreKitService.defaultLoadAppEnvironment() },
         userDefaults: UserDefaults = .standard,
         onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)? = nil,
         fetchStoreProducts: @escaping @MainActor () async throws -> [Product] = {
@@ -161,6 +213,8 @@ final class SaveStoreKitService {
         self.synchronizePurchases = synchronizePurchases
         self.purchasingAvailable = purchasingAvailable
         self.loadAccountToken = loadAccountToken
+        self.isReviewerDemo = isReviewerDemo
+        self.loadAppEnvironment = loadAppEnvironment
         self.now = now
         self.userDefaults = userDefaults
         self.onPurchaseCompletedAnalytics = onPurchaseCompletedAnalytics
@@ -255,8 +309,25 @@ final class SaveStoreKitService {
             return .unavailable
         }
         do {
-            let token = try await purchaseAccountToken(for: session)
-            let result = try await product.purchase(options: [.appAccountToken(token)])
+            let result: Product.PurchaseResult
+            if isReviewerDemo() && session.owner == Self.reviewerDemoOwnerID {
+                // App Review demo has no Privy JWT for backend token binding.
+                // Strictly allow tokenless StoreKit 2 purchase only in verified
+                // Sandbox / Xcode environments; fail closed in Production so a
+                // real Apple ID is never charged without account binding.
+                guard await canUseReviewerDemoLocalStoreKit(for: session) else {
+                    guard isCurrent(session) else {
+                        Self.recordFunnelPurchaseFailed(productID: product.id, reason: "session_changed", accountID: session.owner)
+                        return sessionChangedOutcome
+                    }
+                    Self.recordFunnelPurchaseFailed(productID: product.id, reason: "reviewer_demo_production_blocked", accountID: session.owner)
+                    return .failed("Sign in with a personal Savvy account to purchase Savvy Pro.")
+                }
+                result = try await product.purchase()
+            } else {
+                let token = try await purchaseAccountToken(for: session)
+                result = try await product.purchase(options: [.appAccountToken(token)])
+            }
             guard isCurrent(session) else {
                 Self.recordFunnelPurchaseFailed(productID: product.id, reason: "session_changed", accountID: session.owner)
                 return sessionChangedOutcome
@@ -287,6 +358,18 @@ final class SaveStoreKitService {
             Self.recordFunnelPurchaseFailed(productID: product.id, reason: "storekit_error", accountID: session.owner)
             return .failed("Purchase could not be completed.")
         }
+    }
+
+    /// Returns true ONLY when the active session is Reviewer Demo AND the
+    /// verified StoreKit AppTransaction environment is Sandbox or Xcode.
+    func canUseReviewerDemoLocalStoreKit(for session: SaveEntitlementSession) async -> Bool {
+        _ = prepareSession()
+        guard isReviewerDemo(), session.owner == Self.reviewerDemoOwnerID, isCurrent(session) else {
+            return false
+        }
+        let environment = await loadAppEnvironment()
+        guard isCurrent(session) else { return false }
+        return environment.allowsReviewerDemoLocalActivation
     }
 
     /// Fetch the account token before opening Apple's purchase sheet. A token
@@ -377,7 +460,12 @@ final class SaveStoreKitService {
                 && $0.revocationDate == nil
                 && ($0.expirationDate.map { $0 > now() } ?? false)
         }
-        purchasedProductIDs = Set(active.map(\.productID))
+        let isReviewerDemoSession = isReviewerDemo() && session.owner == Self.reviewerDemoOwnerID
+        purchasedProductIDs = Set(
+            active
+                .filter { !isReviewerDemoSession || $0.environment.allowsReviewerDemoLocalActivation }
+                .map(\.productID)
+        )
         guard !active.isEmpty else {
             registeredTier = nil
             if isUserRestore {
@@ -416,7 +504,9 @@ final class SaveStoreKitService {
             }
             return sessionChangedOutcome
         }
-        let succeeded = activated && serverVerifiedTier == .pro
+        let succeeded = isReviewerDemoSession
+            ? (activated && !purchasedProductIDs.isEmpty)
+            : (activated && serverVerifiedTier == .pro)
         if isUserRestore {
             Self.recordFunnelRestoreCompleted(
                 productID: restoredProductID,
@@ -535,6 +625,14 @@ final class SaveStoreKitService {
             }
             return .unavailable
         }
+        if isReviewerDemo() && session.owner == Self.reviewerDemoOwnerID {
+            return await activateReviewerDemoTransaction(
+                transaction,
+                for: session,
+                isRestore: isRestore,
+                reportAnalytics: reportAnalytics
+            )
+        }
         do {
             let response = try await registerTransaction(transaction.signedRepresentation)
             guard isCurrent(session) else {
@@ -611,6 +709,69 @@ final class SaveStoreKitService {
             }
             return .failed(message)
         }
+    }
+
+    /// Reviewer Demo has no Privy JWT, so backend `/v0/entitlements/apple`
+    /// registration cannot authenticate. Reflect locally verified StoreKit 2
+    /// entitlements strictly in Sandbox / Xcode environments while failing
+    /// closed in Production (and keeping real accounts 100% server-authoritative).
+    private func activateReviewerDemoTransaction(
+        _ transaction: SaveStoreTransaction,
+        for session: SaveEntitlementSession,
+        isRestore: Bool,
+        reportAnalytics: Bool
+    ) async -> PurchaseOutcome {
+        guard transaction.environment.allowsReviewerDemoLocalActivation else {
+            purchasedProductIDs.remove(transaction.productID)
+            registeredTier = nil
+            registeredTierValidUntil = nil
+            let message = "Sign in with a personal Savvy account to activate Savvy Pro."
+            lastError = message
+            if reportAnalytics && !isRestore {
+                Self.recordFunnelPurchaseFailed(productID: transaction.productID, reason: "reviewer_demo_production_blocked", accountID: session.owner)
+            }
+            return .failed(message)
+        }
+        let isActive = transaction.revocationDate == nil
+            && (transaction.expirationDate.map { $0 > now() } ?? false)
+        // Never promote a client-only Sandbox observation into `serverVerifiedTier`;
+        // keep `registeredTier` strictly server-authoritative while reflecting
+        // Sandbox state via `purchasedProductIDs` / `locallyObservedTier`.
+        registeredTier = nil
+        registeredTierValidUntil = nil
+        if isActive {
+            purchasedProductIDs.insert(transaction.productID)
+            lastError = nil
+        } else {
+            purchasedProductIDs.remove(transaction.productID)
+        }
+        await transaction.finish()
+        guard isCurrent(session) else {
+            if reportAnalytics && !isRestore {
+                Self.recordFunnelPurchaseFailed(productID: transaction.productID, reason: "session_changed", accountID: session.owner)
+            }
+            return sessionChangedOutcome
+        }
+        if isActive {
+            if let owner = session.owner, !isRestore {
+                clearPendingPurchase(productID: transaction.productID, owner: owner)
+            }
+            if reportAnalytics && (isRestore || !hasTrackedPurchaseCompletion(for: transaction)) {
+                if !isRestore {
+                    markPurchaseCompletionTracked(for: transaction)
+                }
+                recordPurchaseCompletedAnalytics(
+                    productID: transaction.productID,
+                    isRestore: isRestore,
+                    accountID: session.owner
+                )
+            }
+            return .success
+        }
+        if reportAnalytics && !isRestore {
+            Self.recordFunnelPurchaseFailed(productID: transaction.productID, reason: "inactive_subscription", accountID: session.owner)
+        }
+        return .failed("This subscription is not active. Please check your Apple subscriptions.")
     }
 
     // MARK: - Funnel Telemetry Helpers

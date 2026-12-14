@@ -120,6 +120,17 @@ enum ReviewDemoStorage {
 #endif
     }
 
+    /// Removes ONLY isolated Reviewer Demo data (demo vault directory, demo
+    /// defaults suite, and demo AI chat history). Never touches real-user
+    /// Keychain, `UserDefaults.standard`, or production vault files.
+    static func clearIsolatedDemoData() {
+        try? FileManager.default.removeItem(at: directoryURL)
+        defaults.removePersistentDomain(forName: defaultsSuiteName)
+        for thread in SavvyAIChatHistoryStore.shared.loadThreads(for: ReviewDemo.userId) {
+            _ = SavvyAIChatHistoryStore.shared.deleteThread(id: thread.id, for: ReviewDemo.userId)
+        }
+    }
+
     static func makeMapViewModel() -> MapViewModel {
         var searchService: MapCandidateSearchServiceProtocol = MapCandidateSearchService()
 #if DEBUG

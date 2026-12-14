@@ -944,6 +944,10 @@ final class MapViewModel: ObservableObject {
     @Published var showsLocationDeniedNotice = false
     /// The 51st free save was parked in Review. ContentView presents Pro.
     @Published var shouldPresentSavedPlaceLimitPaywall = false
+    /// Highest confirmed saved-place count observed for this account session
+    /// (loaded from server/vault or previously saved) so the first-save
+    /// onboarding Pro offer only fires on a genuine `0 -> >= 1` transition.
+    private var highestKnownSavedPlaceCount = 0
 
     private let supabaseService: SupabaseServiceProtocol
     private let mapCandidatePlaceSaver: (Place, String) async throws -> Void
@@ -1229,6 +1233,7 @@ final class MapViewModel: ObservableObject {
     private func rememberAuthoritativeSavedPlaceCount(_ count: Int, owner: String) {
         authoritativeSavedPlaceOwner = owner
         authoritativeSavedPlaceCount = count
+        highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, count)
     }
 
     private func clearAuthoritativeSavedPlaceCount() {
@@ -1357,6 +1362,7 @@ final class MapViewModel: ObservableObject {
         if !usesRemotePersistence {
             clearAuthoritativeSavedPlaceCount()
             places = localConfirmedPlaces(markCollectionReady: true)
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             reviewCandidates = localReviewCandidates()
             socialPlaces = []
             return
@@ -1365,6 +1371,7 @@ final class MapViewModel: ObservableObject {
         guard let userId = authService.currentUserId else {
             clearAuthoritativeSavedPlaceCount()
             places = mergeRemotePlaces([], withLocalPlaces: localConfirmedPlaces())
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             importPendingPlacesForLocalUse()
             reviewCandidates = []
             socialPlaces = []
@@ -1379,6 +1386,7 @@ final class MapViewModel: ObservableObject {
                 owner: userId
             )
             places = mergeRemotePlaces(remotePlaces, withLocalPlaces: localConfirmedPlaces())
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             if authService.currentUserId == userId, authService.sessionGeneration == loadGeneration {
                 savedCollectionOwner = userId
                 savedCollectionGeneration = loadGeneration
@@ -1402,6 +1410,7 @@ final class MapViewModel: ObservableObject {
             if places.isEmpty {
                 places = localConfirmedPlaces()
             }
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             importPendingPlacesForLocalUse()
             // The place fetch failing says nothing about the candidate
             // endpoint; still try so Home can show waiting clues.
@@ -1435,6 +1444,7 @@ final class MapViewModel: ObservableObject {
 
         if !usesRemotePersistence {
             places = localConfirmedPlaces(markCollectionReady: true)
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             reviewCandidates = localReviewCandidates()
             return
         }
@@ -1456,6 +1466,7 @@ final class MapViewModel: ObservableObject {
             try ensureConfirmationSession(userId, generation)
             rememberAuthoritativeSavedPlaceCount(Place.consolidated(remotePlaces).count, owner: userId)
             places = mergeRemotePlaces(remotePlaces, withLocalPlaces: localConfirmedPlaces())
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             if authService.currentUserId == userId, authService.sessionGeneration == generation {
                 savedCollectionOwner = userId
                 savedCollectionGeneration = generation
@@ -1524,7 +1535,12 @@ final class MapViewModel: ObservableObject {
         places = Place.consolidated(places + importedPlaces)
         let newPlaces = places.filter { !previousIDs.contains($0.id) }
         if !newPlaces.isEmpty {
-            revealImportedPlaces(newPlaces, source: "share_extension")
+            // Startup / foreground share-queue drain must never open an automatic cold-launch paywall.
+            revealImportedPlaces(
+                newPlaces,
+                source: "share_extension",
+                notifyInteractiveFirstSave: false
+            )
         }
 
         pendingImportService.restorePendingPlaces(keepQueued, restorationToken: restorationToken)
@@ -1690,7 +1706,14 @@ final class MapViewModel: ObservableObject {
             }
         }
         if authService.sessionGeneration == importGeneration, authService.currentUserId == userId,
-           !importedPlaces.isEmpty { revealImportedPlaces(importedPlaces, source: "share_extension") }
+           !importedPlaces.isEmpty {
+            // Startup / foreground share-queue drain must never open an automatic cold-launch paywall.
+            revealImportedPlaces(
+                importedPlaces,
+                source: "share_extension",
+                notifyInteractiveFirstSave: false
+            )
+        }
     }
 
     /// One-activation drain plan for a queued Add-all list. The first slice is
@@ -3242,6 +3265,7 @@ final class MapViewModel: ObservableObject {
                 try requireSession()
                 rememberAuthoritativeSavedPlaceCount(Place.consolidated(remote).count, owner: owner)
                 places = mergeRemotePlaces(remote, withLocalPlaces: localConfirmedPlaces())
+                highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
                 hasLoadedPlaces = true
                 savedCollectionOwner = owner
                 savedCollectionGeneration = generation
@@ -3755,6 +3779,8 @@ final class MapViewModel: ObservableObject {
                     let remotePlaces = try await supabaseService.fetchPlaces(for: owner)
                     try requireSession()
                     places = mergeRemotePlaces(remotePlaces, withLocalPlaces: localConfirmedPlaces())
+                    let priorSavedCount = max(remote.counts.alreadySaved, places.count - remote.counts.newlySaved)
+                    highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, priorSavedCount)
                 }
                 if ClipListHandoff.needsPlaceRefresh(
                     confirmed: confirmed,
@@ -4262,22 +4288,48 @@ final class MapViewModel: ObservableObject {
         collaborativeListStore.save(collaborativeLists)
     }
 
-    private func revealImportedPlaces(_ importedPlaces: [Place], source: String = "map_stamp") {
+    private func revealImportedPlaces(
+        _ importedPlaces: [Place],
+        source: String = "map_stamp",
+        notifyInteractiveFirstSave: Bool = true
+    ) {
         guard let first = importedPlaces.first else { return }
         focusSavedPlace(first, extraCount: importedPlaces.count - 1)
         syncSavedPlaceLimitCache()
-        recordFirstPlaceSavedFunnelEventIfNeeded(source: source)
+        recordFirstPlaceSavedFunnelEventIfNeeded(
+            source: source,
+            notifyInteractiveFirstSave: notifyInteractiveFirstSave
+        )
         SaveAppStoreReviewPrompt.shared.requestIfEligible(
             for: .confirmedMapStamp(totalConfirmedPlaces: places.count),
             isReviewerDemo: authService.isReviewerDemo
         )
     }
 
-    private func recordFirstPlaceSavedFunnelEventIfNeeded(source: String) {
+    private func recordFirstPlaceSavedFunnelEventIfNeeded(
+        source: String,
+        notifyInteractiveFirstSave: Bool = true
+    ) {
         guard !authService.isReviewerDemo else { return }
+        let previousCount = highestKnownSavedPlaceCount
+        let currentCount = places.count
+        highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, currentCount)
         SaveFunnelAnalytics.shared.track(
             .firstPlaceSaved(source: source),
             accountID: authService.currentUserId
+        )
+        // Never emit the onboarding first-save paywall signal until the active session's
+        // existing saved collection is authoritatively loaded (prevents pre-load/failed-load
+        // saves such as Clip handoffs from misclassifying returning accounts as 0 -> 1).
+        guard notifyInteractiveFirstSave, isSavedCollectionReady else { return }
+        NotificationCenter.default.post(
+            name: SaveFirstPlaceSavedNotification.didConfirmPlace,
+            object: SaveFirstPlaceSavedNotification.Payload(
+                savedPlaceCount: currentCount,
+                previousSavedPlaceCount: previousCount,
+                ownerSubject: authService.currentUserId,
+                sessionGeneration: authService.sessionGeneration
+            )
         )
     }
 

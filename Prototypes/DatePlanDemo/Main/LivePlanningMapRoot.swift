@@ -1140,7 +1140,12 @@ struct LivePlanningMapRoot: View {
 
     @discardableResult
     private func flushPendingProPaywallIfReady() -> Bool {
-        guard let trigger = pendingProPaywallTrigger else { return false }
+        guard let trigger = pendingProPaywallTrigger else {
+            if !hasActiveSiblingSheet {
+                NotificationCenter.default.post(name: SaveFirstPlaceSavedNotification.chromeDidClear, object: nil)
+            }
+            return false
+        }
         guard !hasActiveSiblingSheet else { return true }
         pendingProPaywallTrigger = nil
         guard sessionIsCurrent, scenePhase == .active else { return true }

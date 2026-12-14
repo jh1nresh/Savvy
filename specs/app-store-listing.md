@@ -154,9 +154,9 @@ Savvy Pro is an optional auto-renewing subscription for unlimited saved places a
 Payment is charged to your Apple Account. Subscriptions renew automatically unless cancelled at least 24 hours before the period ends. Manage or cancel anytime in Settings. Privacy: https://savvy.jeezlabs.io/privacy  Terms: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
 ```
 
-### Pre-Launch ASC Sync Gate (2026-12-13 Audit)
+### Pre-Launch ASC Sync Gate (2026-12-14 Audit)
 
-Before releasing `1.0.1` on `2026-12-21`:
+Before releasing `1.0.1` on **`2026-12-22`** (`2026-12-22T08:00:00Z` / Dec 22 16:00 UTC+8, matching the live Apple App Store Pre-Order release timestamp):
 - [ ] Sync US & TW App Store descriptions above into ASC (`id6769216556`) so `Instagram Reels`, `TikTok`, `Threads`, `小紅書`, and the 15-place Free / 7-day Pro trial terms are live (currently missing from live Pre-Order copy).
 - [ ] Verify Privacy (`https://savvy.jeezlabs.io/privacy`), Support (`https://savvy.jeezlabs.io/support`), and US Marketing URL (`https://savvy.jeezlabs.io/?lang=en`) in ASC.
-- [ ] Confirm ASC release timestamp matches launch communications (live Pre-Order Lookup currently reports `2026-12-22T08:00:00Z` = Dec 22 16:00 UTC+8 vs Dec 21 launch copy).
+- [x] Launch date aligned across docs & comms to **`2026-12-22` (`2026-12-22T08:00:00Z` / Dec 22 16:00 UTC+8)** matching live ASC Pre-Order Lookup. Trial billing mechanics: annual (`savvy.pro.annual`) 7-day free trial started on Dec 22 converts to paid billing on **Dec 29**; monthly (`savvy.pro.monthly`) has no trial and bills immediately on **Dec 22**.

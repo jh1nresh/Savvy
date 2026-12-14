@@ -111,15 +111,41 @@ nonisolated enum SavvyUnauthenticatedEntryRoute: Equatable, Sendable {
         forceOnboardingForUITests || !hasCompletedOnboarding
     }
 
-    /// Presents the dismissible onboarding Pro offer once right after a non-replay
-    /// user finishes onboarding and authenticates so StoreKit purchase/restore
-    /// has a signed-in account owner.
+    /// Presents the dismissible onboarding Pro offer once right after a newly
+    /// onboarded, authenticated, non-Pro user confirms their first real saved
+    /// place (`savedPlaceCount >= 1`). Never fires cold at 0 saved places right
+    /// after sign-in, never interrupts already-Pro accounts, and never ambushes
+    /// returning accounts that already had saved places (`previousSavedPlaceCount > 0`).
     static func shouldPresentPostOnboardingPaywall(
         hasSeenOnboardingPaywall: Bool,
         isReplay: Bool = false,
-        isAuthenticated: Bool = true
+        isAuthenticated: Bool = true,
+        savedPlaceCount: Int,
+        previousSavedPlaceCount: Int = 0,
+        isPro: Bool = false
     ) -> Bool {
-        isAuthenticated && !isReplay && !hasSeenOnboardingPaywall
+        isAuthenticated && !isReplay && !hasSeenOnboardingPaywall && !isPro
+            && previousSavedPlaceCount == 0
+            && savedPlaceCount >= 1
+    }
+}
+
+/// Cross-surface notification contract for user-confirmed place saves so the
+/// root app shell can defer the one-time onboarding Pro offer until the user's
+/// first real save finishes and active save sheets have dismissed.
+nonisolated enum SaveFirstPlaceSavedNotification {
+    static let didConfirmPlace = Notification.Name("save.didConfirmPlace")
+    static let chromeDidClear = Notification.Name("save.presentationChromeDidClear")
+
+    struct Payload: Equatable, Sendable {
+        let savedPlaceCount: Int
+        let previousSavedPlaceCount: Int
+        let ownerSubject: String?
+        let sessionGeneration: Int
+    }
+
+    static func payload(from notification: Notification) -> Payload? {
+        notification.object as? Payload
     }
 }
 
@@ -132,6 +158,7 @@ struct SaveApp: App {
     @AppStorage("savvy.hasCompletedOneLineWelcome") private var hasCompletedOneLineWelcome = false
     @AppStorage("savvy.hasSeenOnboardingPaywall") private var hasSeenOnboardingPaywall = false
     @AppStorage("savvy.pendingPostOnboardingPaywall") private var pendingPostOnboardingPaywall = false
+    @State private var postOnboardingPaywallReadyToPresent = false
     @State private var showsPostOnboardingPaywall = false
     @AppStorage(
         "pendingFriendShareURL",
@@ -274,7 +301,10 @@ struct SaveApp: App {
         .environment(\.locale, languageSettings.locale)
         .preferredColorScheme(.light)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { languageSettings.refreshSystemLanguage() }
+            if phase == .active {
+                languageSettings.refreshSystemLanguage()
+                schedulePostOnboardingPaywallPresentationIfReady()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
             languageSettings.refreshSystemLanguage()
@@ -359,6 +389,12 @@ struct SaveApp: App {
     private var productRoot: some View {
         standardRootContent
             .environment(\.savvyOpeningStart, previewOpeningStartedAt)
+            .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.didConfirmPlace)) { notification in
+                handleConfirmedPlaceSave(notification)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.chromeDidClear)) { _ in
+                schedulePostOnboardingPaywallPresentationIfReady()
+            }
             .fullScreenCover(isPresented: $showsPostOnboardingPaywall) {
                 SavvyPaywallView(
                     trigger: .onboardingOffer,
@@ -384,7 +420,7 @@ struct SaveApp: App {
                 onVerificationChanged: updateVerifiedAccount
             )
             .environmentObject(authService)
-            .onAppear(perform: syncAuthenticatedFunnelAndOnboardingPaywall)
+            .onAppear(perform: syncAuthenticatedFunnel)
         } else if shouldShowOneLineWelcome {
             SavvyOneLineOpeningView(
                 showsGetStartedCTA: true,
@@ -556,7 +592,8 @@ struct SaveApp: App {
         let previousUserId = lastAccountUserId
         let currentUserId = authService.currentUserId
         lastAccountUserId = currentUserId
-        syncAuthenticatedFunnelAndOnboardingPaywall()
+        postOnboardingPaywallReadyToPresent = false
+        syncAuthenticatedFunnel()
         verifiedAccountGeneration = nil
         accountScopedURLProcessingID = nil
         if let ownerGeneration = deferredAccountScopedLink?.ownerGeneration,
@@ -580,7 +617,7 @@ struct SaveApp: App {
         ClipPlaceHandoff.resetPlaceHandoffOnAccountChange()
     }
 
-    private func syncAuthenticatedFunnelAndOnboardingPaywall() {
+    private func syncAuthenticatedFunnel() {
         guard case .authenticated = authService.authState,
               let userId = authService.currentUserId else {
             SaveFunnelAnalytics.shared.setActiveAccountID(nil)
@@ -591,17 +628,84 @@ struct SaveApp: App {
         } else {
             SaveFunnelAnalytics.shared.setActiveAccountID(nil)
         }
-        if pendingPostOnboardingPaywall,
-           !authService.isReviewerDemo,
-           SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
-               hasSeenOnboardingPaywall: hasSeenOnboardingPaywall,
-               isReplay: false,
-               isAuthenticated: true
-           ) {
-            pendingPostOnboardingPaywall = false
-            hasSeenOnboardingPaywall = true
-            showsPostOnboardingPaywall = true
+    }
+
+    private var currentUserHasProAccess: Bool {
+        SaveEntitlementStore.shared.tier.allowsUnlimitedSavedPlaces
+            || (SaveStoreKitService.shared.serverVerifiedTier?.allowsUnlimitedSavedPlaces ?? false)
+    }
+
+    private var hasActiveWindowModalPresentation: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?
+            .rootViewController?
+            .presentedViewController != nil
+    }
+
+    @MainActor
+    private func handleConfirmedPlaceSave(_ notification: Notification) {
+        guard case .authenticated = authService.authState,
+              !authService.isReviewerDemo,
+              pendingPostOnboardingPaywall,
+              !hasSeenOnboardingPaywall,
+              !postOnboardingPaywallReadyToPresent,
+              let payload = SaveFirstPlaceSavedNotification.payload(from: notification),
+              payload.ownerSubject == authService.currentUserId,
+              payload.sessionGeneration == authService.sessionGeneration else {
+            return
         }
+        let isPro = currentUserHasProAccess
+        if isPro || payload.previousSavedPlaceCount > 0 {
+            pendingPostOnboardingPaywall = false
+            return
+        }
+        guard SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
+            hasSeenOnboardingPaywall: hasSeenOnboardingPaywall,
+            isReplay: false,
+            isAuthenticated: true,
+            savedPlaceCount: payload.savedPlaceCount,
+            previousSavedPlaceCount: payload.previousSavedPlaceCount,
+            isPro: isPro
+        ) else {
+            return
+        }
+        postOnboardingPaywallReadyToPresent = true
+        schedulePostOnboardingPaywallPresentationIfReady()
+    }
+
+    @MainActor
+    private func schedulePostOnboardingPaywallPresentationIfReady() {
+        guard postOnboardingPaywallReadyToPresent else { return }
+        Task { @MainActor in
+            await Task.yield()
+            presentPostOnboardingPaywallIfReady()
+        }
+    }
+
+    @MainActor
+    private func presentPostOnboardingPaywallIfReady() {
+        guard postOnboardingPaywallReadyToPresent,
+              pendingPostOnboardingPaywall,
+              !hasSeenOnboardingPaywall,
+              !showsPostOnboardingPaywall,
+              !authService.isReviewerDemo,
+              scenePhase == .active,
+              case .authenticated = authService.authState else {
+            return
+        }
+        if currentUserHasProAccess {
+            postOnboardingPaywallReadyToPresent = false
+            pendingPostOnboardingPaywall = false
+            return
+        }
+        guard !hasActiveWindowModalPresentation else { return }
+        postOnboardingPaywallReadyToPresent = false
+        pendingPostOnboardingPaywall = false
+        hasSeenOnboardingPaywall = true
+        showsPostOnboardingPaywall = true
     }
 
     private func storeUnclaimedOnboardingClue(_ clue: String) {

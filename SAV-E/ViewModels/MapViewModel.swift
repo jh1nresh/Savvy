@@ -969,6 +969,7 @@ final class MapViewModel: ObservableObject {
     private let referralHandoffStore: SaveReferralHandoffStore
     private let entitlementTierProvider: () -> SaveProTier
     private let entitlementResolvedProvider: () -> Bool
+    private let aiConsentCheck: () -> Bool
     private let usesRemotePersistence: Bool
     private var importedPendingKeys: Set<String> = []
     private var didRequestInitialLocation = false
@@ -1046,6 +1047,7 @@ final class MapViewModel: ObservableObject {
         entitlementResolvedProvider: @escaping () -> Bool = {
             SaveEntitlementStore.shared.hasAuthoritativeSavedPlaceTier
         },
+        aiConsentCheck: @escaping () -> Bool = { SaveAIConsentStore.shared.hasConsented },
         usesRemotePersistence: Bool = true
     ) {
         self.supabaseService = supabaseService
@@ -1078,6 +1080,7 @@ final class MapViewModel: ObservableObject {
         self.referralHandoffStore = referralHandoffStore
         self.entitlementTierProvider = entitlementTierProvider
         self.entitlementResolvedProvider = entitlementResolvedProvider
+        self.aiConsentCheck = aiConsentCheck
         self.usesRemotePersistence = usesRemotePersistence
         correctionAuthObserver = authService.$authState.dropFirst().sink { [weak self] _ in
             // Published emits before the new state is assigned. Remove projected
@@ -1735,7 +1738,9 @@ final class MapViewModel: ObservableObject {
                     candidate.localVaultRecordID = localRecordID
                     candidate.savedAt = min(candidate.savedAt, localRecord.createdAt)
                     try await withImportAnalysis { checkSession in
-                        var refinedCandidate = await socialLinkReviewCandidateService.refineCandidate(candidate)
+                        var refinedCandidate = aiConsentCheck()
+                            ? await socialLinkReviewCandidateService.refineCandidate(candidate)
+                            : candidate
                         try checkSession()
                         refinedCandidate.ownerSubject = candidate.ownerSubject
                         refinedCandidate.savedAt = candidate.savedAt
@@ -1778,7 +1783,7 @@ final class MapViewModel: ObservableObject {
                                 placeRecoveryResult(for: refinedCandidate, candidateId: candidateId),
                                 for: createdRun.id
                             )
-                            if refinedCandidate.isSourceOnly && (runSourceRecovery || refinedCandidate.reviewState == "analysis_pending") {
+                            if aiConsentCheck(), refinedCandidate.isSourceOnly && (runSourceRecovery || refinedCandidate.reviewState == "analysis_pending") {
                                 await recoverImportSource(captureId: captureId, candidateId: candidateId, workflowRunId: createdRun.id)
                             }
                         } catch {
@@ -2156,6 +2161,9 @@ final class MapViewModel: ObservableObject {
     /// Stamp and leaves the original clue available when no match is found.
     @discardableResult
     func reanalyzeReviewSource(_ candidate: PlaceReviewCandidate) async throws -> [UUID] {
+        guard aiConsentCheck() else {
+            throw SaveAIConsentError.consentRequired
+        }
         guard usesRemotePersistence, let captureId = candidate.captureId else {
             throw SupabaseError.invalidResponse("This clue has no synced source. Add a city, address, or map link to find the place.")
         }
@@ -2226,6 +2234,9 @@ final class MapViewModel: ObservableObject {
 
     @discardableResult
     private func recoverImportSource(captureId: UUID, candidateId: UUID, workflowRunId: UUID) async -> [UUID] {
+        guard aiConsentCheck() else {
+            return []
+        }
         do {
             let recovered = try await supabaseService.recoverSourceOnlyReviewCandidates(captureId: captureId, workflowRunId: workflowRunId)
             if let reason = recovered.failureReason {

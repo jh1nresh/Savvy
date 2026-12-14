@@ -129,6 +129,9 @@ struct LivePlanningMapRoot: View {
     @State private var showProPaywall = false
     @State private var paywallTrigger: SavvyPaywallTrigger = .passport
     @State private var pendingProPaywallTrigger: SavvyPaywallTrigger? = nil
+    @State private var aiConsentStore = SaveAIConsentStore.shared
+    @State private var showAIConsentSheet = false
+    @State private var pendingUnifiedAIQuery: (query: String, resetConversation: Bool, cityContext: LiveCityFilter?)? = nil
     @State private var newListTitle = ""
     @State private var joinCode = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -441,6 +444,30 @@ struct LivePlanningMapRoot: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
                 .presentationBackground(EditsPalette.canvas)
+            }
+            .sheet(isPresented: $showAIConsentSheet) {
+                SaveAIConsentSheet(
+                    consentStore: aiConsentStore,
+                    onAgree: {
+                        let pending = pendingUnifiedAIQuery
+                        pendingUnifiedAIQuery = nil
+                        showAIConsentSheet = false
+                        if let pending {
+                            triggerUnifiedSavvyAI(
+                                for: pending.query,
+                                resetConversation: pending.resetConversation,
+                                cityContext: pending.cityContext
+                            )
+                        }
+                    },
+                    onDecline: {
+                        pendingUnifiedAIQuery = nil
+                        showAIConsentSheet = false
+                    }
+                )
+                .environment(\.appLanguageSettings, language)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $assistantPresented, onDismiss: finishAssistantDismissal) {
                 LiveGroundedAssistantSheet(
@@ -2292,6 +2319,13 @@ struct LivePlanningMapRoot: View {
     ) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        guard aiConsentStore.hasConsented else {
+            unifiedSearchFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            pendingUnifiedAIQuery = (trimmed, resetConversation, cityContext)
+            showAIConsentSheet = true
+            return
+        }
         SaveHaptics.tap()
         unifiedSearchFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)

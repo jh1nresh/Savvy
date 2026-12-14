@@ -314,6 +314,7 @@ struct ProfileView: View {
     @State private var offlineVaultState: OfflineVaultLoadState = .loaded([])
     @State private var isRestoringPurchases = false
     @State private var restoreStatusMessage: String?
+    @State private var aiConsentStore = SaveAIConsentStore.shared
     var savedPlaces: [Place] = []
     var onUpdatePlaceVisibility: (Place, PlaceVisibility) async throws -> Void = { _, _ in }
     var currentUserID: String?
@@ -760,6 +761,39 @@ struct ProfileView: View {
                 showLanguageSettings = true
             }
             Divider().overlay(ProfileEditsPalette.hairline)
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "hand.raised")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(ProfileEditsPalette.ink)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(SaveAIConsentCopy.profileToggleTitle(language: languageSettings.language))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(ProfileEditsPalette.ink)
+                    Text(SaveAIConsentCopy.profileToggleDetail(
+                        enabled: aiConsentStore.hasConsented,
+                        language: languageSettings.language
+                    ))
+                        .font(.system(size: 12))
+                        .foregroundStyle(ProfileEditsPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { aiConsentStore.hasConsented },
+                        set: { aiConsentStore.setConsent($0) }
+                    )
+                )
+                .labelsHidden()
+                .tint(ProfileEditsPalette.ink)
+                .accessibilityLabel(SaveAIConsentCopy.profileToggleTitle(language: languageSettings.language))
+                .accessibilityIdentifier("profile.aiConsent")
+            }
+            .padding(.vertical, 8)
+            Divider().overlay(ProfileEditsPalette.hairline)
             if !PrivyAuthService.shared.isReviewerDemo {
                 compactButton(
                     icon: "arrow.left.arrow.right",
@@ -796,32 +830,30 @@ struct ProfileView: View {
                 showSignOutConfirmation = true
             }
             .disabled(viewModel.isSwitchingAccount || viewModel.isDeletingAccount)
-            if !PrivyAuthService.shared.isReviewerDemo {
-                Divider().overlay(ProfileEditsPalette.hairline)
-                compactButton(
-                    icon: "trash",
-                    title: languageSettings.localized(
-                        english: "Delete Account",
-                        traditionalChinese: "刪除帳號",
-                        simplifiedChinese: "删除账号",
-                        japanese: "アカウントを削除",
-                        korean: "계정 삭제"
-                    ),
-                    detail: languageSettings.localized(
-                        english: "Permanently delete your account and saved data",
-                        traditionalChinese: "永久刪除帳號與已儲存資料",
-                        simplifiedChinese: "永久删除账号与已保存数据",
-                        japanese: "アカウントと保存データを完全に削除します",
-                        korean: "계정과 저장된 데이터를 영구적으로 삭제합니다"
-                    ),
-                    accessibilityIdentifier: "profile.deleteAccount",
-                    destructive: true,
-                    isBusy: viewModel.isDeletingAccount
-                ) {
-                    SaveHaptics.tap()
-                    showDeleteAccountConfirmation = true
-                }.disabled(viewModel.isDeletingAccount || viewModel.isSwitchingAccount)
-            }
+            Divider().overlay(ProfileEditsPalette.hairline)
+            compactButton(
+                icon: "trash",
+                title: languageSettings.localized(
+                    english: "Delete Account",
+                    traditionalChinese: "刪除帳號",
+                    simplifiedChinese: "删除账号",
+                    japanese: "アカウントを削除",
+                    korean: "계정 삭제"
+                ),
+                detail: languageSettings.localized(
+                    english: "Permanently delete your account and saved data",
+                    traditionalChinese: "永久刪除帳號與已儲存資料",
+                    simplifiedChinese: "永久删除账号与已保存数据",
+                    japanese: "アカウントと保存データを完全に削除します",
+                    korean: "계정과 저장된 데이터를 영구적으로 삭제합니다"
+                ),
+                accessibilityIdentifier: "profile.deleteAccount",
+                destructive: true,
+                isBusy: viewModel.isDeletingAccount
+            ) {
+                SaveHaptics.tap()
+                showDeleteAccountConfirmation = true
+            }.disabled(viewModel.isDeletingAccount || viewModel.isSwitchingAccount)
         }
         .compactProfileCard()
         .accessibilityElement(children: .contain)

@@ -4318,7 +4318,10 @@ final class MapViewModel: ObservableObject {
             .firstPlaceSaved(source: source),
             accountID: authService.currentUserId
         )
-        guard notifyInteractiveFirstSave else { return }
+        // Never emit the onboarding first-save paywall signal until the active session's
+        // existing saved collection is authoritatively loaded (prevents pre-load/failed-load
+        // saves such as Clip handoffs from misclassifying returning accounts as 0 -> 1).
+        guard notifyInteractiveFirstSave, isSavedCollectionReady else { return }
         NotificationCenter.default.post(
             name: SaveFirstPlaceSavedNotification.didConfirmPlace,
             object: SaveFirstPlaceSavedNotification.Payload(

@@ -1067,6 +1067,9 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
 #endif
 
     func queryAssistant(_ payload: SaveAssistantQueryRequest) async throws -> SaveAssistantQueryResponse {
+        guard SaveAIConsentStore.shared.hasConsented else {
+            throw SaveAIConsentError.consentRequired
+        }
         let body = try JSONEncoder().encode(payload)
         let data: Data
         do {

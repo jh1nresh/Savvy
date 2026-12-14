@@ -905,34 +905,49 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
-    func testTrialReassuranceTimelineComputesReminderDayAndFormatsBilingually() {
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 7), 5)
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 14), 12)
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 3), 1)
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 1), 1)
-        XCTAssertNil(SavvyPaywallPlan.trialReminderDay(for: 0))
-        XCTAssertNil(SavvyPaywallPlan.trialReminderDay(for: -3))
-
+    func testTrialReassuranceTimelineFormatsTruthfulAppleSettingsCancellationAcrossLocales() {
         XCTAssertEqual(
             SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english),
-            "Today: Full access · Day 5: Reminder · Day 7: Renews"
+            "Today: Full access · Anytime: Cancel in Settings · Day 7: Renews"
         )
         XCTAssertEqual(
             SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .traditionalChinese),
-            "今天：立即解鎖 · 第 5 天：提醒 · 第 7 天：續訂"
+            "今天：完整解鎖 · 隨時：於設定取消 · 第 7 天：續訂"
         )
         XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: 0, language: .english))
+        XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: -3, language: .english))
+
+        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+        for language in AppLanguage.allCases {
+            let timeline = SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: language) ?? ""
+            XCTAssertFalse(timeline.isEmpty)
+            for token in forbiddenReminderTokens {
+                XCTAssertFalse(
+                    timeline.localizedCaseInsensitiveContains(token),
+                    "Paywall trialTimeline must not promise unimplemented reminder (\(token)) in \(language)"
+                )
+            }
+        }
     }
 
     @MainActor
-    func testTrialCancelReassuranceIsLocalizedAcrossAllFiveLanguages() {
+    func testTrialCancelReassuranceIsLocalizedAndHonestAcrossAllFiveLanguages() {
         let english = SavvyPaywallRenewalCopy.trialCancelReassurance(language: .english)
         XCTAssertTrue(english.localizedCaseInsensitiveContains("cancel anytime"))
-        XCTAssertTrue(english.localizedCaseInsensitiveContains("remind"))
-        for language in AppLanguage.allCases where language != .english {
+        XCTAssertTrue(english.localizedCaseInsensitiveContains("apple account settings"))
+        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+        for language in AppLanguage.allCases {
             let localized = SavvyPaywallRenewalCopy.trialCancelReassurance(language: language)
             XCTAssertFalse(localized.isEmpty)
-            XCTAssertNotEqual(localized, english, "Trial cancel reassurance must be localized for \(language)")
+            if language != .english {
+                XCTAssertNotEqual(localized, english, "Trial cancel reassurance must be localized for \(language)")
+            }
+            for token in forbiddenReminderTokens {
+                XCTAssertFalse(
+                    localized.localizedCaseInsensitiveContains(token),
+                    "Paywall trialCancelReassurance must not promise unimplemented reminder (\(token)) in \(language)"
+                )
+            }
         }
     }
 
@@ -1167,6 +1182,158 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    // MARK: - App Store Preflight Compliance (AI Consent & Reviewer Demo IAP)
+
+    @MainActor
+    func testAIConsentStoreDefaultsFalsePersistsTransitionsAndBlocksUnconsentedGeminiCalls() async throws {
+        let suiteName = "savvy.ai.consent.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = SaveAIConsentStore(userDefaults: defaults, allowUITestPregrant: false)
+        XCTAssertFalse(store.hasConsented, "Third-party AI consent must default to false before explicit user opt-in")
+
+        // Unconsented AI calls must fail closed before reaching Google Gemini.
+        let aiService = SaveAIService(
+            apiKey: "unit-test-nonempty-key",
+            session: .offlineForTesting,
+            consentStore: store
+        )
+        do {
+            _ = try await aiService.planDecision("Plan a day in Taipei")
+            XCTFail("planDecision must throw SaveAIError.consentRequired when consent has not been granted")
+        } catch let error as SaveAIError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+
+        // Granting consent persists across fresh store instances, and revoking clears it.
+        store.grantConsent()
+        XCTAssertTrue(store.hasConsented)
+        let reloaded = SaveAIConsentStore(userDefaults: defaults, allowUITestPregrant: false)
+        XCTAssertTrue(reloaded.hasConsented)
+
+        reloaded.revokeConsent()
+        XCTAssertFalse(reloaded.hasConsented)
+        store.reloadFromStorage()
+        XCTAssertFalse(store.hasConsented)
+
+        // All 5 locales explicitly disclose Google Gemini and provide distinct copy.
+        for language in AppLanguage.allCases {
+            XCTAssertTrue(
+                SaveAIConsentCopy.title(language: language).contains("Google Gemini"),
+                "Consent title must explicitly name Google Gemini in \(language)"
+            )
+            XCTAssertTrue(
+                SaveAIConsentCopy.summary(language: language).contains("Google Gemini"),
+                "Consent summary must explicitly name Google Gemini in \(language)"
+            )
+            XCTAssertEqual(SaveAIConsentCopy.sharedDataPoints(language: language).count, 3)
+            XCTAssertFalse(SaveAIConsentCopy.agreeButtonTitle(language: language).isEmpty)
+            XCTAssertFalse(SaveAIConsentCopy.declineButtonTitle(language: language).isEmpty)
+            XCTAssertNotNil(SaveAIConsentCopy.reportContentURL(languageCode: language.rawValue))
+        }
+    }
+
+    @MainActor
+    func testReviewerDemoStoreKitActivatesAndRestoresWithoutBackendTokenWhileRealAccountsStayServerAuthoritative() async {
+        XCTAssertEqual(SaveStoreKitService.reviewerDemoOwnerID, ReviewDemo.userId)
+
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let demoSession = SaveEntitlementSession(generation: 1, owner: ReviewDemo.userId)
+        var backendRegisterCalls = 0
+        var finishCalls = 0
+
+        let activeTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            signedRepresentation: "demo.jws.active",
+            expirationDate: now.addingTimeInterval(86_400),
+            revocationDate: nil,
+            transactionID: 1001,
+            originalTransactionID: 1001,
+            finish: { await MainActor.run { finishCalls += 1 } }
+        )
+
+        let demoSuite = "savvy.storekit.demo.test.\(UUID().uuidString)"
+        let demoDefaults = UserDefaults(suiteName: demoSuite)!
+        defer { demoDefaults.removePersistentDomain(forName: demoSuite) }
+
+        let demoService = SaveStoreKitService(
+            registerTransaction: { _ in
+                backendRegisterCalls += 1
+                throw AuthError.reviewerDemoNoToken
+            },
+            currentSession: { demoSession },
+            readEntitlements: { [activeTx] },
+            synchronizePurchases: {},
+            purchasingAvailable: { true },
+            observeUpdates: false,
+            now: { now },
+            isReviewerDemo: { true },
+            userDefaults: demoDefaults,
+            onPurchaseCompletedAnalytics: { _, _, _ in }
+        )
+
+        // 1. Direct purchase activation in Reviewer Demo succeeds locally without backend token sync.
+        let purchaseOutcome = await demoService.activate(activeTx, for: demoSession)
+        XCTAssertEqual(purchaseOutcome, .success)
+        XCTAssertEqual(backendRegisterCalls, 0)
+        XCTAssertEqual(finishCalls, 1)
+        XCTAssertEqual(demoService.serverVerifiedTier, .pro)
+        XCTAssertEqual(demoService.locallyObservedTier, .pro)
+
+        // 2. Restore Purchases in Reviewer Demo syncs StoreKit currentEntitlements cleanly.
+        let restoreOutcome = await demoService.restorePurchases()
+        XCTAssertEqual(restoreOutcome, .success)
+        XCTAssertEqual(backendRegisterCalls, 0)
+        XCTAssertEqual(demoService.serverVerifiedTier, .pro)
+
+        // 3. Expired or revoked Sandbox transactions in Reviewer Demo must NOT grant Pro.
+        let expiredTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            signedRepresentation: "demo.jws.expired",
+            expirationDate: now.addingTimeInterval(-60),
+            revocationDate: nil,
+            transactionID: 1002,
+            originalTransactionID: 1002,
+            finish: {}
+        )
+        let expiredOutcome = await demoService.activate(expiredTx, for: demoSession)
+        if case .failed = expiredOutcome {
+            // Expected
+        } else {
+            XCTFail("Expired Reviewer Demo transaction must fail, got \(expiredOutcome)")
+        }
+        XCTAssertNil(demoService.serverVerifiedTier)
+        XCTAssertEqual(demoService.locallyObservedTier, .free)
+
+        // 4. Real accounts (isReviewerDemo == false) MUST still call backend registration and fail if unreachable.
+        let realSession = SaveEntitlementSession(generation: 2, owner: "did:privy:real-user")
+        var realBackendCalls = 0
+        let realService = SaveStoreKitService(
+            registerTransaction: { _ in
+                realBackendCalls += 1
+                throw URLError(.notConnectedToInternet)
+            },
+            currentSession: { realSession },
+            readEntitlements: { [activeTx] },
+            synchronizePurchases: {},
+            purchasingAvailable: { true },
+            observeUpdates: false,
+            now: { now },
+            isReviewerDemo: { false },
+            userDefaults: demoDefaults,
+            onPurchaseCompletedAnalytics: { _, _, _ in }
+        )
+        let realOutcome = await realService.activate(activeTx, for: realSession)
+        if case .failed = realOutcome {
+            // Expected: real account must never self-grant Pro without backend registration
+        } else {
+            XCTFail("Real account activation must fail when backend registration fails, got \(realOutcome)")
+        }
+        XCTAssertEqual(realBackendCalls, 1)
+        XCTAssertNil(realService.serverVerifiedTier)
+    }
 
     private static func makeAnnualPlan() -> SavvyPaywallPlan {
         let format = Decimal.FormatStyle.Currency(code: "USD", locale: Locale(identifier: "en_US"))

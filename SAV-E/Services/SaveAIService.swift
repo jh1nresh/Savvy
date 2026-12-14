@@ -13,12 +13,15 @@ final class SaveAIService {
     static let defaultModelFallbacks = SAVEProductionConfig.defaultGeminiModelFallbacks
 
     private let geminiTransport: SAVEGeminiTransport
+    private let consentStore: SaveAIConsentStore
 
     init(
         apiKey: String? = nil,
         modelFallbacks: [String] = SaveAIService.defaultModelFallbacks,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        consentStore: SaveAIConsentStore = .shared
     ) {
+        self.consentStore = consentStore
         let resolved = apiKey
             ?? SAVEProductionConfig.clientGeminiAPIKeyIfAllowed()
         self.geminiTransport = SAVEGeminiTransport(
@@ -45,6 +48,7 @@ final class SaveAIService {
 
     /// The Plan tab uses semantic actions rather than itinerary text polish.
     func planDecision(_ prompt: String) async throws -> String {
+        guard consentStore.hasConsented else { throw SaveAIError.consentRequired }
         let json = try await geminiTransport.generateContent(body: Self.planDecisionBody(for: prompt))
         guard let candidates = json["candidates"] as? [[String: Any]],
               let content = candidates.first?["content"] as? [String: Any],
@@ -145,6 +149,11 @@ final class SaveAIService {
                 "maxOutputTokens": 2048
             ]
         ]
+
+        guard consentStore.hasConsented else {
+            if let deterministicDraft { return deterministicDraft }
+            throw SaveAIError.consentRequired
+        }
 
         do {
             let json = try await geminiTransport.generateContent(body: body)
@@ -872,7 +881,8 @@ private extension Array where Element == String {
 
 // MARK: - Errors
 
-enum SaveAIError: LocalizedError {
+enum SaveAIError: LocalizedError, Equatable {
+    case consentRequired
     case apiKeyMissing
     case apiError(Int)
     case emptyResponse
@@ -880,6 +890,8 @@ enum SaveAIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .consentRequired:
+            return "Please review and accept Google Gemini AI data sharing to continue."
         case .apiKeyMissing:
             return "AI isn't configured yet."
         case .apiError(let code):

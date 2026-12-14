@@ -106,6 +106,7 @@ final class SaveStoreKitService {
     private let purchasingAvailable: () -> Bool
     private let now: () -> Date
     private let loadAccountToken: () async throws -> UUID
+    private let isReviewerDemo: () -> Bool
     private let userDefaults: UserDefaults
     private let onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)?
     private let fetchStoreProducts: @MainActor () async throws -> [Product]
@@ -117,6 +118,15 @@ final class SaveStoreKitService {
 
     private static let pendingProductsDefaultsPrefix = "savvy.storekit.pending_purchase_products.v1."
     private static let trackedTransactionIDsDefaultsKey = "savvy.storekit.tracked_purchase_tx_ids.v1"
+    static let reviewerDemoOwnerID = "review-demo"
+
+    private static func defaultIsReviewerDemo() -> Bool {
+        #if SAVE_ENTITLEMENT_HOST_CHECK
+        return false
+        #else
+        return PrivyAuthService.shared.isReviewerDemo
+        #endif
+    }
 
     /// Injected so tests can observe registration without a network call.
     private let registerTransaction: (String) async throws -> SaveEntitlementResponse
@@ -148,6 +158,7 @@ final class SaveStoreKitService {
         loadAccountToken: @escaping () async throws -> UUID = {
             try await SupabaseService.shared.fetchPurchaseAccountToken()
         },
+        isReviewerDemo: @escaping () -> Bool = { SaveStoreKitService.defaultIsReviewerDemo() },
         userDefaults: UserDefaults = .standard,
         onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)? = nil,
         fetchStoreProducts: @escaping @MainActor () async throws -> [Product] = {
@@ -161,6 +172,7 @@ final class SaveStoreKitService {
         self.synchronizePurchases = synchronizePurchases
         self.purchasingAvailable = purchasingAvailable
         self.loadAccountToken = loadAccountToken
+        self.isReviewerDemo = isReviewerDemo
         self.now = now
         self.userDefaults = userDefaults
         self.onPurchaseCompletedAnalytics = onPurchaseCompletedAnalytics
@@ -255,8 +267,16 @@ final class SaveStoreKitService {
             return .unavailable
         }
         do {
-            let token = try await purchaseAccountToken(for: session)
-            let result = try await product.purchase(options: [.appAccountToken(token)])
+            let result: Product.PurchaseResult
+            if isReviewerDemo() && session.owner == Self.reviewerDemoOwnerID {
+                // App Review demo has no Privy JWT for backend token binding; run
+                // StoreKit 2's real Sandbox purchase sheet directly instead of failing
+                // with `AuthError.reviewerDemoNoToken`.
+                result = try await product.purchase()
+            } else {
+                let token = try await purchaseAccountToken(for: session)
+                result = try await product.purchase(options: [.appAccountToken(token)])
+            }
             guard isCurrent(session) else {
                 Self.recordFunnelPurchaseFailed(productID: product.id, reason: "session_changed", accountID: session.owner)
                 return sessionChangedOutcome
@@ -535,6 +555,14 @@ final class SaveStoreKitService {
             }
             return .unavailable
         }
+        if isReviewerDemo() && session.owner == Self.reviewerDemoOwnerID {
+            return await activateReviewerDemoTransaction(
+                transaction,
+                for: session,
+                isRestore: isRestore,
+                reportAnalytics: reportAnalytics
+            )
+        }
         do {
             let response = try await registerTransaction(transaction.signedRepresentation)
             guard isCurrent(session) else {
@@ -611,6 +639,56 @@ final class SaveStoreKitService {
             }
             return .failed(message)
         }
+    }
+
+    /// Reviewer Demo has no Privy JWT, so backend `/v0/entitlements/apple`
+    /// registration cannot authenticate. Reflect locally verified StoreKit 2
+    /// Sandbox entitlements cleanly while keeping real accounts 100% server-authoritative.
+    private func activateReviewerDemoTransaction(
+        _ transaction: SaveStoreTransaction,
+        for session: SaveEntitlementSession,
+        isRestore: Bool,
+        reportAnalytics: Bool
+    ) async -> PurchaseOutcome {
+        let isActive = transaction.revocationDate == nil
+            && (transaction.expirationDate.map { $0 > now() } ?? false)
+        if isActive, let expiry = transaction.expirationDate {
+            purchasedProductIDs.insert(transaction.productID)
+            registeredTier = .pro
+            registeredTierValidUntil = min(expiry, now().addingTimeInterval(300))
+            lastError = nil
+        } else {
+            purchasedProductIDs.remove(transaction.productID)
+            registeredTier = nil
+            registeredTierValidUntil = nil
+        }
+        await transaction.finish()
+        guard isCurrent(session) else {
+            if reportAnalytics && !isRestore {
+                Self.recordFunnelPurchaseFailed(productID: transaction.productID, reason: "session_changed", accountID: session.owner)
+            }
+            return sessionChangedOutcome
+        }
+        if isActive {
+            if let owner = session.owner, !isRestore {
+                clearPendingPurchase(productID: transaction.productID, owner: owner)
+            }
+            if reportAnalytics && (isRestore || !hasTrackedPurchaseCompletion(for: transaction)) {
+                if !isRestore {
+                    markPurchaseCompletionTracked(for: transaction)
+                }
+                recordPurchaseCompletedAnalytics(
+                    productID: transaction.productID,
+                    isRestore: isRestore,
+                    accountID: session.owner
+                )
+            }
+            return .success
+        }
+        if reportAnalytics && !isRestore {
+            Self.recordFunnelPurchaseFailed(productID: transaction.productID, reason: "inactive_subscription", accountID: session.owner)
+        }
+        return .failed("This subscription is not active. Please check your Apple subscriptions.")
     }
 
     // MARK: - Funnel Telemetry Helpers

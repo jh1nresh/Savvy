@@ -27,6 +27,9 @@ final class ProfileViewModel: ObservableObject {
     private let updateProfileRemotely: (UserProfile) async throws -> Void
     private let currentUserIDProvider: () -> String?
     private let reviewerDemoProvider: () -> Bool
+    private let clearReviewerDemoData: () -> Void
+    private let signOutReviewerDemo: (() async -> Void)?
+    private let reviewerDemoHasProProvider: () -> Bool
     private var loadedUserID: String?
     // A live request owns its intent across Profile instances in this process.
     // A process restart naturally has no lease and can recover the durable scope.
@@ -43,7 +46,10 @@ final class ProfileViewModel: ObservableObject {
         fetchProfileRemotely: ((String) async throws -> UserProfile?)? = nil,
         updateProfileRemotely: ((UserProfile) async throws -> Void)? = nil,
         currentUserIDProvider: @escaping () -> String? = { PrivyAuthService.shared.currentUserId },
-        reviewerDemoProvider: @escaping () -> Bool = { PrivyAuthService.shared.isReviewerDemo }
+        reviewerDemoProvider: @escaping () -> Bool = { PrivyAuthService.shared.isReviewerDemo },
+        clearReviewerDemoData: @escaping () -> Void = { ReviewDemoStorage.clearIsolatedDemoData() },
+        signOutReviewerDemo: (() async -> Void)? = nil,
+        reviewerDemoHasProProvider: @escaping () -> Bool = { !SaveStoreKitService.shared.purchasedProductIDs.isEmpty }
     ) {
         self.supabaseService = supabaseService
         self.accountDeletionService = accountDeletionService
@@ -60,6 +66,9 @@ final class ProfileViewModel: ObservableObject {
         }
         self.currentUserIDProvider = currentUserIDProvider
         self.reviewerDemoProvider = reviewerDemoProvider
+        self.clearReviewerDemoData = clearReviewerDemoData
+        self.signOutReviewerDemo = signOutReviewerDemo
+        self.reviewerDemoHasProProvider = reviewerDemoHasProProvider
         self.authService = PrivyAuthService.shared
     }
 
@@ -159,6 +168,7 @@ final class ProfileViewModel: ObservableObject {
 
     private func fetchIdentity(migratingLegacyAvatar: Bool) async {
         if reviewerDemoProvider() {
+            profile.isPremium = reviewerDemoHasProProvider()
             errorMessage = nil
             return
         }
@@ -375,7 +385,20 @@ final class ProfileViewModel: ObservableObject {
     }
 
     func deleteAccount() async -> Bool {
-        guard !isDeletingAccount, !isSwitchingAccount, !reviewerDemoProvider() else { return false }
+        guard !isDeletingAccount, !isSwitchingAccount else { return false }
+        if reviewerDemoProvider() {
+            isDeletingAccount = true
+            errorMessage = nil
+            defer { isDeletingAccount = false }
+            clearReviewerDemoData()
+            if let signOutReviewerDemo {
+                await signOutReviewerDemo()
+            } else {
+                await authService.signOut()
+            }
+            resetForCurrentSession()
+            return true
+        }
         isDeletingAccount = true
         errorMessage = nil
         var activeIntentID: UUID?

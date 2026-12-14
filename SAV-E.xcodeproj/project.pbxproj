@@ -89,6 +89,7 @@
 		5391C822BB6EB26048D13148 /* SAVEProAccessPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1CF74D6B822E4FE488B22EA /* SAVEProAccessPolicy.swift */; };
 		56C5457A0EB4D52E64A1364C /* SharedPlacePost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943B8612F029FD512613702A /* SharedPlacePost.swift */; };
 		57A3DFDA5F8B302117DD7816 /* SaveFunnelAnalytics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34CC67228223394844376268 /* SaveFunnelAnalytics.swift */; };
+		A1C0E5E10000000000000002 /* SaveAIConsentStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0E5E10000000000000001 /* SaveAIConsentStore.swift */; };
 		57E8DF73087D818758660998 /* SocialCaptionVenueExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D874F1D0FD76DECBCE8398FF /* SocialCaptionVenueExtractor.swift */; };
 		59C30B064EFB02633D78B5A4 /* PocketCityForecast.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33F54434C7C3C426A11CC47 /* PocketCityForecast.swift */; };
 		5B518C5E297755F671619B7A /* SaveInkLegacyStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3BC97FBD160B5D7A128ADB3 /* SaveInkLegacyStorage.swift */; };
@@ -428,6 +429,7 @@
 		33940014B7E9BB8072DC45FE /* SAVEUISmokeHarnessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SAVEUISmokeHarnessTests.swift; sourceTree = "<group>"; };
 		3493C1788C251ADA1D9EF02E /* LivePublicDiscoveryDataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePublicDiscoveryDataTests.swift; sourceTree = "<group>"; };
 		34CC67228223394844376268 /* SaveFunnelAnalytics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveFunnelAnalytics.swift; sourceTree = "<group>"; };
+		A1C0E5E10000000000000001 /* SaveAIConsentStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveAIConsentStore.swift; sourceTree = "<group>"; };
 		3583981E50146631D488BF56 /* TripPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripPersistence.swift; sourceTree = "<group>"; };
 		367F5599ADEF24B59D31AE6F /* SaveMemoryBadge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveMemoryBadge.swift; sourceTree = "<group>"; };
 		36D7889CA953FA30708B02B0 /* DemoTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoTheme.swift; sourceTree = "<group>"; };
@@ -901,6 +903,7 @@
 				CF327EE5BF2F3299F2DAD7E1 /* PrivyAuthService.swift */,
 				BF1F2705D6D9ECEFEFE4D199 /* ReviewDemoService.swift */,
 				1C532766588F4596C67241C0 /* SaveAddressLocality.swift */,
+				A1C0E5E10000000000000001 /* SaveAIConsentStore.swift */,
 				51DF55BE93F14D29CE673F5D /* SaveAIService.swift */,
 				1BEC86997552AA3819BFF7B6 /* SaveAppStoreReviewPrompt.swift */,
 				BB059ACA1B83F96F5A91A172 /* SaveDayRhythmScheduler.swift */,
@@ -1858,6 +1861,7 @@
 				1837486BF51CD18409C76A78 /* SaveDisplayTitle.swift in Sources */,
 				4B3A5A9E6B264207FA98A5D9 /* SaveEntitlementStore.swift in Sources */,
 				57A3DFDA5F8B302117DD7816 /* SaveFunnelAnalytics.swift in Sources */,
+				A1C0E5E10000000000000002 /* SaveAIConsentStore.swift in Sources */,
 				E3D819C012DD625873A9DAFB /* SaveHomeSearch.swift in Sources */,
 				5B518C5E297755F671619B7A /* SaveInkLegacyStorage.swift in Sources */,
 				8F19E2D31087563F35CA0A16 /* SaveLLMClient.swift in Sources */,

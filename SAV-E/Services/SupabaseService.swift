@@ -161,15 +161,22 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
     private let apiBaseURL: String?
     private let session: URLSession
     private let accessTokenProvider: (() async throws -> String)?
+    private let aiConsentCheck: () -> Bool
 
     convenience init() {
         self.init(apiBaseURL: SAVEProductionConfig.URLConfigValue(for: ["SAVE_API_URL", "WANDERLY_API_URL"]))
     }
 
-    init(apiBaseURL: String?, session: URLSession = .shared, accessTokenProvider: (() async throws -> String)? = nil) {
+    init(
+        apiBaseURL: String?,
+        session: URLSession = .shared,
+        accessTokenProvider: (() async throws -> String)? = nil,
+        aiConsentCheck: @escaping () -> Bool = { SaveAIConsentStore.shared.hasConsented }
+    ) {
         self.apiBaseURL = apiBaseURL
         self.session = session
         self.accessTokenProvider = accessTokenProvider
+        self.aiConsentCheck = aiConsentCheck
     }
 
     func startAnalysis(id: UUID) async throws -> UUID? {
@@ -181,6 +188,9 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
     }
 
     func analyzeSocialCaption(caption: String, ocrText: String?) async throws -> SocialSemanticResult {
+        guard aiConsentCheck() else {
+            throw SaveAIConsentError.consentRequired
+        }
         if let context = SAVEAnalysisScope.current {
             try await context.checkAllowed()
             var fields: [String: Any] = ["caption": caption]
@@ -797,6 +807,9 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
     }
 
     func recoverSourceOnlyReviewCandidates(captureId: UUID, workflowRunId: UUID? = nil, explicitRetry: Bool = false) async throws -> SourceSearchRecoveryResult {
+        guard aiConsentCheck() else {
+            throw SaveAIConsentError.consentRequired
+        }
         try await SAVEAnalysisScope.current?.checkAllowed()
         guard isConfigured else { return SourceSearchRecoveryResult(createdCandidates: [], sourceResolution: nil) }
 
@@ -1067,6 +1080,9 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
 #endif
 
     func queryAssistant(_ payload: SaveAssistantQueryRequest) async throws -> SaveAssistantQueryResponse {
+        guard aiConsentCheck() else {
+            throw SaveAIConsentError.consentRequired
+        }
         let body = try JSONEncoder().encode(payload)
         let data: Data
         do {

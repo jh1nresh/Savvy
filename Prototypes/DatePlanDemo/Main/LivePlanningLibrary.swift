@@ -5728,8 +5728,12 @@ struct LiveGroundedAssistantSheet: View {
     @State private var inFlightTask: Task<Void, Never>?
     @State private var copiedTaxiAddress = false
     @State private var copyFeedbackTask: Task<Void, Never>?
+    @State private var aiConsentStore = SaveAIConsentStore.shared
+    @State private var showAIConsentSheet = false
+    @State private var pendingConsentedQuery: String?
     @FocusState private var inputFocused: Bool
     @Environment(\.appLanguageSettings) private var language
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5811,6 +5815,21 @@ struct LiveGroundedAssistantSheet: View {
                                             .background(EditsPalette.card, in: Capsule())
                                             .accessibilityIdentifier("live.ai.sourceBadge")
                                     }
+                                }
+                                if activeReply != nil,
+                                   let reportURL = SaveAIConsentCopy.reportContentURL(languageCode: language.language.rawValue) {
+                                    Button {
+                                        openURL(reportURL)
+                                    } label: {
+                                        Label(
+                                            SaveAIConsentCopy.reportContentTitle(language: language.language),
+                                            systemImage: "flag"
+                                        )
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(EditsPalette.muted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("live.ai.reportContent")
                                 }
                             }
 
@@ -5901,6 +5920,26 @@ struct LiveGroundedAssistantSheet: View {
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
         }
+        .sheet(isPresented: $showAIConsentSheet) {
+            SaveAIConsentSheet(
+                consentStore: aiConsentStore,
+                onAgree: {
+                    let pending = pendingConsentedQuery
+                    pendingConsentedQuery = nil
+                    showAIConsentSheet = false
+                    if let pending {
+                        submitQuery(pending)
+                    }
+                },
+                onDecline: {
+                    pendingConsentedQuery = nil
+                    showAIConsentSheet = false
+                }
+            )
+            .environment(\.appLanguageSettings, language)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .accessibilityElement(children: .contain).accessibilityIdentifier("live.ai.sheet")
     }
 
@@ -5975,6 +6014,12 @@ struct LiveGroundedAssistantSheet: View {
         }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        guard aiConsentStore.hasConsented else {
+            inputFocused = false
+            pendingConsentedQuery = trimmed
+            showAIConsentSheet = true
+            return
+        }
 
         inputFocused = false
         inFlightTask?.cancel()

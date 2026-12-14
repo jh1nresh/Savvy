@@ -25,7 +25,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_REPO_ROOT = resolve(__dirname, "../..");
 
 /**
- * Known cross-boundary drift present on `main` prior to P0-1 integration.
+ * Known cross-boundary drift remaining after P0-1 integration.
+ * (Social domain parity and saveSocialSelection dishes handoff were fixed in P0-1
+ * and are now hard-enforced at 0 drift.)
  *
  * Ratchet semantics:
  * - Any NEW drift not listed here ALWAYS fails (exit 1).
@@ -34,19 +36,8 @@ export const DEFAULT_REPO_ROOT = resolve(__dirname, "../..");
  *   including entries still present from this baseline.
  */
 export const KNOWN_DRIFT = Object.freeze({
-  socialDomainsIosOnly: Object.freeze([
-    "dianping.com",
-    "dpurl.cn",
-    "ele.me",
-    "iesdouyin.com",
-    "meituan.com",
-  ]),
-  socialDomainsBackendOnly: Object.freeze([
-    "twitter.com",
-    "x.com",
-    "youtu.be",
-    "youtube.com",
-  ]),
+  socialDomainsIosOnly: Object.freeze([]),
+  socialDomainsBackendOnly: Object.freeze([]),
   candidateFieldsBackendOnly: Object.freeze([
     "googlePlaceId",
     "mapUrl",
@@ -58,7 +49,7 @@ export const KNOWN_DRIFT = Object.freeze({
     "locationProvider",
     "providerMapUrl",
   ]),
-  shareExtensionHardcodedEmptyDishes: true,
+  shareExtensionHardcodedEmptyDishes: false,
 });
 
 export const REQUIRED_MEMORY_META_FIELDS = Object.freeze([
@@ -599,11 +590,13 @@ export function checkSocialDomainParity({
   const errors = [];
   const warnings = [];
 
-  const backendRaw = extractTsStringArray(backendSessionsTs, "socialDomains");
+  const backendRaw =
+    extractTsStringArray(backendSessionsTs, "shareExtensionSocialDomains") ??
+    extractTsStringArray(backendSessionsTs, "socialDomains");
   const iosRaw = extractSwiftSocialDomains(shareViewControllerSwift);
 
   if (!backendRaw || backendRaw.length === 0) {
-    errors.push("Could not parse `socialDomains` from backend/src/shareExtensionSessions.ts");
+    errors.push("Could not parse `shareExtensionSocialDomains` / `socialDomains` from backend/src/shareExtensionSessions.ts");
   }
   if (!iosRaw || iosRaw.length === 0) {
     errors.push("Could not parse `isSocialURL` domains from SAV-EShareExtension/ShareViewController.swift");

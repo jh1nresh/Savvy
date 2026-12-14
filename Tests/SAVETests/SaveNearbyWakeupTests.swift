@@ -44,6 +44,7 @@ final class SaveNearbyWakeupTests: XCTestCase {
         longitude: Double = 121.5658,
         status: PlaceStatus = .wantToGo,
         sourcePlatform: SourcePlatform = .instagram,
+        coordinateSystem: PlaceCoordinateSystem? = nil,
         createdAt: Date = SaveNearbyWakeupTests.fixedDate(year: 2026, month: 4, day: 15, hour: 14, minute: 0),
         openingPeriods: [SavePlaceOpeningPeriod]? = nil,
         bookingUrl: String? = nil,
@@ -59,6 +60,7 @@ final class SaveNearbyWakeupTests: XCTestCase {
             category: .cafe,
             status: status,
             sourcePlatform: sourcePlatform,
+            coordinateSystem: coordinateSystem,
             createdAt: createdAt,
             mergedPlaceIDs: mergedPlaceIDs,
             openingPeriods: openingPeriods,
@@ -685,6 +687,153 @@ final class SaveNearbyWakeupTests: XCTestCase {
         XCTAssertEqual(fakeMonitor.monitoredRegions.count, 0)
         XCTAssertFalse(fakeMonitor.isMonitoringSignificantChanges)
         XCTAssertEqual(enabledManager.monitoredPlaceCount, 0)
+    }
+
+    func testPlannerNormalizesGCJ02AndBD09CoordinatesToWGS84BeforeCreatingGeofences() {
+        // Shanghai coordinates where GCJ-02 and BD-09 differ from WGS-84 by hundreds of meters (>200m fence radius).
+        let amapPlace = makePlace(
+            name: "Shanghai Amap Cafe",
+            latitude: 31.2304,
+            longitude: 121.4737,
+            coordinateSystem: .gcj02
+        )
+        let baiduPlace = makePlace(
+            name: "Shanghai Baidu Bakery",
+            latitude: 31.2304,
+            longitude: 121.4737,
+            coordinateSystem: .bd09
+        )
+
+        let amapWGS84 = amapPlace.wgs84Coordinate
+        let baiduWGS84 = baiduPlace.wgs84Coordinate
+
+        // Confirm test fixture actually has a >200m datum shift so the regression assertion is non-trivial.
+        let amapShiftMeters = CLLocation(latitude: amapPlace.latitude, longitude: amapPlace.longitude)
+            .distance(from: CLLocation(latitude: amapWGS84.latitude, longitude: amapWGS84.longitude))
+        let baiduShiftMeters = CLLocation(latitude: baiduPlace.latitude, longitude: baiduPlace.longitude)
+            .distance(from: CLLocation(latitude: baiduWGS84.latitude, longitude: baiduWGS84.longitude))
+        XCTAssertGreaterThan(amapShiftMeters, SaveNearbyWakeupPolicy.defaultFenceRadiusMeters)
+        XCTAssertGreaterThan(baiduShiftMeters, SaveNearbyWakeupPolicy.defaultFenceRadiusMeters)
+
+        let plan = SaveNearbyWakeupFencePlanner.planFences(
+            places: [amapPlace, baiduPlace],
+            anchor: amapWGS84
+        )
+        let regionsByID = Dictionary(uniqueKeysWithValues: plan.makeCircularRegions().map { ($0.identifier, $0) })
+
+        let amapRegion = regionsByID[SaveNearbyWakeupPolicy.placeRegionIdentifier(for: amapPlace.id)]
+        XCTAssertNotNil(amapRegion)
+        XCTAssertEqual(amapRegion?.center.latitude ?? 0, amapWGS84.latitude, accuracy: 1e-6)
+        XCTAssertEqual(amapRegion?.center.longitude ?? 0, amapWGS84.longitude, accuracy: 1e-6)
+
+        let baiduRegion = regionsByID[SaveNearbyWakeupPolicy.placeRegionIdentifier(for: baiduPlace.id)]
+        XCTAssertNotNil(baiduRegion)
+        XCTAssertEqual(baiduRegion?.center.latitude ?? 0, baiduWGS84.latitude, accuracy: 1e-6)
+        XCTAssertEqual(baiduRegion?.center.longitude ?? 0, baiduWGS84.longitude, accuracy: 1e-6)
+
+        // Anchor at amapWGS84 should see amapPlace at ~0m (not shifted by the GCJ-02 offset).
+        XCTAssertEqual(plan.placeFences.first?.placeID, amapPlace.id)
+        XCTAssertLessThan(plan.placeFences.first?.distanceMeters ?? .infinity, 1.0)
+    }
+
+    func testDeniedNotificationPermissionDisablesRemindersPreservesBudgetsAndSurfacesRecoveryCopy() async {
+        let suiteName = "savvy.wakeup.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let stateStore = InMemorySaveNearbyWakeupStateStore()
+        let fakeMonitor = FakeGeofenceMonitor(
+            lastKnownLocation: CLLocation(latitude: Self.taipeiAnchor.latitude, longitude: Self.taipeiAnchor.longitude)
+        )
+        let fakeScheduler = FakeWakeupNotificationScheduler()
+        fakeScheduler.authStatus = .denied
+        let now = Self.fixedDate(hour: 14, minute: 0) // Wed 14:00
+
+        let openPlace1 = makePlace(
+            name: "Open Cafe 1",
+            latitude: 25.0331,
+            longitude: 121.5655,
+            openingPeriods: [SavePlaceOpeningPeriod(day: 3, openMinutes: 9 * 60, closeMinutes: 21 * 60)]
+        )
+        let openPlace2 = makePlace(
+            name: "Open Cafe 2",
+            latitude: 25.0335,
+            longitude: 121.5659,
+            openingPeriods: [SavePlaceOpeningPeriod(day: 3, openMinutes: 9 * 60, closeMinutes: 21 * 60)]
+        )
+
+        let manager = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: stateStore,
+            monitor: fakeMonitor,
+            notificationScheduler: fakeScheduler,
+            nowProvider: { now },
+            calendarProvider: { Self.utcCalendar },
+            languageProvider: { .english }
+        )
+
+        // Opting in when notification permission is denied must keep reminders disabled and monitor 0 regions.
+        let enabledResult = await manager.setEnabled(true, places: [openPlace1, openPlace2], ownerID: "user-1")
+        XCTAssertFalse(enabledResult)
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertTrue(manager.blockedByDeniedNotifications)
+        XCTAssertFalse(defaults.bool(forKey: SaveNearbyWakeupManager.enabledDefaultsKey))
+        XCTAssertEqual(manager.notificationAuthorizationStatus, .denied)
+        XCTAssertEqual(fakeMonitor.monitoredRegions.count, 0)
+        XCTAssertFalse(fakeMonitor.isMonitoringSignificantChanges)
+
+        // Denied notification copy surfaces iOS Settings guidance even when Always location is granted.
+        let deniedEN = SaveNearbyWakeupCopy.toggleDetail(
+            enabled: false,
+            isEligible: true,
+            authorizationStatus: .authorizedAlways,
+            notificationAuthorizationStatus: .denied,
+            language: .english
+        )
+        XCTAssertTrue(deniedEN.contains("Notifications are off in iOS Settings"))
+        let deniedZH = SaveNearbyWakeupCopy.toggleDetail(
+            enabled: true,
+            isEligible: true,
+            authorizationStatus: .authorizedAlways,
+            notificationAuthorizationStatus: .denied,
+            language: .traditionalChinese
+        )
+        XCTAssertTrue(deniedZH.contains("通知權限未開啟"))
+
+        // If reminders were previously enabled and notifications are later revoked in iOS Settings,
+        // region entry must suppress WITHOUT consuming cooldown/daily-cap/7-day-mute budgets.
+        defaults.set(true, forKey: SaveNearbyWakeupManager.enabledDefaultsKey)
+        let previouslyEnabled = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: stateStore,
+            monitor: fakeMonitor,
+            notificationScheduler: fakeScheduler,
+            nowProvider: { now },
+            calendarProvider: { Self.utcCalendar },
+            languageProvider: { .english }
+        )
+        previouslyEnabled.syncMonitoredPlaces([openPlace1, openPlace2], ownerID: "user-1")
+
+        let suppressed = await previouslyEnabled.processRegionEntry(
+            regionIdentifier: SaveNearbyWakeupPolicy.placeRegionIdentifier(for: openPlace1.id),
+            locationSpeed: 1.0
+        )
+        XCTAssertEqual(suppressed, .suppressedNotificationsDenied)
+        XCTAssertEqual(fakeScheduler.scheduledContents.count, 0)
+        XCTAssertTrue(stateStore.load().recentFireTimestamps.isEmpty)
+        XCTAssertTrue(stateStore.load().mutedPlacesUntil.isEmpty)
+
+        // Once the user re-enables notifications in iOS Settings, the very next entry succeeds.
+        fakeScheduler.authStatus = .authorized
+        let delivered = await previouslyEnabled.processRegionEntry(
+            regionIdentifier: SaveNearbyWakeupPolicy.placeRegionIdentifier(for: openPlace1.id),
+            locationSpeed: 1.0
+        )
+        guard case .notify(let content) = delivered else {
+            return XCTFail("Expected delivery after notifications re-authorized, got \(delivered)")
+        }
+        XCTAssertEqual(content.payload.placeID, openPlace1.id)
+        XCTAssertEqual(fakeScheduler.scheduledContents.count, 1)
     }
 
     // MARK: - 7. /100x Hot-Path Latency Benchmark (N=500 & N=2,000)

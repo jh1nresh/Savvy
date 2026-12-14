@@ -229,12 +229,18 @@ nonisolated enum SaveNearbyWakeupFencePlanner {
         seenIDs.reserveCapacity(places.count)
         for place in places {
             guard place.status != .visited,
-                  SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: place.latitude, longitude: place.longitude),
+                  SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: place.latitude, longitude: place.longitude) else { continue }
+            let wgs84 = ChinaCoordinateTransform.wgs84Coordinate(
+                latitude: place.latitude,
+                longitude: place.longitude,
+                coordinateSystem: (place.coordinateSystem ?? .wgs84).rawValue
+            )
+            guard SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: wgs84.latitude, longitude: wgs84.longitude),
                   seenIDs.insert(place.id).inserted else { continue }
             points.append(SaveNearbyWakeupGeoPoint(
                 placeID: place.id,
-                latitude: place.latitude,
-                longitude: place.longitude
+                latitude: wgs84.latitude,
+                longitude: wgs84.longitude
             ))
         }
         return points
@@ -751,6 +757,7 @@ nonisolated struct SaveNearbyWakeupState: Codable, Equatable, Sendable {
 nonisolated enum SaveNearbyWakeupDecision: Equatable, Sendable {
     case notify(SaveNearbyWakeupNotificationContent)
     case suppressedDisabled
+    case suppressedNotificationsDenied
     case suppressedVisited
     case suppressedInvalidCoordinate
     case suppressedFastTransit(speedMetersPerSecond: Double)
@@ -853,7 +860,9 @@ struct SaveNearbyWakeupStateMachine: Sendable {
         guard place.status != .visited else {
             return .suppressedVisited
         }
-        guard SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: place.latitude, longitude: place.longitude) else {
+        let wgs84 = place.wgs84Coordinate
+        guard SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: place.latitude, longitude: place.longitude),
+              SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: wgs84.latitude, longitude: wgs84.longitude) else {
             return .suppressedInvalidCoordinate
         }
         if let speed = locationSpeed,
@@ -1113,6 +1122,7 @@ nonisolated enum SaveNearbyWakeupCopy {
         enabled: Bool,
         isEligible: Bool,
         authorizationStatus: CLAuthorizationStatus,
+        notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined,
         language: AppLanguage
     ) -> String {
         if !isEligible {
@@ -1122,6 +1132,15 @@ nonisolated enum SaveNearbyWakeupCopy {
                 simplifiedChinese: "收藏至少 2 个地点即可开启本机路过提醒。",
                 japanese: "2件以上保存すると、端末内での近くのリマインダーを有効にできます。",
                 korean: "장소를 2곳 이상 저장하면 기기 내 근처 알림을 켤 수 있어요."
+            )
+        }
+        if notificationAuthorizationStatus == .denied {
+            return language.localized(
+                english: "Notifications are off in iOS Settings. Allow notifications to receive nearby reminders.",
+                traditionalChinese: "iOS 通知權限未開啟。請在設定中允許通知以接收路過提醒。",
+                simplifiedChinese: "iOS 通知权限未开启。请在设置中允许通知以接收路过提醒。",
+                japanese: "iOS設定で通知がオフです。近くのリマインダーを受け取るには通知を許可してください。",
+                korean: "iOS 설정에서 알림이 꺼져 있어요. 근처 알림을 받으려면 설정에서 알림을 허용해 주세요."
             )
         }
         if enabled {
@@ -1184,6 +1203,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
     @Published private(set) var isEnabled: Bool
     @Published private(set) var monitoredPlaceCount: Int = 0
     @Published private(set) var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var blockedByDeniedNotifications: Bool = false
     @Published private(set) var pendingOpenedPlaceID: UUID?
 
     private let userDefaults: UserDefaults
@@ -1261,6 +1281,18 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
     // MARK: - Opt-In Controls
 
+    func refreshNotificationAuthorizationStatus() async {
+        let status = await notificationScheduler.authorizationStatus()
+        notificationAuthorizationStatus = status
+        if status == .denied {
+            if isEnabled {
+                blockedByDeniedNotifications = true
+            }
+        } else {
+            blockedByDeniedNotifications = false
+        }
+    }
+
     /// Explicitly turns nearby reminders ON or OFF from Settings/Profile.
     /// NEVER called on cold launch; requires >= 2 saved places before requesting permissions.
     @discardableResult
@@ -1272,6 +1304,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
     ) async -> Bool {
         if !enabled {
             isEnabled = false
+            blockedByDeniedNotifications = false
             userDefaults.set(false, forKey: Self.enabledDefaultsKey)
             stopAllMonitoring()
             return false
@@ -1279,19 +1312,30 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
         guard SaveNearbyWakeupPolicy.isOptInEligible(savedPlacesCount: places.count) else {
             isEnabled = false
+            blockedByDeniedNotifications = false
             userDefaults.set(false, forKey: Self.enabledDefaultsKey)
             return false
         }
 
         let grantedNotifications = await notificationScheduler.requestAuthorization()
-        notificationAuthorizationStatus = await notificationScheduler.authorizationStatus()
+        let status = await notificationScheduler.authorizationStatus()
+        notificationAuthorizationStatus = status
 
+        guard grantedNotifications && status != .denied else {
+            isEnabled = false
+            blockedByDeniedNotifications = true
+            userDefaults.set(false, forKey: Self.enabledDefaultsKey)
+            stopAllMonitoring()
+            return false
+        }
+
+        blockedByDeniedNotifications = false
         _ = LocationService.shared.requestAlwaysAuthorizationIfEligible(savedPlacesCount: places.count)
 
         isEnabled = true
         userDefaults.set(true, forKey: Self.enabledDefaultsKey)
         syncMonitoredPlaces(places, ownerID: ownerID, anchorLocation: currentLocation)
-        return grantedNotifications
+        return true
     }
 
     // MARK: - Sync & Fence Rotation
@@ -1332,6 +1376,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         guard didSwitchOrSignOut else { return }
 
         pendingOpenedPlaceID = nil
+        blockedByDeniedNotifications = false
         cachedPlacesByID = [:]
         cachedGeoPoints = []
         lastAnchorCoordinate = nil
@@ -1444,6 +1489,13 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         locationSpeed: CLLocationSpeed? = nil
     ) async -> SaveNearbyWakeupDecision {
         guard isEnabled else { return .suppressedDisabled }
+        let notifStatus = await notificationScheduler.authorizationStatus()
+        notificationAuthorizationStatus = notifStatus
+        guard notifStatus != .denied else {
+            blockedByDeniedNotifications = true
+            return .suppressedNotificationsDenied
+        }
+        blockedByDeniedNotifications = false
         guard let placeID = SaveNearbyWakeupPolicy.placeID(fromRegionIdentifier: regionIdentifier) else {
             return .suppressedInvalidCoordinate
         }

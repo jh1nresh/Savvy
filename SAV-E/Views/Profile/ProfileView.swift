@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import UserNotifications
 
 #if SAVVY_MAIN_APP
 private enum ProfileEditsPalette {
@@ -300,6 +301,7 @@ private enum OfflineVaultLoadState: Equatable {
 struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appLanguageSettings) private var languageSettings
     @StateObject private var viewModel = ProfileViewModel()
     @State private var showEditProfile = false
@@ -868,8 +870,15 @@ struct ProfileView: View {
         let places = passportPlaces
         let isEligible = SaveNearbyWakeupPolicy.isOptInEligible(savedPlacesCount: places.count)
         let authStatus = locationService.authorizationStatus
-        let needsSettingsLink = nearbyWakeupManager.isEnabled
-            && (authStatus == .denied || authStatus == .restricted || authStatus == .authorizedWhenInUse)
+        let notifStatus = nearbyWakeupManager.notificationAuthorizationStatus
+        let showNotificationsDenied = isEligible
+            && (nearbyWakeupManager.blockedByDeniedNotifications || (nearbyWakeupManager.isEnabled && notifStatus == .denied))
+        let effectiveNotifStatus: UNAuthorizationStatus = showNotificationsDenied
+            ? .denied
+            : (notifStatus == .denied ? .notDetermined : notifStatus)
+        let needsSettingsLink = showNotificationsDenied
+            || (nearbyWakeupManager.isEnabled
+                && (authStatus == .denied || authStatus == .restricted || authStatus == .authorizedWhenInUse))
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 12) {
@@ -886,6 +895,7 @@ struct ProfileView: View {
                         enabled: nearbyWakeupManager.isEnabled,
                         isEligible: isEligible,
                         authorizationStatus: authStatus,
+                        notificationAuthorizationStatus: effectiveNotifStatus,
                         language: languageSettings.language
                     ))
                     .font(.system(size: 12))
@@ -935,6 +945,15 @@ struct ProfileView: View {
             }
         }
         .padding(.vertical, 8)
+        .task {
+            await nearbyWakeupManager.refreshNotificationAuthorizationStatus()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task {
+                await nearbyWakeupManager.refreshNotificationAuthorizationStatus()
+            }
+        }
     }
 
     private var offlineVaultCachedPlaces: [Place] {

@@ -45,7 +45,11 @@ struct SavvyPaywallView: View {
             let safeTop = proxy.safeAreaInsets.top.isFinite ? max(0, proxy.safeAreaInsets.top) : 0
             let safeBottom = proxy.safeAreaInsets.bottom.isFinite ? max(0, proxy.safeAreaInsets.bottom) : 0
             let fullHeight = viewportHeight + safeTop + safeBottom
-            let heroHeight = min(max(fullHeight * 0.34, 248), 316)
+            let heroHeight = SavvyPaywallLayoutMetrics.heroHeight(
+                fullHeight: fullHeight,
+                safeTop: safeTop
+            )
+            let bottomPadding = SavvyPaywallLayoutMetrics.bottomContentPadding(safeBottom: safeBottom)
 
             ZStack(alignment: .topTrailing) {
                 Color.white
@@ -59,7 +63,7 @@ struct SavvyPaywallView: View {
                             isPurchased: isPurchased
                         )
 
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
                             if isPurchased {
                                 SavvyPaywallPurchasedSection(onDone: dismissPaywall)
                                     .padding(.top, SaveSpace.xs)
@@ -79,7 +83,7 @@ struct SavvyPaywallView: View {
                         }
                         .padding(.horizontal, SaveLayout.screenMargin)
                         .padding(.top, -10)
-                        .padding(.bottom, max(safeBottom, SaveSpace.md))
+                        .padding(.bottom, bottomPadding)
                         .frame(width: viewportWidth, alignment: .leading)
                     }
                     .frame(width: viewportWidth, alignment: .leading)
@@ -463,6 +467,24 @@ struct SavvyPaywallView: View {
                 SaveHaptics.warning()
             }
         }
+    }
+}
+
+/// Pure vertical layout geometry for `SavvyPaywallView` so the legal footer keeps
+/// comfortable breathing room above the home indicator on iPhone 14-18 Pro and never
+/// clips on compact or large-text viewports.
+enum SavvyPaywallLayoutMetrics {
+    static func heroHeight(fullHeight: CGFloat, safeTop: CGFloat) -> CGFloat {
+        let safeFullHeight = fullHeight.isFinite ? max(0, fullHeight) : 0
+        let safeTopInset = safeTop.isFinite ? max(0, safeTop) : 0
+        let proportional = min(max(safeFullHeight * 0.31, 240), 296)
+        let minBelowStatusBar = safeTopInset + 206
+        return min(max(proportional, minBelowStatusBar), 300)
+    }
+
+    static func bottomContentPadding(safeBottom: CGFloat) -> CGFloat {
+        let inset = safeBottom.isFinite ? max(0, safeBottom) : 0
+        return max(inset + SaveSpace.md, SaveSpace.lg)
     }
 }
 

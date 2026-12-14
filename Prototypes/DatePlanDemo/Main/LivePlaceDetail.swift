@@ -221,7 +221,12 @@ struct LivePlaceDetail: View {
     }
 
     private var fallbackCard: some View {
-        let shareURL = resolvedShareURL ?? LivePlaceShortLinkResolver.fallbackURL(for: pin.place)
+        let shareTarget = LivePlaceShortLinkResolver.shareTarget(
+            for: pin.place,
+            resolvedURL: resolvedShareURL,
+            displayName: displayIdentity.name,
+            displayAddress: displayIdentity.address
+        )
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -270,8 +275,16 @@ struct LivePlaceDetail: View {
             .toolbarBackground(EditsPalette.canvas, for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let shareURL {
-                        ShareLink(item: shareURL, subject: Text(displayIdentity.name)) {
+                    switch shareTarget {
+                    case .url(let shareURL, let subject):
+                        ShareLink(item: shareURL, subject: Text(subject)) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .accessibilityLabel(copy("Share place", "分享地點連結", "分享地点链接", "場所を共有", "장소 공유"))
+                        .accessibilityIdentifier("live.place.share")
+                    case .plainText(let shareText, let subject):
+                        ShareLink(item: shareText, subject: Text(subject)) {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 15, weight: .semibold))
                         }
@@ -1293,8 +1306,43 @@ enum LivePlaceShortLinkResolver {
         return components.url ?? url
     }
 
+    enum ShareTarget: Equatable {
+        case url(URL, subject: String)
+        case plainText(String, subject: String)
+    }
+
     static func fallbackURL(for place: Place) -> URL? {
-        SharedPlaceData.from(place: place).toURL().map(canonicalizeHost)
+        let payload = SharedPlaceData.from(place: place)
+        guard payload.hasValidCoordinate,
+              payload.lat != 0 || payload.lng != 0 else {
+            return nil
+        }
+        return payload.toURL().map(canonicalizeHost)
+    }
+
+    /// Always yields a shareable target (canonical URL when coordinates are valid,
+    /// otherwise safe plain text matching `SavePlaceShareButton` with zero private notes)
+    /// so `live.place.share` never silently disappears.
+    static func shareTarget(
+        for place: Place,
+        resolvedURL: URL?,
+        displayName: String? = nil,
+        displayAddress: String? = nil
+    ) -> ShareTarget {
+        let trimmedDisplayName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subject = trimmedDisplayName.isEmpty ? place.name : trimmedDisplayName
+        if let shareURL = resolvedURL ?? fallbackURL(for: place) {
+            return .url(shareURL, subject: subject)
+        }
+        let shareContent = SavePlaceShareContent.place(place)
+        let compactText = shareContent.immediateShareText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !compactText.isEmpty {
+            return .plainText(compactText, subject: subject)
+        }
+        let fallbackLines = [subject, displayAddress ?? place.address]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return .plainText(fallbackLines.joined(separator: "\n"), subject: subject)
     }
 
     static func resolve(
@@ -1307,6 +1355,10 @@ enum LivePlaceShortLinkResolver {
             return cached
         }
         let payload = SharedPlaceData.from(place: place)
+        guard payload.hasValidCoordinate,
+              payload.lat != 0 || payload.lng != 0 else {
+            return nil
+        }
         let sourceID = isSaved ? place.id : nil
         do {
             let minted: URL

@@ -23,6 +23,7 @@ struct SaveCaptureFlowView: View {
     var onConfirmSingleCandidate: ((PlaceReviewCandidate) async throws -> Place)? = nil
     var onSavedSinglePlace: ((Place) -> Void)? = nil
     var onDeferSingleCandidate: (([UUID]) -> Void)? = nil
+    var initialMode: SaveCaptureInitialMode = .standard
     var photoLoadTimeoutNanoseconds: UInt64 = SaveCaptureFlowView.defaultPhotoLoadTimeoutNanoseconds
     @State private var sharedText = ""
     @State private var isAnalyzing = false
@@ -34,6 +35,7 @@ struct SaveCaptureFlowView: View {
     @State private var singlePlaceHandled = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var isPhotoPickerPresented = false
+    @State private var initialModeGate = SaveCaptureInitialModeGate()
     @State private var isReadingPhoto = false
     @State private var photoReadTask: Task<Void, Never>?
     @State private var activePhotoReadToken: UUID?
@@ -113,11 +115,41 @@ struct SaveCaptureFlowView: View {
         .task {
             await entitlements.refresh()
         }
+        .task {
+            let effect = initialModeGate.consume(
+                mode: initialMode,
+                isGoogleTakeoutPresented: isGoogleTakeoutPresented,
+                isBusy: isBusy,
+                hasPendingSingleCandidate: pendingSingleCandidate != nil,
+                hasInitialText: !initialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            )
+            switch effect {
+            case .none:
+                break
+            case .openPhotoPicker:
+                isInputFocused = false
+                selectedPhoto = nil
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled,
+                      !isGoogleTakeoutPresented,
+                      !isBusy,
+                      pendingSingleCandidate == nil else { return }
+                isPhotoPickerPresented = true
+            case .showEmptyClipboardFeedback:
+                SaveHaptics.warning()
+                errorMessage = SaveCaptureClipboardAction.emptyClipboardMessage(language: languageSettings.language)
+                isInputFocused = true
+            }
+        }
         .onChange(of: selectedPhoto) { _, newPhoto in
             guard let newPhoto else { return }
             startReadingSelectedPhoto(newPhoto)
         }
         .onChange(of: sharedText) { _, draft in
+            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               errorMessage == SaveCaptureClipboardAction.emptyClipboardMessage(language: languageSettings.language) {
+                errorMessage = nil
+            }
             onDraftChange(draft)
         }
     }
@@ -538,12 +570,7 @@ struct SaveCaptureFlowView: View {
                 ),
                 identifier: "capture.paste"
             ) {
-                if let value = UIPasteboard.general.string?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                   !value.isEmpty {
-                    sharedText = value
-                    errorMessage = nil
-                }
+                pasteFromClipboard()
             }
 
             rowHairline
@@ -724,26 +751,37 @@ struct SaveCaptureFlowView: View {
         .accessibilityIdentifier("capture.importGoogleTakeout")
     }
 
-    private func pasteAndAnalyzeGoogleMapsList() {
-        let clipboard = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !clipboard.isEmpty else {
+    private func pasteFromClipboard() {
+        switch SaveCaptureClipboardAction.readTrimmedText() {
+        case .pasted(let value):
+            SaveHaptics.tap()
+            sharedText = value
+            errorMessage = nil
+        case .emptyClipboard:
             SaveHaptics.warning()
-            errorMessage = localized(
-                "Clipboard is empty. Copy a public Google Maps list link first, or paste it into the field above.",
-                "剪貼簿目前沒有連結。請先在 Google Maps 複製公開清單連結，或直接貼到上方輸入欄。",
-                "剪贴板目前没有链接。请先在 Google Maps 复制公开列表链接，或直接粘贴到上方输入框。",
-                "クリップボードが空です。先に Google マップで公開リストのリンクをコピーするか、上の入力欄に貼り付けてください。",
-                "클립보드가 비어 있어요. 먼저 Google Maps에서 공개 리스트 링크를 복사하거나 위 입력란에 직접 붙여넣어 주세요."
+            errorMessage = SaveCaptureClipboardAction.emptyClipboardMessage(language: languageSettings.language)
+            isInputFocused = true
+        }
+    }
+
+    private func pasteAndAnalyzeGoogleMapsList() {
+        switch SaveCaptureClipboardAction.readTrimmedText() {
+        case .emptyClipboard:
+            SaveHaptics.warning()
+            errorMessage = SaveCaptureClipboardAction.emptyClipboardMessage(
+                language: languageSettings.language,
+                forGoogleMapsList: true
             )
             isInputFocused = true
             return
-        }
-        sharedText = clipboard
-        errorMessage = nil
-        if canSubmitDraft {
-            analyze()
-        } else {
-            isInputFocused = true
+        case .pasted(let clipboard):
+            sharedText = clipboard
+            errorMessage = nil
+            if canSubmitDraft {
+                analyze()
+            } else {
+                isInputFocused = true
+            }
         }
     }
 
@@ -902,15 +940,24 @@ struct SaveCaptureFlowView: View {
         return entitlements.decideAIAssist().isRefusal
     }
 
-    /// Links stay capturable after AI quota exhaustion. Metered analysis
-    /// is the only path that turns Save off.
-    private var draftLooksLikeLink: Bool {
-        SaveSourceHandle.looksLikeURL(trimmedText)
+    /// Links stay capturable after AI quota exhaustion, including mixed social share
+    /// text (`"這家超好吃 https://..."`). Pure non-URL text still respects the quota gate.
+    private var canSubmitDraft: Bool {
+        Self.canSubmit(
+            draft: sharedText,
+            isBusy: isBusy,
+            isAIQuotaExhausted: isAIQuotaExhausted
+        )
     }
 
-    private var canSubmitDraft: Bool {
-        guard !trimmedText.isEmpty, !isBusy else { return false }
-        if isAIQuotaExhausted { return draftLooksLikeLink }
+    static func canSubmit(
+        draft: String,
+        isBusy: Bool,
+        isAIQuotaExhausted: Bool
+    ) -> Bool {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isBusy else { return false }
+        if isAIQuotaExhausted { return SaveSourceHandle.containsHTTPURL(trimmed) }
         return true
     }
 
@@ -1314,6 +1361,90 @@ struct SaveCaptureFlowView: View {
             simplifiedChinese: simplifiedChinese,
             japanese: japanese,
             korean: korean
+        )
+    }
+}
+
+/// Explicit entry mode for `SaveCaptureFlowView` so Screenshot (`截圖`), Manual (`手動新增`),
+/// and empty-clipboard Paste Link never collide or leak across dismissals.
+enum SaveCaptureInitialMode: Equatable {
+    case standard
+    case photoPicker
+    case emptyClipboardFeedback
+}
+
+/// Pure single-fire gate for `SaveCaptureInitialMode` side effects on sheet mount.
+/// Dismissing `PhotosPicker` without picking a photo leaves the sheet usable without re-triggering.
+struct SaveCaptureInitialModeGate: Equatable {
+    enum Effect: Equatable {
+        case none
+        case openPhotoPicker
+        case showEmptyClipboardFeedback
+    }
+
+    private(set) var hasConsumed = false
+
+    mutating func consume(
+        mode: SaveCaptureInitialMode,
+        isGoogleTakeoutPresented: Bool,
+        isBusy: Bool,
+        hasPendingSingleCandidate: Bool,
+        hasInitialText: Bool
+    ) -> Effect {
+        guard !hasConsumed,
+              !isGoogleTakeoutPresented,
+              !isBusy,
+              !hasPendingSingleCandidate else {
+            return .none
+        }
+        hasConsumed = true
+        switch mode {
+        case .standard:
+            return .none
+        case .photoPicker:
+            return .openPhotoPicker
+        case .emptyClipboardFeedback:
+            return hasInitialText ? .none : .showEmptyClipboardFeedback
+        }
+    }
+}
+
+/// Pure clipboard helper for `SaveCaptureFlowView` paste actions.
+/// Keeps custom Monochrome Ink styling + `capture.paste` UI-test compatibility (the system
+/// paste control disables itself on empty pasteboards, preventing empty-clipboard feedback
+/// and custom pill styling), while checking `hasStrings` first to avoid needless iOS paste prompts.
+enum SaveCaptureClipboardAction {
+    enum Outcome: Equatable {
+        case pasted(String)
+        case emptyClipboard
+    }
+
+    static func readTrimmedText(
+        hasStrings: () -> Bool = { UIPasteboard.general.hasStrings },
+        readString: () -> String? = { UIPasteboard.general.string }
+    ) -> Outcome {
+        guard hasStrings() else { return .emptyClipboard }
+        let trimmed = readString()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return .emptyClipboard }
+        return .pasted(trimmed)
+    }
+
+    static func emptyClipboardMessage(language: AppLanguage, forGoogleMapsList: Bool = false) -> String {
+        if forGoogleMapsList {
+            return language.localized(
+                english: "Clipboard is empty. Copy a public Google Maps list link first, or paste it into the field above.",
+                traditionalChinese: "剪貼簿目前沒有連結。請先在 Google Maps 複製公開清單連結，或直接貼到上方輸入欄。",
+                simplifiedChinese: "剪贴板目前没有链接。请先在 Google Maps 复制公开列表链接，或直接粘贴到上方输入框。",
+                japanese: "クリップボードが空です。先に Google マップで公開リストのリンクをコピーするか、上の入力欄に貼り付けてください。",
+                korean: "클립보드가 비어 있어요. 먼저 Google Maps에서 공개 리스트 링크를 복사하거나 위 입력란에 직접 붙여넣어 주세요."
+            )
+        }
+        return language.localized(
+            english: "Clipboard is empty. Copy a link or place text first, or type into the field above.",
+            traditionalChinese: "剪貼簿目前沒有文字或連結。請先複製連結或貼文，或直接在上方輸入欄貼上。",
+            simplifiedChinese: "剪贴板目前没有文字或链接。请先复制链接或帖子，或直接在上方输入框粘贴。",
+            japanese: "クリップボードが空です。先にリンクやテキストをコピーするか、上の入力欄に入力してください。",
+            korean: "클립보드가 비어 있어요. 먼저 링크나 텍스트를 복사하거나 위 입력란에 직접 입력해 주세요."
         )
     }
 }

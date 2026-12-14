@@ -1893,6 +1893,44 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertEqual(streak.days.last?.places.map(\.id), [visited.id])
     }
 
+    func testReconciledCheckInDatePrefersLaterTimestampAcrossLocalAndSyncedDevices() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let today = cal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 12))!
+        let yesterday = cal.date(byAdding: .day, value: -1, to: today)!
+
+        // Case 1: Device B synced a newer check-in (today) while Device A still has an older local entry (yesterday)
+        var syncedNewer = savedPlace(name: "Cross-Device Cafe", address: "Taipei", lat: 25.03, lon: 121.54, category: .cafe, status: .visited)
+        syncedNewer.createdAt = cal.date(byAdding: .day, value: -5, to: today)!
+        syncedNewer.visitedAt = today
+        let staleLocalDates: [UUID: Date] = [syncedNewer.id: yesterday]
+
+        XCTAssertEqual(SavvyMoseyHomeView.effectiveWalkDate(for: syncedNewer, visitDates: staleLocalDates), today)
+        XCTAssertTrue(SavvyMoseyHomeView.hasCheckedInToday(in: [syncedNewer], visitDates: staleLocalDates, now: today, calendar: cal))
+        XCTAssertEqual(
+            SavvyMoseyHomeView.cardDateLabel(for: syncedNewer, visitDates: staleLocalDates, language: .english, now: today, calendar: cal),
+            "Today"
+        )
+        let crossDeviceStreak = LiveMoseyStreakCalculator.compute(
+            places: [syncedNewer],
+            visitDates: staleLocalDates,
+            visitDayHistory: [:],
+            today: today,
+            calendar: cal
+        )
+        XCTAssertEqual(crossDeviceStreak.currentStreakDays, 2, "Both yesterday's local check-in and today's synced check-in must credit streak")
+        XCTAssertEqual(crossDeviceStreak.days.last?.places.map(\.id), [syncedNewer.id])
+
+        // Case 2: Local check-in (today) is newer than synced visitedAt (yesterday)
+        var localNewer = savedPlace(name: "Local Newer Cafe", address: "Taipei", lat: 25.03, lon: 121.54, category: .cafe, status: .visited)
+        localNewer.createdAt = cal.date(byAdding: .day, value: -5, to: today)!
+        localNewer.visitedAt = yesterday
+        let freshLocalDates: [UUID: Date] = [localNewer.id: today]
+
+        XCTAssertEqual(SavvyMoseyHomeView.effectiveWalkDate(for: localNewer, visitDates: freshLocalDates), today)
+        XCTAssertTrue(SavvyMoseyHomeView.hasCheckedInToday(in: [localNewer], visitDates: freshLocalDates, now: today, calendar: cal))
+    }
+
     func testWorkflowDecisionPayloadAndLocalVaultPreserveStructuredMetadata() throws {
         let refreshedAt = Date(timeIntervalSince1970: 1_765_400_000)
         let visitedAt = Date(timeIntervalSince1970: 1_765_500_000)

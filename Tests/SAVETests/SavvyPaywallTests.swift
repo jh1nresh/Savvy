@@ -1347,6 +1347,163 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
+    func testUnconsentedBackgroundRecoveryAndCaptionExtractionFailClosedWithoutHTTPRequests() async throws {
+        ShareConsentTestURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let unconsentedService = SupabaseService(
+            apiBaseURL: "https://api.example.test",
+            session: session,
+            accessTokenProvider: { "test-token" },
+            aiConsentCheck: { false }
+        )
+
+        // 1. SupabaseService.analyzeSocialCaption must throw consentRequired with zero HTTP requests.
+        do {
+            _ = try await unconsentedService.analyzeSocialCaption(caption: "Simple Kaffa Taipei", ocrText: nil)
+            XCTFail("analyzeSocialCaption must fail closed when AI consent is false")
+        } catch let error as SaveAIConsentError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0)
+
+        // 2. SupabaseService.recoverSourceOnlyReviewCandidates must throw consentRequired with zero HTTP requests.
+        do {
+            _ = try await unconsentedService.recoverSourceOnlyReviewCandidates(captureId: UUID())
+            XCTFail("recoverSourceOnlyReviewCandidates must fail closed when AI consent is false")
+        } catch let error as SaveAIConsentError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0)
+
+        // 3. MapViewModel.reanalyzeReviewSource must fail closed with consentRequired and zero HTTP requests.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("unconsented-recovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let map = MapViewModel(
+            supabaseService: unconsentedService,
+            pendingImportService: PendingPlaceImportService(overrideContainerURL: directory),
+            saveLocalVaultService: SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("vault.json")),
+            aiConsentCheck: { false },
+            usesRemotePersistence: true
+        )
+        let clue = PlaceReviewCandidate(
+            id: UUID(),
+            captureId: UUID(),
+            name: "Preserved Source Clue",
+            address: "",
+            city: nil,
+            latitude: nil,
+            longitude: nil,
+            evidence: [],
+            confidence: nil,
+            missingInfo: ["Analysis pending"],
+            status: "source_only",
+            createdAt: Date()
+        )
+        map.reviewCandidates = [clue]
+        do {
+            _ = try await map.reanalyzeReviewSource(clue)
+            XCTFail("reanalyzeReviewSource must fail closed when AI consent is false")
+        } catch let error as SaveAIConsentError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0)
+        XCTAssertEqual(map.reviewCandidates.map(\.id), [clue.id])
+
+        // 4. Queued analysis_pending clue import skips refineCandidate and recoverImportSource when unconsented.
+        let auth = PrivyAuthService.shared
+        let previousAuth = auth.authState
+        defer { auth.authState = previousAuth }
+        auth.authState = .authenticated(userId: "unconsented-owner")
+
+        let captureID = UUID()
+        let candidateID = UUID()
+        let runID = UUID()
+        let orderID = UUID()
+        let rowJSON = "{\"id\":\"\(candidateID)\",\"capture_id\":\"\(captureID)\",\"workflow_run_id\":\"\(runID)\",\"name\":\"Preserved Share Clue\",\"status\":\"source_only\",\"missing_info\":[\"Analysis pending\"],\"created_at\":\"2020-01-02T03:04:05Z\"}"
+        let workflowJSON = "{\"id\":\"\(runID)\",\"workflow_id\":\"fixture\",\"listing_id\":\"fixture\",\"source_type\":\"social_url\",\"status\":\"pending\",\"evidence_tier\":\"weak\",\"result_evidence_refs\":[],\"result_candidate_refs\":[],\"credit_reserved\":1,\"credit_settlement\":\"pending\"}"
+        let workOrderJSON = "{\"id\":\"\(orderID)\",\"workflow_id\":\"fixture\",\"listing_id\":\"fixture\",\"intent\":\"recover\",\"input_type\":\"social_url\",\"evaluator_policy_id\":\"fixture\",\"settlement_mode\":\"fixture\",\"status\":\"pending\"}"
+        let receiptJSON = "{\"id\":\"\(UUID())\",\"run_id\":\"\(runID)\",\"workflow_id\":\"fixture\",\"verdict\":\"source_only\",\"settlement\":\"pending\",\"evaluator_summary\":\"fixture\",\"evidence_refs\":[],\"candidate_refs\":[],\"receipt_hash\":\"fixture\",\"anchor_status\":\"none\"}"
+
+        ShareConsentTestURLProtocol.reset()
+        ShareConsentTestURLProtocol.customHandler = { request in
+            let path = request.url?.path ?? ""
+            if path == "/v0/analysis",
+               let bodyData = ShareConsentTestURLProtocol.bodyData(from: request),
+               let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
+               let id = json["id"] as? String {
+                return (200, "{\"analysis_id\":\"\(id)\"}")
+            }
+            if path.hasSuffix("/captures") && request.httpMethod == "POST" { return (200, "{\"id\":\"\(captureID)\"}") }
+            if path.hasSuffix("/work-orders") { return (200, workOrderJSON) }
+            if path.hasSuffix("/runs") { return (200, workflowJSON) }
+            if path.hasSuffix("/result") { return (200, "{\"run\":\(workflowJSON),\"receipt\":\(receiptJSON)}") }
+            if path.hasSuffix("/candidates") {
+                if request.httpMethod == "POST" { return (200, rowJSON) }
+                return (200, "[\(rowJSON)]")
+            }
+            return (200, request.httpMethod == "GET" ? "[]" : "{}")
+        }
+        defer { ShareConsentTestURLProtocol.customHandler = nil }
+
+        final class ForbiddenCaptionAnalyzer: SocialSemanticAnalyzing {
+            private let lock = NSLock()
+            private var _calls = 0
+            var calls: Int { lock.withLock { _calls } }
+            private func recordCall() { lock.withLock { _calls += 1 } }
+            func analyze(caption: String, ocrText: String?) async -> SocialSemanticResult {
+                recordCall()
+                return .pending
+            }
+        }
+        let forbiddenAnalyzer = ForbiddenCaptionAnalyzer()
+        let queue = PendingPlaceImportService(overrideContainerURL: directory)
+        let pendingVault = SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("queued-vault.json"))
+        queue.restorePendingReviewCandidates([
+            PendingReviewCandidate(
+                ownerSubject: "unconsented-owner",
+                candidateName: "Preserved Share Clue",
+                address: "",
+                category: "other",
+                sourceURL: "https://www.instagram.com/p/unconsented-clue/",
+                sourceText: "Simple Kaffa Taipei",
+                evidence: [],
+                confidence: 0,
+                missingInfo: ["Analysis pending"],
+                savedAt: Date(),
+                isSourceOnly: true,
+                reviewState: "analysis_pending"
+            )
+        ])
+
+        let remoteMap = MapViewModel(
+            supabaseService: unconsentedService,
+            pendingImportService: queue,
+            socialLinkReviewCandidateService: SocialLinkReviewCandidateService(
+                socialSemanticAnalyzer: forbiddenAnalyzer,
+                metadataSession: session
+            ),
+            saveLocalVaultService: pendingVault,
+            aiConsentCheck: { false },
+            usesRemotePersistence: true
+        )
+        await remoteMap.loadPlaces(force: true)
+
+        XCTAssertTrue(queue.consumePendingReviewCandidates(ownerSubject: "unconsented-owner").isEmpty)
+        XCTAssertEqual(forbiddenAnalyzer.calls, 0, "Queued source clue must skip refineCandidate/Gemini extraction when unconsented")
+        let forbiddenAIPaths = ShareConsentTestURLProtocol.recordedPaths.filter {
+            $0.hasSuffix("/search-recovery") || $0.hasSuffix("/extract-place-clues")
+        }
+        XCTAssertEqual(forbiddenAIPaths, [], "Queued source clue must never invoke /search-recovery or /extract-place-clues when unconsented")
+        XCTAssertEqual(remoteMap.reviewCandidates.map(\.name), ["Preserved Share Clue"])
+    }
+
+    @MainActor
     func testReviewerDemoStoreKitOnlyActivatesInSandboxOrXcodeAndFailsClosedInProduction() async {
         XCTAssertEqual(SaveStoreKitService.reviewerDemoOwnerID, ReviewDemo.userId)
 
@@ -1640,15 +1797,39 @@ private final class TimeoutThenRecoverPaywallStoreClient: SavvyPaywallStoreClien
 private final class ShareConsentTestURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var _requestCount = 0
+    nonisolated(unsafe) private static var _recordedPaths: [String] = []
+    nonisolated(unsafe) static var customHandler: ((URLRequest) -> (Int, String))?
 
     static var requestCount: Int {
         lock.lock(); defer { lock.unlock() }
         return _requestCount
     }
 
+    static var recordedPaths: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return _recordedPaths
+    }
+
     static func reset() {
         lock.lock(); defer { lock.unlock() }
         _requestCount = 0
+        _recordedPaths = []
+        customHandler = nil
+    }
+
+    static func bodyData(from request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            data.append(buffer, count: count)
+        }
+        return data
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -1657,11 +1838,14 @@ private final class ShareConsentTestURLProtocol: URLProtocol, @unchecked Sendabl
     override func startLoading() {
         Self.lock.lock()
         Self._requestCount += 1
+        Self._recordedPaths.append(request.url?.path ?? "")
+        let handler = Self.customHandler
         Self.lock.unlock()
 
         let url = request.url ?? URL(string: "https://api.example.test/v0/share-extension/analyze")!
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        let body = Data(#"{"owner_subject":"did:privy:owner","semanticStatus":"ready","candidates":[]}"#.utf8)
+        let (status, payload) = handler?(request) ?? (200, #"{"owner_subject":"did:privy:owner","semanticStatus":"ready","candidates":[]}"#)
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        let body = Data(payload.utf8)
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)

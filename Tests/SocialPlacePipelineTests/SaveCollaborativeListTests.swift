@@ -2019,6 +2019,177 @@ final class SaveCollaborativeListTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testPushTokenRegistrationActionMatrixAndWiring() throws {
+        XCTAssertEqual(
+            SavePushTokenCoordinator.registrationAction(
+                for: .notDetermined,
+                isAuthenticated: true,
+                isReviewerDemo: false,
+                isUITest: false
+            ),
+            .requestAuthorizationThenRegister
+        )
+        XCTAssertEqual(
+            SavePushTokenCoordinator.registrationAction(
+                for: .authorized,
+                isAuthenticated: true,
+                isReviewerDemo: false,
+                isUITest: false
+            ),
+            .registerImmediately
+        )
+        XCTAssertEqual(
+            SavePushTokenCoordinator.registrationAction(
+                for: .provisional,
+                isAuthenticated: true,
+                isReviewerDemo: false,
+                isUITest: false
+            ),
+            .registerImmediately
+        )
+        XCTAssertEqual(
+            SavePushTokenCoordinator.registrationAction(
+                for: .denied,
+                isAuthenticated: true,
+                isReviewerDemo: false,
+                isUITest: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            SavePushTokenCoordinator.registrationAction(
+                for: .notDetermined,
+                isAuthenticated: false,
+                isReviewerDemo: false,
+                isUITest: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            SavePushTokenCoordinator.registrationAction(
+                for: .authorized,
+                isAuthenticated: true,
+                isReviewerDemo: true,
+                isUITest: false
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            SavePushTokenCoordinator.registrationAction(
+                for: .authorized,
+                isAuthenticated: true,
+                isReviewerDemo: false,
+                isUITest: true
+            ),
+            .skip
+        )
+
+        let appSource = try source(at: "SAV-E/App/SaveApp.swift")
+        XCTAssertTrue(appSource.contains("requestAuthorizationAndRegisterIfNeeded()"))
+        XCTAssertTrue(appSource.contains("registerForRemoteNotifications()"))
+    }
+
+    @MainActor
+    func testPushTokenUnregistersBeforeSignOutDiscardsAuthentication() async {
+        final class RecordingPushTransport: SavePushTokenTransport {
+            var registered: [(token: String, platform: String, env: String)] = []
+            var unregistered: [String] = []
+
+            func registerDevicePushToken(_ deviceToken: String, platform: String, environment: String) async throws {
+                registered.append((deviceToken, platform, environment))
+            }
+
+            func unregisterDevicePushToken(_ deviceToken: String) async throws {
+                unregistered.append(deviceToken)
+            }
+        }
+
+        let auth = PrivyAuthService.shared
+        let previousAuth = auth.authState
+        let previousSuspension = auth.signOutSuspension
+        let previousSDKProvider = auth.signOutSDKUserIDProvider
+        let previousPreSignOut = auth.beforeSignOutPushTokenUnregister
+        let coordinator = SavePushTokenCoordinator()
+        let transport = RecordingPushTransport()
+        defer {
+            auth.authState = previousAuth
+            auth.signOutSuspension = previousSuspension
+            auth.signOutSDKUserIDProvider = previousSDKProvider
+            auth.beforeSignOutPushTokenUnregister = previousPreSignOut
+            SharePartnerHandoffCache.clear()
+        }
+
+        let owner = "did:privy:push-signout-user-a"
+        auth.authState = .authenticated(userId: owner)
+        coordinator.didReceiveDeviceToken(Data([0xAA, 0xBB, 0xCC, 0x01]), triggerSync: false)
+        await coordinator.syncIfAuthenticated(
+            userId: owner,
+            isAuthenticated: true,
+            isReviewerDemo: false,
+            service: transport
+        )
+        XCTAssertEqual(transport.registered.map(\.token), ["aabbcc01"])
+        XCTAssertEqual(coordinator.lastRegisteredPair?.userId, owner)
+
+        var events: [String] = []
+        var authStateDuringUnregister: AuthState?
+        auth.signOutSDKUserIDProvider = { owner }
+        auth.beforeSignOutPushTokenUnregister = { expectedOwner in
+            events.append("unregister")
+            authStateDuringUnregister = auth.authState
+            await coordinator.unregisterCurrentTokenIfNeeded(expectedUserId: expectedOwner, service: transport)
+        }
+        auth.signOutSuspension = {
+            events.append("sdk_logout")
+        }
+
+        await auth.signOut()
+
+        XCTAssertEqual(events, ["unregister", "sdk_logout"])
+        XCTAssertEqual(authStateDuringUnregister, .authenticated(userId: owner))
+        XCTAssertEqual(transport.unregistered, ["aabbcc01"])
+        XCTAssertNil(coordinator.lastRegisteredPair)
+        XCTAssertEqual(auth.authState, .unauthenticated)
+    }
+
+    @MainActor
+    func testSharePartnerHandoffCacheScopesToOwnerAndClearsOnSignOut() throws {
+        let suite = "partner-handoff-owner-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let summaryA = SharePartnerListSummary(
+            ownerSubject: "did:privy:owner-a",
+            listTitle: "Taipei Weekend",
+            shareURL: "https://sav-e.app/l?c=abc123"
+        )
+        SharePartnerHandoffCache.save(summaryA, in: defaults)
+
+        XCTAssertEqual(SharePartnerHandoffCache.load(forOwner: "did:privy:owner-a", in: defaults), summaryA)
+        XCTAssertNil(SharePartnerHandoffCache.load(forOwner: "did:privy:owner-b", in: defaults))
+        XCTAssertNil(SharePartnerHandoffCache.load(forOwner: nil, in: defaults))
+        XCTAssertNil(SharePartnerHandoffCache.load(forOwner: "   ", in: defaults))
+
+        // Legacy unowned payload without ownerSubject must fail closed.
+        let legacyPayload = Data(#"{"listTitle":"Legacy List","shareURL":"https://sav-e.app/l?c=legacy"}"#.utf8)
+        defaults.set(legacyPayload, forKey: SharePartnerHandoffCache.defaultsKey)
+        XCTAssertNil(SharePartnerHandoffCache.load(forOwner: "did:privy:owner-a", in: defaults))
+
+        // Saving with an empty ownerSubject removes any cached entry.
+        SharePartnerHandoffCache.save(summaryA, in: defaults)
+        SharePartnerHandoffCache.save(
+            SharePartnerListSummary(ownerSubject: "   ", listTitle: "Bad", shareURL: "https://sav-e.app/l?c=bad"),
+            in: defaults
+        )
+        XCTAssertNil(SharePartnerHandoffCache.load(forOwner: "did:privy:owner-a", in: defaults))
+
+        // Explicit clear removes the entry.
+        SharePartnerHandoffCache.save(summaryA, in: defaults)
+        SharePartnerHandoffCache.clear(in: defaults)
+        XCTAssertNil(SharePartnerHandoffCache.load(forOwner: "did:privy:owner-a", in: defaults))
+    }
+
     private func source(at relativePath: String) throws -> String {
         try String(contentsOf: repositoryRoot.appendingPathComponent(relativePath), encoding: .utf8)
     }

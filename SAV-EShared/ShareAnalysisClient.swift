@@ -1023,8 +1023,10 @@ nonisolated enum ShareAsyncJobDeepLink {
 }
 
 /// Lightweight App Group handoff cache exposing the active collaborative list's
-/// share link (no PII) so the Share Extension can offer 1-tap partner sharing.
+/// share link scoped to its authenticated owner (no PII) so the Share Extension
+/// can offer 1-tap partner sharing without leaking across accounts.
 nonisolated struct SharePartnerListSummary: Codable, Equatable, Sendable {
+    var ownerSubject: String
     var listTitle: String
     var shareURL: String
 }
@@ -1036,9 +1038,15 @@ nonisolated enum SharePartnerHandoffCache {
         UserDefaults(suiteName: SAVEProductionConfig.appGroupSuiteName)
     }
 
-    static func load(in defaults: UserDefaults? = appGroupDefaults) -> SharePartnerListSummary? {
-        guard let data = defaults?.data(forKey: defaultsKey),
+    static func load(
+        forOwner expectedOwner: String?,
+        in defaults: UserDefaults? = appGroupDefaults
+    ) -> SharePartnerListSummary? {
+        let normalizedOwner = expectedOwner?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !normalizedOwner.isEmpty,
+              let data = defaults?.data(forKey: defaultsKey),
               let summary = try? JSONDecoder().decode(SharePartnerListSummary.self, from: data),
+              summary.ownerSubject.trimmingCharacters(in: .whitespacesAndNewlines) == normalizedOwner,
               !summary.listTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               ShareHandoffResolver.sanitizedHTTPSURL(summary.shareURL) != nil else {
             return nil
@@ -1048,6 +1056,7 @@ nonisolated enum SharePartnerHandoffCache {
 
     static func save(_ summary: SharePartnerListSummary?, in defaults: UserDefaults? = appGroupDefaults) {
         guard let summary,
+              !summary.ownerSubject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !summary.listTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               ShareHandoffResolver.sanitizedHTTPSURL(summary.shareURL) != nil,
               let data = try? JSONEncoder().encode(summary) else {
@@ -1055,6 +1064,10 @@ nonisolated enum SharePartnerHandoffCache {
             return
         }
         defaults?.set(data, forKey: defaultsKey)
+    }
+
+    static func clear(in defaults: UserDefaults? = appGroupDefaults) {
+        defaults?.removeObject(forKey: defaultsKey)
     }
 }
 

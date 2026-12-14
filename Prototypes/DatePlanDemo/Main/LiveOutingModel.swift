@@ -212,6 +212,7 @@ final class LiveOutingModel: ObservableObject {
             result.invite = grant.url
             if let title = result.choices.first(where: { $0.id == selected })?.title {
                 SharePartnerHandoffCache.save(SharePartnerListSummary(
+                    ownerSubject: self.ownerSubject,
                     listTitle: title,
                     shareURL: grant.url.absoluteString
                 ))

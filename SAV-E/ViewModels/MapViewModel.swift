@@ -3580,10 +3580,13 @@ final class MapViewModel: ObservableObject {
                 markCollaborativeListServerBacked(current.id)
             }
             let grant = try await supabaseService.createListShareCode(listID: current.id, role: role)
-            SharePartnerHandoffCache.save(SharePartnerListSummary(
-                listTitle: current.title,
-                shareURL: grant.url.absoluteString
-            ))
+            if let ownerSubject = authService.currentUserId {
+                SharePartnerHandoffCache.save(SharePartnerListSummary(
+                    ownerSubject: ownerSubject,
+                    listTitle: current.title,
+                    shareURL: grant.url.absoluteString
+                ))
+            }
             return grant.url
         } catch {
             print("MapViewModel: falling back to legacy share link for \(current.title): \(error)")

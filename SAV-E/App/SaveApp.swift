@@ -68,14 +68,27 @@ enum SaveAsyncJobReviewMapper {
     }
 }
 
+protocol SavePushTokenTransport {
+    func registerDevicePushToken(_ deviceToken: String, platform: String, environment: String) async throws
+    func unregisterDevicePushToken(_ deviceToken: String) async throws
+}
+
+extension SupabaseService: SavePushTokenTransport {}
+
 /// Coordinates APNs device-token registration against `POST/DELETE /v0/devices/push-token`
 /// while remaining completely safe on unsigned simulator builds (no `aps-environment` required).
 @MainActor
 final class SavePushTokenCoordinator {
     static let shared = SavePushTokenCoordinator()
 
+    enum NotificationRegistrationAction: Equatable {
+        case requestAuthorizationThenRegister
+        case registerImmediately
+        case skip
+    }
+
     private(set) var lastDeviceTokenHex: String?
-    private var lastRegisteredPair: (userId: String, token: String)?
+    private(set) var lastRegisteredPair: (userId: String, token: String)?
 
     static var apnsEnvironment: String {
 #if DEBUG
@@ -89,18 +102,83 @@ final class SavePushTokenCoordinator {
         data.map { String(format: "%02x", $0) }.joined()
     }
 
-    func didReceiveDeviceToken(_ tokenData: Data) {
+    static func registrationAction(
+        for status: UNAuthorizationStatus,
+        isAuthenticated: Bool,
+        isReviewerDemo: Bool,
+        isUITest: Bool
+    ) -> NotificationRegistrationAction {
+        guard isAuthenticated, !isReviewerDemo, !isUITest else { return .skip }
+        switch status {
+        case .notDetermined:
+            return .requestAuthorizationThenRegister
+        case .authorized, .provisional, .ephemeral:
+            return .registerImmediately
+        case .denied:
+            return .skip
+        @unknown default:
+            return .skip
+        }
+    }
+
+    func requestAuthorizationAndRegisterIfNeeded(
+        notificationCenter: UNUserNotificationCenter = .current(),
+        application: UIApplication = .shared,
+        isUITest: Bool = ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--uitest") || $0 == "UI_TESTING" })
+    ) async {
+        let auth = PrivyAuthService.shared
+        let isAuthenticated: Bool = {
+            if case .authenticated = auth.authState { return auth.currentUserId != nil }
+            return false
+        }()
+        let settings = await notificationCenter.notificationSettings()
+        switch Self.registrationAction(
+            for: settings.authorizationStatus,
+            isAuthenticated: isAuthenticated,
+            isReviewerDemo: auth.isReviewerDemo,
+            isUITest: isUITest
+        ) {
+        case .requestAuthorizationThenRegister:
+            do {
+                let granted = try await notificationCenter.requestAuthorization(options: [.alert, .badge, .sound])
+                if granted {
+                    application.registerForRemoteNotifications()
+                }
+            } catch {
+                print("Savvy notification authorization failed: \(error.localizedDescription)")
+            }
+        case .registerImmediately:
+            application.registerForRemoteNotifications()
+        case .skip:
+            break
+        }
+    }
+
+    func didReceiveDeviceToken(_ tokenData: Data, triggerSync: Bool = true) {
         let hex = Self.hexToken(from: tokenData)
         guard !hex.isEmpty else { return }
         lastDeviceTokenHex = hex
-        Task { await syncIfAuthenticated() }
+        if triggerSync {
+            Task { await syncIfAuthenticated() }
+        }
     }
 
-    func syncIfAuthenticated(service: any SupabaseServiceProtocol = SupabaseService.shared) async {
+    func syncIfAuthenticated(
+        userId overrideUserId: String? = nil,
+        isAuthenticated overrideAuthenticated: Bool? = nil,
+        isReviewerDemo overrideReviewerDemo: Bool? = nil,
+        service: any SavePushTokenTransport = SupabaseService.shared
+    ) async {
         let auth = PrivyAuthService.shared
-        guard case .authenticated = auth.authState,
-              !auth.isReviewerDemo,
-              let userId = auth.currentUserId,
+        let authenticated: Bool = overrideAuthenticated ?? {
+            if case .authenticated = auth.authState { return true }
+            return false
+        }()
+        let reviewerDemo = overrideReviewerDemo ?? auth.isReviewerDemo
+        let resolvedUserId = overrideUserId ?? auth.currentUserId
+        guard authenticated,
+              !reviewerDemo,
+              let userId = resolvedUserId,
               let token = lastDeviceTokenHex else {
             return
         }
@@ -115,15 +193,32 @@ final class SavePushTokenCoordinator {
         }
     }
 
-    func unregisterCurrentTokenIfNeeded(service: any SupabaseServiceProtocol = SupabaseService.shared) async {
-        guard let token = lastDeviceTokenHex else { return }
+    func unregisterCurrentTokenIfNeeded(
+        expectedUserId: String? = nil,
+        service: any SavePushTokenTransport = SupabaseService.shared
+    ) async {
+        guard let pair = lastRegisteredPair else { return }
+        if let expectedUserId, pair.userId != expectedUserId { return }
         lastRegisteredPair = nil
         do {
-            try await service.unregisterDevicePushToken(token)
+            try await service.unregisterDevicePushToken(pair.token)
         } catch {
             print("Savvy APNs token unregistration skipped: \(error.localizedDescription)")
         }
     }
+
+    func clearRegistrationIfMatches(userId: String) {
+        if lastRegisteredPair?.userId == userId {
+            lastRegisteredPair = nil
+        }
+    }
+
+#if DEBUG
+    func resetForTesting() {
+        lastDeviceTokenHex = nil
+        lastRegisteredPair = nil
+    }
+#endif
 }
 
 final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -837,7 +932,10 @@ struct SaveApp: App {
         verifiedAccountGeneration = verifiedGeneration
         if verifiedGeneration != nil {
             processDeferredAccountURLIfVerified()
-            Task { await SavePushTokenCoordinator.shared.syncIfAuthenticated(service: supabaseService) }
+            Task {
+                await SavePushTokenCoordinator.shared.requestAuthorizationAndRegisterIfNeeded()
+                await SavePushTokenCoordinator.shared.syncIfAuthenticated(service: supabaseService)
+            }
         }
     }
 
@@ -863,8 +961,11 @@ struct SaveApp: App {
         openedReferral = nil
         linkErrorTitle = nil
         linkErrorMessage = nil
-        if currentUserId == nil, previousUserId != nil {
-            Task { await SavePushTokenCoordinator.shared.unregisterCurrentTokenIfNeeded(service: supabaseService) }
+        if previousUserId != currentUserId {
+            SharePartnerHandoffCache.clear()
+        }
+        if currentUserId == nil, let previousUserId {
+            SavePushTokenCoordinator.shared.clearRegistrationIfMatches(userId: previousUserId)
         }
         guard ClipPlaceHandoff.shouldResetHandoffOnAccountChange(
             previousUserId: previousUserId,

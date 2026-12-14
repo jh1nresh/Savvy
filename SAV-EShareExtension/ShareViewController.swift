@@ -3581,7 +3581,13 @@ struct ShareExtensionView: View {
     }
 
     private var partnerShareSummary: SharePartnerListSummary? {
-        SharePartnerHandoffCache.load()
+        guard let liveOwner = SavePlaceLimitHandoff.cachedActiveOwner() else {
+            return nil
+        }
+        if let boundOwner = shareOwnerSubject, boundOwner != liveOwner {
+            return nil
+        }
+        return SharePartnerHandoffCache.load(forOwner: liveOwner)
     }
 
     private var canShareWithPartner: Bool {

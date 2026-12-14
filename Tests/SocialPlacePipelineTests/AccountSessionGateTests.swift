@@ -845,6 +845,79 @@ final class AccountSessionGateTests: XCTestCase {
         XCTAssertTrue(profileSource.contains("english: \"Switch Account\""))
         XCTAssertTrue(profileSource.contains("isPresented: $showSwitchAccountConfirmation"))
         XCTAssertTrue(profileSource.contains("await viewModel.switchAccount()"))
+        XCTAssertTrue(profileSource.contains("accessibilityIdentifier: \"profile.deleteAccount\""))
+        XCTAssertTrue(profileSource.contains(".accessibilityIdentifier(\"profile.aiConsent\")"))
+    }
+
+    /// Apple 5.1.1(v): Delete Account must remain visible and functional in Reviewer Demo mode,
+    /// clearing ONLY isolated demo data + signing out without calling `DELETE /v0/account` or
+    /// touching a real user's Keychain anchor or production local vault.
+    @MainActor
+    func testReviewerDemoDeleteAccountClearsOnlyIsolatedDemoStateWithoutTouchingRealAccount() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reviewer-demo-delete-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let realAnchor = firstRef
+        let protectedRefStore = InMemoryAccountReferenceStore(value: realAnchor)
+        let protectedOwnerStore = InMemoryAccountVerifiedOwnerStore(confirmed: "did:privy:real-owner")
+        let productionVault = SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("prod-vault.json"))
+        let savedPlace = Place(
+            id: UUID(),
+            name: "Protected Real Place",
+            address: "Taipei",
+            latitude: 25.04,
+            longitude: 121.54,
+            category: .cafe,
+            status: .wantToGo,
+            sourcePlatform: .other,
+            createdAt: Date()
+        )
+        _ = try productionVault.saveConfirmedPlace(savedPlace, ownerSubject: "did:privy:real-owner")
+
+        final class ForbiddenBackendDeletionSpy: AccountDeletionProviding {
+            var deleteCallCount = 0
+            func deleteAccount() async throws { deleteCallCount += 1 }
+            func deleteAccount(startedBy userId: String, generation: Int) async throws { deleteCallCount += 1 }
+        }
+        let backendDeletionSpy = ForbiddenBackendDeletionSpy()
+        var clearedIsolatedDemoCount = 0
+        var signedOutDemoCount = 0
+
+        let demoVM = ProfileViewModel(
+            supabaseService: SupabaseService(apiBaseURL: nil),
+            accountDeletionService: backendDeletionSpy,
+            avatarStore: ProfileAvatarStore(baseDirectory: directory.appendingPathComponent("avatars")),
+            saveLocalVaultService: productionVault,
+            pendingPlaceImportService: PendingPlaceImportService(overrideContainerURL: directory),
+            accountReferenceStore: protectedRefStore,
+            verifiedOwnerStore: protectedOwnerStore,
+            currentUserIDProvider: { ReviewDemo.userId },
+            reviewerDemoProvider: { true },
+            clearReviewerDemoData: { clearedIsolatedDemoCount += 1 },
+            signOutReviewerDemo: { signedOutDemoCount += 1 },
+            reviewerDemoHasProProvider: { true }
+        )
+
+        // Reviewer Demo profile reflects local Sandbox Pro status.
+        await demoVM.loadProfile()
+        XCTAssertTrue(demoVM.profile.isPremium)
+
+        // Delete Account clears ONLY isolated demo state + signs out demo.
+        let deleted = await demoVM.deleteAccount()
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(clearedIsolatedDemoCount, 1)
+        XCTAssertEqual(signedOutDemoCount, 1)
+        XCTAssertEqual(backendDeletionSpy.deleteCallCount, 0, "Reviewer Demo must never send DELETE /v0/account")
+        XCTAssertEqual(protectedRefStore.clearCount, 0, "Reviewer Demo delete must never clear real user Keychain")
+        XCTAssertEqual(protectedRefStore.value, realAnchor)
+        XCTAssertEqual(protectedOwnerStore.confirmedOwner(), "did:privy:real-owner")
+        XCTAssertEqual(
+            try productionVault.confirmedPlaces(limit: 100, belongingTo: "did:privy:real-owner").map(\.id),
+            [savedPlace.id],
+            "Reviewer Demo delete must never erase real user local vault records"
+        )
     }
 }
 

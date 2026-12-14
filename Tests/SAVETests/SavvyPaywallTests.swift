@@ -905,34 +905,49 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
-    func testTrialReassuranceTimelineComputesReminderDayAndFormatsBilingually() {
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 7), 5)
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 14), 12)
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 3), 1)
-        XCTAssertEqual(SavvyPaywallPlan.trialReminderDay(for: 1), 1)
-        XCTAssertNil(SavvyPaywallPlan.trialReminderDay(for: 0))
-        XCTAssertNil(SavvyPaywallPlan.trialReminderDay(for: -3))
-
+    func testTrialReassuranceTimelineFormatsTruthfulAppleSettingsCancellationAcrossLocales() {
         XCTAssertEqual(
             SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english),
-            "Today: Full access · Day 5: Reminder · Day 7: Renews"
+            "Today: Full access · Anytime: Cancel in Settings · Day 7: Renews"
         )
         XCTAssertEqual(
             SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .traditionalChinese),
-            "今天：立即解鎖 · 第 5 天：提醒 · 第 7 天：續訂"
+            "今天：完整解鎖 · 隨時：於設定取消 · 第 7 天：續訂"
         )
         XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: 0, language: .english))
+        XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: -3, language: .english))
+
+        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+        for language in AppLanguage.allCases {
+            let timeline = SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: language) ?? ""
+            XCTAssertFalse(timeline.isEmpty)
+            for token in forbiddenReminderTokens {
+                XCTAssertFalse(
+                    timeline.localizedCaseInsensitiveContains(token),
+                    "Paywall trialTimeline must not promise unimplemented reminder (\(token)) in \(language)"
+                )
+            }
+        }
     }
 
     @MainActor
-    func testTrialCancelReassuranceIsLocalizedAcrossAllFiveLanguages() {
+    func testTrialCancelReassuranceIsLocalizedAndHonestAcrossAllFiveLanguages() {
         let english = SavvyPaywallRenewalCopy.trialCancelReassurance(language: .english)
         XCTAssertTrue(english.localizedCaseInsensitiveContains("cancel anytime"))
-        XCTAssertTrue(english.localizedCaseInsensitiveContains("remind"))
-        for language in AppLanguage.allCases where language != .english {
+        XCTAssertTrue(english.localizedCaseInsensitiveContains("apple account settings"))
+        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+        for language in AppLanguage.allCases {
             let localized = SavvyPaywallRenewalCopy.trialCancelReassurance(language: language)
             XCTAssertFalse(localized.isEmpty)
-            XCTAssertNotEqual(localized, english, "Trial cancel reassurance must be localized for \(language)")
+            if language != .english {
+                XCTAssertNotEqual(localized, english, "Trial cancel reassurance must be localized for \(language)")
+            }
+            for token in forbiddenReminderTokens {
+                XCTAssertFalse(
+                    localized.localizedCaseInsensitiveContains(token),
+                    "Paywall trialCancelReassurance must not promise unimplemented reminder (\(token)) in \(language)"
+                )
+            }
         }
     }
 
@@ -1168,6 +1183,501 @@ final class SavvyPaywallTests: XCTestCase {
 
     // MARK: - Helpers
 
+    // MARK: - App Store Preflight Compliance (AI Consent & Reviewer Demo IAP)
+
+    @MainActor
+    func testAIConsentStoreDefaultsFalsePersistsTransitionsMirrorsAppGroupAndBlocksShareExtensionWhenRevoked() async throws {
+        let suiteName = "savvy.ai.consent.test.\(UUID().uuidString)"
+        let sharedSuiteName = "savvy.ai.consent.shared.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let sharedDefaults = try XCTUnwrap(UserDefaults(suiteName: sharedSuiteName))
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            sharedDefaults.removePersistentDomain(forName: sharedSuiteName)
+        }
+
+        let store = SaveAIConsentStore(
+            userDefaults: defaults,
+            sharedDefaults: sharedDefaults,
+            allowUITestPregrant: false
+        )
+        XCTAssertFalse(store.hasConsented, "Third-party AI consent must default to false before explicit user opt-in")
+        XCTAssertFalse(
+            SaveSharedAIConsent.isGranted(in: sharedDefaults),
+            "App Group mirror must default to false before consent"
+        )
+
+        // Unconsented AI calls must fail closed before reaching Google Gemini.
+        let aiService = SaveAIService(
+            apiKey: "unit-test-nonempty-key",
+            session: .offlineForTesting,
+            consentStore: store
+        )
+        do {
+            _ = try await aiService.planDecision("Plan a day in Taipei")
+            XCTFail("planDecision must throw SaveAIError.consentRequired when consent has not been granted")
+        } catch let error as SaveAIError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+
+        // Unconsented Share Extension analysis must fail closed with zero network requests.
+        ShareConsentTestURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let shareClient = ShareAnalysisClient(
+            session: URLSession(configuration: config),
+            aiConsentCheck: { SaveSharedAIConsent.isGranted(in: UserDefaults(suiteName: sharedSuiteName)) }
+        )
+        let credential = ShareAnalysisCredential(
+            token: "share-consent-test-token",
+            ownerSubject: "did:privy:owner",
+            expiresAt: Date().addingTimeInterval(3600),
+            apiBaseURL: "https://api.example.test"
+        )
+        do {
+            _ = try await shareClient.analyze(
+                sourceURL: "https://www.instagram.com/p/ConsentTest/",
+                caption: "Simple Kaffa Taipei",
+                credential: credential
+            )
+            XCTFail("ShareAnalysisClient must block unconsented analysis")
+        } catch ShareAnalysisError.aiConsentRequired {
+            XCTAssertFalse(ShareAnalysisError.aiConsentRequired.offersImmediateRetry)
+            XCTAssertFalse((ShareAnalysisError.aiConsentRequired.errorDescription ?? "").isEmpty)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0, "Unconsented share analysis must send zero HTTP requests")
+
+        // Granting consent persists to both app defaults and App Group mirror, enabling share analysis.
+        store.grantConsent()
+        XCTAssertTrue(store.hasConsented)
+        XCTAssertTrue(SaveSharedAIConsent.isGranted(in: sharedDefaults))
+        let reloaded = SaveAIConsentStore(
+            userDefaults: defaults,
+            sharedDefaults: sharedDefaults,
+            allowUITestPregrant: false
+        )
+        XCTAssertTrue(reloaded.hasConsented)
+
+        let allowedResponse = try await shareClient.analyze(
+            sourceURL: "https://www.instagram.com/p/ConsentTest/",
+            caption: "Simple Kaffa Taipei",
+            credential: credential
+        )
+        XCTAssertEqual(allowedResponse.ownerSubject, "did:privy:owner")
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 1)
+
+        // Revoking consent clears both stores and immediately blocks subsequent Share Extension analysis.
+        reloaded.revokeConsent()
+        XCTAssertFalse(reloaded.hasConsented)
+        XCTAssertFalse(SaveSharedAIConsent.isGranted(in: sharedDefaults))
+        store.reloadFromStorage()
+        XCTAssertFalse(store.hasConsented)
+
+        do {
+            _ = try await shareClient.analyze(
+                sourceURL: "https://www.instagram.com/p/ConsentRevoked/",
+                caption: "Simple Kaffa Taipei",
+                credential: credential
+            )
+            XCTFail("ShareAnalysisClient must block analysis immediately after consent revocation")
+        } catch ShareAnalysisError.aiConsentRequired {
+            // Expected
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 1, "Revoked consent must prevent any further HTTP requests")
+
+        // Verify ShareViewController enforces SaveSharedAIConsent on all Gemini paths.
+        let shareVCURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("SAV-EShareExtension/ShareViewController.swift")
+        let shareVCSource = try String(contentsOf: shareVCURL, encoding: .utf8)
+        XCTAssertTrue(shareVCSource.contains("SaveSharedAIConsent.isGranted()"))
+        XCTAssertTrue(shareVCSource.contains("ShareAnalysisError.aiConsentRequired"))
+
+        // All 5 locales explicitly disclose Google Gemini and provide distinct copy.
+        for language in AppLanguage.allCases {
+            XCTAssertTrue(
+                SaveAIConsentCopy.title(language: language).contains("Google Gemini"),
+                "Consent title must explicitly name Google Gemini in \(language)"
+            )
+            XCTAssertTrue(
+                SaveAIConsentCopy.summary(language: language).contains("Google Gemini"),
+                "Consent summary must explicitly name Google Gemini in \(language)"
+            )
+            XCTAssertEqual(SaveAIConsentCopy.sharedDataPoints(language: language).count, 3)
+            XCTAssertFalse(SaveAIConsentCopy.agreeButtonTitle(language: language).isEmpty)
+            XCTAssertFalse(SaveAIConsentCopy.declineButtonTitle(language: language).isEmpty)
+            XCTAssertNotNil(SaveAIConsentCopy.reportContentURL(languageCode: language.rawValue))
+        }
+    }
+
+    @MainActor
+    func testAppIntentsEnforceAIConsentAndBlockScreenshotCaptureWhenUnconsented() async throws {
+        ShareConsentTestURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let unconsentedPlan = await ScreenshotPromptCaptureClient.capturePlan(
+            jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+            caption: "Simple Kaffa Taipei",
+            bearerToken: "test-bearer-token",
+            apiBaseURL: "https://api.example.test",
+            locale: "en",
+            session: session,
+            aiConsentCheck: { false }
+        )
+        XCTAssertNil(unconsentedPlan, "Unconsented screenshot intent must not call Gemini Vision")
+        XCTAssertEqual(
+            ShareConsentTestURLProtocol.requestCount,
+            0,
+            "Unconsented ScreenshotPromptCaptureClient.capturePlan must send zero HTTP requests"
+        )
+
+        let intentURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("SAV-E/Intents/SavePlaceFromURLIntent.swift")
+        let intentSource = try String(contentsOf: intentURL, encoding: .utf8)
+        XCTAssertTrue(intentSource.contains("guard SaveAIConsentStore.shared.hasConsented else"))
+        XCTAssertTrue(intentSource.contains("if SaveAIConsentStore.shared.hasConsented,"))
+        XCTAssertTrue(intentSource.contains("aiConsentCheck: @Sendable () -> Bool = { SaveSharedAIConsent.isGranted() }"))
+    }
+
+    @MainActor
+    func testUnconsentedBackgroundRecoveryAndCaptionExtractionFailClosedWithoutHTTPRequests() async throws {
+        ShareConsentTestURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let unconsentedService = SupabaseService(
+            apiBaseURL: "https://api.example.test",
+            session: session,
+            accessTokenProvider: { "test-token" },
+            aiConsentCheck: { false }
+        )
+
+        // 1. SupabaseService.analyzeSocialCaption must throw consentRequired with zero HTTP requests.
+        do {
+            _ = try await unconsentedService.analyzeSocialCaption(caption: "Simple Kaffa Taipei", ocrText: nil)
+            XCTFail("analyzeSocialCaption must fail closed when AI consent is false")
+        } catch let error as SaveAIConsentError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0)
+
+        // 2. SupabaseService.recoverSourceOnlyReviewCandidates must throw consentRequired with zero HTTP requests.
+        do {
+            _ = try await unconsentedService.recoverSourceOnlyReviewCandidates(captureId: UUID())
+            XCTFail("recoverSourceOnlyReviewCandidates must fail closed when AI consent is false")
+        } catch let error as SaveAIConsentError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0)
+
+        // 3. MapViewModel.reanalyzeReviewSource must fail closed with consentRequired and zero HTTP requests.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("unconsented-recovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let map = MapViewModel(
+            supabaseService: unconsentedService,
+            pendingImportService: PendingPlaceImportService(overrideContainerURL: directory),
+            saveLocalVaultService: SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("vault.json")),
+            aiConsentCheck: { false },
+            usesRemotePersistence: true
+        )
+        let clue = PlaceReviewCandidate(
+            id: UUID(),
+            captureId: UUID(),
+            name: "Preserved Source Clue",
+            address: "",
+            city: nil,
+            latitude: nil,
+            longitude: nil,
+            evidence: [],
+            confidence: nil,
+            missingInfo: ["Analysis pending"],
+            status: "source_only",
+            createdAt: Date()
+        )
+        map.reviewCandidates = [clue]
+        do {
+            _ = try await map.reanalyzeReviewSource(clue)
+            XCTFail("reanalyzeReviewSource must fail closed when AI consent is false")
+        } catch let error as SaveAIConsentError {
+            XCTAssertEqual(error, .consentRequired)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 0)
+        XCTAssertEqual(map.reviewCandidates.map(\.id), [clue.id])
+
+        // 4. Queued analysis_pending clue import skips refineCandidate and recoverImportSource when unconsented.
+        let auth = PrivyAuthService.shared
+        let previousAuth = auth.authState
+        defer { auth.authState = previousAuth }
+        auth.authState = .authenticated(userId: "unconsented-owner")
+
+        let captureID = UUID()
+        let candidateID = UUID()
+        let runID = UUID()
+        let orderID = UUID()
+        let rowJSON = "{\"id\":\"\(candidateID)\",\"capture_id\":\"\(captureID)\",\"workflow_run_id\":\"\(runID)\",\"name\":\"Preserved Share Clue\",\"status\":\"source_only\",\"missing_info\":[\"Analysis pending\"],\"created_at\":\"2020-01-02T03:04:05Z\"}"
+        let workflowJSON = "{\"id\":\"\(runID)\",\"workflow_id\":\"fixture\",\"listing_id\":\"fixture\",\"source_type\":\"social_url\",\"status\":\"pending\",\"evidence_tier\":\"weak\",\"result_evidence_refs\":[],\"result_candidate_refs\":[],\"credit_reserved\":1,\"credit_settlement\":\"pending\"}"
+        let workOrderJSON = "{\"id\":\"\(orderID)\",\"workflow_id\":\"fixture\",\"listing_id\":\"fixture\",\"intent\":\"recover\",\"input_type\":\"social_url\",\"evaluator_policy_id\":\"fixture\",\"settlement_mode\":\"fixture\",\"status\":\"pending\"}"
+        let receiptJSON = "{\"id\":\"\(UUID())\",\"run_id\":\"\(runID)\",\"workflow_id\":\"fixture\",\"verdict\":\"source_only\",\"settlement\":\"pending\",\"evaluator_summary\":\"fixture\",\"evidence_refs\":[],\"candidate_refs\":[],\"receipt_hash\":\"fixture\",\"anchor_status\":\"none\"}"
+
+        ShareConsentTestURLProtocol.reset()
+        ShareConsentTestURLProtocol.customHandler = { request in
+            let path = request.url?.path ?? ""
+            if path == "/v0/analysis",
+               let bodyData = ShareConsentTestURLProtocol.bodyData(from: request),
+               let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
+               let id = json["id"] as? String {
+                return (200, "{\"analysis_id\":\"\(id)\"}")
+            }
+            if path.hasSuffix("/captures") && request.httpMethod == "POST" { return (200, "{\"id\":\"\(captureID)\"}") }
+            if path.hasSuffix("/work-orders") { return (200, workOrderJSON) }
+            if path.hasSuffix("/runs") { return (200, workflowJSON) }
+            if path.hasSuffix("/result") { return (200, "{\"run\":\(workflowJSON),\"receipt\":\(receiptJSON)}") }
+            if path.hasSuffix("/candidates") {
+                if request.httpMethod == "POST" { return (200, rowJSON) }
+                return (200, "[\(rowJSON)]")
+            }
+            return (200, request.httpMethod == "GET" ? "[]" : "{}")
+        }
+        defer { ShareConsentTestURLProtocol.customHandler = nil }
+
+        final class ForbiddenCaptionAnalyzer: SocialSemanticAnalyzing {
+            private let lock = NSLock()
+            private var _calls = 0
+            var calls: Int { lock.withLock { _calls } }
+            private func recordCall() { lock.withLock { _calls += 1 } }
+            func analyze(caption: String, ocrText: String?) async -> SocialSemanticResult {
+                recordCall()
+                return .pending
+            }
+        }
+        let forbiddenAnalyzer = ForbiddenCaptionAnalyzer()
+        let queue = PendingPlaceImportService(overrideContainerURL: directory)
+        let pendingVault = SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("queued-vault.json"))
+        queue.restorePendingReviewCandidates([
+            PendingReviewCandidate(
+                ownerSubject: "unconsented-owner",
+                candidateName: "Preserved Share Clue",
+                address: "",
+                category: "other",
+                sourceURL: "https://www.instagram.com/p/unconsented-clue/",
+                sourceText: "Simple Kaffa Taipei",
+                evidence: [],
+                confidence: 0,
+                missingInfo: ["Analysis pending"],
+                savedAt: Date(),
+                isSourceOnly: true,
+                reviewState: "analysis_pending"
+            )
+        ])
+
+        let remoteMap = MapViewModel(
+            supabaseService: unconsentedService,
+            pendingImportService: queue,
+            socialLinkReviewCandidateService: SocialLinkReviewCandidateService(
+                socialSemanticAnalyzer: forbiddenAnalyzer,
+                metadataSession: session
+            ),
+            saveLocalVaultService: pendingVault,
+            aiConsentCheck: { false },
+            usesRemotePersistence: true
+        )
+        await remoteMap.loadPlaces(force: true)
+
+        XCTAssertTrue(queue.consumePendingReviewCandidates(ownerSubject: "unconsented-owner").isEmpty)
+        XCTAssertEqual(forbiddenAnalyzer.calls, 0, "Queued source clue must skip refineCandidate/Gemini extraction when unconsented")
+        let forbiddenAIPaths = ShareConsentTestURLProtocol.recordedPaths.filter {
+            $0.hasSuffix("/search-recovery") || $0.hasSuffix("/extract-place-clues")
+        }
+        XCTAssertEqual(forbiddenAIPaths, [], "Queued source clue must never invoke /search-recovery or /extract-place-clues when unconsented")
+        XCTAssertEqual(remoteMap.reviewCandidates.map(\.name), ["Preserved Share Clue"])
+    }
+
+    @MainActor
+    func testReviewerDemoStoreKitOnlyActivatesInSandboxOrXcodeAndFailsClosedInProduction() async {
+        XCTAssertEqual(SaveStoreKitService.reviewerDemoOwnerID, ReviewDemo.userId)
+
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let demoSession = SaveEntitlementSession(generation: 1, owner: ReviewDemo.userId)
+        var backendRegisterCalls = 0
+        var sandboxFinishCalls = 0
+        var xcodeFinishCalls = 0
+        var productionFinishCalls = 0
+
+        let sandboxTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            signedRepresentation: "demo.jws.sandbox",
+            expirationDate: now.addingTimeInterval(86_400),
+            revocationDate: nil,
+            transactionID: 1001,
+            originalTransactionID: 1001,
+            environment: .sandbox,
+            finish: { await MainActor.run { sandboxFinishCalls += 1 } }
+        )
+        let xcodeTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.monthly,
+            signedRepresentation: "demo.jws.xcode",
+            expirationDate: now.addingTimeInterval(86_400),
+            revocationDate: nil,
+            transactionID: 1002,
+            originalTransactionID: 1002,
+            environment: .xcode,
+            finish: { await MainActor.run { xcodeFinishCalls += 1 } }
+        )
+        let productionTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            signedRepresentation: "demo.jws.production",
+            expirationDate: now.addingTimeInterval(86_400),
+            revocationDate: nil,
+            transactionID: 1003,
+            originalTransactionID: 1003,
+            environment: .production,
+            finish: { await MainActor.run { productionFinishCalls += 1 } }
+        )
+
+        let demoSuite = "savvy.storekit.demo.test.\(UUID().uuidString)"
+        let demoDefaults = UserDefaults(suiteName: demoSuite)!
+        defer { demoDefaults.removePersistentDomain(forName: demoSuite) }
+
+        var currentAppEnv: SaveStoreEnvironment = .sandbox
+        var entitlementsToReturn: [SaveStoreTransaction] = [sandboxTx]
+        let demoService = SaveStoreKitService(
+            registerTransaction: { _ in
+                backendRegisterCalls += 1
+                throw AuthError.reviewerDemoNoToken
+            },
+            currentSession: { demoSession },
+            readEntitlements: { entitlementsToReturn },
+            synchronizePurchases: {},
+            purchasingAvailable: { true },
+            observeUpdates: false,
+            now: { now },
+            isReviewerDemo: { true },
+            loadAppEnvironment: { currentAppEnv },
+            userDefaults: demoDefaults,
+            onPurchaseCompletedAnalytics: { _, _, _ in }
+        )
+
+        // 0. Pre-purchase AppTransaction environment gate allows ONLY .sandbox / .xcode.
+        currentAppEnv = .sandbox
+        let allowedInSandbox = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertTrue(allowedInSandbox)
+        currentAppEnv = .xcode
+        let allowedInXcode = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertTrue(allowedInXcode)
+        currentAppEnv = .production
+        let allowedInProduction = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertFalse(allowedInProduction, "Reviewer Demo must never open tokenless purchase in Production")
+        currentAppEnv = .unknown
+        let allowedInUnknown = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
+        XCTAssertFalse(allowedInUnknown, "Reviewer Demo must fail closed when AppTransaction environment is unknown")
+
+        // 1. Direct purchase activation in Sandbox and Xcode succeeds locally without backend token sync,
+        //    while keeping `serverVerifiedTier` strictly nil (server-authoritative only).
+        let sandboxOutcome = await demoService.activate(sandboxTx, for: demoSession)
+        XCTAssertEqual(sandboxOutcome, .success)
+        XCTAssertEqual(backendRegisterCalls, 0)
+        XCTAssertEqual(sandboxFinishCalls, 1)
+        XCTAssertNil(demoService.serverVerifiedTier, "Client-only Sandbox observation must never populate serverVerifiedTier")
+        XCTAssertEqual(demoService.locallyObservedTier, .pro)
+
+        let xcodeOutcome = await demoService.activate(xcodeTx, for: demoSession)
+        XCTAssertEqual(xcodeOutcome, .success)
+        XCTAssertEqual(xcodeFinishCalls, 1)
+        XCTAssertNil(demoService.serverVerifiedTier)
+
+        // 2. Restore Purchases in Reviewer Demo syncs Sandbox currentEntitlements cleanly without touching serverVerifiedTier.
+        entitlementsToReturn = [sandboxTx]
+        let restoreOutcome = await demoService.restorePurchases()
+        XCTAssertEqual(restoreOutcome, .success)
+        XCTAssertEqual(backendRegisterCalls, 0)
+        XCTAssertNil(demoService.serverVerifiedTier)
+        XCTAssertEqual(demoService.locallyObservedTier, .pro)
+
+        // 3. Production transaction in Reviewer Demo MUST fail closed: never finish, never grant Pro.
+        entitlementsToReturn = [productionTx]
+        let prodOutcome = await demoService.activate(productionTx, for: demoSession)
+        if case .failed = prodOutcome {
+            // Expected
+        } else {
+            XCTFail("Production transaction in Reviewer Demo must fail closed, got \(prodOutcome)")
+        }
+        XCTAssertEqual(productionFinishCalls, 0, "Production transaction must remain unfinished so a real account can bind/recover it")
+        XCTAssertEqual(backendRegisterCalls, 0)
+        XCTAssertNil(demoService.serverVerifiedTier)
+
+        let prodRestoreOutcome = await demoService.restorePurchases()
+        if case .failed = prodRestoreOutcome {
+            // Expected
+        } else {
+            XCTFail("Production restore in Reviewer Demo must fail closed, got \(prodRestoreOutcome)")
+        }
+        XCTAssertEqual(productionFinishCalls, 0)
+        XCTAssertNil(demoService.serverVerifiedTier)
+        XCTAssertEqual(demoService.locallyObservedTier, .free)
+        XCTAssertTrue(demoService.purchasedProductIDs.isEmpty)
+
+        // 4. Expired Sandbox transactions in Reviewer Demo must NOT grant Pro.
+        let expiredTx = SaveStoreTransaction(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            signedRepresentation: "demo.jws.expired",
+            expirationDate: now.addingTimeInterval(-60),
+            revocationDate: nil,
+            transactionID: 1004,
+            originalTransactionID: 1004,
+            environment: .sandbox,
+            finish: {}
+        )
+        let expiredOutcome = await demoService.activate(expiredTx, for: demoSession)
+        if case .failed = expiredOutcome {
+            // Expected
+        } else {
+            XCTFail("Expired Reviewer Demo transaction must fail, got \(expiredOutcome)")
+        }
+        XCTAssertNil(demoService.serverVerifiedTier)
+        XCTAssertEqual(demoService.locallyObservedTier, .free)
+
+        // 5. Real accounts (isReviewerDemo == false) MUST still call backend registration even in Sandbox.
+        let realSession = SaveEntitlementSession(generation: 2, owner: "did:privy:real-user")
+        var realBackendCalls = 0
+        let realService = SaveStoreKitService(
+            registerTransaction: { _ in
+                realBackendCalls += 1
+                throw URLError(.notConnectedToInternet)
+            },
+            currentSession: { realSession },
+            readEntitlements: { [sandboxTx] },
+            synchronizePurchases: {},
+            purchasingAvailable: { true },
+            observeUpdates: false,
+            now: { now },
+            isReviewerDemo: { false },
+            loadAppEnvironment: { .sandbox },
+            userDefaults: demoDefaults,
+            onPurchaseCompletedAnalytics: { _, _, _ in }
+        )
+        let realAllowedDemo = await realService.canUseReviewerDemoLocalStoreKit(for: realSession)
+        XCTAssertFalse(realAllowedDemo)
+        let realOutcome = await realService.activate(sandboxTx, for: realSession)
+        if case .failed = realOutcome {
+            // Expected: real account must never self-grant Pro without backend registration
+        } else {
+            XCTFail("Real account activation must fail when backend registration fails, got \(realOutcome)")
+        }
+        XCTAssertEqual(realBackendCalls, 1)
+        XCTAssertNil(realService.serverVerifiedTier)
+    }
+
     private static func makeAnnualPlan() -> SavvyPaywallPlan {
         let format = Decimal.FormatStyle.Currency(code: "USD", locale: Locale(identifier: "en_US"))
         let annual = Decimal(string: "39.99")!
@@ -1285,4 +1795,64 @@ private final class TimeoutThenRecoverPaywallStoreClient: SavvyPaywallStoreClien
 
     func purchase(productID: String) async -> SaveStoreKitService.PurchaseOutcome { .userCancelled }
     func restorePurchases() async -> SaveStoreKitService.PurchaseOutcome { .unavailable }
+}
+
+private final class ShareConsentTestURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _requestCount = 0
+    nonisolated(unsafe) private static var _recordedPaths: [String] = []
+    nonisolated(unsafe) static var customHandler: ((URLRequest) -> (Int, String))?
+
+    static var requestCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _requestCount
+    }
+
+    static var recordedPaths: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return _recordedPaths
+    }
+
+    static func reset() {
+        lock.lock(); defer { lock.unlock() }
+        _requestCount = 0
+        _recordedPaths = []
+        customHandler = nil
+    }
+
+    static func bodyData(from request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        Self._requestCount += 1
+        Self._recordedPaths.append(request.url?.path ?? "")
+        let handler = Self.customHandler
+        Self.lock.unlock()
+
+        let url = request.url ?? URL(string: "https://api.example.test/v0/share-extension/analyze")!
+        let (status, payload) = handler?(request) ?? (200, #"{"owner_subject":"did:privy:owner","semanticStatus":"ready","candidates":[]}"#)
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        let body = Data(payload.utf8)
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

@@ -45,6 +45,8 @@ struct SaveCaptureFlowView: View {
     @FocusState private var isInputFocused: Bool
     @State private var detent: PresentationDetent = Self.raisedMediumDetent
     @State private var entitlements = SaveEntitlementStore.shared
+    @State private var aiConsentStore = SaveAIConsentStore.shared
+    @State private var showAIConsentSheet = false
 
     private enum Appearance {
         static let paper = Color.white
@@ -151,6 +153,20 @@ struct SaveCaptureFlowView: View {
                 errorMessage = nil
             }
             onDraftChange(draft)
+        }
+        .sheet(isPresented: $showAIConsentSheet) {
+            SaveAIConsentSheet(
+                consentStore: aiConsentStore,
+                onAgree: {
+                    showAIConsentSheet = false
+                    analyze()
+                },
+                onDecline: {
+                    showAIConsentSheet = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -1067,6 +1083,11 @@ struct SaveCaptureFlowView: View {
 
     private func analyze() {
         guard canSubmitDraft else { return }
+        guard aiConsentStore.hasConsented else {
+            isInputFocused = false
+            showAIConsentSheet = true
+            return
+        }
         analyzeTask?.cancel()
         let draft = trimmedText
         let token = UUID()

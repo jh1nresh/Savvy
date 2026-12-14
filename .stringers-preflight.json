@@ -1,0 +1,9 @@
+{
+  "ignore_paths": [
+    "services/",
+    "save-rn/"
+  ],
+  "ignore_rules": [
+    "IOS-META-002"
+  ]
+}

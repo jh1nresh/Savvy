@@ -23,6 +23,22 @@ struct SavePlaceFromURLIntent: AppIntent {
         let snapshot = try await auth.resolvedActiveOwner()
         let startedBy = snapshot.ownerSubject
         let language = resolvedIntentLanguage()
+        guard SaveAIConsentStore.shared.hasConsented else {
+            try auth.revalidateActiveOwner(snapshot)
+            try Self.ensureInitiatingSession(snapshot)
+            let record = try SaveLocalVaultService.shared.saveSourceOnly(
+                url: url,
+                note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+                ownerSubject: startedBy
+            )
+            return .result(dialog: IntentDialog(stringLiteral: language.localized(
+                english: "Saved \(record.displayTitle) as a Savvy source clue. Open Savvy to review it.",
+                traditionalChinese: "已將「\(record.displayTitle)」存為 Savvy 來源線索，開啟 Savvy 即可確認。",
+                simplifiedChinese: "已将“\(record.displayTitle)”存为 Savvy 来源线索，打开 Savvy 即可确认。",
+                japanese: "「\(record.displayTitle)」を Savvy の手がかりとして保存しました。Savvy を開いて確認してください。",
+                korean: "‘\(record.displayTitle)’을(를) Savvy 출처 단서로 저장했어요. Savvy를 열어 확인해 주세요."
+            )))
+        }
         let candidates: [PendingReviewCandidate]
         do {
             candidates = try await SocialLinkReviewCandidateService.shared.reviewCandidates(from: url)
@@ -249,8 +265,12 @@ nonisolated enum ScreenshotPromptCaptureClient {
         bearerToken: String,
         apiBaseURL: String,
         locale: String,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        aiConsentCheck: @Sendable () -> Bool = { SaveSharedAIConsent.isGranted() }
     ) async -> ScreenshotPromptPlan? {
+        guard aiConsentCheck() else {
+            return nil
+        }
         guard let request = buildRequest(
             jpegData: jpegData,
             caption: caption,
@@ -459,17 +479,20 @@ struct SaveScreenshotIntent: AppIntent {
             )
         }
 
-        // 1. Try Railway Gemini Vision POST /v0/capture/screenshot first when signed in.
+        // 1. Try Railway Gemini Vision POST /v0/capture/screenshot first when signed in and AI consent is granted.
         var resolvedPlan: ScreenshotPromptPlan?
         let apiBaseURL = SAVEProductionConfig.URLConfigValue(for: ["SAVE_API_URL", "WANDERLY_API_URL"])
             ?? SAVEProductionConfig.defaultAPIBaseURL
-        if let token = try? await auth.accessToken(), !token.isEmpty {
+        if SaveAIConsentStore.shared.hasConsented,
+           let token = try? await auth.accessToken(),
+           !token.isEmpty {
             resolvedPlan = await ScreenshotPromptCaptureClient.capturePlan(
                 jpegData: jpegData,
                 caption: trimmedNote.isEmpty ? nil : trimmedNote,
                 bearerToken: token,
                 apiBaseURL: apiBaseURL,
-                locale: locale
+                locale: locale,
+                aiConsentCheck: { SaveSharedAIConsent.isGranted() }
             )
         }
 

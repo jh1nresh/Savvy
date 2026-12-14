@@ -1443,6 +1443,7 @@ final class MapViewModel: ObservableObject {
 
         if !usesRemotePersistence {
             places = localConfirmedPlaces(markCollectionReady: true)
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             reviewCandidates = localReviewCandidates()
             return
         }
@@ -1464,6 +1465,7 @@ final class MapViewModel: ObservableObject {
             try ensureConfirmationSession(userId, generation)
             rememberAuthoritativeSavedPlaceCount(Place.consolidated(remotePlaces).count, owner: userId)
             places = mergeRemotePlaces(remotePlaces, withLocalPlaces: localConfirmedPlaces())
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             if authService.currentUserId == userId, authService.sessionGeneration == generation {
                 savedCollectionOwner = userId
                 savedCollectionGeneration = generation

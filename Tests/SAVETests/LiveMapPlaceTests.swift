@@ -999,6 +999,87 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
         XCTAssertTrue(draft.estimatedWalkMinutesBetweenStops.isEmpty)
     }
 
+    func testMicroRoutePlannerReturnsEmptyWhenPlacesAreScatteredAcrossCities() {
+        // 4 places in 4 distant cities (Taipei, Taichung, Kaohsiung, Tokyo) — no walkable cluster exists.
+        let taipei = makePlace(name: "Taipei Ramen", category: .food, latOffset: 0.0, lonOffset: 0.0)
+        let taichung = makePlace(name: "Taichung Cafe", category: .cafe, latOffset: -0.9, lonOffset: -0.85)
+        let kaohsiung = makePlace(name: "Kaohsiung Park", category: .attraction, latOffset: -2.4, lonOffset: -1.2)
+        let tokyo = makePlace(name: "Tokyo Izakaya", category: .bar, latOffset: 10.6, lonOffset: 14.2)
+
+        let scatteredDraft = LiveMicroRoutePlanner.plan(
+            from: [taipei, taichung, kaohsiung, tokyo],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese
+        )
+        XCTAssertTrue(scatteredDraft.isEmpty, "Intercity scattered places must not fabricate a walkable micro-route")
+        XCTAssertTrue(scatteredDraft.stops.isEmpty)
+        XCTAssertTrue(scatteredDraft.estimatedWalkMinutesBetweenStops.isEmpty)
+
+        // If unvisited saves are scattered across cities but a visited save shares a walkable neighborhood
+        // with an unvisited save, the planner falls back to the walkable cluster without bypassing radiusMeters.
+        let nearbyVisited = makePlace(
+            name: "Taipei Nearby Cafe",
+            category: .cafe,
+            status: .visited,
+            latOffset: 0.004,
+            lonOffset: 0.002
+        )
+        let mixedDraft = LiveMicroRoutePlanner.plan(
+            from: [taipei, tokyo, nearbyVisited],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese
+        )
+        XCTAssertEqual(mixedDraft.stops.count, 2)
+        XCTAssertEqual(Set(mixedDraft.stops.map(\.pin.place.name)), ["Taipei Ramen", "Taipei Nearby Cafe"])
+    }
+
+    func testMergingRequiredPinsPreservesMicroRouteStopsUnderIncompatibleMapFilters() throws {
+        let lunch = makePlace(name: "Unvisited Lunch", category: .food, status: .wantToGo, latOffset: 0.001, lonOffset: 0.001)
+        let cafe = makePlace(name: "Unvisited Cafe", category: .cafe, status: .wantToGo, latOffset: 0.003, lonOffset: 0.002)
+        let visitedBar = makePlace(name: "Visited Bar", category: .bar, status: .visited, latOffset: 0.005, lonOffset: 0.003)
+
+        let savedPins = [lunch, cafe, visitedBar].compactMap(LiveMapPlace.saved)
+        let draft = LiveMicroRoutePlanner.plan(
+            from: [lunch, cafe, visitedBar],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese
+        )
+        XCTAssertEqual(draft.stops.count, 2)
+
+        // Simulate user having "Visited" filter active: LiveMapPinScope excludes the unvisited micro-route stops.
+        let scopedVisitedOnly = LiveMapPinScope.resolve(
+            saved: savedPins,
+            discovery: [],
+            friendEntries: [],
+            groupPlaces: [],
+            savedPlaces: [lunch, cafe, visitedBar],
+            searchPin: nil,
+            savedOnly: true,
+            showsFriends: false,
+            hasActiveCollaborativeList: false,
+            broadenActiveList: false,
+            city: .all,
+            category: nil,
+            status: .visited,
+            sourceFilter: .saved
+        )
+        XCTAssertEqual(scopedVisitedOnly.map(\.place.name), ["Visited Bar"])
+
+        let merged = LiveMapFieldFilterEngine.mergingRequiredPins(
+            scopedVisitedOnly,
+            requiredPins: draft.pins
+        )
+        XCTAssertEqual(merged.count, 3)
+        XCTAssertEqual(Set(merged.map(\.id)).count, 3, "Merged pins must not duplicate existing IDs")
+        for stopPin in draft.pins {
+            XCTAssertTrue(merged.contains(where: { $0.id == stopPin.id }), "Active micro-route stop missing from map pins")
+        }
+
+        // Re-merging already-present pins must be idempotent (zero duplicates).
+        let mergedAgain = LiveMapFieldFilterEngine.mergingRequiredPins(merged, requiredPins: draft.pins)
+        XCTAssertEqual(mergedAgain.map(\.id), merged.map(\.id))
+    }
+
     func testPlaceFulfillmentModelBookingProvidersDishesAndGoogleMapsURL() {
         let inlinePlace = makePlace(
             name: "Din Tai Fung",

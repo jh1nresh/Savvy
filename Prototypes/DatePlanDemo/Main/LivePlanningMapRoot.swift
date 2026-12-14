@@ -285,11 +285,19 @@ struct LivePlanningMapRoot: View {
             status: statusFilter,
             sourceFilter: exploreState.sourceFilter
         )
-        return LiveMapFieldFilterEngine.filter(
+        let filtered = LiveMapFieldFilterEngine.filter(
             scoped,
             activeFilters: activeMapFieldFilters,
             referenceCoordinate: mapFieldReferenceCoordinate
         )
+        var requiredPins: [LiveMapPlace] = []
+        if let draftPins = microRouteDraft?.pins {
+            requiredPins.append(contentsOf: draftPins)
+        }
+        if let activeOpenPin = openNearbyPicker?.current?.pin {
+            requiredPins.append(activeOpenPin)
+        }
+        return LiveMapFieldFilterEngine.mergingRequiredPins(filtered, requiredPins: requiredPins)
     }
     private var sessionIsCurrent: Bool {
         currentSession()
@@ -1005,23 +1013,32 @@ struct LivePlanningMapRoot: View {
                 }
                 Spacer(minLength: 0)
                 if destination == .map {
-                    VStack(spacing: 10) {
+                    let hasFloatingBottomCard = openNearbyPicker != nil || microRouteDraft != nil || microRouteEmptyPromptVisible
+                    if hasFloatingBottomCard {
+                        VStack(spacing: 10) {
+                            HStack {
+                                Spacer()
+                                mapControls
+                            }
+                            if let picker = openNearbyPicker {
+                                openNearbyFloatingCard(picker)
+                                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                            } else if let draft = microRouteDraft {
+                                microRouteFloatingCard(draft)
+                                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                            } else if microRouteEmptyPromptVisible {
+                                microRouteEmptyCard
+                                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                            }
+                        }
+                        .padding(.bottom, 6)
+                    } else {
                         HStack {
                             Spacer()
                             mapControls
                         }
-                        if let picker = openNearbyPicker {
-                            openNearbyFloatingCard(picker)
-                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                        } else if let draft = microRouteDraft {
-                            microRouteFloatingCard(draft)
-                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                        } else if microRouteEmptyPromptVisible {
-                            microRouteEmptyCard
-                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                        }
+                        .padding(.bottom, 14)
                     }
-                    .padding(.bottom, (openNearbyPicker != nil || microRouteDraft != nil || microRouteEmptyPromptVisible) ? 6 : 14)
                 }
             }
             // The root safeAreaInset already reserves the dock height; top padding clears clock + weather pill only when chips appear.
@@ -1149,6 +1166,12 @@ struct LivePlanningMapRoot: View {
             calendar: .current,
             language: language.language
         )
+        if !state.isEmpty {
+            clearFilters()
+            if exploreState.sourceFilter != .saved && exploreState.sourceFilter != .all {
+                exploreState.select(.saved)
+            }
+        }
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
             openNearbyPicker = state
         }
@@ -1186,8 +1209,6 @@ struct LivePlanningMapRoot: View {
         if destination != .map {
             navigate(to: .map)
         }
-        activeMapFieldFilters = []
-
         let draft = LiveMicroRoutePlanner.plan(
             from: mapVM.places,
             referenceCoordinate: mapFieldReferenceCoordinate,
@@ -1204,6 +1225,10 @@ struct LivePlanningMapRoot: View {
             return
         }
 
+        clearFilters()
+        if exploreState.sourceFilter != .saved && exploreState.sourceFilter != .all {
+            exploreState.select(.saved)
+        }
         microRouteEmptyPromptVisible = false
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
             microRouteDraft = draft

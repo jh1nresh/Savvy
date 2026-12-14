@@ -1689,6 +1689,22 @@ enum LiveMapFieldFilterEngine {
         }
         return result
     }
+
+    /// Ensures active feature pins (such as generated micro-route stops or the current
+    /// open-nearby pick) remain visible on the map even when orthogonal map filters are set.
+    static func mergingRequiredPins(
+        _ filteredPins: [LiveMapPlace],
+        requiredPins: [LiveMapPlace]
+    ) -> [LiveMapPlace] {
+        guard !requiredPins.isEmpty else { return filteredPins }
+        var seen = Set(filteredPins.map(\.id))
+        var merged = filteredPins
+        merged.reserveCapacity(filteredPins.count + requiredPins.count)
+        for pin in requiredPins where seen.insert(pin.id).inserted {
+            merged.append(pin)
+        }
+        return merged
+    }
 }
 
 // MARK: - Open Nearby Pocket Picker (Dock Quick Chip 1)
@@ -1973,17 +1989,24 @@ enum LiveMicroRoutePlanner {
             return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
         }
 
-        // Prefer unvisited saves when at least 2 exist; otherwise include visited saves too.
+        // Prefer a walkable cluster of unvisited saves when one exists; otherwise fall back
+        // to the full mappable pool (including visited saves) while still enforcing radiusMeters.
         let unvisited = mappable.filter { $0.status == .wantToGo }
-        let pool = unvisited.count >= 2 ? unvisited : mappable
-
-        // Select a geographically cohesive walkable neighborhood around referenceCoordinate
-        // (or around the densest cluster of saved places when the user is away from their saved city).
-        let neighborhood = selectNeighborhood(
-            from: pool,
-            referenceCoordinate: referenceCoordinate,
-            radiusMeters: clusterRadiusMeters
-        )
+        var neighborhood: [Place] = []
+        if unvisited.count >= 2 {
+            neighborhood = selectNeighborhood(
+                from: unvisited,
+                referenceCoordinate: referenceCoordinate,
+                radiusMeters: clusterRadiusMeters
+            )
+        }
+        if neighborhood.count < 2, unvisited.count != mappable.count {
+            neighborhood = selectNeighborhood(
+                from: mappable,
+                referenceCoordinate: referenceCoordinate,
+                radiusMeters: clusterRadiusMeters
+            )
+        }
         guard neighborhood.count >= 2 else {
             return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
         }
@@ -2156,7 +2179,7 @@ enum LiveMicroRoutePlanner {
         if bestCluster.count >= 2 {
             return bestCluster
         }
-        return Array(pool.prefix(4))
+        return []
     }
 
     private static func nearestNeighborOrder(

@@ -1847,6 +1847,78 @@ final class SaveCollaborativeListTests: XCTestCase {
         XCTAssertNil(decodedPro.limit)
     }
 
+    private final class AsyncJobEnqueueCapture: @unchecked Sendable {
+        var idempotencyHeader: String?
+        var foregroundAnalysisID: String?
+    }
+
+    nonisolated private static func makeAsyncJobEnqueueHandler(
+        capture: AsyncJobEnqueueCapture
+    ) -> (URLRequest) throws -> (HTTPURLResponse, Data) {
+        { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/v0/share-extension/async-jobs")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-save-share-token"), "scoped-share-token")
+            capture.idempotencyHeader = request.value(forHTTPHeaderField: "Idempotency-Key")
+            let bodyData: Data? = request.httpBody ?? request.httpBodyStream.map { stream in
+                stream.open()
+                defer { stream.close() }
+                var data = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let read = stream.read(&buffer, maxLength: buffer.count)
+                    if read <= 0 { break }
+                    data.append(buffer, count: read)
+                }
+                return data
+            }
+            if let bodyData, !bodyData.isEmpty,
+               let json = try JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
+                capture.foregroundAnalysisID = json["foreground_analysis_id"] as? String
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"jobId":"a1b2c3d4-e5f6-4789-abcd-0123456789ab","status":"queued"}"#.utf8))
+        }
+    }
+
+    nonisolated private static func makeAsyncJobFetchHandler(
+        validUUID: String
+    ) -> (URLRequest) throws -> (HTTPURLResponse, Data) {
+        { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/v0/share-extension/async-jobs/\(validUUID.lowercased())")
+            let body = """
+            {
+              "jobId": "\(validUUID.lowercased())",
+              "status": "ready_for_review",
+              "sourceUrl": "https://www.instagram.com/reel/abc123/",
+              "caption": "Must try ramen",
+              "placeCount": 1,
+              "candidates": [
+                {
+                  "name": "Menya Itto",
+                  "address": "Taipei, Taiwan",
+                  "latitude": 25.052,
+                  "longitude": 121.525,
+                  "placeId": "ChIJ-menya",
+                  "types": ["restaurant"],
+                  "evidence": ["Matched from IG reel"],
+                  "confidence": 0.91,
+                  "missingInfo": [],
+                  "dishes": ["Tsukemen"]
+                }
+              ],
+              "resultPayload": {
+                "owner_subject": "user-owner"
+              },
+              "deepLink": "savvy://review-job/\(validUUID.lowercased())"
+            }
+            """
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(body.utf8))
+        }
+    }
+
     @MainActor
     func testShareAsyncJobEnqueueFetchAndDeepLinkParser() async throws {
         // 1) Deep-link parser: valid + malformed inputs
@@ -1882,60 +1954,24 @@ final class SaveCollaborativeListTests: XCTestCase {
             apiBaseURL: "https://api.savvy.test"
         )
 
-        var capturedIdempotencyHeader: String?
-        P2MockURLProtocol.handler = { request in
-            XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/v0/share-extension/async-jobs")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "x-save-share-token"), "scoped-share-token")
-            capturedIdempotencyHeader = request.value(forHTTPHeaderField: "Idempotency-Key")
-            let response = HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!
-            return (response, Data(#"{"jobId":"a1b2c3d4-e5f6-4789-abcd-0123456789ab","status":"queued"}"#.utf8))
-        }
+        let foregroundAnalysisUUID = UUID(uuidString: "B2C3D4E5-F6A7-489A-BCDE-1234567890AB")!
+        let capture = AsyncJobEnqueueCapture()
+        P2MockURLProtocol.handler = Self.makeAsyncJobEnqueueHandler(capture: capture)
         let enqueued = try await client.enqueueAsyncJob(
             sourceURL: "https://www.instagram.com/reel/abc123/",
             caption: "Best ramen in Taipei",
             ocrText: "麺屋一燈",
             idempotencyKey: "idem-key-1",
+            foregroundAnalysisID: foregroundAnalysisUUID,
             credential: credential
         )
         XCTAssertEqual(enqueued.jobId, validUUID.lowercased())
         XCTAssertEqual(enqueued.status, "queued")
-        XCTAssertEqual(capturedIdempotencyHeader, "idem-key-1")
+        XCTAssertEqual(capture.idempotencyHeader, "idem-key-1")
+        XCTAssertEqual(capture.foregroundAnalysisID, foregroundAnalysisUUID.uuidString.lowercased())
 
         // Fetch completed job and verify mapper produces PendingReviewCandidates (never auto-confirmed Places)
-        P2MockURLProtocol.handler = { request in
-            XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.url?.path, "/v0/share-extension/async-jobs/\(validUUID.lowercased())")
-            let body = """
-            {
-              "jobId": "\(validUUID.lowercased())",
-              "status": "ready_for_review",
-              "sourceUrl": "https://www.instagram.com/reel/abc123/",
-              "caption": "Must try ramen",
-              "placeCount": 1,
-              "candidates": [
-                {
-                  "name": "Menya Itto",
-                  "address": "Taipei, Taiwan",
-                  "latitude": 25.052,
-                  "longitude": 121.525,
-                  "placeId": "ChIJ-menya",
-                  "types": ["restaurant"],
-                  "evidence": ["Matched from IG reel"],
-                  "confidence": 0.91,
-                  "missingInfo": [],
-                  "dishes": ["Tsukemen"]
-                }
-              ],
-              "resultPayload": {
-                "owner_subject": "user-owner"
-              },
-              "deepLink": "savvy://review-job/\(validUUID.lowercased())"
-            }
-            """
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            return (response, Data(body.utf8))
-        }
+        P2MockURLProtocol.handler = Self.makeAsyncJobFetchHandler(validUUID: validUUID)
         let fetched = try await client.fetchAsyncJob(jobId: validUUID, credential: credential)
         XCTAssertEqual(fetched.parsedStatus, .readyForReview)
         XCTAssertEqual(fetched.resolvedCandidates.count, 1)

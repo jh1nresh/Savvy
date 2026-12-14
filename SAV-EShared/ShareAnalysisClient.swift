@@ -1146,6 +1146,7 @@ struct ShareAnalysisClient: Sendable {
         caption: String? = nil,
         ocrText: String? = nil,
         idempotencyKey: String? = nil,
+        foregroundAnalysisID: UUID? = nil,
         credential: ShareAnalysisCredential
     ) async throws -> ShareAsyncJobEnqueueResponse {
         if let aiConsentCheck, !aiConsentCheck() {
@@ -1170,6 +1171,9 @@ struct ShareAnalysisClient: Sendable {
            !trimmedKey.isEmpty {
             payload["idempotency_key"] = trimmedKey
             request.setValue(trimmedKey, forHTTPHeaderField: "Idempotency-Key")
+        }
+        if let foregroundAnalysisID {
+            payload["foreground_analysis_id"] = foregroundAnalysisID.uuidString.lowercased()
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let data = try await send(request)

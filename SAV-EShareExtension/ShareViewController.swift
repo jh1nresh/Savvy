@@ -3559,6 +3559,7 @@ struct ShareExtensionView: View {
                 caption: socialCaption.isEmpty ? nil : socialCaption,
                 ocrText: nil,
                 idempotencyKey: analysisID.uuidString.lowercased(),
+                foregroundAnalysisID: analysisID,
                 credential: credential
             )
             asyncJobEnqueued = true

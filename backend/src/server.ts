@@ -322,9 +322,11 @@ import {
   normalizeDevicePushTokenValue,
 } from "./apnsNotifier.js";
 import {
+  createForegroundShareAnalysisReuser,
   createShareAsyncExtractionExecutor,
   formatShareAsyncJobAccepted,
   formatShareAsyncJobDetail,
+  type InFlightForegroundShareAnalysis,
   normalizeShareAsyncJobCreateInput,
   SHARE_ASYNC_JOB_MAX_BODY_BYTES,
   ShareAsyncJobError,
@@ -828,6 +830,7 @@ const shareExtensionSessionStore = new ShareExtensionSessionStore(pool);
 const devicePushTokenStore = new DevicePushTokenStore(pool);
 const apnsNotifier = new ApnsNotifier();
 const shareAsyncJobStore = new ShareAsyncJobStore(pool);
+const inFlightForegroundShareAnalyses = new Map<string, InFlightForegroundShareAnalysis>();
 const shareAsyncJobRunner = new ShareAsyncJobRunner({
   store: shareAsyncJobStore,
   pushTokenStore: devicePushTokenStore,
@@ -848,6 +851,10 @@ const shareAsyncJobRunner = new ShareAsyncJobRunner({
           .filter(Boolean),
       );
     },
+    reuseForegroundAnalysis: createForegroundShareAnalysisReuser({
+      inFlight: inFlightForegroundShareAnalyses,
+      findOwnerAnalysis: (userId, analysisId) => shareExtensionSessionStore.findOwnerAnalysis(userId, analysisId),
+    }),
   }),
 });
 const handleFunnelAnalyticsEvent = createFunnelAnalyticsHandler();
@@ -2797,75 +2804,93 @@ async function handleShareExtension(
       });
       if (claim.kind === "replay") return sendJson(response, claim.response);
 
-      let usageStarted = false;
-      let usageFinished = false;
-      let claimFinished = false;
-      try {
-        await analysisUsageStore.start(session.ownerId, input.analysisId, false, true);
-        usageStarted = true;
-        const ownerCache = new LinkPlaceIntelligence(pool).ownerCache(session.ownerId);
-        const recovery = await withAnalysisUsage(analysisUsageStore, session.ownerId, input.analysisId, () =>
-          runSourceSearchRecovery({
-            sourceUrl: input.sourceUrl,
-            semanticSourceText: input.caption,
-            ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
-          }, undefined, undefined, {
-            includeMediaEvidence: true,
-            preferPublicFetchBeforeClientCaption: true,
-            mediaRecoveryPolicy: "zero_verified_venues",
-            mediaRecoveryTimeoutMs: 12_000,
-            semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
-              cache: composeLayeredExtractionCache({
-                ownerCache,
-                publicCache: publicUrlExtractionCache,
-                provenance: context?.provenance ?? { kind: "owner_private" },
+      const inFlightKey = `${session.ownerId}:${input.analysisId}`;
+      const foregroundPromise = (async (): Promise<Record<string, unknown>> => {
+        let usageStarted = false;
+        let usageFinished = false;
+        let claimFinished = false;
+        try {
+          await analysisUsageStore.start(session.ownerId, input.analysisId, false, true);
+          usageStarted = true;
+          const ownerCache = new LinkPlaceIntelligence(pool).ownerCache(session.ownerId);
+          const recovery = await withAnalysisUsage(analysisUsageStore, session.ownerId, input.analysisId, () =>
+            runSourceSearchRecovery({
+              sourceUrl: input.sourceUrl,
+              semanticSourceText: input.caption,
+              ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
+            }, undefined, undefined, {
+              includeMediaEvidence: true,
+              preferPublicFetchBeforeClientCaption: true,
+              mediaRecoveryPolicy: "zero_verified_venues",
+              mediaRecoveryTimeoutMs: 12_000,
+              semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
+                cache: composeLayeredExtractionCache({
+                  ownerCache,
+                  publicCache: publicUrlExtractionCache,
+                  provenance: context?.provenance ?? { kind: "owner_private" },
+                }),
+                search: costOptimizedPlaceSearch,
               }),
-              search: costOptimizedPlaceSearch,
-            }),
-          }));
-        const providerFailed = recovery.receipt.failureReason?.kind === "provider_failure";
-        await analysisUsageStore.finish(
-          session.ownerId,
-          input.analysisId,
-          providerFailed ? "failed" : recovery.candidates.length ? "review_candidate" : "source_only",
-          [],
-        );
-        usageFinished = true;
-        const verifiedPlaceIds = [...new Set(
-          recovery.candidates
-            .filter(candidate => candidate.quickFacts?.needsBranchConfirmation !== true)
-            .map(candidate => candidate.placeId?.trim() || candidate.googlePlaceId?.trim())
-            .filter((value): value is string => Boolean(value)),
-        )];
-        let savedPlaceIds: ReadonlySet<string> | undefined;
-        if (verifiedPlaceIds.length > 0) {
-          try {
-            const { rows } = await pool.query(
-              "select google_place_id from places where user_id = $1 and google_place_id = any($2::text[])",
-              [session.ownerId, verifiedPlaceIds],
-            );
-            savedPlaceIds = new Set(
-              rows
-                .map(row => (typeof row.google_place_id === "string" ? row.google_place_id.trim() : ""))
-                .filter(Boolean),
-            );
-          } catch {
-            savedPlaceIds = undefined;
+            }));
+          const providerFailed = recovery.receipt.failureReason?.kind === "provider_failure";
+          await analysisUsageStore.finish(
+            session.ownerId,
+            input.analysisId,
+            providerFailed ? "failed" : recovery.candidates.length ? "review_candidate" : "source_only",
+            [],
+          );
+          usageFinished = true;
+          const verifiedPlaceIds = [...new Set(
+            recovery.candidates
+              .filter(candidate => candidate.quickFacts?.needsBranchConfirmation !== true)
+              .map(candidate => candidate.placeId?.trim() || candidate.googlePlaceId?.trim())
+              .filter((value): value is string => Boolean(value)),
+          )];
+          let savedPlaceIds: ReadonlySet<string> | undefined;
+          if (verifiedPlaceIds.length > 0) {
+            try {
+              const { rows } = await pool.query(
+                "select google_place_id from places where user_id = $1 and google_place_id = any($2::text[])",
+                [session.ownerId, verifiedPlaceIds],
+              );
+              savedPlaceIds = new Set(
+                rows
+                  .map(row => (typeof row.google_place_id === "string" ? row.google_place_id.trim() : ""))
+                  .filter(Boolean),
+              );
+            } catch {
+              savedPlaceIds = undefined;
+            }
           }
+          const result = shareExtensionAnalysisResponse(session.ownerSubject, recovery, { savedPlaceIds });
+          await shareExtensionSessionStore.completeAnalysis(session.id, input.analysisId, inputHash, result);
+          claimFinished = true;
+          return result;
+        } catch (error) {
+          if (!claimFinished) {
+            await shareExtensionSessionStore.failAnalysis(session.id, input.analysisId, inputHash).catch(() => {});
+          }
+          if (usageStarted && !usageFinished) {
+            await analysisUsageStore.finish(session.ownerId, input.analysisId, "failed", []).catch(() => {});
+          }
+          throw error;
+        } finally {
+          inFlightForegroundShareAnalyses.delete(inFlightKey);
         }
-        const result = shareExtensionAnalysisResponse(session.ownerSubject, recovery, { savedPlaceIds });
-        await shareExtensionSessionStore.completeAnalysis(session.id, input.analysisId, inputHash, result);
-        claimFinished = true;
-        return sendJson(response, result);
-      } catch (error) {
-        if (!claimFinished) {
-          await shareExtensionSessionStore.failAnalysis(session.id, input.analysisId, inputHash).catch(() => {});
-        }
-        if (usageStarted && !usageFinished) {
-          await analysisUsageStore.finish(session.ownerId, input.analysisId, "failed", []).catch(() => {});
-        }
-        throw error;
-      }
+      })();
+      foregroundPromise.catch(() => {});
+      inFlightForegroundShareAnalyses.set(inFlightKey, {
+        userId: session.ownerId,
+        sessionId: session.id,
+        analysisId: input.analysisId,
+        requestHash: inputHash,
+        sourceUrl: input.sourceUrl,
+        caption: input.caption,
+        ocrText: input.ocrText,
+        promise: foregroundPromise,
+      });
+      const result = await foregroundPromise;
+      return sendJson(response, result);
     }
     return sendJson(response, { error: "Method not allowed" }, 405);
   } catch (error) {

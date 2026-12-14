@@ -113,15 +113,31 @@ enum ShareAnalysisKeychain {
     }
 }
 
+nonisolated enum SaveSharedAIConsent {
+    static let defaultsKey = "savvy.ai.third_party_data_consent.v1"
+
+    static var appGroupDefaults: UserDefaults? {
+        UserDefaults(suiteName: SAVEProductionConfig.appGroupSuiteName)
+    }
+
+    static func isGranted(in defaults: UserDefaults? = appGroupDefaults) -> Bool {
+        defaults?.bool(forKey: defaultsKey) ?? false
+    }
+
+    static func setGranted(_ granted: Bool, in defaults: UserDefaults? = appGroupDefaults) {
+        defaults?.set(granted, forKey: defaultsKey)
+    }
+}
+
 enum ShareAnalysisError: LocalizedError {
     case sessionUnavailable, sessionChanged, serviceUnavailable, noPlaceEvidence, analysisFailed
-    case usageLimit, analysisInProgress, timedOut, networkUnavailable
+    case usageLimit, analysisInProgress, timedOut, networkUnavailable, aiConsentRequired
     case sourceUnavailable(reason: String?)
 
-    /// Retrying cannot repair missing evidence, an exhausted allowance, or a stale session.
+    /// Retrying cannot repair missing evidence, an exhausted allowance, unconsented AI, or a stale session.
     var offersImmediateRetry: Bool {
         switch self {
-        case .sourceUnavailable, .noPlaceEvidence, .usageLimit, .sessionUnavailable, .sessionChanged:
+        case .sourceUnavailable, .noPlaceEvidence, .usageLimit, .sessionUnavailable, .sessionChanged, .aiConsentRequired:
             return false
         case .serviceUnavailable, .analysisFailed, .analysisInProgress, .timedOut, .networkUnavailable:
             return true
@@ -179,6 +195,14 @@ extension ShareAnalysisError {
                 simplifiedChinese: "账号已变更，请重新分享以保存到当前账号。",
                 japanese: "アカウントが切り替わりました。現在のアカウントに保存するにはもう一度共有してください。",
                 korean: "계정이 변경되었습니다. 현재 계정에 저장하려면 다시 공유해 주세요."
+            )
+        case .aiConsentRequired:
+            return language.localized(
+                english: "AI analysis is off. Open Savvy to review Google Gemini data sharing, or save this link as a local clue.",
+                traditionalChinese: "AI 分析目前未開啟。請開啟 Savvy 確認 Google Gemini 資料分享設定，或先將此連結存為本機線索。",
+                simplifiedChinese: "AI 分析当前未开启。请打开 Savvy 确认 Google Gemini 数据共享设置，或先将此链接存为本地线索。",
+                japanese: "AI 解析がオフです。Savvy を開いて Google Gemini のデータ共有を確認するか、このリンクをローカルの手がかりとして保存できます。",
+                korean: "AI 분석이 꺼져 있어요. Savvy에서 Google Gemini 데이터 공유 설정을 확인하거나 이 링크를 로컬 단서로 저장할 수 있어요."
             )
         case .serviceUnavailable, .analysisFailed:
             return language.localized(
@@ -859,6 +883,7 @@ struct ShareAnalysisResponse: Decodable, Sendable {
 
 struct ShareAnalysisClient: Sendable {
     var session: URLSession = .shared
+    var aiConsentCheck: (@Sendable () -> Bool)? = nil
 
     func issue(bearer: String, ownerSubject: String, installationID: String, apiBaseURL: String) async throws -> ShareAnalysisCredential {
         var request = try request(base: apiBaseURL, path: "sessions", method: "POST")
@@ -891,6 +916,9 @@ struct ShareAnalysisClient: Sendable {
         credential: ShareAnalysisCredential,
         analysisID: UUID = UUID()
     ) async throws -> ShareAnalysisResponse {
+        if let aiConsentCheck, !aiConsentCheck() {
+            throw ShareAnalysisError.aiConsentRequired
+        }
         guard credential.isUsable() else { throw ShareAnalysisError.sessionUnavailable }
         var request = try request(base: credential.apiBaseURL, path: "analyze", method: "POST")
         request.timeoutInterval = 90

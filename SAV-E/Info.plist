@@ -46,17 +46,8 @@
 	<array>
 		<string>comgooglemaps</string>
 	</array>
-	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
-	<dict>
-		<key>SaveInkCheckIn</key>
-		<string>只在你按「我到了」時確認你在店裡，不會在背景追蹤，也不保存你的座標。</string>
-	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Savvy needs your location to show nearby places on the map.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Savvy uses the microphone when you talk to the command drawer.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Savvy uses speech recognition to turn your voice into a place search or planning command.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>DisplayFont/Caveat-SemiBold.ttf</string>

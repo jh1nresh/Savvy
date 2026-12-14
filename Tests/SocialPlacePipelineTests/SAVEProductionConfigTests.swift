@@ -7692,7 +7692,7 @@ final class SAVEAnalysisTransportTests: XCTestCase {
             XCTAssertEqual(request.timeoutInterval, SupabaseService.extractPlaceCluesTimeoutSeconds)
             return (200, #"{"status":"no_place_evidence","venues":[]}"#)
         }
-        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
+        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
         let context = SAVEAnalysisContext(id: UUID())
         for ocr in [nil, "cover text"] {
             let result = try await SAVEAnalysisScope.$current.withValue(context) {
@@ -7710,7 +7710,7 @@ final class SAVEAnalysisTransportTests: XCTestCase {
                 let body: [String: Any] = ["status": status, "reason": reason, "venues": []]
                 return (200, String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self))
             }
-            let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
+            let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
             let context = SAVEAnalysisContext(id: UUID())
             let result = try await SAVEAnalysisScope.$current.withValue(context) {
                 try await service.analyzeSocialCaption(caption: "Original caption", ocrText: nil)
@@ -7732,7 +7732,7 @@ final class SAVEAnalysisTransportTests: XCTestCase {
             }
             return (200, "{}")
         }
-        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
+        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
         let result = try await service.analyzeSocialCaption(caption: String(repeating: "x", count: 20_001), ocrText: nil)
         XCTAssertEqual(result.reason, "source_out_of_bounds")
         let finish = try XCTUnwrap(AnalysisRequestURLProtocol.requests.first { $0.url?.path.hasSuffix("finish") == true })
@@ -7754,7 +7754,7 @@ final class SAVEAnalysisTransportTests: XCTestCase {
             _ = release.wait(timeout: .now() + 10)
             return (200, #"{"status":"ready","venues":[]}"#)
         }
-        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
+        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
         let context = SAVEAnalysisContext(id: UUID())
         let task = Task {
             try await SAVEAnalysisScope.$current.withValue(context) {
@@ -7803,12 +7803,13 @@ final class SAVEAnalysisTransportTests: XCTestCase {
                 }
                 return (200, request.httpMethod == "GET" ? "[]" : "{}")
             }
-            let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
+            let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
             let social = SocialLinkReviewCandidateService(socialSemanticAnalyzer: PendingAnalyzer(), metadataSession: session())
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let queue = PendingPlaceImportService(overrideContainerURL: directory)
             let map = MapViewModel(supabaseService: service, pendingImportService: queue, socialLinkReviewCandidateService: social,
-                saveLocalVaultService: SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("vault.json")))
+                saveLocalVaultService: SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("vault.json")),
+                aiConsentCheck: { true })
             let text = (modelOutage ? "Original readable caption\n" : "") + "https://www.instagram.com/p/direct-recovery/"
             if queued {
                 queue.restorePendingReviewCandidates([PendingReviewCandidate(candidateName: "Source clue", address: "", category: "other",
@@ -8239,8 +8240,8 @@ final class SAVEAnalysisTransportTests: XCTestCase {
             XCTAssertFalse(request.httpMethod == "GET" && request.url?.path == "/memory/candidates", "Must not refresh another account after stale analysis")
             return (200, request.httpMethod == "GET" ? "[]" : "{}")
         }
-        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
-        let map = MapViewModel(supabaseService: service)
+        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
+        let map = MapViewModel(supabaseService: service, aiConsentCheck: { true })
         let clue = PlaceReviewCandidate(id: UUID(), captureId: UUID(), name: "Original", address: "", city: nil,
             latitude: nil, longitude: nil, evidence: [], confidence: nil, missingInfo: [], status: "source_only", createdAt: Date())
         map.reviewCandidates = [clue]
@@ -8465,8 +8466,8 @@ final class SAVEAnalysisTransportTests: XCTestCase {
             if request.httpMethod == "GET" { return (200, "[]") }
             return (200, "{}")
         }
-        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
-        let map = MapViewModel(supabaseService: service, saveLocalVaultService: vault)
+        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
+        let map = MapViewModel(supabaseService: service, saveLocalVaultService: vault, aiConsentCheck: { true })
         let old = PlaceReviewCandidate(id: oldID, captureId: capture, workflowRunId: run, name: "Clue", address: "",
             city: nil, latitude: nil, longitude: nil, evidence: [], confidence: nil, missingInfo: [],
             status: "source_only", createdAt: Date(timeIntervalSince1970: 1))
@@ -9036,8 +9037,8 @@ final class SAVEAnalysisTransportTests: XCTestCase {
                 if request.httpMethod == "GET" { return (200, "[]") }
                 return (200, "{}")
             }
-            let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" })
-            let map = MapViewModel(supabaseService: service, usesRemotePersistence: true)
+            let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "test-token" }, aiConsentCheck: { true })
+            let map = MapViewModel(supabaseService: service, aiConsentCheck: { true }, usesRemotePersistence: true)
             let clue = PlaceReviewCandidate(id: source, captureId: capture, name: "Saved source", address: "",
                 city: nil, latitude: nil, longitude: nil, evidence: [], confidence: nil, missingInfo: [], status: "source_only", createdAt: Date())
             do {
@@ -9279,7 +9280,7 @@ final class SAVEAnalysisTransportTests: XCTestCase {
 
     func testRecoveryControlDenialStopsLaterRecoveryGoogleAndGeminiRequests() async {
         AnalysisRequestURLProtocol.handler = { _ in (503, #"{"code":"analysis_controls_unavailable"}"#) }
-        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "synthetic-token" })
+        let service = SupabaseService(apiBaseURL: "https://analysis.test", session: session(), accessTokenProvider: { "synthetic-token" }, aiConsentCheck: { true })
         let google = GooglePlacesService(apiKey: "must-not-be-used", session: session(), apiBaseURL: "https://analysis.test",
             accessTokenProvider: { "synthetic-token" })
         let runner = gemini(session: session())

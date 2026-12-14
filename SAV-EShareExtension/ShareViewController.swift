@@ -208,6 +208,9 @@ nonisolated enum ShareScreenshotCaptureHelper {
         locale: String,
         session: URLSession = .shared
     ) async -> ShareScreenshotPromptPlan? {
+        guard SaveSharedAIConsent.isGranted() else {
+            return nil
+        }
         guard !credential.token.isEmpty,
               !credential.ownerSubject.isEmpty,
               credential.expiresAt > Date(),
@@ -3134,6 +3137,9 @@ struct ShareExtensionView: View {
 
     private func analyzeSharedSocialURL(_ sourceURL: String) async {
         do {
+            guard SaveSharedAIConsent.isGranted() else {
+                throw ShareAnalysisError.aiConsentRequired
+            }
             guard shareSessionStillMatches(requireAnalysisCredential: false) else {
                 throw ShareAnalysisError.sessionChanged
             }
@@ -3151,9 +3157,10 @@ struct ShareExtensionView: View {
                 rotateAnalysisIDOnRetry = false
             }
             analysisCredential = credential
+            let shareClient = ShareAnalysisClient(aiConsentCheck: { SaveSharedAIConsent.isGranted() })
             let result: ShareAnalysisResponse
             do {
-                result = try await ShareAnalysisClient().analyze(sourceURL: sourceURL, caption: socialCaption,
+                result = try await shareClient.analyze(sourceURL: sourceURL, caption: socialCaption,
                     credential: credential, analysisID: analysisID)
             } catch ShareAnalysisError.analysisFailed {
                 // Only a server-confirmed terminal failure starts a fresh run.
@@ -3162,7 +3169,7 @@ struct ShareExtensionView: View {
                 guard !isSaved else { return }
                 guard shareSessionStillMatches(), ShareAnalysisKeychain.read() == credential else { throw ShareAnalysisError.sessionChanged }
                 analysisID = UUID()
-                result = try await ShareAnalysisClient().analyze(sourceURL: sourceURL, caption: socialCaption,
+                result = try await shareClient.analyze(sourceURL: sourceURL, caption: socialCaption,
                     credential: credential, analysisID: analysisID)
             }
             try Task.checkCancellation()
@@ -3364,6 +3371,9 @@ struct ShareExtensionView: View {
     // MARK: - Gemini Parsing
 
     private func parseWithGemini(content: String, sourceURLString: String) async throws -> ParsedPlace {
+        guard SaveSharedAIConsent.isGranted() else {
+            throw ShareAnalysisError.aiConsentRequired
+        }
         let prompt = """
         Extract place information from this shared content. Respond ONLY with a valid JSON object, no markdown.
 

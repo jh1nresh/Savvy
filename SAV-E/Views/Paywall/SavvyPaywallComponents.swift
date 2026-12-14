@@ -569,25 +569,25 @@ struct SavvyPaywallPlanTile: View {
 
 enum SavvyPaywallRenewalCopy {
     static func trialTimeline(for trialDays: Int, language: AppLanguage) -> String? {
-        guard let reminderDay = SavvyPaywallPlan.trialReminderDay(for: trialDays) else {
+        guard trialDays > 0 else {
             return nil
         }
         return language.localized(
-            english: "Today: Full access · Day \(reminderDay): Reminder · Day \(trialDays): Renews",
-            traditionalChinese: "今天：立即解鎖 · 第 \(reminderDay) 天：提醒 · 第 \(trialDays) 天：續訂",
-            simplifiedChinese: "今天：立即解锁 · 第 \(reminderDay) 天：提醒 · 第 \(trialDays) 天：续订",
-            japanese: "今日：全機能を利用 · \(reminderDay)日目：リマインダー · \(trialDays)日目：更新",
-            korean: "오늘: 전체 이용 · \(reminderDay)일차: 알림 · \(trialDays)일차: 갱신"
+            english: "Today: Full access · Anytime: Cancel in Settings · Day \(trialDays): Renews",
+            traditionalChinese: "今天：完整解鎖 · 隨時：於設定取消 · 第 \(trialDays) 天：續訂",
+            simplifiedChinese: "今天：完整解锁 · 随时：在设置取消 · 第 \(trialDays) 天：续订",
+            japanese: "今日：全機能を利用 · いつでも：設定でキャンセル · \(trialDays)日目：更新",
+            korean: "오늘: 전체 이용 · 언제든: 설정에서 취소 · \(trialDays)일차: 갱신"
         )
     }
 
     static func trialCancelReassurance(language: AppLanguage) -> String {
         language.localized(
-            english: "Cancel anytime · We'll remind you before your trial ends",
-            traditionalChinese: "隨時可取消 · 試用結束前會提醒你",
-            simplifiedChinese: "随时可取消 · 试用结束前会提醒你",
-            japanese: "いつでもキャンセル可能 · 終了前にお知らせします",
-            korean: "언제든 취소 가능 · 체험 종료 전에 알려드릴게요"
+            english: "Cancel anytime in Apple Account Settings before trial ends",
+            traditionalChinese: "試用結束前隨時可在 Apple 帳號設定取消，不扣款",
+            simplifiedChinese: "试用结束前随时可在 Apple 账号设置取消，不扣费",
+            japanese: "トライアル終了前ならいつでも Apple アカウント設定からキャンセル可能",
+            korean: "체험 종료 전 언제든 Apple 계정 설정에서 취소할 수 있어요"
         )
     }
 

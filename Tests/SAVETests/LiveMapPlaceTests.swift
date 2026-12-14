@@ -1080,6 +1080,158 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
         XCTAssertEqual(mergedAgain.map(\.id), merged.map(\.id))
     }
 
+    func testQuickPlanSnapshotsReconcileDeletedAndUpdatedPlaces() {
+        let p1 = makePlace(
+            name: "First Dumplings",
+            category: .food,
+            status: .wantToGo,
+            latOffset: 0.001,
+            lonOffset: 0.001,
+            openingPeriods: openWednesdayPeriods()
+        )
+        let p2 = makePlace(
+            name: "Second Cafe",
+            category: .cafe,
+            status: .wantToGo,
+            latOffset: 0.003,
+            lonOffset: 0.002,
+            openingPeriods: openWednesdayPeriods()
+        )
+
+        // Open-nearby picker drops deleted current candidate and refreshes surviving candidate metadata.
+        let picker = LiveOpenNearbyPickerState.build(
+            from: [p1, p2],
+            referenceCoordinate: taipeiCenter,
+            now: wednesday1PM,
+            calendar: utcCalendar,
+            language: .traditionalChinese
+        )
+        XCTAssertEqual(picker.current?.id, p1.id)
+
+        var renamedP2 = p2
+        renamedP2.name = "Second Cafe Renamed"
+        let afterDeletingCurrent = picker.reconciled(with: [renamedP2])
+        XCTAssertEqual(afterDeletingCurrent?.candidates.count, 1)
+        XCTAssertEqual(afterDeletingCurrent?.current?.id, p2.id)
+        XCTAssertEqual(afterDeletingCurrent?.current?.pin.place.name, "Second Cafe Renamed")
+        XCTAssertNil(afterDeletingCurrent?.reconciled(with: []))
+
+        // Micro-route draft refreshes updated stop metadata and invalidates when any stop is deleted.
+        let draft = LiveMicroRoutePlanner.plan(
+            from: [p1, p2],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese
+        )
+        XCTAssertEqual(draft.stops.count, 2)
+
+        let refreshedDraft = draft.reconciled(with: [p1, renamedP2])
+        XCTAssertEqual(refreshedDraft?.stops.count, 2)
+        XCTAssertEqual(refreshedDraft?.stops.last?.pin.place.name, "Second Cafe Renamed")
+        XCTAssertNil(draft.reconciled(with: [renamedP2]), "Deleting a stop must invalidate the active micro-route draft")
+    }
+
+    func testMicroRoutePlannerAdvancesStartTimesForLongWalkingLegs() throws {
+        // Place lunch and cafe ~2.4 km apart (~30 min walk) within the 3.5 km cluster radius.
+        let lunch = makePlace(name: "North Lunch", category: .food, latOffset: 0.0, lonOffset: 0.0)
+        let cafe = makePlace(name: "South Cafe", category: .cafe, latOffset: 0.0215, lonOffset: 0.0)
+        let walk = makePlace(name: "East Park", category: .attraction, latOffset: 0.0215, lonOffset: 0.018)
+        let dinner = makePlace(name: "West Dinner", category: .bar, latOffset: 0.002, lonOffset: 0.018)
+
+        let draft = LiveMicroRoutePlanner.plan(
+            from: [lunch, cafe, walk, dinner],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese
+        )
+        XCTAssertEqual(draft.stops.count, 4)
+        XCTAssertEqual(draft.estimatedWalkMinutesBetweenStops.count, 3)
+
+        // Lunch -> Cafe leg is ~2.4 km (> 25 min walk), so Cafe must be pushed past nominal 14:00 (840 min).
+        let lunchStart = try XCTUnwrap(TripClock.minutes(fromDisplay: draft.stops[0].scheduledTimeLabel))
+        let cafeStart = try XCTUnwrap(TripClock.minutes(fromDisplay: draft.stops[1].scheduledTimeLabel))
+        XCTAssertGreaterThan(draft.estimatedWalkMinutesBetweenStops[0], 15)
+        XCTAssertGreaterThan(cafeStart, 14 * 60, "Long walking leg must advance cafe start past 14:00")
+        XCTAssertGreaterThanOrEqual(cafeStart, lunchStart + draft.stops[0].durationMinutes + draft.estimatedWalkMinutesBetweenStops[0])
+
+        // Global feasibility invariant across every consecutive leg in the itinerary.
+        for idx in 0..<(draft.stops.count - 1) {
+            let startA = try XCTUnwrap(TripClock.minutes(fromDisplay: draft.stops[idx].scheduledTimeLabel))
+            let startB = try XCTUnwrap(TripClock.minutes(fromDisplay: draft.stops[idx + 1].scheduledTimeLabel))
+            let walkMin = draft.estimatedWalkMinutesBetweenStops[idx]
+            XCTAssertGreaterThanOrEqual(
+                startB,
+                startA + draft.stops[idx].durationMinutes + walkMin,
+                "Stop \(idx + 1) starts before walking from stop \(idx) completes"
+            )
+        }
+    }
+
+    func testMicroRoutePlanResumesAfterMidFlightSuspensionAndReconcilesCompletedRoutes() async {
+        let lunch = makePlace(name: "Ramen", category: .food, latOffset: 0.001, lonOffset: 0.001)
+        let cafe = makePlace(name: "Cafe", category: .cafe, latOffset: 0.003, lonOffset: 0.002)
+        let draft = LiveMicroRoutePlanner.plan(
+            from: [lunch, cafe],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese
+        )
+        XCTAssertEqual(draft.pins.count, 2)
+
+        final class ControllableDirections: LiveWalkingDirections {
+            private let shouldBlock: Bool
+            private var continuation: CheckedContinuation<MKRoute, Error>?
+            init(shouldBlock: Bool) { self.shouldBlock = shouldBlock }
+            func route() async throws -> MKRoute {
+                guard shouldBlock else { return MKRoute() }
+                return try await withCheckedThrowingContinuation { cont in
+                    continuation = cont
+                }
+            }
+            func cancel() {
+                continuation?.resume(throwing: CancellationError())
+                continuation = nil
+            }
+        }
+
+        var attempt = 0
+        let routePlan = LiveRoutePlan(
+            ownerSubject: "test-owner",
+            sessionGeneration: 1,
+            makeDirections: { _ in
+                attempt += 1
+                return ControllableDirections(shouldBlock: attempt == 1)
+            },
+            sessionIsCurrent: { true }
+        )
+
+        let firstSession = UUID()
+        let inFlight = Task { @MainActor in
+            await routePlan.build(draft.pins, listID: firstSession)
+        }
+        await Task.yield()
+        await Task.yield()
+
+        // Backgrounding cancels the in-flight directions calculation.
+        routePlan.suspendForNavigation()
+        await inFlight.value
+        XCTAssertTrue(routePlan.routes.isEmpty)
+        XCTAssertFalse(routePlan.isAccessValidated)
+
+        // Foreground resume rebuilds the interrupted draft and publishes routes.
+        let resumedSession = UUID()
+        await routePlan.build(draft.pins, listID: resumedSession)
+        XCTAssertEqual(routePlan.routes.count, 1)
+        XCTAssertTrue(routePlan.isAccessValidated)
+
+        // Subsequent backgrounding after completion retains routes and reconciles without rebuilding.
+        routePlan.suspendForNavigation()
+        XCTAssertFalse(routePlan.isAccessValidated)
+        XCTAssertEqual(routePlan.routes.count, 1)
+
+        routePlan.reconcile(listID: resumedSession, places: draft.pins)
+        XCTAssertTrue(routePlan.isAccessValidated)
+        XCTAssertEqual(routePlan.routes.count, 1)
+        XCTAssertEqual(attempt, 2, "Reconciling a completed micro-route must not re-request directions")
+    }
+
     func testPlaceFulfillmentModelBookingProvidersDishesAndGoogleMapsURL() {
         let inlinePlace = makePlace(
             name: "Din Tai Fung",

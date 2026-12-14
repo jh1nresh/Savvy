@@ -1779,6 +1779,57 @@ struct LiveOpenNearbyPickerState: Equatable {
         return candidates[restartIndex]
     }
 
+    /// Reconciles captured candidates against the latest saved places: removes deleted or
+    /// unmappable places and refreshes surviving snapshots. Returns `nil` when none remain.
+    func reconciled(with places: [Place]) -> Self? {
+        let byID = Dictionary(uniqueKeysWithValues: places.map { ($0.id, $0) })
+        let previousCurrentID = current?.id
+        let remaining: [LiveOpenNearbyCandidate] = candidates.compactMap { candidate in
+            guard let freshPlace = byID[candidate.id],
+                  let freshPin = LiveMapPlace.saved(freshPlace) else { return nil }
+            let dishes = Array(
+                freshPlace.savedRecommendedItems
+                    .map(\.displayText)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .prefix(3)
+            )
+            let highlight: String? = {
+                if let firstHighlight = freshPlace.savedPlaceHighlights
+                    .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                    .first(where: { !$0.isEmpty }) {
+                    return firstHighlight
+                }
+                if let note = freshPlace.userFacingNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !note.isEmpty {
+                    let firstLine = note.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return firstLine.isEmpty ? nil : firstLine
+                }
+                return nil
+            }()
+            return LiveOpenNearbyCandidate(
+                pin: freshPin,
+                distanceMeters: candidate.distanceMeters,
+                walkingMinutes: candidate.walkingMinutes,
+                closingLabel: candidate.closingLabel,
+                topDishes: dishes,
+                highlight: highlight,
+                sourceCount: freshPlace.sourceCount
+            )
+        }
+        guard !remaining.isEmpty else { return nil }
+        let remainingIDs = Set(remaining.map(\.id))
+        var updated = Self(candidates: remaining)
+        if let prevID = previousCurrentID,
+           let preservedIdx = remaining.firstIndex(where: { $0.id == prevID }) {
+            updated.currentIndex = preservedIdx
+        } else {
+            updated.currentIndex = min(currentIndex, remaining.count - 1)
+        }
+        updated.seenIDs = seenIDs.intersection(remainingIDs).union([remaining[updated.currentIndex].id])
+        return updated
+    }
+
     static func build(
         from places: [Place],
         referenceCoordinate: CLLocationCoordinate2D,
@@ -1960,6 +2011,24 @@ struct LiveMicroRouteDraft {
             span: MKCoordinateSpan(latitudeDelta: min(latDelta, 1.2), longitudeDelta: min(lonDelta, 1.2))
         )
     }
+
+    /// Reconciles captured route stops against the current saved places.
+    /// Returns `nil` when any stop was deleted or became unmappable, invalidating the draft.
+    func reconciled(with places: [Place]) -> Self? {
+        let byID = Dictionary(uniqueKeysWithValues: places.map { ($0.id, $0) })
+        var refreshed: [(pin: LiveMapPlace, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)] = []
+        refreshed.reserveCapacity(stops.count)
+        for stop in stops {
+            guard let freshPlace = byID[stop.pin.place.id],
+                  let freshPin = LiveMapPlace.saved(freshPlace) else {
+                return nil
+            }
+            let nominal = TripClock.minutes(fromDisplay: stop.scheduledTimeLabel) ?? (12 * 60 + 30)
+            refreshed.append((freshPin, stop.role, nominal, stop.durationMinutes))
+        }
+        guard refreshed.count >= 2 else { return nil }
+        return LiveMicroRoutePlanner.buildTimedDraft(from: refreshed)
+    }
 }
 
 /// Bridges `SaveDayRhythmScheduler` and `LiveRoutePlan` into a walkable half-day
@@ -2095,7 +2164,7 @@ enum LiveMicroRoutePlanner {
             cafeItem = afternoonCafe
         }
 
-        var sequenced: [(place: Place, role: LiveMicroRouteStop.SlotRole, startMinutes: Int, duration: Int)] = []
+        var sequenced: [(place: Place, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)] = []
         if let lunch = lunchItem {
             sequenced.append((lunch, .lunch, 12 * 60 + 30, 75))
         }
@@ -2109,38 +2178,65 @@ enum LiveMicroRoutePlanner {
             sequenced.append((dinner, .dinner, 18 * 60 + 30, 90))
         }
 
-        var extraCursor = (sequenced.last.map { $0.startMinutes + $0.duration + 15 }) ?? (13 * 60)
-        for extra in extras where sequenced.count < clampedMax {
-            sequenced.append((extra, .spot, extraCursor, 60))
-            extraCursor += 75
+        let extraBaseStart = (sequenced.last.map { $0.nominalStartMinutes + $0.duration + 15 }) ?? (13 * 60)
+        for (offset, extra) in extras.enumerated() where sequenced.count < clampedMax {
+            sequenced.append((extra, .spot, extraBaseStart + offset * 75, 60))
         }
 
         let capped = Array(sequenced.prefix(clampedMax))
-        var stops: [LiveMicroRouteStop] = []
-        stops.reserveCapacity(capped.count)
+        var resolvedPins: [(pin: LiveMapPlace, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)] = []
+        resolvedPins.reserveCapacity(capped.count)
         for item in capped {
             guard let pin = LiveMapPlace.saved(item.place) else { continue }
+            resolvedPins.append((pin, item.role, item.nominalStartMinutes, item.duration))
+        }
+
+        guard resolvedPins.count >= 2 else {
+            return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
+        }
+        return buildTimedDraft(from: resolvedPins)
+    }
+
+    /// Assigns feasible start times by advancing each stop past `previousEnd + walkMinutes`
+    /// (rounded up to a 5-minute mark) whenever the walking leg exceeds the nominal slot gap.
+    static func buildTimedDraft(
+        from resolvedPins: [(pin: LiveMapPlace, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)]
+    ) -> LiveMicroRouteDraft {
+        guard resolvedPins.count >= 2 else {
+            return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
+        }
+
+        var stops: [LiveMicroRouteStop] = []
+        var walkMinutes: [Int] = []
+        stops.reserveCapacity(resolvedPins.count)
+        walkMinutes.reserveCapacity(resolvedPins.count - 1)
+
+        var previousEndMinutes = 0
+        for (idx, item) in resolvedPins.enumerated() {
+            let startMinutes: Int
+            if idx == 0 {
+                startMinutes = item.nominalStartMinutes
+            } else {
+                let meters = LiveMapFieldFilterEngine.approxMeters(
+                    from: resolvedPins[idx - 1].pin.coordinate,
+                    to: item.pin.coordinate
+                )
+                let walkMin = LiveMapFieldFilterEngine.walkingMinutes(forMeters: meters)
+                walkMinutes.append(walkMin)
+                let earliestArrival = previousEndMinutes + walkMin
+                startMinutes = earliestArrival > item.nominalStartMinutes
+                    ? ((earliestArrival + 4) / 5) * 5
+                    : item.nominalStartMinutes
+            }
+            previousEndMinutes = startMinutes + item.duration
             stops.append(LiveMicroRouteStop(
-                pin: pin,
+                pin: item.pin,
                 role: item.role,
-                scheduledTimeLabel: TripClock.display(from: item.startMinutes),
+                scheduledTimeLabel: TripClock.display(from: startMinutes),
                 durationMinutes: item.duration
             ))
         }
 
-        guard stops.count >= 2 else {
-            return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
-        }
-
-        var walkMinutes: [Int] = []
-        walkMinutes.reserveCapacity(stops.count - 1)
-        for idx in 1..<stops.count {
-            let meters = LiveMapFieldFilterEngine.approxMeters(
-                from: stops[idx - 1].pin.coordinate,
-                to: stops[idx].pin.coordinate
-            )
-            walkMinutes.append(LiveMapFieldFilterEngine.walkingMinutes(forMeters: meters))
-        }
         return LiveMicroRouteDraft(stops: stops, estimatedWalkMinutesBetweenStops: walkMinutes)
     }
 

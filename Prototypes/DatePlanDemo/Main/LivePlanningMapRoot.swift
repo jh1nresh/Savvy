@@ -109,6 +109,7 @@ struct LivePlanningMapRoot: View {
     @State private var activeMapFieldFilters: Set<LiveMapFieldFilter> = []
     @State private var openNearbyPicker: LiveOpenNearbyPickerState? = nil
     @State private var microRouteDraft: LiveMicroRouteDraft? = nil
+    @State private var microRouteSessionID: UUID? = nil
     @State private var microRouteEmptyPromptVisible = false
     @State private var microRouteTask: Task<Void, Never>? = nil
     @State private var pendingUnifiedMapAction: PendingUnifiedMapAction? = nil
@@ -290,11 +291,13 @@ struct LivePlanningMapRoot: View {
             activeFilters: activeMapFieldFilters,
             referenceCoordinate: mapFieldReferenceCoordinate
         )
+        let liveSavedIDs = Set(mapVM.places.map(\.id))
         var requiredPins: [LiveMapPlace] = []
         if let draftPins = microRouteDraft?.pins {
-            requiredPins.append(contentsOf: draftPins)
+            requiredPins.append(contentsOf: draftPins.filter { liveSavedIDs.contains($0.place.id) })
         }
-        if let activeOpenPin = openNearbyPicker?.current?.pin {
+        if let activeOpenPin = openNearbyPicker?.current?.pin,
+           liveSavedIDs.contains(activeOpenPin.place.id) {
             requiredPins.append(activeOpenPin)
         }
         return LiveMapFieldFilterEngine.mergingRequiredPins(filtered, requiredPins: requiredPins)
@@ -754,6 +757,7 @@ struct LivePlanningMapRoot: View {
         .onAppear {
             isMounted = true
             reloadSavedChatThreads()
+            resumeMicroRouteIfNeeded()
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--preview-tab-saved") {
                 destination = .saved
@@ -823,7 +827,14 @@ struct LivePlanningMapRoot: View {
             if selected?.origin == .shared { selected = nil }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { suspendPlanning() }
+            if phase != .active {
+                suspendPlanning()
+            } else {
+                resumeMicroRouteIfNeeded()
+            }
+        }
+        .onChange(of: mapVM.places) { _, _ in
+            reconcileQuickPlansWithSavedPlaces()
         }
         .onChange(of: ownerSubject) { _, _ in resetSessionScopedFilters() }
         .onChange(of: sessionGeneration) { _, _ in resetSessionScopedFilters() }
@@ -1240,16 +1251,69 @@ struct LivePlanningMapRoot: View {
             }
         }
 
+        startMicroRouteCalculation(for: draft)
+    }
+
+    private func startMicroRouteCalculation(for draft: LiveMicroRouteDraft) {
+        guard sessionIsCurrent, scenePhase == .active else { return }
         let sessionID = UUID()
+        microRouteSessionID = sessionID
         microRouteTask?.cancel()
         microRouteTask = Task { @MainActor in
+            defer {
+                if microRouteSessionID == sessionID {
+                    microRouteTask = nil
+                }
+            }
             await microRoutePlan.build(draft.pins, listID: sessionID)
+        }
+    }
+
+    private func resumeMicroRouteIfNeeded() {
+        guard sessionIsCurrent, scenePhase == .active, microRouteDraft != nil else { return }
+        reconcileQuickPlansWithSavedPlaces()
+        guard let activeDraft = microRouteDraft else { return }
+        if let sessionID = microRouteSessionID,
+           microRoutePlan.routes.count == activeDraft.pins.count - 1 {
+            microRoutePlan.reconcile(listID: sessionID, places: activeDraft.pins)
+            if microRoutePlan.isAccessValidated {
+                return
+            }
+        }
+        if microRouteTask == nil {
+            startMicroRouteCalculation(for: activeDraft)
+        }
+    }
+
+    private func reconcileQuickPlansWithSavedPlaces() {
+        let currentPlaces = mapVM.places
+        if let picker = openNearbyPicker {
+            openNearbyPicker = picker.reconciled(with: currentPlaces)
+        }
+        if let draft = microRouteDraft {
+            if let reconciled = draft.reconciled(with: currentPlaces) {
+                let stopsChanged = draft.stops.count != reconciled.stops.count
+                    || zip(draft.stops, reconciled.stops).contains { lhs, rhs in
+                        lhs.pin.place.name != rhs.pin.place.name
+                            || lhs.pin.place.address != rhs.pin.place.address
+                            || lhs.pin.place.category != rhs.pin.place.category
+                            || abs(lhs.pin.coordinate.latitude - rhs.pin.coordinate.latitude) > 1e-6
+                            || abs(lhs.pin.coordinate.longitude - rhs.pin.coordinate.longitude) > 1e-6
+                    }
+                microRouteDraft = reconciled
+                if stopsChanged {
+                    startMicroRouteCalculation(for: reconciled)
+                }
+            } else {
+                dismissMicroRoute()
+            }
         }
     }
 
     private func dismissMicroRoute() {
         microRouteTask?.cancel()
         microRouteTask = nil
+        microRouteSessionID = nil
         microRoutePlan.cancel()
         if microRouteDraft != nil || microRouteEmptyPromptVisible {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
@@ -1880,7 +1944,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var activeMapRoutes: [MKRoute] {
-        guard microRouteDraft != nil else { return [] }
+        guard microRouteDraft != nil, microRoutePlan.isAccessValidated else { return [] }
         return microRoutePlan.routes
     }
 
@@ -3853,6 +3917,7 @@ struct LivePlanningMapRoot: View {
                    currentSelected.place.id == place.id || currentSelected.place.matches(place) {
                     selected = nil
                 }
+                reconcileQuickPlansWithSavedPlaces()
             } catch {
                 capturedError = error
             }

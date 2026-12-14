@@ -564,6 +564,39 @@ final class LiveOutingModelTests: XCTestCase {
         XCTAssertFalse(model.hasSelectedOrPendingListIntent)
     }
 
+    func testOverlappingDeleteItemRollsBackOnlyFailedItem() async throws {
+        let itemsJSON = [
+            OutingFixtures.entry(1, payload: OutingFixtures.payload(latitude: 25.031, longitude: 121.541)),
+            OutingFixtures.entry(2, payload: OutingFixtures.payload(latitude: 25.032, longitude: 121.542)),
+            OutingFixtures.entry(3, payload: OutingFixtures.payload(latitude: 25.033, longitude: 121.543)),
+        ].joined(separator: ",")
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Dinner", items: itemsJSON)])
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.items.count, 3)
+
+        let itemA = model.items[0].id
+        let itemB = model.items[1].id
+        let itemC = model.items[2].id
+        let gateA = OutingReadGate()
+        backend.deleteGates[itemA] = gateA
+        backend.deleteFailures[itemA] = SupabaseError.apiError(403, "Forbidden")
+
+        let deleteATask = Task { await model.deleteItem(itemID: itemA) }
+        await fulfillment(of: [gateA.entered], timeout: 3)
+
+        // Delete itemB while itemA's DELETE is still in-flight; itemB succeeds on the server.
+        await model.deleteItem(itemID: itemB)
+        XCTAssertEqual(model.items.map(\.id), [itemC])
+
+        // Now let itemA fail — only itemA should roll back; itemB must stay deleted.
+        gateA.release()
+        await deleteATask.value
+
+        XCTAssertEqual(model.items.map(\.id), [itemA, itemC])
+        XCTAssertNotNil(model.error)
+    }
+
     private func makeModel(_ backend: OutingFakeBackend, session: OutingSession? = nil) -> LiveOutingModel {
         let session = session ?? OutingSession()
         return LiveOutingModel(ownerSubject: "fixture-subject", sessionGeneration: 9, backend: backend,
@@ -630,6 +663,9 @@ private final class OutingFakeBackend: LiveOutingBackend {
     var memberGate: (UUID, OutingReadGate)?
     var createGate: OutingReadGate?
     var feedGate: OutingReadGate?
+    var deleteGates: [UUID: OutingReadGate] = [:]
+    var deleteFailures: [UUID: Error] = [:]
+    var deletedItemIDs: [UUID] = []
     var createdIDs: [UUID] = []
     var added: [SaveListItem] = []
     var joinWrites = 0
@@ -710,6 +746,17 @@ private final class OutingFakeBackend: LiveOutingBackend {
         recordScope()
         added.append(payload)
         if failReadsAfterAdd { listFailure = SupabaseError.apiError(503, "Read unavailable") }
+    }
+
+    func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws {
+        recordScope()
+        if let gate = deleteGates.removeValue(forKey: itemID) {
+            await gate.pause()
+        }
+        if let failure = deleteFailures[itemID] {
+            throw failure
+        }
+        deletedItemIDs.append(itemID)
     }
 }
 

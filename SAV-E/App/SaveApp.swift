@@ -89,6 +89,8 @@ final class SavePushTokenCoordinator {
 
     private(set) var lastDeviceTokenHex: String?
     private(set) var lastRegisteredPair: (userId: String, token: String)?
+    private var inFlightRegistration: (userId: String, token: String, task: Task<Void, Never>)?
+    private var unregisteringUserIds: Set<String> = []
 
     static var apnsEnvironment: String {
 #if DEBUG
@@ -179,17 +181,33 @@ final class SavePushTokenCoordinator {
         guard authenticated,
               !reviewerDemo,
               let userId = resolvedUserId,
+              !unregisteringUserIds.contains(userId),
               let token = lastDeviceTokenHex else {
             return
+        }
+        if let pending = inFlightRegistration {
+            if pending.userId == userId, pending.token == token {
+                await pending.task.value
+                return
+            }
+            await pending.task.value
+            guard !unregisteringUserIds.contains(userId), lastDeviceTokenHex == token else { return }
         }
         if let pair = lastRegisteredPair, pair.userId == userId, pair.token == token {
             return
         }
-        do {
-            try await service.registerDevicePushToken(token, platform: "ios", environment: Self.apnsEnvironment)
-            lastRegisteredPair = (userId: userId, token: token)
-        } catch {
-            print("Savvy APNs token registration skipped: \(error.localizedDescription)")
+        let regTask = Task { @MainActor [weak self] in
+            do {
+                try await service.registerDevicePushToken(token, platform: "ios", environment: Self.apnsEnvironment)
+                self?.lastRegisteredPair = (userId: userId, token: token)
+            } catch {
+                print("Savvy APNs token registration skipped: \(error.localizedDescription)")
+            }
+        }
+        inFlightRegistration = (userId: userId, token: token, task: regTask)
+        await regTask.value
+        if inFlightRegistration?.userId == userId, inFlightRegistration?.token == token {
+            inFlightRegistration = nil
         }
     }
 
@@ -197,6 +215,20 @@ final class SavePushTokenCoordinator {
         expectedUserId: String? = nil,
         service: any SavePushTokenTransport = SupabaseService.shared
     ) async {
+        if let expectedUserId {
+            unregisteringUserIds.insert(expectedUserId)
+        }
+        defer {
+            if let expectedUserId {
+                unregisteringUserIds.remove(expectedUserId)
+            }
+        }
+        // Drain any in-flight registration POST for this account before evaluating
+        // `lastRegisteredPair`, while the signing-out user's credentials are still valid.
+        while let pending = inFlightRegistration,
+              expectedUserId == nil || pending.userId == expectedUserId {
+            await pending.task.value
+        }
         guard let pair = lastRegisteredPair else { return }
         if let expectedUserId, pair.userId != expectedUserId { return }
         lastRegisteredPair = nil
@@ -217,6 +249,8 @@ final class SavePushTokenCoordinator {
     func resetForTesting() {
         lastDeviceTokenHex = nil
         lastRegisteredPair = nil
+        inFlightRegistration = nil
+        unregisteringUserIds.removeAll()
     }
 #endif
 }

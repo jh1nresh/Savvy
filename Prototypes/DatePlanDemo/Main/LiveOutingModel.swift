@@ -279,12 +279,12 @@ final class LiveOutingModel: ObservableObject {
     }
 
     /// Deletes an item from the active collaborative list (`DELETE /v0/lists/:id/items/:itemId`),
-    /// rolling back optimistically if the server rejects it (e.g. non-owner/non-author 403).
+    /// rolling back only the failed item if the server rejects it (e.g. non-owner/non-author 403).
     func deleteItem(itemID: UUID) async {
         guard !isSuspended, sessionIsCurrent,
               let listID = selectedListID,
               let index = items.firstIndex(where: { $0.id == itemID }) else { return }
-        let previousItems = items
+        let removedItem = items[index]
         let ticket = revision
         items.remove(at: index)
         error = nil
@@ -306,7 +306,10 @@ final class LiveOutingModel: ObservableObject {
             }
         } catch {
             guard !isSuspended, ticket == revision, sessionIsCurrent else { return }
-            items = previousItems
+            if !items.contains(where: { $0.id == removedItem.id }) {
+                let insertionIndex = min(index, items.count)
+                items.insert(removedItem, at: insertionIndex)
+            }
             self.error = Self.userFacingErrorMessage(for: error)
         }
     }

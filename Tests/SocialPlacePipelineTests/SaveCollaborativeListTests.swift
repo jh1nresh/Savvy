@@ -2182,6 +2182,96 @@ final class SaveCollaborativeListTests: XCTestCase {
     }
 
     @MainActor
+    func testPushTokenUnregisterDrainsInFlightRegistrationBeforeSignOut() async {
+        @MainActor
+        final class GatedPushTransport: SavePushTokenTransport {
+            let entered = XCTestExpectation(description: "registerDevicePushToken entered")
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var isReleased = false
+            var events: [String] = []
+            var unregistered: [String] = []
+
+            func registerDevicePushToken(_ deviceToken: String, platform: String, environment: String) async throws {
+                events.append("register_start")
+                entered.fulfill()
+                if !isReleased {
+                    await withCheckedContinuation { continuation in
+                        releaseContinuation = continuation
+                    }
+                }
+                events.append("register_complete")
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+
+            func unregisterDevicePushToken(_ deviceToken: String) async throws {
+                events.append("unregister")
+                unregistered.append(deviceToken)
+            }
+        }
+
+        let auth = PrivyAuthService.shared
+        let previousAuth = auth.authState
+        let previousSuspension = auth.signOutSuspension
+        let previousSDKProvider = auth.signOutSDKUserIDProvider
+        let previousPreSignOut = auth.beforeSignOutPushTokenUnregister
+        let coordinator = SavePushTokenCoordinator()
+        let transport = GatedPushTransport()
+        defer {
+            auth.authState = previousAuth
+            auth.signOutSuspension = previousSuspension
+            auth.signOutSDKUserIDProvider = previousSDKProvider
+            auth.beforeSignOutPushTokenUnregister = previousPreSignOut
+            SharePartnerHandoffCache.clear()
+        }
+
+        let owner = "did:privy:push-inflight-user-a"
+        auth.authState = .authenticated(userId: owner)
+        coordinator.didReceiveDeviceToken(Data([0xAA, 0xBB, 0xCC, 0x02]), triggerSync: false)
+
+        let syncTask = Task { @MainActor in
+            await coordinator.syncIfAuthenticated(
+                userId: owner,
+                isAuthenticated: true,
+                isReviewerDemo: false,
+                service: transport
+            )
+        }
+        await fulfillment(of: [transport.entered], timeout: 3)
+        XCTAssertNil(coordinator.lastRegisteredPair, "Registration POST is still in-flight")
+
+        var authStateDuringUnregister: AuthState?
+        auth.signOutSDKUserIDProvider = { owner }
+        auth.beforeSignOutPushTokenUnregister = { expectedOwner in
+            await coordinator.unregisterCurrentTokenIfNeeded(expectedUserId: expectedOwner, service: transport)
+            authStateDuringUnregister = auth.authState
+        }
+        auth.signOutSuspension = {
+            transport.events.append("sdk_logout")
+        }
+
+        let signOutTask = Task { @MainActor in
+            await auth.signOut()
+        }
+        // Yield once so signOut enters unregisterCurrentTokenIfNeeded and awaits the in-flight POST.
+        await Task.yield()
+        transport.release()
+
+        await syncTask.value
+        await signOutTask.value
+
+        XCTAssertEqual(transport.events, ["register_start", "register_complete", "unregister", "sdk_logout"])
+        XCTAssertEqual(authStateDuringUnregister, .authenticated(userId: owner))
+        XCTAssertEqual(transport.unregistered, ["aabbcc02"])
+        XCTAssertNil(coordinator.lastRegisteredPair)
+        XCTAssertEqual(auth.authState, .unauthenticated)
+    }
+
+    @MainActor
     func testSharePartnerHandoffCacheScopesToOwnerAndClearsOnSignOut() throws {
         let suite = "partner-handoff-owner-test-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

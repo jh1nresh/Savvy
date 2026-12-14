@@ -5179,7 +5179,8 @@ final class SocialPlacePipelineTests: XCTestCase {
             contentsOf: rootDir.appendingPathComponent("SAV-E/Views/Capture/SaveCaptureFlowView.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(captureSource.contains(".interactiveDismissDisabled(isConfirmingSinglePlace)"))
+        XCTAssertTrue(captureSource.contains(".interactiveDismissDisabled(isConfirmingSinglePlace || isConfirmingBatch)"))
+        XCTAssertFalse(captureSource.contains(".interactiveDismissDisabled(isAnalyzing"))
         XCTAssertFalse(captureSource.contains(".interactiveDismissDisabled(isAnalyzing || isConfirmingSinglePlace)"))
         XCTAssertTrue(captureSource.contains("\"capture.cancelAnalyze\""))
         XCTAssertTrue(captureSource.contains("analyzeTimeoutNanoseconds"))

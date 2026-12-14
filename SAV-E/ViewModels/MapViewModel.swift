@@ -1534,7 +1534,12 @@ final class MapViewModel: ObservableObject {
         places = Place.consolidated(places + importedPlaces)
         let newPlaces = places.filter { !previousIDs.contains($0.id) }
         if !newPlaces.isEmpty {
-            revealImportedPlaces(newPlaces, source: "share_extension")
+            // Startup / foreground share-queue drain must never open an automatic cold-launch paywall.
+            revealImportedPlaces(
+                newPlaces,
+                source: "share_extension",
+                notifyInteractiveFirstSave: false
+            )
         }
 
         pendingImportService.restorePendingPlaces(keepQueued, restorationToken: restorationToken)
@@ -1700,7 +1705,14 @@ final class MapViewModel: ObservableObject {
             }
         }
         if authService.sessionGeneration == importGeneration, authService.currentUserId == userId,
-           !importedPlaces.isEmpty { revealImportedPlaces(importedPlaces, source: "share_extension") }
+           !importedPlaces.isEmpty {
+            // Startup / foreground share-queue drain must never open an automatic cold-launch paywall.
+            revealImportedPlaces(
+                importedPlaces,
+                source: "share_extension",
+                notifyInteractiveFirstSave: false
+            )
+        }
     }
 
     /// One-activation drain plan for a queued Add-all list. The first slice is
@@ -4272,18 +4284,28 @@ final class MapViewModel: ObservableObject {
         collaborativeListStore.save(collaborativeLists)
     }
 
-    private func revealImportedPlaces(_ importedPlaces: [Place], source: String = "map_stamp") {
+    private func revealImportedPlaces(
+        _ importedPlaces: [Place],
+        source: String = "map_stamp",
+        notifyInteractiveFirstSave: Bool = true
+    ) {
         guard let first = importedPlaces.first else { return }
         focusSavedPlace(first, extraCount: importedPlaces.count - 1)
         syncSavedPlaceLimitCache()
-        recordFirstPlaceSavedFunnelEventIfNeeded(source: source)
+        recordFirstPlaceSavedFunnelEventIfNeeded(
+            source: source,
+            notifyInteractiveFirstSave: notifyInteractiveFirstSave
+        )
         SaveAppStoreReviewPrompt.shared.requestIfEligible(
             for: .confirmedMapStamp(totalConfirmedPlaces: places.count),
             isReviewerDemo: authService.isReviewerDemo
         )
     }
 
-    private func recordFirstPlaceSavedFunnelEventIfNeeded(source: String) {
+    private func recordFirstPlaceSavedFunnelEventIfNeeded(
+        source: String,
+        notifyInteractiveFirstSave: Bool = true
+    ) {
         guard !authService.isReviewerDemo else { return }
         let previousCount = highestKnownSavedPlaceCount
         let currentCount = places.count
@@ -4292,6 +4314,7 @@ final class MapViewModel: ObservableObject {
             .firstPlaceSaved(source: source),
             accountID: authService.currentUserId
         )
+        guard notifyInteractiveFirstSave else { return }
         NotificationCenter.default.post(
             name: SaveFirstPlaceSavedNotification.didConfirmPlace,
             object: SaveFirstPlaceSavedNotification.Payload(

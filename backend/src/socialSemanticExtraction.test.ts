@@ -705,3 +705,82 @@ test("Simplified and Traditional Chinese addresses corroborate equivalently with
   assert.equal(addressesAgree("上海市徐汇区肇嘉浜路408号", "上海市徐匯區肇嘉浜路407號"), false);
   assert.equal(addressesAgree("上海市徐汇区东安路407号", "上海市徐匯區肇嘉浜路407號"), false);
 });
+
+test("per-venue recommended dishes are grounded, isolated per venue, and never become venue names", async () => {
+  const multiCaption = [
+    "1. 鼎泰豐 信義本店｜台北市大安區信義路二段194號｜必點：小籠包、排骨蛋炒飯",
+    "2. 阜杭豆漿｜台北市中正區忠孝東路一段108號｜推薦：厚餅夾蛋、鹹豆漿",
+  ].join("\n");
+  const raw = {
+    venues: [
+      {
+        name: f("鼎泰豐", "1. 鼎泰豐 信義本店｜台北市大安區信義路二段194號｜必點：小籠包、排骨蛋炒飯"),
+        branch: f("信義本店", "1. 鼎泰豐 信義本店｜台北市大安區信義路二段194號｜必點：小籠包、排骨蛋炒飯"),
+        address: f("台北市大安區信義路二段194號", "1. 鼎泰豐 信義本店｜台北市大安區信義路二段194號｜必點：小籠包、排骨蛋炒飯"),
+        transport: null,
+        dishes: [
+          f("小籠包", "必點：小籠包、排骨蛋炒飯"),
+          f("排骨蛋炒飯", "必點：小籠包、排骨蛋炒飯"),
+          f("小籠包", "必點：小籠包、排骨蛋炒飯"), // duplicate collapsed
+        ],
+      },
+      {
+        name: f("阜杭豆漿", "2. 阜杭豆漿｜台北市中正區忠孝東路一段108號｜推薦：厚餅夾蛋、鹹豆漿"),
+        branch: null,
+        address: f("台北市中正區忠孝東路一段108號", "2. 阜杭豆漿｜台北市中正區忠孝東路一段108號｜推薦：厚餅夾蛋、鹹豆漿"),
+        transport: null,
+        dishes: [
+          f("厚餅夾蛋", "推薦：厚餅夾蛋、鹹豆漿"),
+          f("鹹豆漿", "推薦：厚餅夾蛋、鹹豆漿"),
+        ],
+      },
+    ],
+    nonPlaceMentions: [
+      { kind: "dish", ...f("小籠包", "必點：小籠包、排骨蛋炒飯") },
+      { kind: "dish", ...f("厚餅夾蛋", "推薦：厚餅夾蛋、鹹豆漿") },
+    ],
+  };
+
+  const result = await analyzeSocialCaption(
+    { caption: multiCaption },
+    {
+      extract: async () => raw,
+      search: async (query) => query.includes("鼎泰豐")
+        ? [{ id: "ChIJ_dtf", name: "鼎泰豐 信義本店", address: "台北市大安區信義路二段194號", latitude: 25.0339, longitude: 121.5298 }]
+        : [{ id: "ChIJ_fuhang", name: "阜杭豆漿", address: "台北市中正區忠孝東路一段108號", latitude: 25.0442, longitude: 121.5248 }],
+    },
+  );
+  assert.equal(result.status, "ready");
+  assert.equal(result.venues.length, 2);
+  assert.deepEqual(result.venues[0]?.dishes?.map(d => d.value), ["小籠包", "排骨蛋炒飯"]);
+  assert.deepEqual(result.venues[1]?.dishes?.map(d => d.value), ["厚餅夾蛋", "鹹豆漿"]);
+  assert.deepEqual(result.dishMentions?.map(d => d.value), ["小籠包", "厚餅夾蛋"]);
+
+  // Dish-as-venue-name contradiction is rejected even without nonPlaceMentions
+  const dishAsVenue = {
+    venues: [
+      {
+        name: f("小籠包", "必點：小籠包、排骨蛋炒飯"),
+        branch: null,
+        address: null,
+        transport: null,
+        dishes: [f("小籠包", "必點：小籠包、排骨蛋炒飯")],
+      },
+    ],
+    nonPlaceMentions: [],
+  };
+  assert.equal((await analyzeSocialCaption({ caption: multiCaption }, deps(dishAsVenue))).status, "analysis_pending");
+
+  // Forged dish quote or price-as-dish is rejected
+  const forgedDish = structuredClone(raw);
+  forgedDish.venues[0]!.dishes = [f("松露炒飯", "不存在的松露炒飯")];
+  assert.equal((await analyzeSocialCaption({ caption: multiCaption }, deps(forgedDish))).status, "analysis_pending");
+
+  const priceAsDish = {
+    venues: [{
+      ...venue(),
+      dishes: [f("$199", "$199")],
+    }],
+  };
+  assert.equal((await analyzeSocialCaption({ caption: caption + "\n$199" }, deps(priceAsDish))).status, "analysis_pending");
+});

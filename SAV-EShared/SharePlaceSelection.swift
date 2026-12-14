@@ -58,6 +58,11 @@ struct SharePlaceSelection {
                 for evidence in candidate.evidence + [alternative] where !result[index].evidence.contains(evidence) {
                     result[index].evidence.append(evidence)
                 }
+                let mergedDishes = (result[index].dishes ?? []) + candidate.sanitizedDishes
+                if !mergedDishes.isEmpty {
+                    var seen: Set<String> = []
+                    result[index].dishes = mergedDishes.filter { seen.insert($0.lowercased()).inserted }
+                }
             } else {
                 candidate.name = String(extracted.dropFirst("Extracted venue: ".count))
                 candidate.address = ""

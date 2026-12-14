@@ -874,33 +874,159 @@ final class SavvyOnboardingTests: XCTestCase {
             )
         )
 
-        XCTAssertTrue(
+        // Cold post-auth state (0 saved places) MUST NEVER trigger the onboarding paywall.
+        XCTAssertFalse(
             SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
                 hasSeenOnboardingPaywall: false,
                 isReplay: false,
-                isAuthenticated: true
-            )
+                isAuthenticated: true,
+                savedPlaceCount: 0,
+                previousSavedPlaceCount: 0,
+                isPro: false
+            ),
+            "Onboarding paywall must not ambush users cold at 0 saved places right after sign-in"
         )
         XCTAssertFalse(
             SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
                 hasSeenOnboardingPaywall: false,
                 isReplay: false,
-                isAuthenticated: false
+                isAuthenticated: true,
+                savedPlaceCount: -1,
+                previousSavedPlaceCount: 0,
+                isPro: false
+            ),
+            "Negative saved-place counts must never trigger the onboarding paywall"
+        )
+
+        // Peak aha! moment: newly onboarded, authenticated, free user saves their first place (0 -> >= 1).
+        for firstSaveBatchCount in [1, 2, 5, 15] {
+            XCTAssertTrue(
+                SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
+                    hasSeenOnboardingPaywall: false,
+                    isReplay: false,
+                    isAuthenticated: true,
+                    savedPlaceCount: firstSaveBatchCount,
+                    previousSavedPlaceCount: 0,
+                    isPro: false
+                ),
+                "Expected post-onboarding paywall eligible on first real save (0 -> \(firstSaveBatchCount))"
+            )
+        }
+
+        // Returning accounts that already had >= 1 saved place must never be ambushed.
+        for (previousCount, nextCount) in [(1, 2), (3, 4), (8, 9), (15, 16)] {
+            XCTAssertFalse(
+                SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
+                    hasSeenOnboardingPaywall: false,
+                    isReplay: false,
+                    isAuthenticated: true,
+                    savedPlaceCount: nextCount,
+                    previousSavedPlaceCount: previousCount,
+                    isPro: false
+                ),
+                "Returning account (\(previousCount) -> \(nextCount)) must not receive the first-save onboarding paywall"
+            )
+        }
+
+        // Already-Pro, unauthenticated, already-seen, and replay states must never trigger.
+        XCTAssertFalse(
+            SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
+                hasSeenOnboardingPaywall: false,
+                isReplay: false,
+                isAuthenticated: true,
+                savedPlaceCount: 1,
+                previousSavedPlaceCount: 0,
+                isPro: true
+            ),
+            "Already-Pro accounts must skip the onboarding Pro offer"
+        )
+        XCTAssertFalse(
+            SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
+                hasSeenOnboardingPaywall: false,
+                isReplay: false,
+                isAuthenticated: false,
+                savedPlaceCount: 1,
+                previousSavedPlaceCount: 0,
+                isPro: false
             ),
             "Onboarding paywall must wait until authentication so StoreKit purchase/restore has a session owner"
         )
         XCTAssertFalse(
             SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
                 hasSeenOnboardingPaywall: true,
-                isReplay: false
+                isReplay: false,
+                isAuthenticated: true,
+                savedPlaceCount: 1,
+                previousSavedPlaceCount: 0,
+                isPro: false
             )
         )
         XCTAssertFalse(
             SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
                 hasSeenOnboardingPaywall: false,
-                isReplay: true
+                isReplay: true,
+                isAuthenticated: true,
+                savedPlaceCount: 1,
+                previousSavedPlaceCount: 0,
+                isPro: false
             )
         )
+    }
+
+    func testPostOnboardingPaywallExhaustiveTruthTableInvariant() {
+        for hasSeen in [false, true] {
+            for isReplay in [false, true] {
+                for isAuthenticated in [false, true] {
+                    for isPro in [false, true] {
+                        for previousCount in [-1, 0, 1, 5] {
+                            for savedCount in [-1, 0, 1, 2, 15] {
+                                let actual = SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
+                                    hasSeenOnboardingPaywall: hasSeen,
+                                    isReplay: isReplay,
+                                    isAuthenticated: isAuthenticated,
+                                    savedPlaceCount: savedCount,
+                                    previousSavedPlaceCount: previousCount,
+                                    isPro: isPro
+                                )
+                                let expected = isAuthenticated
+                                    && !isReplay
+                                    && !hasSeen
+                                    && !isPro
+                                    && previousCount == 0
+                                    && savedCount >= 1
+                                XCTAssertEqual(
+                                    actual,
+                                    expected,
+                                    "Mismatch for hasSeen=\(hasSeen) isReplay=\(isReplay) auth=\(isAuthenticated) pro=\(isPro) prev=\(previousCount) saved=\(savedCount)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testFirstPlaceSavedNotificationPayloadRoundTripsAndRejectsWrongObject() {
+        let expected = SaveFirstPlaceSavedNotification.Payload(
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            ownerSubject: "did:privy:user-first-save",
+            sessionGeneration: 4
+        )
+        let notification = Notification(
+            name: SaveFirstPlaceSavedNotification.didConfirmPlace,
+            object: expected
+        )
+        XCTAssertEqual(SaveFirstPlaceSavedNotification.payload(from: notification), expected)
+
+        let emptyNotification = Notification(name: SaveFirstPlaceSavedNotification.didConfirmPlace)
+        XCTAssertNil(SaveFirstPlaceSavedNotification.payload(from: emptyNotification))
+        let wrongObjectNotification = Notification(
+            name: SaveFirstPlaceSavedNotification.didConfirmPlace,
+            object: "unexpected"
+        )
+        XCTAssertNil(SaveFirstPlaceSavedNotification.payload(from: wrongObjectNotification))
     }
 
     private func repoRoot() -> URL {

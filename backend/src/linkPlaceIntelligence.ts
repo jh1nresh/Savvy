@@ -8,7 +8,7 @@ const hexKey = /^[a-f0-9]{64}$/;
 
 // Remove known attribution only; unknown query parameters can change content.
 export function canonicalSourceURL(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > 4096) return undefined;
+  if (typeof value !== "string" || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) return undefined;
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.username || url.password || url.port) return undefined;

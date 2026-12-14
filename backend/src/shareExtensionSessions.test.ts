@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { canonicalSourceURL } from "./linkPlaceIntelligence.js";
 import {
+  isValidShareSessionTokenFormat,
   normalizeShareAnalyzeInput,
   shareAnalysisInputHash,
   shareExtensionAnalysisResponse,
@@ -11,7 +13,8 @@ import {
   ShareExtensionSessionError,
   ShareExtensionSessionStore,
 } from "./shareExtensionSessions.js";
-import { runSourceSearchRecovery } from "./sourceSearchWorker.js";
+import type { SemanticAnalysisResult } from "./socialSemanticExtraction.js";
+import { runSourceSearchRecovery, semanticRecoveryCandidates } from "./sourceSearchWorker.js";
 
 type Row = Record<string, any>;
 
@@ -293,4 +296,375 @@ test("share input accepts bounded optional ocr_text, preserves legacy hash when 
   assert.equal(response.quickFacts.deliveryLinks, undefined);
   assert.deepEqual(response.suggestedActions, ["save_review", "call_place"]);
   assert.ok(!response.suggestedActions.includes("draft_day_plan"));
+});
+
+test("shareExtensionAnalysisResponse preserves per-venue dishes end-to-end and isolates multi-venue dishes", async () => {
+  const output = await runSourceSearchRecovery(
+    {
+      sourceUrl: "https://www.instagram.com/reel/dishes-fixture/",
+      semanticSourceText: "初泰Pikul 必吃火山排骨",
+    },
+    async () => "",
+    async () => [],
+    {
+      includeMediaEvidence: false,
+      sourceDocumentResolver: async url => ({
+        html: "",
+        resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved" },
+      }),
+      semanticAnalyzer: async () => ({
+        status: "ready",
+        venues: [
+          {
+            name: { value: "初泰Pikul", quote: "初泰Pikul", source: "caption" },
+            branch: { value: "信義象山門市", quote: "信義象山門市", source: "caption" },
+            address: { value: "臺北市信義區信義路五段122號", quote: "臺北市信義區信義路五段122號", source: "caption" },
+            transport: null,
+            dishes: [{ value: "火山排骨", quote: "必吃火山排骨", source: "caption" }],
+            mapStatus: "matched",
+            matches: [{
+              id: "ChIJ_pikul",
+              name: "初泰Pikul 信義象山門市",
+              address: "臺北市信義區信義路五段122號",
+              latitude: 25.032,
+              longitude: 121.569,
+            }],
+          },
+          {
+            name: { value: "鼎泰豐", quote: "鼎泰豐", source: "caption" },
+            branch: null,
+            address: { value: "信義路二段194號", quote: "信義路二段194號", source: "caption" },
+            transport: null,
+            dishes: [{ value: "小籠包", quote: "小籠包", source: "caption" }],
+            mapStatus: "matched",
+            matches: [{
+              id: "ChIJ_dtf",
+              name: "鼎泰豐 信義本店",
+              address: "台北市大安區信義路二段194號",
+              latitude: 25.0339,
+              longitude: 121.5298,
+            }],
+          },
+        ],
+        dishMentions: [
+          { value: "火山排骨", quote: "必吃火山排骨", source: "caption" },
+          { value: "小籠包", quote: "小籠包", source: "caption" },
+        ],
+      }),
+    },
+  );
+
+  const response = shareExtensionAnalysisResponse("did:privy:a", output, {
+    savedPlaceIds: new Set(["ChIJ_pikul"]),
+  }) as any;
+  assert.deepEqual(response.candidates[0]?.dishes, ["火山排骨"]);
+  assert.equal(response.candidates[0]?.quickFacts?.alreadySaved, true);
+  assert.deepEqual(response.candidates[1]?.dishes, ["小籠包"]);
+  assert.equal(response.candidates[1]?.quickFacts?.alreadySaved, false);
+});
+
+test("Share Extension media/thumbnail OCR recovery activates only on zero verified venues and respects timeout bounds", async () => {
+  const htmlWithThumb = '<html><head><meta property="og:description" content="週末小旅行 ✨"><meta property="og:image" content="https://cdn.example.com/reel-cover.jpg"></head></html>';
+
+  // 1. Caption yields zero venues -> thumbnail OCR recovers verified venue + dish
+  let mediaCalls = 0;
+  const recovered = await runSourceSearchRecovery(
+    { sourceUrl: "https://www.instagram.com/reel/thumb-ocr-recovery/" },
+    async () => htmlWithThumb,
+    async (metadata) => {
+      mediaCalls += 1;
+      assert.equal(metadata.imageURL, "https://cdn.example.com/reel-cover.jpg");
+      return [{
+        kind: "thumbnail",
+        url: metadata.imageURL!,
+        text: "興波咖啡 華山旗艦店 忠孝東路二段27號 必點黑糖拿鐵",
+        textSource: "ocr",
+      }];
+    },
+    {
+      includeMediaEvidence: true,
+      preferPublicFetchBeforeClientCaption: true,
+      mediaRecoveryPolicy: "zero_verified_venues",
+      mediaRecoveryTimeoutMs: 5_000,
+      sourceDocumentResolver: async url => ({
+        html: htmlWithThumb,
+        resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved" },
+      }),
+      semanticAnalyzer: async (source) => {
+        if (!source.ocrText) return { status: "no_place_evidence", venues: [] };
+        return {
+          status: "ready",
+          venues: [{
+            name: { value: "興波咖啡", quote: "興波咖啡 華山旗艦店", source: "ocr" },
+            branch: { value: "華山旗艦店", quote: "興波咖啡 華山旗艦店", source: "ocr" },
+            address: { value: "忠孝東路二段27號", quote: "忠孝東路二段27號", source: "ocr" },
+            transport: null,
+            dishes: [{ value: "黑糖拿鐵", quote: "必點黑糖拿鐵", source: "ocr" }],
+            mapStatus: "matched",
+            matches: [{
+              id: "ChIJ_simple_kaffa",
+              name: "Simple Kaffa 興波咖啡 華山旗艦店",
+              address: "台北市中正區忠孝東路二段27號",
+              latitude: 25.0442,
+              longitude: 121.5293,
+            }],
+          }],
+        };
+      },
+    },
+  );
+  assert.equal(mediaCalls, 1);
+  assert.equal(recovered.semanticStatus, "ready");
+  assert.equal(recovered.candidates[0]?.placeId, "ChIJ_simple_kaffa");
+  assert.deepEqual(recovered.candidates[0]?.dishes, ["黑糖拿鐵"]);
+
+  // 2. Text already yields a verified (matched) venue -> mediaRecoveryPolicy skips thumbnail OCR (0 extra latency)
+  let skippedMediaCalls = 0;
+  const alreadyVerified = await runSourceSearchRecovery(
+    { sourceUrl: "https://www.instagram.com/reel/already-verified/" },
+    async () => htmlWithThumb,
+    async () => {
+      skippedMediaCalls += 1;
+      return [];
+    },
+    {
+      includeMediaEvidence: true,
+      preferPublicFetchBeforeClientCaption: true,
+      mediaRecoveryPolicy: "zero_verified_venues",
+      mediaRecoveryTimeoutMs: 5_000,
+      sourceDocumentResolver: async url => ({
+        html: htmlWithThumb,
+        resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved" },
+      }),
+      semanticAnalyzer: async () => ({
+        status: "ready",
+        venues: [{
+          name: { value: "興波咖啡", quote: "興波咖啡", source: "caption" },
+          branch: { value: "華山旗艦店", quote: "華山旗艦店", source: "caption" },
+          address: null, // even without street address, matched unique branch skips media OCR
+          transport: null,
+          mapStatus: "matched",
+          matches: [{
+            id: "ChIJ_simple_kaffa",
+            name: "Simple Kaffa 興波咖啡 華山旗艦店",
+            address: "台北市中正區忠孝東路二段27號",
+            latitude: 25.0442,
+            longitude: 121.5293,
+          }],
+        }],
+      }),
+    },
+  );
+  assert.equal(skippedMediaCalls, 0, "verified venue from text must skip media OCR under zero_verified_venues policy");
+  assert.equal(alreadyVerified.candidates[0]?.placeId, "ChIJ_simple_kaffa");
+
+  // 3. Slow media fetch is strictly bounded by mediaRecoveryTimeoutMs
+  const startedAt = Date.now();
+  const timedOut = await runSourceSearchRecovery(
+    { sourceUrl: "https://www.instagram.com/reel/slow-thumb-timeout/" },
+    async () => htmlWithThumb,
+    async () => new Promise(() => { /* intentionally stalls */ }),
+    {
+      includeMediaEvidence: true,
+      mediaRecoveryPolicy: "zero_verified_venues",
+      mediaRecoveryTimeoutMs: 50,
+      sourceDocumentResolver: async url => ({
+        html: htmlWithThumb,
+        resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved" },
+      }),
+      semanticAnalyzer: async () => ({ status: "no_place_evidence", venues: [] }),
+      videoVenueRecovery: async () => [],
+    },
+  );
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 1_000, `media timeout must bound latency, took ${elapsedMs}ms`);
+  assert.equal(timedOut.semanticStatus, "analysis_pending");
+  assert.equal(timedOut.receipt.failureReason?.kind, "provider_failure");
+});
+
+test("Overlord P0-1 hardening: rejects CRLF/control-char URLs, NUL bytes in caption/ocr_text, and malformed tokens before DB", async () => {
+  const validAnalysisId = randomUUID();
+  const hostileUrls = [
+    "https://insta\r\ngram.com/p/abc",
+    "https://instagram.com/p/abc\r\nX-Injected: 1",
+    "https://instagram.com/p/abc\tinjected",
+    "https://instagram.com/p/abc\u0000evil",
+    "https://instagram.com@evil.com/p/abc",
+    "https://instagram.com:8443/p/abc",
+  ];
+  for (const badUrl of hostileUrls) {
+    assert.throws(
+      () => normalizeShareAnalyzeInput({ source_url: badUrl, analysis_id: validAnalysisId }),
+      (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 400,
+    );
+    assert.equal(canonicalSourceURL(badUrl), undefined);
+  }
+
+  // NUL bytes in caption or ocr_text must be rejected with 400 before DB/provider use
+  assert.throws(
+    () => normalizeShareAnalyzeInput({
+      source_url: "https://instagram.com/p/abc",
+      caption: "Great ramen\u0000injected",
+      analysis_id: validAnalysisId,
+    }),
+    (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 400,
+  );
+  assert.throws(
+    () => normalizeShareAnalyzeInput({
+      source_url: "https://instagram.com/p/abc",
+      ocr_text: "Menu\u0000byte",
+      analysis_id: validAnalysisId,
+    }),
+    (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 400,
+  );
+
+  // Pre-DB token format guard rejects malformed tokens with 401 and 0 DB queries
+  let dbCalls = 0;
+  const store = new ShareExtensionSessionStore({
+    query: async () => { dbCalls += 1; return { rows: [] }; },
+    connect: async () => { throw new Error("should not connect"); },
+  } as any);
+  for (const badToken of ["", "short", "invalid-short-token", "has spaces " + "a".repeat(40), "a".repeat(200)]) {
+    assert.equal(isValidShareSessionTokenFormat(badToken), false);
+    await assert.rejects(
+      () => store.authorize(badToken),
+      (err: unknown) => err instanceof ShareExtensionSessionError && err.status === 401,
+    );
+  }
+  assert.equal(dbCalls, 0);
+  assert.equal(isValidShareSessionTokenFormat("A".repeat(43)), true);
+
+  // Server header guard enforces the same pre-DB token format regex
+  const serverSource = await readFile(new URL("../src/server.ts", import.meta.url), "utf8");
+  const tokenGuard = serverSource.slice(
+    serverSource.indexOf("function requiredShareExtensionToken"),
+    serverSource.indexOf("function requestAnalysisId"),
+  );
+  assert.match(tokenGuard, /\^\[A-Za-z0-9_-\]\{32,128\}\$/);
+});
+
+test("Overlord P0-1 hardening: dish resolution strips XSS, javascript/data URIs, bidi/control chars, and venue/sibling mimicry", () => {
+  const semanticResult: SemanticAnalysisResult = {
+    status: "ready",
+    venues: [
+      {
+        name: { value: "鼎泰豐", quote: "鼎泰豐 信義店", source: "caption" },
+        branch: { value: "信義店", quote: "鼎泰豐 信義店", source: "caption" },
+        address: null,
+        transport: null,
+        dishes: [
+          { value: "鼎泰豐", quote: "鼎泰豐", source: "caption" },
+          { value: "信義店", quote: "信義店", source: "caption" },
+          { value: "鼎泰豐 信義店", quote: "鼎泰豐 信義店", source: "caption" },
+          { value: "鼎泰豐信義店", quote: "鼎泰豐信義店", source: "caption" },
+          { value: "興波咖啡", quote: "興波咖啡", source: "caption" },
+          { value: "<script>alert(1)</script>", quote: "<script>alert(1)</script>", source: "caption" },
+          { value: "javascript:alert(1)", quote: "javascript:alert(1)", source: "caption" },
+          { value: "data:text/html,evil", quote: "data:text/html,evil", source: "caption" },
+          { value: "小籠包\u202eSpoof", quote: "小籠包\u202eSpoof", source: "caption" },
+          { value: "排骨炒飯\u0007bell", quote: "排骨炒飯\u0007bell", source: "caption" },
+          { value: "小籠包", quote: "必點小籠包", source: "caption" },
+          { value: "排骨蛋炒飯", quote: "必點排骨蛋炒飯", source: "caption" },
+        ],
+        mapStatus: "unverified",
+        matches: [],
+      },
+      {
+        name: { value: "興波咖啡", quote: "興波咖啡", source: "caption" },
+        branch: null,
+        address: null,
+        transport: null,
+        dishes: [{ value: "卡布奇諾", quote: "卡布奇諾", source: "caption" }],
+        mapStatus: "unverified",
+        matches: [],
+      },
+    ],
+  };
+
+  const candidates = semanticRecoveryCandidates(semanticResult, "https://instagram.com/p/dishgrief");
+  assert.equal(candidates.length, 2);
+  assert.deepEqual(candidates[0]?.dishes, ["小籠包", "排骨蛋炒飯"]);
+  assert.deepEqual(candidates[1]?.dishes, ["卡布奇諾"]);
+});
+
+test("mediaRecoveryTimeoutMs bounds OCR and video semantic analysis and preserves original result on timeout", async () => {
+  const htmlWithThumb = `<html><head><meta property="og:image" content="https://cdn.example.com/thumb.jpg" /><meta property="og:description" content="興波咖啡" /></head></html>`;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const slowDelay = (ms: number) => new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+    timers.push(timer);
+  });
+
+  try {
+    // 1. Thumbnail OCR finishes fast, but OCR semantic analysis stalls beyond 50ms budget -> preserves original unverified venue
+    const thumbStarted = Date.now();
+    const thumbResult = await runSourceSearchRecovery(
+      { sourceUrl: "https://www.instagram.com/reel/slow-ocr-analysis/" },
+      async () => htmlWithThumb,
+      async () => [{ kind: "thumbnail", url: "https://cdn.example.com/thumb.jpg", text: "興波咖啡 忠孝東路二段27號", textSource: "ocr" }],
+      {
+        includeMediaEvidence: true,
+        mediaRecoveryPolicy: "zero_verified_venues",
+        mediaRecoveryTimeoutMs: 50,
+        sourceDocumentResolver: async url => ({
+          html: htmlWithThumb,
+          resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved", caption: "興波咖啡" },
+        }),
+        semanticAnalyzer: async source => {
+          if (source.ocrText) {
+            await slowDelay(500);
+            return { status: "no_place_evidence", venues: [] };
+          }
+          return {
+            status: "ready",
+            venues: [{
+              name: { value: "興波咖啡", quote: "興波咖啡", source: "caption" },
+              branch: null,
+              address: null,
+              transport: null,
+              mapStatus: "unverified",
+              matches: [],
+            }],
+          };
+        },
+      },
+    );
+    const thumbElapsedMs = Date.now() - thumbStarted;
+    assert.ok(thumbElapsedMs < 350, `thumbnail OCR semantic analysis must respect remaining budget, took ${thumbElapsedMs}ms`);
+    assert.equal(thumbResult.semanticStatus, "ready");
+    assert.equal(thumbResult.candidates.length, 1);
+    assert.equal(thumbResult.candidates[0]?.name, "興波咖啡");
+
+    // 2. Video OCR finishes fast, but video OCR semantic analysis stalls beyond 50ms budget -> bounded & falls back cleanly
+    const htmlWithGenericCaption = `<html><head><meta property="og:description" content="Weekend vlog" /></head></html>`;
+    const videoStarted = Date.now();
+    const videoResult = await runSourceSearchRecovery(
+      { sourceUrl: "https://www.instagram.com/reel/slow-video-analysis/" },
+      async () => htmlWithGenericCaption,
+      async () => [],
+      {
+        includeMediaEvidence: true,
+        mediaRecoveryPolicy: "zero_verified_venues",
+        mediaRecoveryTimeoutMs: 50,
+        sourceDocumentResolver: async url => ({
+          html: htmlWithGenericCaption,
+          resolution: { originalURL: url, resolvedURL: url, redirectChain: [url], status: "resolved", caption: "Weekend vlog" },
+        }),
+        videoVenueRecovery: async () => [{ name: "興波咖啡", timestampSeconds: 3, quote: "興波咖啡 忠孝東路二段27號" }],
+        semanticAnalyzer: async source => {
+          if (source.ocrText) {
+            await slowDelay(500);
+          }
+          return { status: "no_place_evidence", venues: [] };
+        },
+      },
+    );
+    const videoElapsedMs = Date.now() - videoStarted;
+    assert.ok(videoElapsedMs < 350, `video OCR semantic analysis must respect remaining budget, took ${videoElapsedMs}ms`);
+    assert.equal(videoResult.semanticStatus, "analysis_pending");
+    assert.equal(videoResult.receipt.failureReason?.kind, "provider_failure");
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+  }
 });

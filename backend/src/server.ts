@@ -2806,7 +2806,10 @@ async function handleShareExtension(
             semanticSourceText: input.caption,
             ...(input.ocrText !== undefined ? { ocrText: input.ocrText } : {}),
           }, undefined, undefined, {
-            includeMediaEvidence: false,
+            includeMediaEvidence: true,
+            preferPublicFetchBeforeClientCaption: true,
+            mediaRecoveryPolicy: "zero_verified_venues",
+            mediaRecoveryTimeoutMs: 12_000,
             semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
               cache: composeLayeredExtractionCache({
                 ownerCache,
@@ -2870,7 +2873,7 @@ async function handleShareExtension(
 
 function requiredShareExtensionToken(request: IncomingMessage): string {
   const header = request.headers["x-save-share-token"];
-  if (typeof header !== "string" || !header || header.length > 256) {
+  if (typeof header !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(header)) {
     throw new ShareExtensionSessionError(401, "A share session token is required");
   }
   return header;

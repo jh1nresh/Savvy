@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "typecheck:strict": "tsc -p tsconfig.json --noEmit --noFallthroughCasesInSwitch --noImplicitOverride --forceConsistentCasingInFileNames",
+    "check:contracts": "node scripts/check-ios-backend-contracts.mjs",
+    "check:contracts:strict": "node scripts/check-ios-backend-contracts.mjs --fail-on-drift",
     "backfill:place-photos": "npm run build && node dist/placePhotoBackfillCli.js",
     "check:source-recovery": "node dist/sourceRecoveryConfigCheck.js",
     "prestart": "npm run build && npm run check:source-recovery",
@@ -13,7 +16,7 @@
     "audit:self-test": "node scripts/audit-production.mjs --self-test",
     "test:ci-rerun": "python3 -B -m unittest discover -s ../Tests/ci -p 'test_auto_rerun_flaky.py' -v",
     "apply:sql": "bash scripts/apply-sql.sh",
-    "validate": "npm run audit:self-test && npm run test:ci-rerun && npm test && npm run test:entitlements:db && npm run audit:production",
+    "validate": "npm run audit:self-test && npm run check:contracts && npm run typecheck:strict && npm run test:ci-rerun && npm test && npm run test:entitlements:db && npm run audit:production",
     "test:entitlements:db": "bash scripts/check-entitlements-db.sh",
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",

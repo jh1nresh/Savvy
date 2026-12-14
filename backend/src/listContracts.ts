@@ -706,10 +706,59 @@ export function formatListItemRow(
   };
 }
 
+function isValidAmapProviderMapUrl(value: string | null): boolean {
+  if (!value || value.length > 1_000) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.hostname === "uri.amap.com";
+  } catch {
+    return false;
+  }
+}
+
+function reconstructAmapProviderPlaceId(
+  record: Record<string, unknown>,
+  providerMapUrl: string | null,
+  latitude: number,
+  longitude: number,
+): string | null {
+  if (!isValidAmapProviderMapUrl(providerMapUrl)) return null;
+  try {
+    const parsed = new URL(providerMapUrl!);
+    const urlPoiId = safeIdentifierToken(firstNonEmptyString([
+      parsed.searchParams.get("poiid"),
+      parsed.searchParams.get("id"),
+    ]));
+    if (urlPoiId && urlPoiId.length <= 255) return urlPoiId;
+  } catch {
+    // Already validated above.
+  }
+
+  const sourceId = safeIdentifierToken(firstNonEmptyString([record.sourceID, record.source_id]));
+  if (sourceId) {
+    if (!uuidPattern.test(sourceId) && !isGooglePlaceId(sourceId) && sourceId.length <= 255) {
+      return sourceId;
+    }
+    const prefixed = `amap-list:${sourceId.toLowerCase()}`;
+    if (prefixed.length <= 255) return prefixed;
+  }
+
+  const itemId = safeIdentifierToken(firstNonEmptyString([record.id]));
+  if (itemId) {
+    const prefixed = `amap-list:${itemId.toLowerCase()}`;
+    if (prefixed.length <= 255) return prefixed;
+  }
+
+  return `amap-loc:${roundedCoord(latitude)},${roundedCoord(longitude, true)}`;
+}
+
 /// Convert a collaborative list item payload (either Swift `SaveListItem`
 /// camelCase shape or snake_case place shape) into a `places` insert payload
 /// compatible with `planClipListSave` and `saveClipListPlaces`.
-export function listItemPayloadToPlaceCandidate(payload: unknown): JsonObject | null {
+export function listItemPayloadToPlaceCandidate(
+  payload: unknown,
+  options?: { sourceProviderPlaceId?: string | null; sourceProviderMapUrl?: string | null },
+): JsonObject | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const record = payload as Record<string, unknown>;
   const name = firstNonEmptyString([record.name, record.title]);
@@ -760,10 +809,22 @@ export function listItemPayloadToPlaceCandidate(payload: unknown): JsonObject | 
   if (coordinateSystem) place.coordinate_system = coordinateSystem;
   const locationProvider = firstNonEmptyString([record.location_provider, record.locationProvider]);
   if (locationProvider) place.location_provider = locationProvider;
-  const providerPlaceId = firstNonEmptyString([record.provider_place_id, record.providerPlaceId]);
-  if (providerPlaceId) place.provider_place_id = providerPlaceId;
-  const providerMapUrl = firstNonEmptyString([record.provider_map_url, record.providerMapUrl]);
+  const providerMapUrl = firstNonEmptyString([
+    record.provider_map_url,
+    record.providerMapUrl,
+    options?.sourceProviderMapUrl,
+  ]);
   if (providerMapUrl) place.provider_map_url = providerMapUrl;
+  let providerPlaceId = firstNonEmptyString([
+    record.provider_place_id,
+    record.providerPlaceId,
+    record.providerPlaceID,
+    options?.sourceProviderPlaceId,
+  ]);
+  if (!providerPlaceId && coordinateSystem === "GCJ-02" && locationProvider === "amap") {
+    providerPlaceId = reconstructAmapProviderPlaceId(record, providerMapUrl, latitude, longitude);
+  }
+  if (providerPlaceId) place.provider_place_id = providerPlaceId;
   const googleRating = finiteNumber(record.google_rating ?? record.rating);
   if (googleRating !== undefined) place.google_rating = googleRating;
   if (photoUrls.length > 0) {

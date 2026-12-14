@@ -357,7 +357,7 @@ test("clone-to-my-map payload conversion and 15-place free cap enforcement via p
       googlePlaceId: "ChIJ_NEW_3",
     },
   ];
-  const candidates = payloads.map(listItemPayloadToPlaceCandidate).filter((p): p is Record<string, unknown> => p !== null);
+  const candidates = payloads.map((payload) => listItemPayloadToPlaceCandidate(payload)).filter((p): p is Record<string, unknown> => p !== null);
   assert.equal(candidates.length, 4);
   assert.equal(candidates[0].name, "Already Saved Cafe");
   assert.equal(candidates[0].google_place_id, "ChIJ_EXISTING");
@@ -752,4 +752,80 @@ test("public shared preview counts pre-migration null normalized_place_key items
   // No saver_slot or user IDs leak in public response
   assert.equal(JSON.stringify(preview).includes("saver_slot"), false);
   assert.equal(JSON.stringify(preview).includes("saverSlot"), false);
+
+  // Accented legacy item (NULL normalized_place_key) matches newly written NFKD key
+  const accentedPreview = formatPublicListPreview({
+    id: "550e8400-e29b-41d4-a716-446655440001",
+    title: "Accented Legacy Overlap",
+    note: null,
+    viewer_role: "viewer",
+    created_at: "2026-08-20T00:00:00Z",
+    updated_at: "2026-08-20T00:00:00Z",
+    items: [
+      {
+        id: "55555555-5555-4555-8555-555555555555",
+        payload: { title: "Café Fika", latitude: 35.67, longitude: 139.71 },
+        normalized_place_key: null,
+        saver_slot: 1,
+        overlap_count: 0,
+        vote_count: 0,
+      },
+      {
+        id: "66666666-6666-4666-8666-666666666666",
+        payload: { title: "Café Fika", latitude: 35.67, longitude: 139.71 },
+        normalized_place_key: "loc:cafe fika|35.670|139.710",
+        saver_slot: 2,
+        overlap_count: 1,
+        vote_count: 0,
+      },
+    ],
+  });
+  const accentedItems = ((accentedPreview.list as Record<string, unknown>).items) as Array<Record<string, unknown>>;
+  assert.equal(accentedItems[0].normalizedPlaceKey, "loc:cafe fika|35.670|139.710");
+  assert.equal(accentedItems[0].overlapCount, 2);
+  assert.equal(accentedItems[0].isOverlapping, true);
+  assert.equal(accentedItems[1].overlapCount, 2);
+  assert.equal(accentedItems[1].isOverlapping, true);
+});
+
+test("listItemPayloadToPlaceCandidate preserves or reconstructs Amap provider_place_id for Swift SaveListItem GCJ-02 payloads", () => {
+  const swiftGcjPayload = {
+    id: "77777777-7777-4777-8777-777777777777",
+    source: "savedPlace",
+    sourceID: "88888888-8888-4888-8888-888888888888",
+    title: "兰心餐厅",
+    subtitle: "上海市黄浦区进贤路130号",
+    latitude: 31.224361,
+    longitude: 121.445512,
+    category: "food",
+    coordinateSystem: "GCJ-02",
+    locationProvider: "amap",
+    providerMapUrl: "https://uri.amap.com/marker?position=121.445512,31.224361",
+  };
+
+  // 1. Authoritative provider_place_id recovered via DB join on source places row
+  const withDbSource = listItemPayloadToPlaceCandidate(swiftGcjPayload, {
+    sourceProviderPlaceId: "B00155AMAP",
+  });
+  assert.ok(withDbSource);
+  assert.equal(withDbSource.coordinate_system, "GCJ-02");
+  assert.equal(withDbSource.location_provider, "amap");
+  assert.equal(withDbSource.provider_place_id, "B00155AMAP");
+  assert.equal(withDbSource.provider_map_url, "https://uri.amap.com/marker?position=121.445512,31.224361");
+
+  // 2. Deterministic fallback when source places row was deleted
+  const withoutDbSource = listItemPayloadToPlaceCandidate(swiftGcjPayload);
+  assert.ok(withoutDbSource);
+  assert.equal(withoutDbSource.coordinate_system, "GCJ-02");
+  assert.equal(withoutDbSource.location_provider, "amap");
+  assert.equal(withoutDbSource.provider_place_id, "amap-list:88888888-8888-4888-8888-888888888888");
+  assert.equal(withoutDbSource.provider_map_url, "https://uri.amap.com/marker?position=121.445512,31.224361");
+
+  // 3. Invalid GCJ-02 payload without valid uri.amap.com map URL still does NOT get a forged provider_place_id
+  const invalidGcj = listItemPayloadToPlaceCandidate({
+    ...swiftGcjPayload,
+    providerMapUrl: undefined,
+  });
+  assert.ok(invalidGcj);
+  assert.equal(invalidGcj.provider_place_id, undefined);
 });

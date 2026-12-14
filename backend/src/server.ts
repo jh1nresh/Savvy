@@ -4556,22 +4556,41 @@ async function handleLists(
 
     const { rows: itemRows } = cloneInput.itemIds
       ? await pool.query(
-          `select id::text as id, payload
-           from list_items
-           where list_id = $1 and id = any($2::uuid[])
-           order by created_at, id`,
+          `select
+             li.id::text as id,
+             li.payload,
+             src.provider_place_id as source_provider_place_id,
+             src.provider_map_url as source_provider_map_url
+           from list_items li
+           left join places src
+             on src.user_id = li.added_by
+            and (li.payload->>'sourceID') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+            and src.id = (li.payload->>'sourceID')::uuid
+           where li.list_id = $1 and li.id = any($2::uuid[])
+           order by li.created_at, li.id`,
           [listId, cloneInput.itemIds],
         )
       : await pool.query(
-          `select id::text as id, payload
-           from list_items
-           where list_id = $1
-           order by created_at, id`,
+          `select
+             li.id::text as id,
+             li.payload,
+             src.provider_place_id as source_provider_place_id,
+             src.provider_map_url as source_provider_map_url
+           from list_items li
+           left join places src
+             on src.user_id = li.added_by
+            and (li.payload->>'sourceID') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+            and src.id = (li.payload->>'sourceID')::uuid
+           where li.list_id = $1
+           order by li.created_at, li.id`,
           [listId],
         );
 
     const candidates = itemRows
-      .map((row) => listItemPayloadToPlaceCandidate(row.payload))
+      .map((row) => listItemPayloadToPlaceCandidate(row.payload, {
+        sourceProviderPlaceId: typeof row.source_provider_place_id === "string" ? row.source_provider_place_id : null,
+        sourceProviderMapUrl: typeof row.source_provider_map_url === "string" ? row.source_provider_map_url : null,
+      }))
       .filter((place): place is JsonBody => place !== null);
     if (candidates.length === 0) {
       return sendJson(response, { error: "No valid places to clone from list" }, 400);

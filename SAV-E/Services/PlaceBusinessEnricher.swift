@@ -89,11 +89,13 @@ enum PlaceBusinessEnricher {
         updated.googleRating = updated.googleRating ?? update.rating
         updated.priceRange = updated.priceRange ?? update.priceRange
         // Persist ALL weekday lines instead of truncating to a single day; upgrade
-        // legacy single-line hours when a full multi-day schedule arrives.
+        // legacy single-line hours when a full multi-day schedule arrives, and
+        // always overwrite displayed hours when refreshing an expired schedule.
+        let needsRefresh = needsStructuredHoursRefresh(place, now: now)
         if let fullHours = update.openingHours {
             let existingLineCount = updated.openingHours?.components(separatedBy: .newlines).filter { !$0.isEmpty }.count ?? 0
             let newLineCount = fullHours.components(separatedBy: .newlines).filter { !$0.isEmpty }.count
-            if updated.openingHours == nil || newLineCount > existingLineCount {
+            if updated.openingHours == nil || needsRefresh || newLineCount > existingLineCount {
                 updated.openingHours = fullHours
             }
         }

@@ -2045,6 +2045,102 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertEqual(enriched.hoursRefreshedAt, now)
     }
 
+    func testPlaceBusinessEnricherOverwritesOpeningHoursOnExpiredScheduleRefreshWithEqualOrFewerLines() async throws {
+        final class StubRefreshedHoursService: GooglePlacesServiceProtocol {
+            let refreshedLines: [String]
+            let refreshedPeriods: [SavePlaceOpeningPeriod]
+            init(refreshedLines: [String], refreshedPeriods: [SavePlaceOpeningPeriod]) {
+                self.refreshedLines = refreshedLines
+                self.refreshedPeriods = refreshedPeriods
+            }
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] { [] }
+            func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
+                GooglePlaceDetails(
+                    placeId: placeId,
+                    name: "MUME",
+                    formattedAddress: "No. 28, Siwei Rd, Da'an District, Taipei",
+                    latitude: 25.0352,
+                    longitude: 121.5488,
+                    rating: 4.7,
+                    priceLevel: 4,
+                    openingHours: refreshedLines,
+                    phoneNumber: "02 2700 0901",
+                    websiteUrl: nil,
+                    photoReferences: nil,
+                    types: ["restaurant"],
+                    openingPeriods: refreshedPeriods,
+                    reservable: nil
+                )
+            }
+            func photoURL(reference: String, maxWidth: Int) -> URL? { nil }
+        }
+
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let expiredRefreshedAt = now.addingTimeInterval(-45 * 86_400)
+        let staleLines = [
+            "Monday: 11:00 AM – 9:00 PM",
+            "Tuesday: 11:00 AM – 9:00 PM",
+            "Wednesday: 11:00 AM – 9:00 PM",
+            "Thursday: 11:00 AM – 9:00 PM",
+            "Friday: 11:00 AM – 9:00 PM",
+            "Saturday: 11:00 AM – 9:00 PM",
+            "Sunday: 11:00 AM – 9:00 PM",
+        ]
+        var place = savedPlace(name: "MUME", address: "No. 28, Siwei Rd, Da'an District, Taipei", lat: 25.0352, lon: 121.5488, category: .food, status: .wantToGo)
+        place.googlePlaceId = "ChIJ_mume"
+        place.businessPhotoUrls = (0..<5).map { "https://example.com/photo-\($0).jpg" }
+        place.googleRating = 4.7
+        place.priceRange = "$$$$"
+        place.openingHours = staleLines.joined(separator: "\n")
+        place.weekdayHours = staleLines
+        place.openingPeriods = [SavePlaceOpeningPeriod(day: 1, openMinutes: 11 * 60, closeMinutes: 21 * 60)]
+        place.hoursRefreshedAt = expiredRefreshedAt
+
+        XCTAssertTrue(PlaceBusinessEnricher.needsEnrichment(place, now: now))
+
+        // 1. Equal weekday line count (7 -> 7) with changed hours must overwrite `openingHours`.
+        let equalCountLines = [
+            "Monday: Closed",
+            "Tuesday: 6:00 – 11:00 PM",
+            "Wednesday: 6:00 – 11:00 PM",
+            "Thursday: 6:00 – 11:00 PM",
+            "Friday: 6:00 – 11:00 PM",
+            "Saturday: 6:00 – 11:00 PM",
+            "Sunday: Closed",
+        ]
+        let equalPeriods = [SavePlaceOpeningPeriod(day: 2, openMinutes: 18 * 60, closeMinutes: 23 * 60)]
+        let equalResult = await PlaceBusinessEnricher.enrich(
+            place,
+            service: StubRefreshedHoursService(refreshedLines: equalCountLines, refreshedPeriods: equalPeriods),
+            mapsPlatformAllowed: true,
+            now: now
+        )
+        let equalRefreshed = try XCTUnwrap(equalResult)
+        XCTAssertEqual(equalRefreshed.openingHours, equalCountLines.joined(separator: "\n"))
+        XCTAssertEqual(equalRefreshed.weekdayHours, equalCountLines)
+        XCTAssertEqual(equalRefreshed.openingPeriods, equalPeriods)
+        XCTAssertEqual(equalRefreshed.hoursRefreshedAt, now)
+
+        // 2. Fewer weekday lines (7 -> 3) on an expired schedule must also overwrite `openingHours`.
+        let fewerLines = [
+            "Thursday: 5:30 – 10:30 PM",
+            "Friday: 5:30 – 10:30 PM",
+            "Saturday: 5:30 – 10:30 PM",
+        ]
+        let fewerPeriods = [SavePlaceOpeningPeriod(day: 4, openMinutes: 17 * 60 + 30, closeMinutes: 22 * 60 + 30)]
+        let fewerResult = await PlaceBusinessEnricher.enrich(
+            place,
+            service: StubRefreshedHoursService(refreshedLines: fewerLines, refreshedPeriods: fewerPeriods),
+            mapsPlatformAllowed: true,
+            now: now
+        )
+        let fewerRefreshed = try XCTUnwrap(fewerResult)
+        XCTAssertEqual(fewerRefreshed.openingHours, fewerLines.joined(separator: "\n"))
+        XCTAssertEqual(fewerRefreshed.weekdayHours, fewerLines)
+        XCTAssertEqual(fewerRefreshed.openingPeriods, fewerPeriods)
+        XCTAssertEqual(fewerRefreshed.hoursRefreshedAt, now)
+    }
+
     func testShareQuickFactsPreservedAcrossPendingSharedPlaceAndReviewCandidate() {
         let periods = [SavePlaceOpeningPeriod(day: 5, openMinutes: 11 * 60, closeMinutes: 22 * 60)]
         let pending = PendingSharedPlace(

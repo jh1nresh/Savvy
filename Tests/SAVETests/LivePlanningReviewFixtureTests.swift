@@ -132,11 +132,15 @@ final class LivePlanningReviewFixtureTests: XCTestCase {
         var updated = original
         updated.status = .wantToGo
         try await vm.updatePlace(updated)
-        let reloaded = SaveLocalVaultService(overrideVaultURL: fixture.directoryURL.appendingPathComponent("save-memory-records.json"))
-        XCTAssertEqual(try reloaded.confirmedPlaces().first, updated)
+        let vault = SaveLocalVaultService(overrideVaultURL: fixture.directoryURL.appendingPathComponent("save-memory-records.json"))
+        XCTAssertEqual(try vault.confirmedPlaces().first, updated)
         updated.status = .visited
         try await vm.updatePlace(updated)
-        XCTAssertEqual(try reloaded.confirmedPlaces().first, original,
+        let reloaded = try vault.confirmedPlaces().first
+        XCTAssertNotNil(reloaded?.visitedAt, "Transitioning to visited should stamp visitedAt")
+        var expected = original
+        expected.visitedAt = reloaded?.visitedAt
+        XCTAssertEqual(reloaded, expected,
                        "Changing visit state does not replace identity, notes, coordinates or provenance")
     }
 

@@ -734,135 +734,192 @@ struct LivePlanningMapRoot: View {
         }
     }
 
-    private var rootLifecycleView: some View {
+    private var rootNavigationLifecycleView: some View {
         rootCanvasView
             .onChange(of: bottomDockMode) { _, mode in
-            if mode == .primary {
-                if LiveUnifiedSearchSheetRouter.shouldOpenDirectlyIntoChat(
-                    existingTurnCount: unifiedChatTurns.count,
-                    isThinking: unifiedAIState.isThinking
-                ) {
-                    isUnifiedAIChatExpanded = true
-                    unifiedSearchFocused = false
-                } else if !isUnifiedAIChatExpanded {
-                    unifiedSearchFocused = true
-                }
-            } else {
-                unifiedSearchFocused = false
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                cancelUnifiedAI()
-                isUnifiedAIChatExpanded = false
+                handleBottomDockModeChange(mode)
             }
-        }
-        .onAppear {
-            isMounted = true
-            reloadSavedChatThreads()
-            resumeQuickPlansOnActive()
-            let args = ProcessInfo.processInfo.arguments
-            if args.contains("--preview-tab-saved") {
-                destination = .saved
-            } else if args.contains("--preview-tab-map") {
-                destination = .map
-                hasOpenedMap = true
-            } else if args.contains("--uitest-live-review-rail") {
-                destination = .trips
-                journeySubmode = .mosey
+            .onAppear(perform: handleRootAppear)
+            .task {
+                await handlePreviewAccountTaskIfNeeded()
             }
+            .onChange(of: destination) { old, next in
+                handleDestinationChange(old: old, next: next)
+            }
+            .onChange(of: exploreState.showsFriends) { _, enabled in
+                handleShowsFriendsChange(enabled)
+            }
+    }
 
-            if args.contains("--map-mode-personal") {
-                exploreState.setSavedOnly(true)
-            } else if args.contains("--map-mode-explore")
-                        || args.contains("--uitest-reviewed-venue-posts") {
-                exploreState.select(.all)
+    private var rootOutingLifecycleView: some View {
+        rootNavigationLifecycleView
+            .onChange(of: outing.selectedListID) { _, _ in
+                exploreState.broadenActiveList = false
             }
-        }
-        .task {
-            if ProcessInfo.processInfo.arguments.contains("--preview-account")
-                || ProcessInfo.processInfo.arguments.contains("--preview-tab-passport") {
-                await Task.yield()
-                guard !Task.isCancelled, sessionIsCurrent else { return }
-                onOpenAccount()
+            .onChange(of: exploreState.savedOnly) { _, enabled in
+                if enabled { searchPin = nil }
             }
-        }
-        .onChange(of: destination) { old, next in
-            if next == .map { hasOpenedMap = true }
-            if next == .passport, old != .passport { previousRootDestination = old }
-            if next != .saved { savedSearchVisible = false }
-            if next != .mosey && next != .trips {
-                moseySearchVisible = false
-                moseyQuery = ""
-                tripsSearchVisible = false
-                tripsQuery = ""
+            .onChange(of: outing.snapshotRevision) { _, _ in
+                handleOutingSnapshotRevisionChange()
             }
-            settingsEarExpanded = false
-            showSignOutConfirmation = false
-            unifiedSearchFocused = false
-            cancelUnifiedAI()
-            bottomDockMode.dismiss()
-        }
-        .onChange(of: exploreState.showsFriends) { _, enabled in
-            if !enabled {
-                lifecycleRevision &+= 1
-                guideAccess.invalidate()
-                planOperation?.cancel(); plan.cancel()
-                if destination != .trips && !teamPresented { outing.deactivate() }
+            .onChange(of: outing.error) { _, value in
+                handleOutingErrorChange(value)
+            }
+            .onChange(of: outing.posts) { _, _ in
                 if selected?.origin == .shared { selected = nil }
-                selectedStops = []; stopSelectionListID = nil; guideListToOpen = nil
             }
-        }
-        .onChange(of: outing.selectedListID) { _, _ in
-            exploreState.broadenActiveList = false
-        }
-        .onChange(of: exploreState.savedOnly) { _, enabled in
-            if enabled { searchPin = nil }
-        }
-        .onChange(of: outing.snapshotRevision) { _, _ in
-            reconcilePlan()
-            if selected?.origin == .shared { selected = nil }
-        }
-        .onChange(of: outing.error) { _, value in
-            if value != nil, shouldRefreshOuting, outing.selectedListID == nil { plan.cancel() }
-        }
-        .onChange(of: outing.posts) { _, _ in
-            if selected?.origin == .shared { selected = nil }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                suspendPlanning()
-            } else {
-                resumeQuickPlansOnActive()
+    }
+
+    private var rootSessionLifecycleView: some View {
+        rootOutingLifecycleView
+            .onChange(of: scenePhase) { _, phase in
+                handleScenePhaseChange(phase)
             }
-        }
-        .onChange(of: mapVM.places) { _, _ in
-            reconcileQuickPlansWithSavedPlaces()
-        }
-        .onChange(of: ownerSubject) { _, _ in resetSessionScopedFilters() }
-        .onChange(of: sessionGeneration) { _, _ in resetSessionScopedFilters() }
-        .onChange(of: authService.currentUserId) { _, _ in handleChatHistoryAccountChange() }
-        .onDisappear {
-            clearMapSearch()
-            reviewInboxPresented = false; pendingReviewCandidateID = nil; pendingOpenCaptureFromInbox = false
-        starterPackTask?.cancel(); starterPackTask = nil; isImportingStarterPack = false
-        starterBundlePresented = false
-            assistantPresented = false; pendingAssistantPlaceID = nil; pendingOpenCaptureFromAssistant = false
-            isMounted = false; suspendPlanning(); saveOperation?.cancel()
-            starterPackTask?.cancel(); starterPackTask = nil; isImportingStarterPack = false
+            .onChange(of: mapVM.places) { _, _ in
+                reconcileQuickPlansWithSavedPlaces()
+            }
+            .onChange(of: ownerSubject) { _, _ in resetSessionScopedFilters() }
+            .onChange(of: sessionGeneration) { _, _ in resetSessionScopedFilters() }
+            .onChange(of: authService.currentUserId) { _, _ in handleChatHistoryAccountChange() }
+            .onDisappear(perform: handleRootDisappear)
+    }
+
+    private var rootLifecycleView: some View {
+        rootSessionLifecycleView
+            .task(id: weatherArea) { await followWeather(in: weatherArea) }
+            .task(id: discoveryQuery) {
+                await refreshDiscoveryViewportIfNeeded()
+            }
+            .onChange(of: discovery.page?.indexRevision) { _, _ in
+                handleDiscoveryPageIndexChange()
+            }
+            .task(id: shouldRefreshOuting) {
+                await refreshOutingIfNeeded()
+            }
+            .preferredColorScheme(.light)
+            .tint(EditsPalette.ink)
+    }
+
+    private func handleBottomDockModeChange(_ mode: LiveDockExpandMode) {
+        if mode == .primary {
+            if LiveUnifiedSearchSheetRouter.shouldOpenDirectlyIntoChat(
+                existingTurnCount: unifiedChatTurns.count,
+                isThinking: unifiedAIState.isThinking
+            ) {
+                isUnifiedAIChatExpanded = true
+                unifiedSearchFocused = false
+            } else if !isUnifiedAIChatExpanded {
+                unifiedSearchFocused = true
+            }
+        } else {
+            unifiedSearchFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             cancelUnifiedAI()
+            isUnifiedAIChatExpanded = false
         }
-        .task(id: weatherArea) { await followWeather(in: weatherArea) }
-        .task(id: discoveryQuery) {
-            await refreshDiscoveryViewportIfNeeded()
+    }
+
+    private func handleRootAppear() {
+        isMounted = true
+        reloadSavedChatThreads()
+        resumeQuickPlansOnActive()
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--preview-tab-saved") {
+            destination = .saved
+        } else if args.contains("--preview-tab-map") {
+            destination = .map
+            hasOpenedMap = true
+        } else if args.contains("--uitest-live-review-rail") {
+            destination = .trips
+            journeySubmode = .mosey
         }
-        .onChange(of: discovery.page?.indexRevision) { _, _ in
-            if selected?.origin == .publicPost, selected?.id.hasPrefix("canonical:") == false {
-                selected = nil
-            }
+
+        if args.contains("--map-mode-personal") {
+            exploreState.setSavedOnly(true)
+        } else if args.contains("--map-mode-explore")
+                    || args.contains("--uitest-reviewed-venue-posts") {
+            exploreState.select(.all)
         }
-        .task(id: shouldRefreshOuting) {
-            await refreshOutingIfNeeded()
+    }
+
+    private func handlePreviewAccountTaskIfNeeded() async {
+        if ProcessInfo.processInfo.arguments.contains("--preview-account")
+            || ProcessInfo.processInfo.arguments.contains("--preview-tab-passport") {
+            await Task.yield()
+            guard !Task.isCancelled, sessionIsCurrent else { return }
+            onOpenAccount()
         }
-        .preferredColorScheme(.light)
-        .tint(EditsPalette.ink)
+    }
+
+    private func handleDestinationChange(old: DemoDestination, next: DemoDestination) {
+        if next == .map { hasOpenedMap = true }
+        if next == .passport, old != .passport { previousRootDestination = old }
+        if next != .saved { savedSearchVisible = false }
+        if next != .mosey && next != .trips {
+            moseySearchVisible = false
+            moseyQuery = ""
+            tripsSearchVisible = false
+            tripsQuery = ""
+        }
+        settingsEarExpanded = false
+        showSignOutConfirmation = false
+        unifiedSearchFocused = false
+        cancelUnifiedAI()
+        bottomDockMode.dismiss()
+    }
+
+    private func handleShowsFriendsChange(_ enabled: Bool) {
+        guard !enabled else { return }
+        lifecycleRevision &+= 1
+        guideAccess.invalidate()
+        planOperation?.cancel()
+        plan.cancel()
+        if destination != .trips && !teamPresented { outing.deactivate() }
+        if selected?.origin == .shared { selected = nil }
+        selectedStops = []
+        stopSelectionListID = nil
+        guideListToOpen = nil
+    }
+
+    private func handleOutingSnapshotRevisionChange() {
+        reconcilePlan()
+        if selected?.origin == .shared { selected = nil }
+    }
+
+    private func handleOutingErrorChange(_ value: String?) {
+        if value != nil, shouldRefreshOuting, outing.selectedListID == nil { plan.cancel() }
+    }
+
+    private func handleScenePhaseChange(_ phase: ScenePhase) {
+        if phase != .active {
+            suspendPlanning()
+        } else {
+            resumeQuickPlansOnActive()
+        }
+    }
+
+    private func handleRootDisappear() {
+        clearMapSearch()
+        reviewInboxPresented = false
+        pendingReviewCandidateID = nil
+        pendingOpenCaptureFromInbox = false
+        starterPackTask?.cancel()
+        starterPackTask = nil
+        isImportingStarterPack = false
+        starterBundlePresented = false
+        assistantPresented = false
+        pendingAssistantPlaceID = nil
+        pendingOpenCaptureFromAssistant = false
+        isMounted = false
+        suspendPlanning()
+        saveOperation?.cancel()
+        cancelUnifiedAI()
+    }
+
+    private func handleDiscoveryPageIndexChange() {
+        if selected?.origin == .publicPost, selected?.id.hasPrefix("canonical:") == false {
+            selected = nil
+        }
     }
 
     private func clearFilters() {

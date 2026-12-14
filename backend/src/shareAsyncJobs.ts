@@ -1,0 +1,662 @@
+import { createHash } from "node:crypto";
+import {
+  buildShareJobReadyNotification,
+  shareJobReviewDeepLink,
+  type ApnsNotifier,
+  type DevicePushTokenStore,
+} from "./apnsNotifier.js";
+import {
+  composeLayeredExtractionCache,
+  type PublicUrlExtractionCache,
+} from "./publicUrlExtractionCache.js";
+import { analyzeSocialCaption } from "./socialSemanticExtraction.js";
+import { runSourceSearchRecovery, type SourceSearchOutput } from "./sourceSearchWorker.js";
+import { shareExtensionAnalysisResponse } from "./shareExtensionSessions.js";
+
+export const SHARE_ASYNC_JOB_STATUSES = [
+  "queued",
+  "processing",
+  "ready_for_review",
+  "failed",
+] as const;
+
+export type ShareAsyncJobStatus = (typeof SHARE_ASYNC_JOB_STATUSES)[number];
+
+export const SHARE_ASYNC_JOB_DEFAULT_TIMEOUT_MS = 45_000;
+export const SHARE_ASYNC_JOB_DEDUP_WINDOW_MS = 60_000;
+export const SHARE_ASYNC_JOB_MAX_RESULT_BYTES = 256_000;
+export const SHARE_ASYNC_JOB_MAX_BODY_BYTES = 65_536;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+export const SHARE_ASYNC_SOCIAL_DOMAINS = [
+  "instagram.com",
+  "threads.net",
+  "threads.com",
+  "x.com",
+  "twitter.com",
+  "tiktok.com",
+  "youtube.com",
+  "youtu.be",
+  "xiaohongshu.com",
+  "xhslink.com",
+  "douyin.com",
+  "iesdouyin.com",
+  "dpurl.cn",
+  "dianping.com",
+  "meituan.com",
+  "ele.me",
+] as const;
+
+const ALLOWED_CREATE_KEYS = new Set([
+  "source_url",
+  "sourceUrl",
+  "caption",
+  "ocr_text",
+  "ocrText",
+  "idempotency_key",
+  "idempotencyKey",
+]);
+
+export class ShareAsyncJobError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
+export class ShareAsyncJobTimeoutError extends Error {
+  readonly code = "timeout" as const;
+  constructor(timeoutMs: number) {
+    super(`Share async extraction timed out after ${timeoutMs}ms`);
+  }
+}
+
+export type ShareAsyncJobCreateInput = {
+  sourceUrl: string;
+  caption?: string;
+  ocrText?: string;
+  idempotencyKey?: string;
+};
+
+export type ShareAsyncJobRecord = {
+  id: string;
+  userId: string;
+  sourceUrl: string;
+  caption: string | null;
+  idempotencyKey: string | null;
+  requestHash: string;
+  status: ShareAsyncJobStatus;
+  resultPayload: Record<string, unknown> | null;
+  placeCount: number;
+  errorCode: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+};
+
+export type ShareAsyncJobEnqueueResult = {
+  job: ShareAsyncJobRecord;
+  deduped: boolean;
+};
+
+export type ShareAsyncExtractionExecutor = (input: {
+  jobId: string;
+  userId: string;
+  sourceUrl: string;
+  caption?: string;
+  ocrText?: string;
+  signal: AbortSignal;
+}) => Promise<Record<string, unknown>>;
+
+type QueryResult = { rows: Array<Record<string, unknown>>; rowCount?: number | null };
+type Queryable = { query(sql: string, values?: unknown[]): Promise<QueryResult> };
+
+export function shareAsyncJobRequestHash(input: {
+  sourceUrl: string;
+  caption?: string;
+  ocrText?: string;
+}): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        source_url: input.sourceUrl,
+        caption: input.caption ?? null,
+        ...(input.ocrText === undefined ? {} : { ocr_text: input.ocrText }),
+      }),
+      "utf8",
+    )
+    .digest("hex");
+}
+
+export function normalizeShareAsyncJobCreateInput(
+  body: Record<string, unknown>,
+  headerIdempotencyKey?: string | string[],
+): ShareAsyncJobCreateInput {
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_CREATE_KEYS.has(key)) {
+      throw new ShareAsyncJobError(400, `Unsupported field: ${key}`);
+    }
+  }
+
+  if (
+    body.source_url !== undefined
+    && body.sourceUrl !== undefined
+    && body.source_url !== body.sourceUrl
+  ) {
+    throw new ShareAsyncJobError(400, "Conflicting source_url fields");
+  }
+  const rawSourceUrl = body.source_url ?? body.sourceUrl;
+  if (typeof rawSourceUrl !== "string" || Buffer.byteLength(rawSourceUrl, "utf8") > 4_096) {
+    throw new ShareAsyncJobError(400, "Invalid source_url");
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawSourceUrl.trim());
+  } catch {
+    throw new ShareAsyncJobError(400, "Invalid source_url");
+  }
+  const host = parsedUrl.hostname.toLowerCase().replace(/^www\./, "");
+  const supportedHost = SHARE_ASYNC_SOCIAL_DOMAINS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`),
+  );
+  if (
+    parsedUrl.protocol !== "https:"
+    || parsedUrl.username
+    || parsedUrl.password
+    || parsedUrl.port
+    || !supportedHost
+  ) {
+    throw new ShareAsyncJobError(400, "Unsupported social source_url");
+  }
+  parsedUrl.hostname = host === "twitter.com" ? "x.com" : host;
+
+  const caption = body.caption;
+  if (
+    caption !== undefined
+    && caption !== null
+    && (typeof caption !== "string" || caption.length > 20_000 || Buffer.byteLength(caption, "utf8") > 64_000)
+  ) {
+    throw new ShareAsyncJobError(400, "Invalid caption");
+  }
+
+  if (
+    body.ocr_text !== undefined
+    && body.ocrText !== undefined
+    && body.ocr_text !== body.ocrText
+  ) {
+    throw new ShareAsyncJobError(400, "Conflicting ocr_text fields");
+  }
+  const ocrText = body.ocr_text ?? body.ocrText;
+  if (
+    ocrText !== undefined
+    && ocrText !== null
+    && (typeof ocrText !== "string" || ocrText.length > 20_000 || Buffer.byteLength(ocrText, "utf8") > 64_000)
+  ) {
+    throw new ShareAsyncJobError(400, "Invalid ocr_text");
+  }
+
+  if (Array.isArray(headerIdempotencyKey)) {
+    throw new ShareAsyncJobError(400, "Duplicate Idempotency-Key header");
+  }
+  const bodyKey = body.idempotency_key ?? body.idempotencyKey;
+  if (bodyKey !== undefined && bodyKey !== null && typeof bodyKey !== "string") {
+    throw new ShareAsyncJobError(400, "Invalid idempotency_key");
+  }
+  const trimmedHeaderKey = typeof headerIdempotencyKey === "string" ? headerIdempotencyKey.trim() : "";
+  const trimmedBodyKey = typeof bodyKey === "string" ? bodyKey.trim() : "";
+  if (trimmedHeaderKey && trimmedBodyKey && trimmedHeaderKey !== trimmedBodyKey) {
+    throw new ShareAsyncJobError(400, "Conflicting idempotency_key between header and body");
+  }
+  const idempotencyKey = trimmedHeaderKey || trimmedBodyKey || undefined;
+  if (idempotencyKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+    throw new ShareAsyncJobError(400, "Invalid idempotency_key format");
+  }
+
+  return {
+    sourceUrl: parsedUrl.href,
+    ...(typeof caption === "string" ? { caption } : {}),
+    ...(typeof ocrText === "string" ? { ocrText } : {}),
+    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+  };
+}
+
+export class ShareAsyncJobStore {
+  constructor(private readonly db: Queryable) {}
+
+  async enqueue(
+    userId: string,
+    input: ShareAsyncJobCreateInput,
+    options: { dedupWindowMs?: number; now?: Date } = {},
+  ): Promise<ShareAsyncJobEnqueueResult> {
+    if (!userId.trim()) {
+      throw new ShareAsyncJobError(401, "Authenticated user id is required");
+    }
+    const requestHash = shareAsyncJobRequestHash(input);
+    const now = options.now ?? new Date();
+    const dedupWindowMs = options.dedupWindowMs ?? SHARE_ASYNC_JOB_DEDUP_WINDOW_MS;
+
+    if (input.idempotencyKey) {
+      const inserted = await this.db.query(
+        `/* share-async-jobs:enqueue-idempotent */
+         insert into share_extension_async_jobs (
+           user_id, source_url, caption, idempotency_key, request_hash, status
+         )
+         values ($1, $2, $3, $4, $5, 'queued')
+         on conflict (user_id, idempotency_key) where idempotency_key is not null do nothing
+         returning id::text as id, user_id, source_url, caption, idempotency_key,
+                   request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
+        [userId, input.sourceUrl, input.caption ?? null, input.idempotencyKey, requestHash],
+      );
+      if (inserted.rows[0]) {
+        return { job: jobFromRow(inserted.rows[0]), deduped: false };
+      }
+
+      const existing = await this.db.query(
+        `/* share-async-jobs:lookup-idempotent */
+         select id::text as id, user_id, source_url, caption, idempotency_key,
+                request_hash, status, result_payload, place_count, error_code, created_at, updated_at
+         from share_extension_async_jobs
+         where user_id = $1 and idempotency_key = $2
+         limit 1`,
+        [userId, input.idempotencyKey],
+      );
+      const row = existing.rows[0];
+      if (!row) {
+        throw new ShareAsyncJobError(409, "Could not resolve idempotent share job");
+      }
+      const existingJob = jobFromRow(row);
+      if (existingJob.requestHash !== requestHash) {
+        throw new ShareAsyncJobError(
+          409,
+          "idempotency_key was already used for different input",
+          "idempotency_conflict",
+        );
+      }
+      return { job: existingJob, deduped: true };
+    }
+
+    if (dedupWindowMs > 0) {
+      const cutoff = new Date(now.getTime() - dedupWindowMs);
+      const recent = await this.db.query(
+        `/* share-async-jobs:lookup-recent */
+         select id::text as id, user_id, source_url, caption, idempotency_key,
+                request_hash, status, result_payload, place_count, error_code, created_at, updated_at
+         from share_extension_async_jobs
+         where user_id = $1
+           and request_hash = $2
+           and status in ('queued', 'processing', 'ready_for_review')
+           and created_at >= $3
+         order by created_at desc
+         limit 1`,
+        [userId, requestHash, cutoff],
+      );
+      if (recent.rows[0]) {
+        return { job: jobFromRow(recent.rows[0]), deduped: true };
+      }
+    }
+
+    const inserted = await this.db.query(
+      `/* share-async-jobs:enqueue */
+       insert into share_extension_async_jobs (
+         user_id, source_url, caption, idempotency_key, request_hash, status
+       )
+       values ($1, $2, $3, null, $4, 'queued')
+       returning id::text as id, user_id, source_url, caption, idempotency_key,
+                 request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
+      [userId, input.sourceUrl, input.caption ?? null, requestHash],
+    );
+    return { job: jobFromRow(inserted.rows[0]), deduped: false };
+  }
+
+  async markProcessing(jobId: string): Promise<boolean> {
+    if (!UUID_PATTERN.test(jobId)) return false;
+    const result = await this.db.query(
+      `/* share-async-jobs:mark-processing */
+       update share_extension_async_jobs
+       set status = 'processing', updated_at = now()
+       where id = $1 and status = 'queued'
+       returning id::text as id`,
+      [jobId],
+    );
+    return (result.rowCount ?? result.rows.length) > 0;
+  }
+
+  async markReadyForReview(
+    jobId: string,
+    payload: Record<string, unknown>,
+    placeCount: number,
+  ): Promise<ShareAsyncJobRecord | null> {
+    if (!UUID_PATTERN.test(jobId)) return null;
+    const serialized = JSON.stringify(payload);
+    if (!serialized || Buffer.byteLength(serialized, "utf8") > SHARE_ASYNC_JOB_MAX_RESULT_BYTES) {
+      throw new ShareAsyncJobError(502, "Async job result payload is too large", "payload_too_large");
+    }
+    const safeCount = Math.max(0, Math.floor(Number.isFinite(placeCount) ? placeCount : 0));
+    const { rows } = await this.db.query(
+      `/* share-async-jobs:mark-ready */
+       update share_extension_async_jobs
+       set status = 'ready_for_review',
+           result_payload = $2::jsonb,
+           place_count = $3,
+           error_code = null,
+           updated_at = now()
+       where id = $1 and status in ('queued', 'processing')
+       returning id::text as id, user_id, source_url, caption, idempotency_key,
+                 request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
+      [jobId, serialized, safeCount],
+    );
+    return rows[0] ? jobFromRow(rows[0]) : null;
+  }
+
+  async markFailed(jobId: string, errorCode: string): Promise<ShareAsyncJobRecord | null> {
+    if (!UUID_PATTERN.test(jobId)) return null;
+    const boundedCode = errorCode.trim().slice(0, 64) || "extraction_failed";
+    const { rows } = await this.db.query(
+      `/* share-async-jobs:mark-failed */
+       update share_extension_async_jobs
+       set status = 'failed',
+           error_code = $2,
+           updated_at = now()
+       where id = $1 and status in ('queued', 'processing')
+       returning id::text as id, user_id, source_url, caption, idempotency_key,
+                 request_hash, status, result_payload, place_count, error_code, created_at, updated_at`,
+      [jobId, boundedCode],
+    );
+    return rows[0] ? jobFromRow(rows[0]) : null;
+  }
+
+  async getForOwner(jobId: string, userId: string): Promise<ShareAsyncJobRecord | null> {
+    if (!userId.trim()) throw new ShareAsyncJobError(401, "Authenticated user id is required");
+    if (!UUID_PATTERN.test(jobId)) return null;
+    const { rows } = await this.db.query(
+      `/* share-async-jobs:get-owner */
+       select id::text as id, user_id, source_url, caption, idempotency_key,
+              request_hash, status, result_payload, place_count, error_code, created_at, updated_at
+       from share_extension_async_jobs
+       where id = $1 and user_id = $2
+       limit 1`,
+      [jobId, userId],
+    );
+    return rows[0] ? jobFromRow(rows[0]) : null;
+  }
+}
+
+function classifyAsyncJobErrorCode(error: unknown): string {
+  if (error instanceof ShareAsyncJobTimeoutError) return "timeout";
+  if (error instanceof ShareAsyncJobError && error.code) return error.code;
+  if (error && typeof error === "object") {
+    const maybe = error as { code?: unknown; status?: unknown; name?: unknown };
+    if (maybe.name === "AbortError" || maybe.name === "TimeoutError") return "timeout";
+    if (typeof maybe.code === "string" && maybe.code.trim()) return maybe.code.trim().slice(0, 64);
+    if (maybe.status === 502 || maybe.status === 503) return "provider_failure";
+  }
+  return "extraction_failed";
+}
+
+function runWithTimeout<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  const controller = new AbortController();
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new ShareAsyncJobTimeoutError(timeoutMs));
+    }, timeoutMs);
+    Promise.resolve()
+      .then(() => work(controller.signal))
+      .then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+  });
+}
+
+export class ShareAsyncJobRunner {
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly timeoutMs: number;
+  private readonly logger: (event: Record<string, unknown>) => void;
+
+  constructor(private readonly deps: {
+    store: ShareAsyncJobStore;
+    executeExtraction: ShareAsyncExtractionExecutor;
+    pushTokenStore?: Pick<DevicePushTokenStore, "listForUser" | "remove">;
+    apnsNotifier?: Pick<ApnsNotifier, "send">;
+    timeoutMs?: number;
+    logger?: (event: Record<string, unknown>) => void;
+  }) {
+    this.timeoutMs = deps.timeoutMs ?? SHARE_ASYNC_JOB_DEFAULT_TIMEOUT_MS;
+    this.logger = deps.logger ?? ((event) => console.info(JSON.stringify(event)));
+  }
+
+  schedule(job: ShareAsyncJobRecord, input: ShareAsyncJobCreateInput): void {
+    if (this.inFlight.has(job.id)) return;
+    setImmediate(() => {
+      void this.runJob(job, input);
+    });
+  }
+
+  async runJob(job: ShareAsyncJobRecord, input: ShareAsyncJobCreateInput): Promise<void> {
+    const existing = this.inFlight.get(job.id);
+    if (existing) return existing;
+
+    const promise = this.executeInternal(job, input).finally(() => {
+      this.inFlight.delete(job.id);
+    });
+    this.inFlight.set(job.id, promise);
+    return promise;
+  }
+
+  private async executeInternal(
+    job: ShareAsyncJobRecord,
+    input: ShareAsyncJobCreateInput,
+  ): Promise<void> {
+    const claimed = await this.deps.store.markProcessing(job.id).catch(() => false);
+    if (!claimed) return;
+
+    try {
+      const resultPayload = await runWithTimeout(
+        (signal) => this.deps.executeExtraction({
+          jobId: job.id,
+          userId: job.userId,
+          sourceUrl: input.sourceUrl,
+          caption: input.caption,
+          ocrText: input.ocrText,
+          signal,
+        }),
+        this.timeoutMs,
+      );
+
+      const candidates = Array.isArray(resultPayload.candidates) ? resultPayload.candidates : [];
+      const placeCount = candidates.length;
+      const updated = await this.deps.store.markReadyForReview(job.id, resultPayload, placeCount);
+      if (!updated) return;
+
+      await this.notifyOwnerDevices(updated.userId, updated.id, updated.placeCount);
+    } catch (error) {
+      const errorCode = classifyAsyncJobErrorCode(error);
+      this.logger({
+        event: "share_async_job_failed",
+        jobId: job.id,
+        errorCode,
+      });
+      await this.deps.store.markFailed(job.id, errorCode).catch((markError) => {
+        this.logger({
+          event: "share_async_job_mark_failed_error",
+          jobId: job.id,
+          reason: markError instanceof Error ? markError.message : "unknown",
+        });
+      });
+    }
+  }
+
+  private async notifyOwnerDevices(
+    userId: string,
+    jobId: string,
+    placeCount: number,
+  ): Promise<void> {
+    if (!this.deps.pushTokenStore || !this.deps.apnsNotifier) return;
+    let tokens;
+    try {
+      tokens = await this.deps.pushTokenStore.listForUser(userId);
+    } catch (error) {
+      this.logger({
+        event: "share_async_job_push_lookup_failed",
+        jobId,
+        reason: error instanceof Error ? error.message : "unknown",
+      });
+      return;
+    }
+    if (tokens.length === 0) return;
+
+    const payload = buildShareJobReadyNotification({ jobId, placeCount });
+    for (const token of tokens) {
+      try {
+        const result = await this.deps.apnsNotifier.send({
+          deviceToken: token.deviceToken,
+          environment: token.environment,
+          payload,
+        });
+        if (result.status === "invalid_token") {
+          await this.deps.pushTokenStore.remove(userId, token.deviceToken).catch(() => {});
+        }
+      } catch (error) {
+        this.logger({
+          event: "share_async_job_push_error",
+          jobId,
+          reason: error instanceof Error ? error.message : "unknown",
+        });
+      }
+    }
+  }
+}
+
+export function createShareAsyncExtractionExecutor(deps: {
+  ownerCacheForUser: (userId: string) => Parameters<typeof composeLayeredExtractionCache>[0]["ownerCache"];
+  publicCache: PublicUrlExtractionCache;
+  search: NonNullable<Parameters<typeof analyzeSocialCaption>[1]>["search"];
+  lookupSavedPlaceIds: (userId: string, verifiedPlaceIds: string[]) => Promise<ReadonlySet<string> | undefined>;
+  runRecovery?: typeof runSourceSearchRecovery;
+}): ShareAsyncExtractionExecutor {
+  const executeRecovery = deps.runRecovery ?? runSourceSearchRecovery;
+  return async ({ userId, sourceUrl, caption, ocrText }) => {
+    const ownerCache = deps.ownerCacheForUser(userId);
+    const recovery: SourceSearchOutput = await executeRecovery(
+      {
+        sourceUrl,
+        semanticSourceText: caption,
+        ...(ocrText !== undefined ? { ocrText } : {}),
+      },
+      undefined,
+      undefined,
+      {
+        includeMediaEvidence: true,
+        semanticAnalyzer: (source, context) => analyzeSocialCaption(source, {
+          cache: composeLayeredExtractionCache({
+            ownerCache,
+            publicCache: deps.publicCache,
+            provenance: context?.provenance ?? { kind: "owner_private" },
+          }),
+          search: deps.search,
+        }),
+      },
+    );
+    const verifiedPlaceIds = [...new Set(
+      recovery.candidates
+        .filter((candidate) => candidate.quickFacts?.needsBranchConfirmation !== true)
+        .map((candidate) => candidate.placeId?.trim() || candidate.googlePlaceId?.trim())
+        .filter((value): value is string => Boolean(value)),
+    )];
+    const savedPlaceIds = verifiedPlaceIds.length > 0
+      ? await deps.lookupSavedPlaceIds(userId, verifiedPlaceIds).catch(() => undefined)
+      : undefined;
+    // Async Share Extension jobs land candidates as ready_for_review only;
+    // explicit user confirmation in the app is required before writing to places.
+    return shareExtensionAnalysisResponse(userId, recovery, { savedPlaceIds });
+  };
+}
+
+export function formatShareAsyncJobAccepted(
+  job: ShareAsyncJobRecord,
+  deduped = false,
+): Record<string, unknown> {
+  return {
+    jobId: job.id,
+    status: job.status,
+    ...(deduped ? { deduped: true } : {}),
+  };
+}
+
+export function formatShareAsyncJobDetail(job: ShareAsyncJobRecord): Record<string, unknown> {
+  const payload = job.resultPayload;
+  const candidates = payload && Array.isArray(payload.candidates) ? payload.candidates : [];
+  return {
+    jobId: job.id,
+    status: job.status,
+    sourceUrl: job.sourceUrl,
+    caption: job.caption,
+    placeCount: job.placeCount,
+    candidates,
+    receipt: payload?.receipt ?? null,
+    ...(payload?.semanticStatus !== undefined ? { semanticStatus: payload.semanticStatus } : {}),
+    ...(payload?.quickFacts !== undefined ? { quickFacts: payload.quickFacts } : {}),
+    ...(payload?.suggestedActions !== undefined ? { suggestedActions: payload.suggestedActions } : {}),
+    resultPayload: payload,
+    errorCode: job.errorCode,
+    deepLink: shareJobReviewDeepLink(job.id),
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  };
+}
+
+function jobFromRow(row: Record<string, unknown> | undefined): ShareAsyncJobRecord {
+  if (
+    !row
+    || typeof row.id !== "string"
+    || typeof row.user_id !== "string"
+    || typeof row.source_url !== "string"
+    || typeof row.request_hash !== "string"
+    || typeof row.status !== "string"
+    || !SHARE_ASYNC_JOB_STATUSES.includes(row.status as ShareAsyncJobStatus)
+  ) {
+    throw new Error("Invalid share_extension_async_jobs row");
+  }
+  const resultPayload = row.result_payload
+    && typeof row.result_payload === "object"
+    && !Array.isArray(row.result_payload)
+    ? (row.result_payload as Record<string, unknown>)
+    : null;
+  const placeCount = typeof row.place_count === "number" && Number.isFinite(row.place_count)
+    ? Math.max(0, Math.trunc(row.place_count))
+    : 0;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    sourceUrl: row.source_url,
+    caption: typeof row.caption === "string" ? row.caption : null,
+    idempotencyKey: typeof row.idempotency_key === "string" ? row.idempotency_key : null,
+    requestHash: row.request_hash,
+    status: row.status as ShareAsyncJobStatus,
+    resultPayload,
+    placeCount,
+    errorCode: typeof row.error_code === "string" ? row.error_code : null,
+    createdAt: isoTimestamp(row.created_at),
+    updatedAt: isoTimestamp(row.updated_at),
+  };
+}
+
+function isoTimestamp(value: unknown): string | null {
+  const date = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}

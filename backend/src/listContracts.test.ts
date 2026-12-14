@@ -72,7 +72,10 @@ test("list create normalizer bounds title, note, and client-supplied id", () => 
 
 test("list item normalizer requires an object payload under the byte cap", () => {
   const payload = { name: "Kato", lat: 34.04 };
-  assert.deepEqual(normalizeListItemCreate({ payload }), { payload });
+  assert.deepEqual(normalizeListItemCreate({ payload }), {
+    payload,
+    normalizedPlaceKey: null,
+  });
 
   assert.throws(() => normalizeListItemCreate({}), /payload is required/);
   assert.throws(() => normalizeListItemCreate({ payload: null }), /payload is required/);
@@ -242,7 +245,8 @@ test("public list preview is scoped only by a valid share code and drops private
   assert.deepEqual(calls[0].values, ["AbC123_x"]);
   assert.match(calls[0].sql, /from list_share_codes c/);
   assert.match(calls[0].sql, /join lists l on l\.id = c\.list_id/);
-  assert.doesNotMatch(calls[0].sql, /owner_id|user_id|added_by/);
+  assert.doesNotMatch(calls[0].sql, /owner_id|user_id/);
+  assert.doesNotMatch(calls[0].sql, /'added_by'/);
 
   const formatted = formatPublicListPreview(row);
   assert.deepEqual(formatted, {
@@ -252,7 +256,15 @@ test("public list preview is scoped only by a valid share code and drops private
       note: "Saturday",
       ownerDisplayName: "Shared list",
       viewerRole: "editor",
-      items: [itemPayload],
+      items: [{
+        ...itemPayload,
+        normalizedPlaceKey: "loc:kato|34.035|-118.238",
+        overlapCount: 0,
+        coSaverUserIds: [],
+        isOverlapping: false,
+        voteCount: 0,
+        viewerVoted: false,
+      }],
       createdAt: "2026-08-12T00:00:00Z",
       updatedAt: "2026-08-12T01:00:00Z",
     },
@@ -331,7 +343,18 @@ test("list formatter keeps the response contract and drops private columns", () 
   ]);
   assert.equal(formatted.created_at, "2026-08-12T00:00:00Z");
   const items = formatted.items as Record<string, unknown>[];
-  assert.deepEqual(Object.keys(items[0]).sort(), ["added_by", "created_at", "id", "payload"]);
+  assert.deepEqual(Object.keys(items[0]).sort(), [
+    "added_by",
+    "coSaverUserIds",
+    "created_at",
+    "id",
+    "isOverlapping",
+    "normalizedPlaceKey",
+    "overlapCount",
+    "payload",
+    "viewerVoted",
+    "voteCount",
+  ]);
   assert.equal(items[0].created_at, "2026-08-12T01:02:03Z");
   assert.equal(JSON.stringify(formatted).includes("must-not-leak"), false);
 
@@ -340,6 +363,12 @@ test("list formatter keeps the response contract and drops private columns", () 
     payload: {},
     added_by: null,
     created_at: null,
+    normalizedPlaceKey: null,
+    overlapCount: 0,
+    coSaverUserIds: [],
+    isOverlapping: false,
+    voteCount: 0,
+    viewerVoted: false,
   });
 });
 

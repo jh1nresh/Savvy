@@ -32,6 +32,7 @@ declare
         'collections',
         'credit_ledger',
         'daily_ai_quota_usage',
+        'device_push_tokens',
         'editorial_canonical_places',
         'editorial_place_social_links',
         'evidence_items',
@@ -41,6 +42,7 @@ declare
         'friend_restaurant_ratings',
         'friend_share_events',
         'ig_bot_links',
+        'list_item_votes',
         'list_items',
         'list_members',
         'list_share_codes',
@@ -71,6 +73,7 @@ declare
         'sendblue_user_locations',
         'sendblue_verified_visits',
         'share_extension_analyses',
+        'share_extension_async_jobs',
         'share_extension_sessions',
         'shared_place_links',
         'source_artifacts',
@@ -1874,10 +1877,26 @@ create table if not exists list_items (
     list_id uuid references lists(id) on delete cascade not null,
     added_by text references profiles(id) on delete set null,
     payload jsonb not null,
+    normalized_place_key text,
     created_at timestamptz not null default now()
 );
 
+alter table list_items add column if not exists normalized_place_key text;
+
 create index if not exists idx_list_items_list on list_items(list_id);
+create index if not exists idx_list_items_list_normalized_place_key
+    on list_items(list_id, normalized_place_key) where normalized_place_key is not null;
+
+create table if not exists list_item_votes (
+    list_id uuid references lists(id) on delete cascade not null,
+    list_item_id uuid references list_items(id) on delete cascade not null,
+    user_id text references profiles(id) on delete cascade not null,
+    created_at timestamptz not null default now(),
+    primary key (list_item_id, user_id)
+);
+
+create index if not exists idx_list_item_votes_list_item on list_item_votes(list_id, list_item_id);
+create index if not exists idx_list_item_votes_list_user on list_item_votes(list_id, user_id);
 
 create table if not exists list_members (
     id uuid primary key default gen_random_uuid(),
@@ -2214,6 +2233,63 @@ create table if not exists public_url_extraction_cache (
 create index if not exists idx_public_url_extraction_cache_expires
     on public_url_extraction_cache (expires_at);
 
+-- Async Share Extension background parse queue + APNs device push tokens
+create table if not exists share_extension_async_jobs (
+    id uuid primary key default gen_random_uuid(),
+    user_id text not null references profiles(id) on delete cascade,
+    owner_subject text,
+    source_url text not null,
+    caption text,
+    ocr_text text,
+    idempotency_key text,
+    request_hash text not null,
+    status text not null default 'queued',
+    result_payload jsonb,
+    place_count int not null default 0,
+    error_code text,
+    lease_expires_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    constraint share_extension_async_jobs_status_check check (
+        status in ('queued', 'processing', 'ready_for_review', 'failed')
+    ),
+    constraint share_extension_async_jobs_place_count_check check (place_count >= 0),
+    constraint share_extension_async_jobs_request_hash_check check (request_hash ~ '^[0-9a-f]{64}$')
+);
+
+alter table share_extension_async_jobs
+    add column if not exists owner_subject text;
+alter table share_extension_async_jobs
+    add column if not exists ocr_text text;
+alter table share_extension_async_jobs
+    add column if not exists lease_expires_at timestamptz;
+
+create index if not exists idx_share_extension_async_jobs_user_created
+    on share_extension_async_jobs(user_id, created_at desc);
+create unique index if not exists idx_share_extension_async_jobs_user_idempotency
+    on share_extension_async_jobs(user_id, idempotency_key)
+    where idempotency_key is not null;
+create index if not exists idx_share_extension_async_jobs_user_request_hash
+    on share_extension_async_jobs(user_id, request_hash, created_at desc);
+create index if not exists idx_share_extension_async_jobs_recoverable
+    on share_extension_async_jobs(status, lease_expires_at, updated_at)
+    where status in ('queued', 'processing');
+
+create table if not exists device_push_tokens (
+    user_id text not null references profiles(id) on delete cascade,
+    device_token text not null,
+    platform text not null default 'ios',
+    environment text not null default 'production',
+    updated_at timestamptz not null default now(),
+    constraint device_push_tokens_user_token_unique unique (user_id, device_token),
+    constraint device_push_tokens_platform_check check (platform in ('ios')),
+    constraint device_push_tokens_environment_check check (environment in ('production', 'sandbox')),
+    constraint device_push_tokens_token_format_check check (device_token ~ '^[0-9a-f]{32,256}$')
+);
+
+create index if not exists idx_device_push_tokens_user
+    on device_push_tokens(user_id);
+
 -- Backend-owned table privacy boundary
 -- Explicit source-owned allowlist: never blanket-revoke existing public tables.
 -- Apply in the intended schema as its backend table creator/owner. Browser
@@ -2263,6 +2339,7 @@ declare
         'collections',
         'credit_ledger',
         'daily_ai_quota_usage',
+        'device_push_tokens',
         'editorial_canonical_places',
         'editorial_place_social_links',
         'evidence_items',
@@ -2272,6 +2349,7 @@ declare
         'friend_restaurant_ratings',
         'friend_share_events',
         'ig_bot_links',
+        'list_item_votes',
         'list_items',
         'list_members',
         'list_share_codes',
@@ -2302,6 +2380,7 @@ declare
         'sendblue_user_locations',
         'sendblue_verified_visits',
         'share_extension_analyses',
+        'share_extension_async_jobs',
         'share_extension_sessions',
         'shared_place_links',
         'source_artifacts',

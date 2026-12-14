@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import {
   classifyMonidSourceURL,
   detectAntiShillFlags,
+  extractCostMicros,
+  isAllowedTikTokRedirectURL,
   MONID_DEFAULT_TIMEOUT_MS,
   MONID_ENDPOINTS,
   MONID_MAX_TIMEOUT_MS,
@@ -12,6 +14,7 @@ import {
   regionalSocialRouting,
   resolveMonidSocialPost,
   searchMonidCitySocialPosts,
+  unwrapTikTokShortURL,
 } from "./monidSocialSource.js";
 import { runSourceSearchRecovery } from "./sourceSearchWorker.js";
 import { AnalysisControlError } from "./analysisUsage.js";
@@ -47,7 +50,12 @@ test("classifyMonidSourceURL handles all 5 platforms and rejects unsafe or spoof
     ["https://www.xiaohongshu.com/explore/66a0eacb000000000f03ac00", "xiaohongshu", "66a0eacb000000000f03ac00"],
     ["https://xhslink.com/a/abc123", "xiaohongshu", undefined],
     ["https://vt.tiktok.com/ZS2abcd/", "tiktok", undefined],
+    ["https://vm.tiktok.com/ZM8xyz/", "tiktok", undefined],
+    ["https://www.tiktok.com/t/ZT8abc123/", "tiktok", undefined],
     ["https://www.tiktok.com/@foodie/video/7400000000000000001", "tiktok", "7400000000000000001"],
+    ["https://www.tiktok.com/@foodie/photo/7650052642089225493", "tiktok", "7650052642089225493"],
+    ["https://m.tiktok.com/v/7650052642089225493.html?is_from_webapp=1", "tiktok", "7650052642089225493"],
+    ["https://m.tiktok.com/v/7650052642089225493", "tiktok", "7650052642089225493"],
     ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ"],
     ["https://youtu.be/dQw4w9WgXcQ?si=abc", "youtube", "dQw4w9WgXcQ"],
     ["https://www.reddit.com/r/Tokyo/comments/1abcde/best_ramen/", "reddit", "1abcde"],
@@ -466,4 +474,423 @@ test("Monid timeout defaults stay strictly nested inside client HTTP (50s/55s) a
   assert.ok(MONID_DEFAULT_TIMEOUT_MS <= 40_000, `expected default <= 40s, got ${MONID_DEFAULT_TIMEOUT_MS}`);
   assert.ok(MONID_MAX_TIMEOUT_MS <= 45_000, `expected max <= 45s, got ${MONID_MAX_TIMEOUT_MS}`);
   assert.ok(MONID_DEFAULT_TIMEOUT_MS <= MONID_MAX_TIMEOUT_MS);
+});
+
+test("unwrapTikTokShortURL follows bounded TikTok redirects and blocks SSRF/non-TikTok hops", async () => {
+  // 1. Single-hop vt.tiktok.com -> /video/<id>
+  const singleHop = await unwrapTikTokShortURL("https://vt.tiktok.com/ZS2abcd/", {
+    isSafePublicURL: async () => true,
+    fetchImpl: async () =>
+      new Response(null, {
+        status: 301,
+        headers: { location: "https://www.tiktok.com/@koji_japanese_food/video/7650052642089225493?_r=1" },
+      }),
+  });
+  assert.deepEqual(singleHop, {
+    resolvedURL: "https://www.tiktok.com/@koji_japanese_food/video/7650052642089225493?_r=1",
+    contentId: "7650052642089225493",
+  });
+
+  // 2. Multi-hop vm.tiktok.com -> /t/... -> /photo/<id>
+  let hop = 0;
+  const multiHop = await unwrapTikTokShortURL("https://vm.tiktok.com/ZM8xyz/", {
+    isSafePublicURL: async () => true,
+    fetchImpl: async () => {
+      hop += 1;
+      if (hop === 1) {
+        return new Response(null, { status: 302, headers: { location: "https://www.tiktok.com/t/ZT8hop2/" } });
+      }
+      return new Response(null, { status: 301, headers: { location: "https://www.tiktok.com/@foodie/photo/7650052642089225493" } });
+    },
+  });
+  assert.equal(hop, 2);
+  assert.equal(multiHop?.contentId, "7650052642089225493");
+
+  // 3. Redirect to m.tiktok.com/v/<id>.html extracts numeric ID in 1 hop
+  const mobileRedirect = await unwrapTikTokShortURL("https://www.tiktok.com/t/ZT8mobile/", {
+    isSafePublicURL: async () => true,
+    fetchImpl: async () =>
+      new Response(null, { status: 302, headers: { location: "https://m.tiktok.com/v/7605525706268806414.html?_r=1" } }),
+  });
+  assert.equal(mobileRedirect?.contentId, "7605525706268806414");
+
+  // 4. SSRF attacks must all be blocked cleanly
+  const unsafeTargets = [
+    "http://169.254.169.254/latest/meta-data/",
+    "https://127.0.0.1/video/7650052642089225493",
+    "https://evil.test/@u/video/7650052642089225493",
+    "https://tiktok.com.attacker.test/@u/video/7650052642089225493",
+    "https://user:pass@www.tiktok.com/@u/video/7650052642089225493",
+    "https://www.tiktok.com:8443/@u/video/7650052642089225493",
+    "http://www.tiktok.com/@u/video/7650052642089225493",
+  ];
+  for (const location of unsafeTargets) {
+    assert.equal(isAllowedTikTokRedirectURL(new URL(location)), false, `expected host guard to reject ${location}`);
+    const blocked = await unwrapTikTokShortURL("https://vt.tiktok.com/ZS2ssrf/", {
+      isSafePublicURL: async () => true,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location } }),
+    });
+    assert.equal(blocked, undefined, `expected unwrap to reject redirect to ${location}`);
+  }
+
+  // 5. DNS rebinding (isSafePublicURL -> false) blocks before issuing any network request
+  let fetchCalled = false;
+  const dnsBlocked = await unwrapTikTokShortURL("https://vt.tiktok.com/ZS2rebind/", {
+    isSafePublicURL: async () => false,
+    fetchImpl: async () => {
+      fetchCalled = true;
+      return new Response(null, { status: 200 });
+    },
+  });
+  assert.equal(dnsBlocked, undefined);
+  assert.equal(fetchCalled, false);
+
+  // 6. Redirect loop & max hop cap
+  let loopCalls = 0;
+  const loopBlocked = await unwrapTikTokShortURL("https://vt.tiktok.com/ZS2loop1/", {
+    isSafePublicURL: async () => true,
+    maxHops: 4,
+    fetchImpl: async () => {
+      loopCalls += 1;
+      return new Response(null, { status: 302, headers: { location: `https://vt.tiktok.com/ZS2hop${loopCalls}/` } });
+    },
+  });
+  assert.equal(loopBlocked, undefined);
+  assert.equal(loopCalls, 4);
+});
+
+test("resolveMonidSocialPost passes numeric TikTok ID, gates transcript on desc < 250, fails over to litescrape, and parses billing.reportedCost", async () => {
+  // 1. Long caption (>= 250 chars) on m.tiktok.com/v/<id>.html passes numeric ID & skips transcript call
+  const longDesc = "Best tonkotsu ramen in Shinjuku: ".padEnd(250, "a");
+  const seenCallsLong: Array<{ provider: string; endpoint: string; input: Record<string, unknown> }> = [];
+  const clientLong = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string; input: Record<string, unknown> };
+      seenCallsLong.push(payload);
+      return jsonResponse({
+        status: "COMPLETED",
+        billing: { reportedCost: { value: 0, unit: "MICRO_DOLLAR" } },
+        output: {
+          id: "7650052642089225493",
+          text: longDesc,
+          author: { uniqueId: "koji_japanese_food", nickname: "Koji" },
+        },
+      });
+    },
+  });
+
+  const longPost = await resolveMonidSocialPost("https://m.tiktok.com/v/7650052642089225493.html?_r=1", {
+    client: clientLong,
+  });
+  assert.ok(longPost);
+  assert.equal(seenCallsLong.length, 1, "desc.length >= 250 must skip /free/tiktok/transcript");
+  assert.equal(seenCallsLong[0]?.endpoint, MONID_ENDPOINTS.tiktokVideoFree.endpoint);
+  assert.deepEqual(seenCallsLong[0]?.input, { video: "7650052642089225493" });
+  assert.equal(longPost.costMicros, 0);
+
+  // 2. Boundary desc.length === 249 DOES fetch transcript using pure numeric ID
+  const boundaryDesc = "Ramen spot: ".padEnd(249, "b");
+  const seenCallsShort: Array<{ provider: string; endpoint: string; input: Record<string, unknown> }> = [];
+  const clientShort = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string; input: Record<string, unknown> };
+      seenCallsShort.push(payload);
+      if (payload.endpoint === MONID_ENDPOINTS.tiktokVideoFree.endpoint) {
+        return jsonResponse({
+          status: "COMPLETED",
+          billing: { reportedCost: { value: 0, unit: "MICRO_DOLLAR" } },
+          output: { id: "7650052642089225493", text: boundaryDesc },
+        });
+      }
+      return jsonResponse({
+        status: "COMPLETED",
+        billing: { reportedCost: { value: 0, unit: "MICRO_DOLLAR" } },
+        output: { transcript: "Visit Ichiran Shinjuku East." },
+      });
+    },
+  });
+
+  const shortPost = await resolveMonidSocialPost("https://vt.tiktok.com/ZS2boundary/", {
+    client: clientShort,
+    isSafePublicURL: async () => true,
+    redirectFetchImpl: async () =>
+      new Response(null, {
+        status: 301,
+        headers: { location: "https://www.tiktok.com/@koji/photo/7650052642089225493" },
+      }),
+  });
+  assert.ok(shortPost);
+  assert.equal(seenCallsShort.length, 2, "desc.length === 249 must call /free/tiktok/transcript");
+  assert.deepEqual(seenCallsShort[0]?.input, { video: "7650052642089225493" });
+  assert.deepEqual(seenCallsShort[1]?.input, { video: "7650052642089225493" });
+  assert.equal(shortPost.resolvedURL, "https://www.tiktok.com/@koji/photo/7650052642089225493");
+  assert.match(shortPost.caption, /Ichiran Shinjuku East/);
+
+  // 3. sft 429 fails over to litescrape /tiktok/video, unwraps item, skips sft transcript on 429, and records billing.reportedCost (150 micros)
+  const seenFailover: Array<{ provider: string; endpoint: string; input: Record<string, unknown> }> = [];
+  const clientFailover = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string; input: Record<string, unknown> };
+      seenFailover.push(payload);
+      if (payload.provider === "sft") {
+        return jsonResponse({ code: 429, message: "Free daily limit reached" }, 429);
+      }
+      return jsonResponse({
+        status: "COMPLETED",
+        billing: { reportedCost: { value: 150, unit: "MICRO_DOLLAR" } },
+        output: {
+          item: {
+            id: "7650052642089225493",
+            desc: "Hidden izakaya in Shimokitazawa: Shirube 2-18-2 Kitazawa",
+            createTime: 1765324800,
+            author: { uniqueId: "tokyo_hidden", nickname: "Tokyo Hidden" },
+            stats: { diggCount: 4200, commentCount: 91, shareCount: 310, playCount: 88000, collectCount: 1500 },
+            video: { cover: "https://p16-sign.tiktokcdn.com/cover.jpg" },
+          },
+        },
+      });
+    },
+  });
+
+  const failoverPost = await resolveMonidSocialPost("https://www.tiktok.com/@tokyo_hidden/video/7650052642089225493", {
+    client: clientFailover,
+  });
+  assert.ok(failoverPost);
+  assert.equal(seenFailover.length, 2, "must not hammer sft transcript/comments after sft 429");
+  assert.equal(seenFailover[0]?.provider, "sft");
+  assert.equal(seenFailover[1]?.provider, "litescrape");
+  assert.equal(seenFailover[1]?.endpoint, "/tiktok/video");
+  assert.deepEqual(seenFailover[1]?.input, { video_id: "7650052642089225493" });
+  assert.equal(failoverPost.costMicros, 150);
+  assert.equal(clientFailover.totalSpentMicros, 150);
+  assert.equal(failoverPost.authorHandle, "@tokyo_hidden");
+  assert.equal(failoverPost.engagement.likes, 4200);
+  assert.equal(failoverPost.thumbnailURL, "https://p16-sign.tiktokcdn.com/cover.jpg");
+
+  // 4. Shortlink where redirect unwrap fails & sft rejects 400 -> fails over to litescrape with { url }
+  const seenShortFailover: Array<{ provider: string; endpoint: string; input: Record<string, unknown> }> = [];
+  const clientShortFailover = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string; input: Record<string, unknown> };
+      seenShortFailover.push(payload);
+      if (payload.provider === "sft" && payload.endpoint === "/free/tiktok/video") {
+        return jsonResponse({ message: "VALIDATION_FAILED: body.video: Not a TikTok video" }, 400);
+      }
+      if (payload.provider === "litescrape") {
+        return jsonResponse({
+          status: "COMPLETED",
+          billing: { reportedCost: { value: "150", unit: "MICRO_DOLLAR" } },
+          output: {
+            item: {
+              id: "7650052642089225493",
+              desc: "Must-try bakery in Kyoto: ".padEnd(260, "!"),
+            },
+          },
+        });
+      }
+      return jsonResponse({ message: "unexpected" }, 404);
+    },
+  });
+
+  const shortFailoverPost = await resolveMonidSocialPost("https://vt.tiktok.com/ZS2blocked/", {
+    client: clientShortFailover,
+    isSafePublicURL: async () => true,
+    redirectFetchImpl: async () => new Response(null, { status: 403 }),
+  });
+  assert.ok(shortFailoverPost);
+  assert.equal(seenShortFailover[1]?.provider, "litescrape");
+  assert.deepEqual(seenShortFailover[1]?.input, { url: "https://vt.tiktok.com/ZS2blocked/" });
+  assert.equal(shortFailoverPost.canonicalContentID, "7650052642089225493");
+  assert.equal(shortFailoverPost.resolvedURL, "https://www.tiktok.com/@/video/7650052642089225493");
+  assert.equal(shortFailoverPost.costMicros, 150);
+});
+
+test("extractCostMicros parses billing.reportedCost MICRO_DOLLAR, USD, CENT, and legacy cost formats", () => {
+  assert.equal(extractCostMicros({ billing: { reportedCost: { value: 150, unit: "MICRO_DOLLAR" } } }), 150);
+  assert.equal(extractCostMicros({ billing: { reportedCost: { value: "150", unit: "MICRO_DOLLAR" } } }), 150);
+  assert.equal(extractCostMicros({ billing: { reportedCost: { value: 0, unit: "MICRO_DOLLAR" } } }), 0);
+  assert.equal(extractCostMicros({ billing: { reportedCost: { value: 0.00015, unit: "USD" } } }), 150);
+  assert.equal(extractCostMicros({ billing: { reportedCost: { value: 1.5, unit: "CENT" } } }), 15_000);
+  assert.equal(extractCostMicros({ cost: { value: 0.001, currency: "USD" } }), 1_000);
+  assert.equal(extractCostMicros({ billing: { reportedCost: { value: -10, unit: "MICRO_DOLLAR" } } }), undefined);
+  assert.equal(extractCostMicros(undefined), undefined);
+});
+
+test("runSourceSearchRecovery retries Monid once after redirect unwraps TikTok shortlink to canonical URL with empty shell HTML", async () => {
+  const monidCalls: string[] = [];
+  const canonicalURL = "https://www.tiktok.com/@koji_japanese_food/photo/7650052642089225493";
+  const output = await runSourceSearchRecovery(
+    { sourceUrl: "https://vt.tiktok.com/ZS2retry/" },
+    async () => "",
+    async () => [],
+    {
+      includeMediaEvidence: false,
+      sourceDocumentResolver: async (url) => ({
+        html: "<html><head><title>TikTok - Make Your Day</title></head><body></body></html>",
+        resolution: {
+          originalURL: url,
+          resolvedURL: canonicalURL,
+          redirectChain: [url, canonicalURL],
+          canonicalContentID: "7650052642089225493",
+          status: "resolved",
+          title: "TikTok - Make Your Day",
+        },
+      }),
+      monidSocialResolver: async (url) => {
+        monidCalls.push(url);
+        if (url.includes("vt.tiktok.com")) return undefined;
+        return {
+          platform: "tiktok",
+          originalURL: url,
+          resolvedURL: canonicalURL,
+          canonicalContentID: "7650052642089225493",
+          title: "Koji Ramen",
+          caption: "Fuunji Ramen 2-14-3 Yoyogi Shibuya Tokyo",
+          comments: [],
+          engagement: { likes: 100, replies: 5, reposts: 2, views: 2000, saves: 50 },
+          antiShillFlags: [],
+          costMicros: 0,
+        };
+      },
+      semanticAnalyzer: async ({ caption }) => {
+        assert.match(caption, /Fuunji Ramen/);
+        return {
+          status: "ready",
+          venues: [
+            {
+              name: { value: "Fuunji Ramen", quote: "Fuunji Ramen", source: "caption" },
+              branch: null,
+              address: { value: "2-14-3 Yoyogi Shibuya Tokyo", quote: "2-14-3 Yoyogi Shibuya Tokyo", source: "caption" },
+              transport: null,
+              mapStatus: "matched",
+              matches: [{ id: "ChIJ_fuunji", name: "Fuunji Ramen", address: "2-14-3 Yoyogi, Shibuya, Tokyo", latitude: 35.686, longitude: 139.696 }],
+            },
+          ],
+        };
+      },
+    },
+  );
+
+  assert.deepEqual(monidCalls, ["https://vt.tiktok.com/ZS2retry/", canonicalURL]);
+  assert.equal(output.candidates.length, 1);
+  assert.equal(output.candidates[0]?.name, "Fuunji Ramen");
+  assert.equal(output.sourceResolution?.originalURL, "https://vt.tiktok.com/ZS2retry/");
+  assert.equal(output.sourceResolution?.resolvedURL, canonicalURL);
+
+  // Expired 404 redirect must NOT retry Monid.
+  const expiredCalls: string[] = [];
+  await runSourceSearchRecovery(
+    { sourceUrl: "https://vt.tiktok.com/ZS2gone/" },
+    async () => "",
+    async () => [],
+    {
+      includeMediaEvidence: false,
+      sourceDocumentResolver: async (url) => ({
+        html: "",
+        resolution: {
+          originalURL: url,
+          resolvedURL: canonicalURL,
+          redirectChain: [url, canonicalURL],
+          status: "expired",
+        },
+      }),
+      monidSocialResolver: async (url) => {
+        expiredCalls.push(url);
+        return undefined;
+      },
+    },
+  );
+  assert.deepEqual(expiredCalls, ["https://vt.tiktok.com/ZS2gone/"]);
+});
+
+test("resolveTikTokPost tolerates transport errors in primary sft and optional transcript/comments enrichment without discarding litescrape recovery", async () => {
+  // (a) sft 502 -> litescrape recovers < 250 caption -> transcript & comments transport errors still preserve recovered post
+  const seenEnrichmentCalls: string[] = [];
+  const clientEnrichmentError = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string };
+      seenEnrichmentCalls.push(`${payload.provider}${payload.endpoint}`);
+      if (payload.provider === "sft" && payload.endpoint === "/free/tiktok/video") {
+        return jsonResponse({ message: "Bad Gateway" }, 502);
+      }
+      if (payload.provider === "litescrape" && payload.endpoint === "/tiktok/video") {
+        return jsonResponse({
+          status: "COMPLETED",
+          billing: { reportedCost: { value: 150, unit: "MICRO_DOLLAR" } },
+          output: {
+            item: {
+              id: "7650052642089225493",
+              desc: "Kichi Kichi Omurice Kyoto",
+            },
+          },
+        });
+      }
+      throw new Error("socket hang up");
+    },
+  });
+
+  const preserved = await resolveMonidSocialPost("https://www.tiktok.com/@foodie/video/7650052642089225493", {
+    client: clientEnrichmentError,
+  });
+  assert.ok(preserved, "transport error in optional transcript/comments must not discard recovered post");
+  assert.equal(preserved.canonicalContentID, "7650052642089225493");
+  assert.match(preserved.caption, /Kichi Kichi Omurice Kyoto/);
+  assert.equal(preserved.costMicros, 150);
+  assert.deepEqual(seenEnrichmentCalls, [
+    "sft/free/tiktok/video",
+    "litescrape/tiktok/video",
+    "sft/free/tiktok/transcript",
+    "sft/free/tiktok/comments",
+  ]);
+
+  // (b) Primary sft transport error (e.g. ETIMEDOUT) still fails over to litescrape /tiktok/video
+  const seenPrimaryErrorCalls: string[] = [];
+  const clientPrimaryError = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string };
+      seenPrimaryErrorCalls.push(`${payload.provider}${payload.endpoint}`);
+      if (payload.provider === "sft") {
+        throw new Error("ETIMEDOUT");
+      }
+      return jsonResponse({
+        status: "COMPLETED",
+        billing: { reportedCost: { value: 150, unit: "MICRO_DOLLAR" } },
+        output: {
+          item: {
+            id: "7650052642089225493",
+            desc: "Best gyukatsu in Shibuya: Gyukatsu Motomura 3-18-10 Shibuya ".padEnd(260, "."),
+          },
+        },
+      });
+    },
+  });
+
+  const failoverAfterThrow = await resolveMonidSocialPost("https://www.tiktok.com/@foodie/video/7650052642089225493", {
+    client: clientPrimaryError,
+  });
+  assert.ok(failoverAfterThrow, "transport error on primary sft must still trigger litescrape failover");
+  assert.match(failoverAfterThrow.caption, /Gyukatsu Motomura/);
+  assert.equal(failoverAfterThrow.costMicros, 150);
+  assert.deepEqual(seenPrimaryErrorCalls, ["sft/free/tiktok/video", "litescrape/tiktok/video"]);
+
+  // (c) AnalysisControlError must still rethrow (never swallowed by transport error catch)
+  const clientControlError = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async () => {
+      throw new AnalysisControlError(429, "analysis_budget_exceeded", "Daily budget reached");
+    },
+  });
+  await assert.rejects(
+    () =>
+      resolveMonidSocialPost("https://www.tiktok.com/@foodie/video/7650052642089225493", {
+        client: clientControlError,
+      }),
+    AnalysisControlError,
+  );
 });

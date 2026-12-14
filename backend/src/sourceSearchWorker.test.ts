@@ -1827,3 +1827,27 @@ test("property: single-pass sourceMetadataFromHTML preserves key priority, skips
     assert.equal(meta.imageURL, secureImg, `trial ${trial}: og:image:secure_url must win over og:image`);
   }
 });
+
+test("sourceMetadataFromHTML extracts embedded TikTok caption for /video/, /photo/ carousel, and m.tiktok.com/v/<id>.html", () => {
+  const id = "7650052642089225493";
+  const desc = "Must-visit Kyoto ramen: Menbaka Fire Ramen, 757-2 Minamiiseyacho, Kamigyo Ward";
+  const html = `<!doctype html><html><head><title>TikTok - Make Your Day</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({
+    __DEFAULT_SCOPE__: {
+      "webapp.video-detail": {
+        itemInfo: {
+          itemStruct: { id, desc },
+        },
+      },
+    },
+  })}</script></body></html>`;
+
+  const urls = [
+    `https://www.tiktok.com/@koji_japanese_food/video/${id}`,
+    `https://www.tiktok.com/@koji_japanese_food/photo/${id}`,
+    `https://m.tiktok.com/v/${id}.html?is_from_webapp=1`,
+  ];
+  for (const url of urls) {
+    const meta = sourceMetadataFromHTML(html, url);
+    assert.equal(meta.description, desc, `expected embedded TikTok caption for ${url}`);
+  }
+});

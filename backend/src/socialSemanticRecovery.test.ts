@@ -275,17 +275,47 @@ test("empty caption analysis with failed media recovery remains actionable pendi
 });
 
 test("generic platform shells are not caption evidence; real source text still works", async () => {
-  for (const title of ["Instagram", "TikTok", "Threads", "小紅書", "\n Instagram \n"]) {
+  for (const title of [
+    "Instagram",
+    "TikTok",
+    "TikTok - Make Your Day",
+    "TikTok – Make Your Day",
+    "TikTok — Make Your Day",
+    "TikTok | Make Your Day",
+    "  tiktok - make your day  ",
+    "Threads",
+    "小紅書",
+    "\n Instagram \n",
+  ]) {
     let calls = 0;
     const options = { semanticAnalyzer: async (value: { caption: string }) => {
       calls++; assert.equal(value.caption, "A quiet walk");
       return { status: "no_place_evidence" as const, venues: [] };
     }, videoVenueRecovery: async () => [] };
     const shell = await runSourceSearchRecovery({ sourceUrl: input.sourceUrl }, async () => `<title>${title}</title>`, async () => [], options);
-    assert.equal(shell.semanticStatus, "analysis_pending"); assert.equal(calls, 0);
+    assert.equal(shell.semanticStatus, "analysis_pending", `expected shell title "${title}" to stay analysis_pending`);
+    assert.equal(calls, 0, `expected shell title "${title}" not to invoke Gemini`);
     const described = await runSourceSearchRecovery({ sourceUrl: input.sourceUrl }, async () => `<title>${title}</title><meta property="og:description" content="A quiet walk">`, async () => [], options);
     assert.equal(described.semanticStatus, "no_place_evidence"); assert.equal(calls, 1);
   }
+
+  // Real TikTok title containing venue info must still pass through to Gemini
+  let realTitleCalls = 0;
+  const realTitle = await runSourceSearchRecovery(
+    { sourceUrl: "https://www.tiktok.com/@koji/photo/7650052642089225493" },
+    async () => "<title>TikTok - Best Ramen in Shibuya</title>",
+    async () => [],
+    {
+      semanticAnalyzer: async (value) => {
+        realTitleCalls += 1;
+        assert.equal(value.caption, "TikTok - Best Ramen in Shibuya");
+        return { status: "no_place_evidence" as const, venues: [] };
+      },
+      videoVenueRecovery: async () => [],
+    },
+  );
+  assert.equal(realTitle.semanticStatus, "no_place_evidence");
+  assert.equal(realTitleCalls, 1);
 });
 
 // User report 2026-09-20: no venue for this public Reel. Only the minimum

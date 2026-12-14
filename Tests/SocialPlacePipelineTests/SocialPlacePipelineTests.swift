@@ -5222,6 +5222,72 @@ final class SocialPlacePipelineTests: XCTestCase {
         XCTAssertLessThan(unclosedMs, 200, "Unclosed <meta> tags must never trigger quadratic ReDoS")
     }
 
+    @MainActor
+    func testTikTokPhotoAndMobileVariantsExtractEmbeddedCaptionAndDescriptor() throws {
+        let service = SocialLinkReviewCandidateService(googlePlacesService: EmptyGooglePlacesService())
+        let postID = "7650052642089225493"
+        let caption = "Kyoto late-night ramen spot: Menbaka Fire Ramen 757-2 Minamiiseyacho"
+        let html = """
+        <!doctype html><html><head><title>TikTok - Make Your Day</title></head><body>
+        <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"id":"\(postID)","desc":"\(caption)"}}}}}</script>
+        </body></html>
+        """
+
+        let urls = [
+            "https://www.tiktok.com/@koji_japanese_food/video/\(postID)",
+            "https://www.tiktok.com/@koji_japanese_food/photo/\(postID)",
+            "https://m.tiktok.com/v/\(postID).html?is_from_webapp=1",
+        ]
+        for rawURL in urls {
+            let url = try XCTUnwrap(URL(string: rawURL))
+            XCTAssertEqual(
+                service.embeddedSocialCaption(in: html, sourceURL: url),
+                caption,
+                "Expected embedded TikTok caption for \(rawURL)"
+            )
+
+            let receipt = service.reviewCandidatesOrSourceOnly(fromEvidenceText: "", sourceURL: rawURL)
+            XCTAssertEqual(receipt.first?.candidateName, "TikTok link", "Unexpected candidate name for \(rawURL)")
+            XCTAssertTrue(receipt.first?.isSourceOnly == true)
+            XCTAssertTrue(
+                receipt.first?.evidenceDiagnostic?.suggestedSearchQueries?.contains { $0.contains(postID) } == true,
+                "Expected descriptor query containing \(postID) for \(rawURL)"
+            )
+        }
+    }
+
+    func testFilteredPublicMetadataTitleRejectsTikTokMakeYourDayShellVariants() {
+        let genericShells = [
+            "TikTok",
+            "TikTok - Make Your Day",
+            "TikTok – Make Your Day",
+            "TikTok — Make Your Day",
+            "TikTok | Make Your Day",
+            "  tiktok - make your day  ",
+            "Instagram",
+            "Threads",
+        ]
+        for shell in genericShells {
+            XCTAssertNil(
+                SocialLinkReviewCandidateService.filteredPublicMetadataTitle(shell),
+                "Expected generic shell title '\(shell)' to be filtered out"
+            )
+        }
+
+        let realTitles = [
+            "TikTok - Best Ramen in Shibuya",
+            "Best Ramen on TikTok",
+            "Menbaka Fire Ramen Kyoto",
+        ]
+        for title in realTitles {
+            XCTAssertEqual(
+                SocialLinkReviewCandidateService.filteredPublicMetadataTitle(title),
+                title,
+                "Expected real title '\(title)' to be preserved"
+            )
+        }
+    }
+
 }
 
 private final class StubThreadsMetadataURLProtocol: URLProtocol {

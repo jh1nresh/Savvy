@@ -1800,6 +1800,14 @@ final class SocialLinkReviewCandidateService {
         options: [.caseInsensitive]
     )
 
+    nonisolated static func filteredPublicMetadataTitle(_ rawTitle: String?) -> String? {
+        guard let rawTitle else { return nil }
+        let genericTitle = #"(?i)^(?:美团|美團|美团外卖|美團外賣|淘宝|淘寶|淘宝闪购|淘寶閃購|饿了么|餓了麼|小红书|小紅書|抖音|大众点评|大眾點評|Ele\.me|Instagram|TikTok(?:\s*[-–—|]\s*Make Your Day)?|Threads)$"#
+        return rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).range(of: genericTitle, options: .regularExpression) == nil
+            ? rawTitle
+            : nil
+    }
+
     private nonisolated static func parsePublicMetadataOffMain(
         data: Data,
         canonicalURL: URL,
@@ -1813,8 +1821,7 @@ final class SocialLinkReviewCandidateService {
             : ""
         let metaMap = extractMetaTagMapOffMain(in: html)
         let rawTitle = firstMetaValueOffMain(in: metaMap, html: html, keys: ["og:title", "twitter:title", "title"])
-        let genericTitle = #"(?i)^(?:美团|美團|美团外卖|美團外賣|淘宝|淘寶|淘宝闪购|淘寶閃購|饿了么|餓了麼|小红书|小紅書|抖音|大众点评|大眾點評|Ele\.me|Instagram|TikTok|Threads)$"#
-        let title = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines).range(of: genericTitle, options: .regularExpression) == nil ? rawTitle : nil
+        let title = filteredPublicMetadataTitle(rawTitle)
         let description = firstMetaValueOffMain(in: metaMap, html: html, keys: ["og:description", "twitter:description", "description"])
         let keywords = firstMetaValueOffMain(in: metaMap, html: html, keys: ["keywords"])
         let imageURL = metadataImageURLOffMain(in: metaMap, html: html, baseURL: canonicalURL)
@@ -1897,8 +1904,18 @@ final class SocialLinkReviewCandidateService {
     ) -> String? {
         guard includesSocialCaption, !html.isEmpty else { return nil }
         let parts = sourceURL.path.split(separator: "/").map(String.init)
-        let markers = ["p", "reel", "reels", "tv", "post", "explore", "item", "video", "note"]
-        let pathID = parts.indices.first { markers.contains(parts[$0].lowercased()) && $0 + 1 < parts.count }.map { parts[$0 + 1] }
+        let markers = ["p", "reel", "reels", "tv", "post", "explore", "item", "video", "photo", "note"]
+        let markerPathID = parts.indices.first { markers.contains(parts[$0].lowercased()) && $0 + 1 < parts.count }.map { parts[$0 + 1] }
+        let tiktokMobilePathID: String? = {
+            guard markerPathID == nil,
+                  let host = sourceURL.host()?.lowercased(),
+                  host == "tiktok.com" || host.hasSuffix(".tiktok.com"),
+                  let vIndex = parts.firstIndex(where: { $0.lowercased() == "v" }),
+                  vIndex + 1 < parts.count else { return nil }
+            let candidate = parts[vIndex + 1].replacingOccurrences(of: #"(?i)\.html$"#, with: "", options: .regularExpression)
+            return candidate.range(of: #"^\d{10,25}$"#, options: .regularExpression) != nil ? candidate : nil
+        }()
+        let pathID = markerPathID ?? tiktokMobilePathID
         let queryID = URLComponents(url: sourceURL, resolvingAgainstBaseURL: false)?.queryItems?.first {
             ["id", "noteid", "note_id", "videoid", "video_id"].contains($0.name.lowercased())
         }?.value
@@ -3491,10 +3508,18 @@ final class SocialLinkReviewCandidateService {
             return SocialPostDescriptor(platformName: platformName, id: id, siteQuery: "site:instagram.com/\(pathMarker)/\(id)")
         }
         if host.matchesSocialDomain("tiktok.com") {
-            if let videoIndex = components.firstIndex(where: { $0.lowercased() == "video" }),
-               components.indices.contains(videoIndex + 1) {
-                let id = components[videoIndex + 1].trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            if let mediaIndex = components.firstIndex(where: { ["video", "photo"].contains($0.lowercased()) }),
+               components.indices.contains(mediaIndex + 1) {
+                let id = components[mediaIndex + 1].trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
                 return id.isEmpty ? nil : SocialPostDescriptor(platformName: "tiktok", id: id, siteQuery: "site:tiktok.com \(id)")
+            }
+            if let vIndex = components.firstIndex(where: { $0.lowercased() == "v" }),
+               components.indices.contains(vIndex + 1) {
+                let raw = components[vIndex + 1].trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                let id = raw.replacingOccurrences(of: #"(?i)\.html$"#, with: "", options: .regularExpression)
+                if id.range(of: #"^\d{10,25}$"#, options: .regularExpression) != nil {
+                    return SocialPostDescriptor(platformName: "tiktok", id: id, siteQuery: "site:tiktok.com \(id)")
+                }
             }
             // vm./vt. share short links only expose an opaque code.
             guard let id = components.reversed().first(where: { $0.count >= 4 && $0 != "/" })?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),

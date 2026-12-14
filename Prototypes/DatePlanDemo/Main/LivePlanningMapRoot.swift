@@ -370,7 +370,10 @@ struct LivePlanningMapRoot: View {
                     .modifier(LivePlaceSheetMaterial())
             }
             .onChange(of: selected?.id) { _, _ in saveError = nil }
-            .sheet(isPresented: $teamPresented, onDismiss: finishSiblingSheetDismissal) { teamSheet.presentationDetents([.large]).modifier(LivePlaceSheetMaterial()) }
+            .sheet(isPresented: $teamPresented, onDismiss: {
+                reconcilePlan()
+                finishSiblingSheetDismissal()
+            }) { teamSheet.presentationDetents([.large]).modifier(LivePlaceSheetMaterial()) }
             .sheet(isPresented: $starterBundlePresented, onDismiss: finishSiblingSheetDismissal) {
                 LiveStarterBundleSheet(
                     isImporting: isImportingStarterPack,

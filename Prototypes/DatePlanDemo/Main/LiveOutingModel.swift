@@ -66,7 +66,7 @@ final class LiveOutingModel: ObservableObject {
     @Published private(set) var isWorking = false
     @Published private(set) var error: String?
     @Published private(set) var shareURL: URL?
-    /// Advances only after a complete ACL-verified list snapshot is published.
+    /// Advances when a complete ACL-verified list snapshot is published or when list items change locally.
     @Published private(set) var snapshotRevision: UInt64 = 0
     /// In-memory list-selection intent preserved across navigation/background suspension.
     @Published private(set) var requestedListID: UUID?
@@ -303,6 +303,7 @@ final class LiveOutingModel: ObservableObject {
         let removedItem = items[index]
         let ticket = revision
         items.remove(at: index)
+        snapshotRevision &+= 1
         error = nil
         do {
             try await SAVEPendingImportSessionScope.$current.withValue(
@@ -325,6 +326,7 @@ final class LiveOutingModel: ObservableObject {
             if !items.contains(where: { $0.id == removedItem.id }) {
                 let insertionIndex = min(index, items.count)
                 items.insert(removedItem, at: insertionIndex)
+                snapshotRevision &+= 1
             }
             self.error = Self.userFacingErrorMessage(for: error)
         }

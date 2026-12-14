@@ -651,6 +651,78 @@ final class LiveOutingModelTests: XCTestCase {
         XCTAssertEqual(model.items.first?.viewerVoted, true)
     }
 
+    func testDeleteItemAdvancesSnapshotRevisionAndReconcilesActiveRouteAcrossOptimisticDeleteAndRollback() async throws {
+        let itemsJSON = [
+            OutingFixtures.entry(1, payload: OutingFixtures.payload(latitude: 25.031, longitude: 121.541)),
+            OutingFixtures.entry(2, payload: OutingFixtures.payload(latitude: 25.032, longitude: 121.542)),
+            OutingFixtures.entry(3, payload: OutingFixtures.payload(latitude: 25.033, longitude: 121.543)),
+        ].joined(separator: ",")
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Route", items: itemsJSON)])
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        let itemA = model.items[0].id
+        let itemB = model.items[1].id
+        let itemC = model.items[2].id
+
+        let plan = LiveRoutePlan(
+            ownerSubject: "fixture-subject",
+            sessionGeneration: 9,
+            makeDirections: { _ in OutingRouteDirections() },
+            sessionIsCurrent: { true }
+        )
+        let initialPins = model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        await plan.build(Array(initialPins.prefix(2)), listID: OutingFixtures.a)
+        plan.start()
+        var access = LiveGuideAccess()
+        access.reconcile(plan: plan, outing: model, places: initialPins)
+        XCTAssertTrue(access.permits(plan: plan, outing: model))
+        let initialRevision = model.snapshotRevision
+
+        // Optimistically deleting a stop in the active route must immediately advance snapshotRevision
+        // so LiveGuideAccess blocks stale route access and reconciliation cancels the route.
+        let gateA = OutingReadGate()
+        backend.deleteGates[itemA] = gateA
+        backend.deleteFailures[itemA] = SupabaseError.apiError(403, "Forbidden")
+        let deleteATask = Task { await model.deleteItem(itemID: itemA) }
+        await fulfillment(of: [gateA.entered], timeout: 3)
+
+        let optimisticRevision = model.snapshotRevision
+        XCTAssertGreaterThan(optimisticRevision, initialRevision)
+        XCTAssertFalse(access.permits(plan: plan, outing: model))
+        access.reconcile(
+            plan: plan,
+            outing: model,
+            places: model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        )
+        XCTAssertTrue(plan.stops.isEmpty)
+        XCTAssertFalse(access.permits(plan: plan, outing: model))
+
+        // Rollback on failure must also advance snapshotRevision so views/access stay reconciled.
+        gateA.release()
+        await deleteATask.value
+        let rollbackRevision = model.snapshotRevision
+        XCTAssertGreaterThan(rollbackRevision, optimisticRevision)
+        XCTAssertEqual(model.items.map(\.id), [itemA, itemB, itemC])
+
+        // Deleting an unrelated stop (itemA) from a route built on [itemB, itemC] keeps the route valid after reconcile.
+        let remainingPins = model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        await plan.build(Array(remainingPins.suffix(2)), listID: OutingFixtures.a)
+        access.reconcile(plan: plan, outing: model, places: remainingPins)
+        XCTAssertTrue(access.permits(plan: plan, outing: model))
+
+        backend.deleteFailures.removeAll()
+        await model.deleteItem(itemID: itemA)
+        XCTAssertGreaterThan(model.snapshotRevision, rollbackRevision)
+        XCTAssertFalse(access.permits(plan: plan, outing: model))
+        access.reconcile(
+            plan: plan,
+            outing: model,
+            places: model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        )
+        XCTAssertEqual(plan.stops.map(\.id), remainingPins.suffix(2).map(\.id))
+        XCTAssertTrue(access.permits(plan: plan, outing: model))
+    }
+
     private func makeModel(_ backend: OutingFakeBackend, session: OutingSession? = nil) -> LiveOutingModel {
         let session = session ?? OutingSession()
         return LiveOutingModel(ownerSubject: "fixture-subject", sessionGeneration: 9, backend: backend,

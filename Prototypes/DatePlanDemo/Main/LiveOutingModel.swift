@@ -59,6 +59,13 @@ final class LiveOutingModel: ObservableObject {
     @Published private(set) var shareURL: URL?
     /// Advances only after a complete ACL-verified list snapshot is published.
     @Published private(set) var snapshotRevision: UInt64 = 0
+    /// In-memory list-selection intent preserved across navigation/background suspension.
+    @Published private(set) var requestedListID: UUID?
+
+    /// True while a list is published OR a pre-suspension list-selection intent is waiting to resume.
+    var hasSelectedOrPendingListIntent: Bool {
+        selectedListID != nil || requestedListID != nil
+    }
 
     private let ownerSubject: String
     private let sessionGeneration: Int
@@ -66,7 +73,6 @@ final class LiveOutingModel: ObservableObject {
     private let currentSession: @MainActor () -> Bool
     private var revision: UInt64 = 0
     private var isSuspended = false
-    private var requestedListID: UUID?
     private var activeMutation: UUID?
     private var acknowledgedRevision: UInt64?
     private var pendingReloadListID: UUID?

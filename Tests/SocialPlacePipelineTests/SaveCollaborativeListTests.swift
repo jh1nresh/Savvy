@@ -2029,6 +2029,20 @@ final class SaveCollaborativeListTests: XCTestCase {
             rootSource.contains("exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList)"),
             "LivePlanningMapRoot must gate heat zones and public venues on hasActiveCollaborativeList"
         )
+        XCTAssertTrue(
+            rootSource.contains("outing.hasSelectedOrPendingListIntent"),
+            "LivePlanningMapRoot.shouldRefreshOuting must include suspended list intent so foregrounding resumes the active collaborative list"
+        )
+
+        let mapVMSource = try source(at: "SAV-E/ViewModels/MapViewModel.swift")
+        XCTAssertTrue(
+            mapVMSource.contains("await loadPlaces(force: true)"),
+            "cloneCollaborativeListToMyMap must force-refresh places after saving cloned spots"
+        )
+        XCTAssertTrue(
+            mapVMSource.contains("else if response.overCap > 0 {\n                await refreshReviewCandidatesLoggingFailures()"),
+            "cloneCollaborativeListToMyMap must refresh review candidates when over-cap spots are parked with zero newlySaved places"
+        )
     }
 
     @MainActor

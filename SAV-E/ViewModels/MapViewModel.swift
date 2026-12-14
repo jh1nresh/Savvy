@@ -3792,8 +3792,10 @@ final class MapViewModel: ObservableObject {
         if usesRemotePersistence && supabaseService.isConfigured {
             let response = try await supabaseService.cloneCollaborativeListToMyMap(listID: listID, itemIDs: itemIDs)
             if response.newlySaved > 0 {
-                await loadPlaces()
+                await loadPlaces(force: true)
                 syncSavedPlaceLimitCache()
+            } else if response.overCap > 0 {
+                await refreshReviewCandidatesLoggingFailures()
             }
             return response
         }

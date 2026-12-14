@@ -274,7 +274,7 @@ struct LivePlanningMapRoot: View {
         currentSession()
     }
     private var shouldRefreshOuting: Bool {
-        isMounted && scenePhase == .active && (teamPresented || outing.selectedListID != nil || guideListToOpen != nil)
+        isMounted && scenePhase == .active && (teamPresented || outing.hasSelectedOrPendingListIntent || guideListToOpen != nil)
     }
     private var weatherArea: PocketCityForecast.Area? {
         guard isMounted, destination == .map, scenePhase == .active,

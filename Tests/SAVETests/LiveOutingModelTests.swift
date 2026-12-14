@@ -529,6 +529,41 @@ final class LiveOutingModelTests: XCTestCase {
         XCTAssertEqual(plan.stops.map(\.id), pins.map(\.id))
     }
 
+    func testSuspendedListIntentPreservesOutingRefreshGateAcrossBackgrounding() async throws {
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Weekend")])
+        let session = OutingSession()
+        let model = makeModel(backend, session: session)
+
+        XCTAssertFalse(model.hasSelectedOrPendingListIntent)
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        XCTAssertTrue(model.hasSelectedOrPendingListIntent)
+
+        // Backgrounding clears published payloads/selectedListID but keeps requestedListID
+        // so returning to foreground still triggers outing refresh.
+        model.suspendForNavigation()
+        XCTAssertNil(model.selectedListID)
+        XCTAssertEqual(model.requestedListID, OutingFixtures.a)
+        XCTAssertTrue(model.hasSelectedOrPendingListIntent)
+
+        // Returning to foreground resumes and restores the preserved list.
+        model.resumeAfterNavigation()
+        await model.refresh()
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        XCTAssertTrue(model.hasSelectedOrPendingListIntent)
+
+        // Explicit deactivation or ended session clears the intent so stale lists never resume.
+        model.deactivate()
+        XCTAssertFalse(model.hasSelectedOrPendingListIntent)
+
+        model.resumeAfterNavigation()
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        session.isCurrent = false
+        model.suspendForNavigation()
+        XCTAssertFalse(model.hasSelectedOrPendingListIntent)
+    }
+
     private func makeModel(_ backend: OutingFakeBackend, session: OutingSession? = nil) -> LiveOutingModel {
         let session = session ?? OutingSession()
         return LiveOutingModel(ownerSubject: "fixture-subject", sessionGeneration: 9, backend: backend,

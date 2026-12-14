@@ -1779,13 +1779,14 @@ struct LiveOpenNearbyPickerState: Equatable {
         return candidates[restartIndex]
     }
 
-    /// Reconciles captured candidates against the latest saved places: removes deleted or
-    /// unmappable places and refreshes surviving snapshots. Returns `nil` when none remain.
+    /// Reconciles captured candidates against the latest saved places: removes deleted,
+    /// visited, or unmappable places and refreshes surviving snapshots. Returns `nil` when none remain.
     func reconciled(with places: [Place]) -> Self? {
-        let byID = Dictionary(uniqueKeysWithValues: places.map { ($0.id, $0) })
+        let byID = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let previousCurrentID = current?.id
         let remaining: [LiveOpenNearbyCandidate] = candidates.compactMap { candidate in
             guard let freshPlace = byID[candidate.id],
+                  freshPlace.status == .wantToGo,
                   let freshPin = LiveMapPlace.saved(freshPlace) else { return nil }
             let dishes = Array(
                 freshPlace.savedRecommendedItems
@@ -2015,7 +2016,7 @@ struct LiveMicroRouteDraft {
     /// Reconciles captured route stops against the current saved places.
     /// Returns `nil` when any stop was deleted or became unmappable, invalidating the draft.
     func reconciled(with places: [Place]) -> Self? {
-        let byID = Dictionary(uniqueKeysWithValues: places.map { ($0.id, $0) })
+        let byID = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var refreshed: [(pin: LiveMapPlace, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)] = []
         refreshed.reserveCapacity(stops.count)
         for stop in stops {

@@ -1116,6 +1116,16 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
         XCTAssertEqual(afterDeletingCurrent?.current?.pin.place.name, "Second Cafe Renamed")
         XCTAssertNil(afterDeletingCurrent?.reconciled(with: []))
 
+        // Checking in a nearby pick as .visited must also remove it and advance to remaining unvisited picks.
+        var visitedP1 = p1
+        visitedP1.status = .visited
+        let afterCheckingInCurrent = picker.reconciled(with: [visitedP1, renamedP2])
+        XCTAssertEqual(afterCheckingInCurrent?.candidates.count, 1)
+        XCTAssertEqual(afterCheckingInCurrent?.current?.id, p2.id)
+        var visitedP2 = renamedP2
+        visitedP2.status = .visited
+        XCTAssertNil(afterCheckingInCurrent?.reconciled(with: [visitedP1, visitedP2]))
+
         // Micro-route draft refreshes updated stop metadata and invalidates when any stop is deleted.
         let draft = LiveMicroRoutePlanner.plan(
             from: [p1, p2],

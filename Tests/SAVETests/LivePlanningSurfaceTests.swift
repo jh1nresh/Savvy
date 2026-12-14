@@ -7129,6 +7129,256 @@ final class LivePlanningSurfaceTests: XCTestCase {
             prevDist = nextDist
         }
     }
+
+    func testLiveMapCameraSyncStateInvariantsAndCounterexamples() {
+        // 1. Initial mount applies non-animated; duplicate external update is a no-op.
+        var state = LiveMapCameraSyncState()
+        XCTAssertEqual(state.reconcileIncoming(signature: nil), .ignore)
+        XCTAssertEqual(state.reconcileIncoming(signature: "r:initial"), .apply(animated: false))
+        XCTAssertEqual(state.reconcileIncoming(signature: "r:initial"), .ignore)
+
+        // 2. Programmatic regionThatFits drift echoed back to SwiftUI never re-triggers setRegion.
+        XCTAssertTrue(state.recordMapSettledEcho(signature: "r:initial_fitted", currentBindingSignature: "r:initial"))
+        // Unrelated update arriving BEFORE binding propagated must NOT snap back to r:initial.
+        XCTAssertEqual(state.reconcileIncoming(signature: "r:initial"), .ignore)
+        // Update delivering the echoed fitted region must also NOT re-apply.
+        XCTAssertEqual(state.reconcileIncoming(signature: "r:initial_fitted"), .ignore)
+        XCTAssertTrue(state.pendingEchoSignatures.isEmpty)
+
+        // 3. Consecutive user zooms (including rapid coalesced zooms) never snap back.
+        XCTAssertTrue(state.recordMapSettledEcho(signature: "r:zoom1", currentBindingSignature: "r:initial_fitted"))
+        XCTAssertTrue(state.recordMapSettledEcho(signature: "r:zoom2", currentBindingSignature: "r:zoom1"))
+        XCTAssertTrue(state.recordMapSettledEcho(signature: "r:zoom3", currentBindingSignature: "r:zoom2"))
+        // SwiftUI coalesces zoom1/zoom2 and delivers zoom3 directly.
+        XCTAssertEqual(state.reconcileIncoming(signature: "r:zoom3"), .ignore)
+        XCTAssertTrue(state.pendingEchoSignatures.isEmpty)
+
+        // 4. Re-issuing an earlier external target (e.g., Locate Me / Search same spot) AFTER user moved MUST apply!
+        XCTAssertEqual(state.reconcileIncoming(signature: "r:initial"), .apply(animated: true))
+        XCTAssertEqual(state.lastExternalSignature, "r:initial")
+
+        // 5. Read-only .constant(...) binding: even after 20 user zooms without binding changing, never snaps back and stays bounded.
+        var constState = LiveMapCameraSyncState()
+        XCTAssertEqual(constState.reconcileIncoming(signature: "r:const"), .apply(animated: false))
+        for step in 1...20 {
+            XCTAssertTrue(constState.recordMapSettledEcho(signature: "r:user_\(step)", currentBindingSignature: "r:const"))
+            XCTAssertLessThanOrEqual(constState.pendingEchoSignatures.count, LiveMapCameraSyncState.maxPendingEchoes)
+            XCTAssertEqual(constState.reconcileIncoming(signature: "r:const"), .ignore,
+                           "Read-only .constant binding must never snap back after user zoom #\(step)")
+        }
+
+        // 5b. Starting from .automatic (nil signature), user gesture echo marks map initialized so next external jump animates.
+        var autoState = LiveMapCameraSyncState()
+        XCTAssertEqual(autoState.reconcileIncoming(signature: nil), .ignore)
+        XCTAssertTrue(autoState.recordMapSettledEcho(signature: "r:user_first", currentBindingSignature: nil))
+        XCTAssertEqual(autoState.reconcileIncoming(signature: "r:user_first"), .ignore)
+        XCTAssertEqual(autoState.reconcileIncoming(signature: "r:heat_tap"), .apply(animated: true))
+
+        // 6. 200-trial seeded property test over arbitrary interleavings of user gestures, delayed SwiftUI ticks, and external jumps.
+        var rng: UInt64 = 0xC0DE_2004
+        func nextInt(_ upper: Int) -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int(rng % UInt64(upper))
+        }
+        var prop = LiveMapCameraSyncState()
+        var bindingSig = "r:start"
+        var deliveredToUIKit = bindingSig
+        XCTAssertEqual(prop.reconcileIncoming(signature: bindingSig), .apply(animated: false))
+
+        for step in 1...200 {
+            let op = nextInt(4)
+            switch op {
+            case 0:
+                // User pinch/pan settles at a brand-new map region and echoes to @Binding.
+                let settled = "r:gesture_\(step)"
+                if prop.recordMapSettledEcho(signature: settled, currentBindingSignature: bindingSig) {
+                    bindingSig = settled
+                }
+                // Stale render pass carrying previously delivered signature must NEVER snap back.
+                XCTAssertEqual(prop.reconcileIncoming(signature: deliveredToUIKit), .ignore)
+            case 1:
+                // SwiftUI delivers current @Binding value (an echo from prior gesture).
+                deliveredToUIKit = bindingSig
+                XCTAssertEqual(prop.reconcileIncoming(signature: deliveredToUIKit), .ignore)
+            case 2:
+                // Genuine external programmatic jump (heat zone / cluster / search / locate me).
+                let external = "r:cmd_\(step)"
+                bindingSig = external
+                deliveredToUIKit = external
+                XCTAssertEqual(prop.reconcileIncoming(signature: external), .apply(animated: true))
+                XCTAssertTrue(prop.pendingEchoSignatures.isEmpty)
+            default:
+                // Repeated unrelated SwiftUI body re-evaluation with unchanged binding must be a no-op.
+                XCTAssertEqual(prop.reconcileIncoming(signature: deliveredToUIKit), .ignore)
+            }
+            XCTAssertLessThanOrEqual(prop.pendingEchoSignatures.count, LiveMapCameraSyncState.maxPendingEchoes)
+        }
+    }
+
+    func testLiveLoupeMapSurfaceContinuousUserAndProgrammaticZoomNeverSnapsBack() async throws {
+        final class SurfaceZoomDriver: ObservableObject {
+            @Published var commandTick = 0
+            var pendingRegion: MKCoordinateRegion?
+            var cameraChangeCount = 0
+            var lastParentCameraRegion: MKCoordinateRegion?
+        }
+
+        struct SurfaceZoomHarness: View {
+            @State var camera = MapCameraPosition.region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.04, longitude: 121.54),
+                span: MKCoordinateSpan(latitudeDelta: 0.07, longitudeDelta: 0.07)
+            ))
+            @State var searchRegion = MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.04, longitude: 121.54),
+                span: MKCoordinateSpan(latitudeDelta: 0.07, longitudeDelta: 0.07)
+            )
+            let pins: [LiveMapPlace]
+            let heatZones: [LiveMapHeatZone]
+            @ObservedObject var driver: SurfaceZoomDriver
+
+            var body: some View {
+                LiveInteractiveMapSurface(
+                    position: $camera,
+                    pins: pins,
+                    routes: [],
+                    isInteractive: true,
+                    activePinID: nil,
+                    friends: [],
+                    publicVenues: [],
+                    heatZones: heatZones,
+                    ownerSubject: "zoom-repro",
+                    sessionGeneration: 1,
+                    onSelect: { _ in },
+                    onCameraSettled: { _, region in
+                        searchRegion = region
+                    }
+                )
+                .onChange(of: driver.commandTick) { _, _ in
+                    if let target = driver.pendingRegion {
+                        camera = .region(target)
+                        searchRegion = target
+                    }
+                }
+                .onChange(of: camera) { _, next in
+                    driver.cameraChangeCount += 1
+                    driver.lastParentCameraRegion = next.region
+                    if let region = next.region {
+                        searchRegion = region
+                    }
+                }
+            }
+        }
+
+        let daan = LiveMapHeatZone(
+            id: "daan", label: "大安區",
+            center: CLLocationCoordinate2D(latitude: 25.033, longitude: 121.543),
+            radiusMeters: 1200, discussionCount: 16, placeCount: 6, heatScore: 22,
+            isSocialBacked: true, hotPlaceIDs: []
+        )
+        let savedPins = fixtures.compactMap(LiveMapPlace.saved)
+        let driver = SurfaceZoomDriver()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let host = UIHostingController(rootView: SurfaceZoomHarness(pins: savedPins, heatZones: [daan], driver: driver))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        func allViews(_ root: UIView) -> [UIView] { [root] + root.subviews.flatMap { allViews($0) } }
+        let mapView = try XCTUnwrap(allViews(host.view).compactMap { $0 as? MKMapView }.first)
+        XCTAssertTrue(mapView.isZoomEnabled)
+
+        func waitForSettle(after countBefore: Int, timeoutNanoseconds: UInt64 = 4_000_000_000) async throws {
+            let deadline = ContinuousClock.now + .nanoseconds(Int64(timeoutNanoseconds))
+            while driver.cameraChangeCount <= countBefore && ContinuousClock.now < deadline {
+                try await Task.sleep(nanoseconds: 40_000_000)
+            }
+            // Wait extra 500ms after binding sync to catch any delayed SwiftUI updateUIView snap-back animation.
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+
+        // 1. Four consecutive user zoom-ins directly on the real LiveLoupeMapRepresentable MKMapView.
+        var prevDist = mapView.camera.centerCoordinateDistance
+        for step in 1...4 {
+            let countBefore = driver.cameraChangeCount
+            let cam = mapView.camera.copy() as! MKMapCamera
+            cam.centerCoordinateDistance = prevDist * 0.52
+            mapView.setCamera(cam, animated: true)
+            try await waitForSettle(after: countBefore)
+            let afterDist = mapView.camera.centerCoordinateDistance
+            XCTAssertGreaterThan(driver.cameraChangeCount, countBefore, "Parent @Binding position must sync on user zoom-in #\(step)")
+            XCTAssertLessThan(
+                afterDist,
+                prevDist * 0.80,
+                "Real LiveLoupeMapRepresentable user zoom-in #\(step) snapped back! prev=\(prevDist) after=\(afterDist)"
+            )
+            prevDist = afterDist
+        }
+
+        // 2. Two consecutive user zoom-outs.
+        for step in 1...2 {
+            let countBefore = driver.cameraChangeCount
+            let cam = mapView.camera.copy() as! MKMapCamera
+            cam.centerCoordinateDistance = prevDist * 2.1
+            mapView.setCamera(cam, animated: true)
+            try await waitForSettle(after: countBefore)
+            let afterDist = mapView.camera.centerCoordinateDistance
+            XCTAssertGreaterThan(
+                afterDist,
+                prevDist * 1.35,
+                "Real LiveLoupeMapRepresentable user zoom-out #\(step) snapped back! prev=\(prevDist) after=\(afterDist)"
+            )
+            prevDist = afterDist
+        }
+
+        // 3. Programmatic heat-zone zoom followed by 3 consecutive user zoom-ins (exact user flow).
+        let hzCountBefore = driver.cameraChangeCount
+        let hzRegion = LiveInteractiveMapSurface.heatZoneZoomRegion(for: daan, currentSpan: mapView.region.span)
+        driver.pendingRegion = hzRegion
+        driver.commandTick += 1
+        try await waitForSettle(after: hzCountBefore)
+        XCTAssertLessThan(mapView.region.span.latitudeDelta, LiveInteractiveMapSurface.heatZoneMinOverviewLatitudeDelta)
+
+        prevDist = mapView.camera.centerCoordinateDistance
+        for step in 1...3 {
+            let countBefore = driver.cameraChangeCount
+            let cam = mapView.camera.copy() as! MKMapCamera
+            cam.centerCoordinateDistance = prevDist * 0.55
+            mapView.setCamera(cam, animated: true)
+            try await waitForSettle(after: countBefore)
+            let afterDist = mapView.camera.centerCoordinateDistance
+            XCTAssertLessThan(
+                afterDist,
+                prevDist * 0.80,
+                "Post-heat-zone user zoom-in #\(step) snapped back! prev=\(prevDist) after=\(afterDist)"
+            )
+            prevDist = afterDist
+        }
+
+        // 4. Re-issuing an identical external target (e.g. Locate Me / Search same spot after user pan) must still move camera.
+        let awayCenter = mapView.region.center
+        let panTarget = CLLocationCoordinate2D(latitude: awayCenter.latitude + 0.04, longitude: awayCenter.longitude + 0.04)
+        let panCountBefore = driver.cameraChangeCount
+        let panCam = mapView.camera.copy() as! MKMapCamera
+        panCam.centerCoordinate = panTarget
+        mapView.setCamera(panCam, animated: true)
+        try await waitForSettle(after: panCountBefore)
+        XCTAssertGreaterThan(abs(mapView.region.center.latitude - daan.center.latitude), 0.02)
+
+        let recenterCountBefore = driver.cameraChangeCount
+        driver.pendingRegion = hzRegion
+        driver.commandTick += 1
+        try await waitForSettle(after: recenterCountBefore)
+        XCTAssertLessThan(
+            abs(mapView.region.center.latitude - daan.center.latitude),
+            0.005,
+            "Re-issuing same external target after user pan must re-center map"
+        )
+    }
 }
 
 @MainActor

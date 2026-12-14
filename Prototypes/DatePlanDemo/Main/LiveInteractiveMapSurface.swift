@@ -363,7 +363,7 @@ struct LiveInteractiveMapSurface: View {
         let heatZoneDescriptors = showHeatOverlay ? buildHeatZoneDescriptors(from: visibleHeatZones) : []
 
         return LiveLoupeMapRepresentable(
-                position: position,
+                position: $position,
                 singlePins: singleDescriptors,
                 groupedPins: groupDescriptors,
                 heatZonePills: heatZoneDescriptors,
@@ -2106,8 +2106,59 @@ private final class LiveLoupeHeatZoneAnnotationView: MKAnnotationView {
     }
 }
 
+/// Reconciles external SwiftUI `MapCameraPosition` updates with user-driven `MKMapView`
+/// pan/zoom gestures without snap-back loops or dropped re-centering commands.
+nonisolated struct LiveMapCameraSyncState: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        case ignore
+        case apply(animated: Bool)
+    }
+
+    private(set) var lastExternalSignature: String?
+    private(set) var pendingEchoSignatures: [String] = []
+    private(set) var hasAppliedInitialCamera = false
+    static let maxPendingEchoes = 8
+
+    mutating func reconcileIncoming(signature: String?) -> Action {
+        guard let signature else { return .ignore }
+        if signature == lastExternalSignature {
+            return .ignore
+        }
+        if let matchIndex = pendingEchoSignatures.firstIndex(of: signature) {
+            pendingEchoSignatures.removeFirst(matchIndex + 1)
+            hasAppliedInitialCamera = true
+            lastExternalSignature = signature
+            return .ignore
+        }
+        let animated = hasAppliedInitialCamera
+        hasAppliedInitialCamera = true
+        lastExternalSignature = signature
+        pendingEchoSignatures.removeAll(keepingCapacity: true)
+        return .apply(animated: animated)
+    }
+
+    @discardableResult
+    mutating func recordMapSettledEcho(signature: String?, currentBindingSignature: String?) -> Bool {
+        guard let signature else { return false }
+        guard signature != currentBindingSignature else {
+            if let matchIndex = pendingEchoSignatures.firstIndex(of: signature) {
+                pendingEchoSignatures.removeFirst(matchIndex + 1)
+            }
+            lastExternalSignature = signature
+            return false
+        }
+        if pendingEchoSignatures.last != signature {
+            pendingEchoSignatures.append(signature)
+            if pendingEchoSignatures.count > Self.maxPendingEchoes {
+                pendingEchoSignatures.removeFirst(pendingEchoSignatures.count - Self.maxPendingEchoes)
+            }
+        }
+        return true
+    }
+}
+
 private struct LiveLoupeMapRepresentable: UIViewRepresentable {
-    var position: MapCameraPosition
+    @Binding var position: MapCameraPosition
     var singlePins: [LiveLoupeSinglePinDescriptor]
     var groupedPins: [LiveLoupeGroupDescriptor]
     var heatZonePills: [LiveLoupeHeatZoneDescriptor]
@@ -2182,7 +2233,7 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
         private var singleAnnotations: [String: LiveLoupeSinglePinAnnotation] = [:]
         private var groupAnnotations: [String: LiveLoupeGroupAnnotation] = [:]
         private var heatZoneAnnotations: [String: LiveLoupeHeatZoneAnnotation] = [:]
-        private var lastCameraSignature: String?
+        private var cameraSync = LiveMapCameraSyncState()
         private var lastFeatureDeselectSerial = 0
         private var lastOverlaySignature: Int?
         private var lastAnnotationsSignature: Int?
@@ -2232,9 +2283,10 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
         }
 
         func applyCameraIfNeeded(on mapView: MKMapView) {
-            guard let sig = cameraSignature(for: parent.position), sig != lastCameraSignature else { return }
-            let animated = lastCameraSignature != nil && !parent.reduceMotion
-            lastCameraSignature = sig
+            let sig = cameraSignature(for: parent.position)
+            guard case .apply(let shouldAnimate) = cameraSync.reconcileIncoming(signature: sig) else { return }
+            cancelDeferredCallbacks()
+            let animated = shouldAnimate && !parent.reduceMotion
             if let region = parent.position.region {
                 let target: MKCoordinateRegion
                 if mapView.bounds.width > 0, mapView.bounds.height > 0 {
@@ -2589,46 +2641,49 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
             isUserInteracting = mapViewHasActiveUserGesture(mapView)
+            if isUserInteracting {
+                cancelDeferredCallbacks()
+            }
         }
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             updateLoupeTransforms(on: mapView)
         }
 
+        private func propagateSettledCamera(from mapView: MKMapView) {
+            let region = mapView.region
+            if let settledSig = regionSignature(region),
+               cameraSync.recordMapSettledEcho(
+                   signature: settledSig,
+                   currentBindingSignature: cameraSignature(for: parent.position)
+               ) {
+                parent.position = .region(region)
+            }
+            let distance = max(1, mapView.camera.centerCoordinateDistance)
+            let swiftUICamera = MapCamera(centerCoordinate: region.center, distance: distance)
+            parent.onCameraSettled(swiftUICamera, region)
+        }
+
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-            let wasUserInteracting = isUserInteracting
             isUserInteracting = false
             if hasPendingAnnotationSync {
                 syncAnnotationsNow(on: mapView)
             } else {
                 updateLoupeTransforms(on: mapView)
             }
-            let region = mapView.region
-            if let settledSig = regionSignature(region) {
-                let hadExplicitPosition = cameraSignature(for: parent.position) != nil
-                if wasUserInteracting {
-                    lastCameraSignature = settledSig
-                    parent.position = .region(region)
-                } else if hadExplicitPosition, lastCameraSignature != settledSig {
-                    lastCameraSignature = settledSig
-                    parent.position = .region(region)
-                }
-            }
-            let distance = max(1, mapView.camera.centerCoordinateDistance)
-            let swiftUICamera = MapCamera(centerCoordinate: region.center, distance: distance)
             if isUpdatingFromSwiftUI {
                 // MKMapView.setRegion(..., animated: false) invokes regionDidChangeAnimated synchronously
                 // inside updateUIView. Defer SwiftUI state propagation to the next MainActor turn so we
-                // never mutate @State during a SwiftUI view update pass.
+                // never mutate @Binding/@State during a SwiftUI view update pass.
                 deferredCameraTask?.cancel()
                 deferredCameraTask = Task { @MainActor [weak self, weak mapView] in
                     guard let self, let mapView, self.mapView === mapView, !Task.isCancelled else { return }
-                    self.parent.onCameraSettled(swiftUICamera, region)
+                    guard !self.isUserInteracting else { return }
+                    self.propagateSettledCamera(from: mapView)
                 }
             } else {
-                deferredCameraTask?.cancel()
-                deferredCameraTask = nil
-                parent.onCameraSettled(swiftUICamera, region)
+                cancelDeferredCallbacks()
+                propagateSettledCamera(from: mapView)
             }
         }
 
@@ -2668,13 +2723,22 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
         }
 
         private func mapViewHasActiveUserGesture(_ mapView: MKMapView) -> Bool {
-            guard let rootView = mapView.subviews.first else { return false }
-            for recognizer in rootView.gestureRecognizers ?? [] {
-                switch recognizer.state {
-                case .began, .changed, .ended:
+            func hasActiveRecognizer(in view: UIView) -> Bool {
+                for recognizer in view.gestureRecognizers ?? [] {
+                    switch recognizer.state {
+                    case .began, .changed, .ended:
+                        return true
+                    default:
+                        continue
+                    }
+                }
+                return false
+            }
+            if hasActiveRecognizer(in: mapView) { return true }
+            for subview in mapView.subviews {
+                if hasActiveRecognizer(in: subview) { return true }
+                for nested in subview.subviews where hasActiveRecognizer(in: nested) {
                     return true
-                default:
-                    continue
                 }
             }
             return false

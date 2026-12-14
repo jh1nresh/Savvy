@@ -1233,6 +1233,7 @@ final class MapViewModel: ObservableObject {
     private func rememberAuthoritativeSavedPlaceCount(_ count: Int, owner: String) {
         authoritativeSavedPlaceOwner = owner
         authoritativeSavedPlaceCount = count
+        highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, count)
     }
 
     private func clearAuthoritativeSavedPlaceCount() {
@@ -3264,6 +3265,7 @@ final class MapViewModel: ObservableObject {
                 try requireSession()
                 rememberAuthoritativeSavedPlaceCount(Place.consolidated(remote).count, owner: owner)
                 places = mergeRemotePlaces(remote, withLocalPlaces: localConfirmedPlaces())
+                highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
                 hasLoadedPlaces = true
                 savedCollectionOwner = owner
                 savedCollectionGeneration = generation
@@ -3777,6 +3779,8 @@ final class MapViewModel: ObservableObject {
                     let remotePlaces = try await supabaseService.fetchPlaces(for: owner)
                     try requireSession()
                     places = mergeRemotePlaces(remotePlaces, withLocalPlaces: localConfirmedPlaces())
+                    let priorSavedCount = max(remote.counts.alreadySaved, places.count - remote.counts.newlySaved)
+                    highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, priorSavedCount)
                 }
                 if ClipListHandoff.needsPlaceRefresh(
                     confirmed: confirmed,

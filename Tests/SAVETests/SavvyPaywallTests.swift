@@ -1582,24 +1582,27 @@ final class SavvyPaywallTests: XCTestCase {
         let allowedInUnknown = await demoService.canUseReviewerDemoLocalStoreKit(for: demoSession)
         XCTAssertFalse(allowedInUnknown, "Reviewer Demo must fail closed when AppTransaction environment is unknown")
 
-        // 1. Direct purchase activation in Sandbox and Xcode succeeds locally without backend token sync.
+        // 1. Direct purchase activation in Sandbox and Xcode succeeds locally without backend token sync,
+        //    while keeping `serverVerifiedTier` strictly nil (server-authoritative only).
         let sandboxOutcome = await demoService.activate(sandboxTx, for: demoSession)
         XCTAssertEqual(sandboxOutcome, .success)
         XCTAssertEqual(backendRegisterCalls, 0)
         XCTAssertEqual(sandboxFinishCalls, 1)
-        XCTAssertEqual(demoService.serverVerifiedTier, .pro)
+        XCTAssertNil(demoService.serverVerifiedTier, "Client-only Sandbox observation must never populate serverVerifiedTier")
         XCTAssertEqual(demoService.locallyObservedTier, .pro)
 
         let xcodeOutcome = await demoService.activate(xcodeTx, for: demoSession)
         XCTAssertEqual(xcodeOutcome, .success)
         XCTAssertEqual(xcodeFinishCalls, 1)
+        XCTAssertNil(demoService.serverVerifiedTier)
 
-        // 2. Restore Purchases in Reviewer Demo syncs Sandbox currentEntitlements cleanly.
+        // 2. Restore Purchases in Reviewer Demo syncs Sandbox currentEntitlements cleanly without touching serverVerifiedTier.
         entitlementsToReturn = [sandboxTx]
         let restoreOutcome = await demoService.restorePurchases()
         XCTAssertEqual(restoreOutcome, .success)
         XCTAssertEqual(backendRegisterCalls, 0)
-        XCTAssertEqual(demoService.serverVerifiedTier, .pro)
+        XCTAssertNil(demoService.serverVerifiedTier)
+        XCTAssertEqual(demoService.locallyObservedTier, .pro)
 
         // 3. Production transaction in Reviewer Demo MUST fail closed: never finish, never grant Pro.
         entitlementsToReturn = [productionTx]

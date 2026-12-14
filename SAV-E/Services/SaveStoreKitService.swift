@@ -504,7 +504,9 @@ final class SaveStoreKitService {
             }
             return sessionChangedOutcome
         }
-        let succeeded = activated && serverVerifiedTier == .pro
+        let succeeded = isReviewerDemoSession
+            ? (activated && !purchasedProductIDs.isEmpty)
+            : (activated && serverVerifiedTier == .pro)
         if isUserRestore {
             Self.recordFunnelRestoreCompleted(
                 productID: restoredProductID,
@@ -732,15 +734,16 @@ final class SaveStoreKitService {
         }
         let isActive = transaction.revocationDate == nil
             && (transaction.expirationDate.map { $0 > now() } ?? false)
-        if isActive, let expiry = transaction.expirationDate {
+        // Never promote a client-only Sandbox observation into `serverVerifiedTier`;
+        // keep `registeredTier` strictly server-authoritative while reflecting
+        // Sandbox state via `purchasedProductIDs` / `locallyObservedTier`.
+        registeredTier = nil
+        registeredTierValidUntil = nil
+        if isActive {
             purchasedProductIDs.insert(transaction.productID)
-            registeredTier = .pro
-            registeredTierValidUntil = min(expiry, now().addingTimeInterval(300))
             lastError = nil
         } else {
             purchasedProductIDs.remove(transaction.productID)
-            registeredTier = nil
-            registeredTierValidUntil = nil
         }
         await transaction.finish()
         guard isCurrent(session) else {

@@ -1136,13 +1136,21 @@ async function resolveTikTokPost(
   }
 
   const sftTarget = tiktokSftVideoTarget(effectiveContentId, effectiveURL);
-  let videoRun = await client.run(MONID_ENDPOINTS.tiktokVideoFree, {
-    video: sftTarget,
-  });
-  totalCost += videoRun.costMicros;
-  const sftRateLimited = videoRun.rateLimited === true;
+  let videoRun: MonidRunResult | undefined;
+  try {
+    videoRun = await client.run(MONID_ENDPOINTS.tiktokVideoFree, {
+      video: sftTarget,
+    });
+    totalCost += videoRun.costMicros;
+  } catch (error) {
+    if (error instanceof AnalysisControlError || error instanceof MonidBudgetExceededError) {
+      throw error;
+    }
+    videoRun = undefined;
+  }
+  let sftRateLimited = videoRun?.rateLimited === true;
 
-  let root = videoRun.ok && videoRun.output ? unwrapSingleObject(videoRun.output) : undefined;
+  let root = videoRun?.ok && videoRun.output ? unwrapSingleObject(videoRun.output) : undefined;
   if (!hasTikTokPostFields(root)) {
     const fallbackInput =
       effectiveContentId && /^\d{1,25}$/.test(effectiveContentId)
@@ -1163,24 +1171,39 @@ async function resolveTikTokPost(
   const secondarySftTarget = tiktokSftVideoTarget(videoId, effectiveURL);
 
   if (fetchTranscript && !sftRateLimited && desc.length < TIKTOK_TRANSCRIPT_DESC_THRESHOLD) {
-    const transcriptRun = await client.run(MONID_ENDPOINTS.tiktokTranscriptFree, {
-      video: secondarySftTarget,
-    });
-    totalCost += transcriptRun.costMicros;
-    if (transcriptRun.ok && transcriptRun.output) {
-      transcript = extractTranscriptText(transcriptRun.output);
+    try {
+      const transcriptRun = await client.run(MONID_ENDPOINTS.tiktokTranscriptFree, {
+        video: secondarySftTarget,
+      });
+      totalCost += transcriptRun.costMicros;
+      if (transcriptRun.rateLimited) {
+        sftRateLimited = true;
+      }
+      if (transcriptRun.ok && transcriptRun.output) {
+        transcript = extractTranscriptText(transcriptRun.output);
+      }
+    } catch (error) {
+      if (error instanceof AnalysisControlError || error instanceof MonidBudgetExceededError) {
+        throw error;
+      }
     }
   }
 
   const comments: string[] = [];
   if (fetchComments && !sftRateLimited && !transcript && desc.length < 80) {
-    const commentsRun = await client.run(MONID_ENDPOINTS.tiktokCommentsFree, {
-      video: secondarySftTarget,
-      limit: 15,
-    });
-    totalCost += commentsRun.costMicros;
-    if (commentsRun.ok && commentsRun.output) {
-      comments.push(...extractCommentTexts(commentsRun.output, 15));
+    try {
+      const commentsRun = await client.run(MONID_ENDPOINTS.tiktokCommentsFree, {
+        video: secondarySftTarget,
+        limit: 15,
+      });
+      totalCost += commentsRun.costMicros;
+      if (commentsRun.ok && commentsRun.output) {
+        comments.push(...extractCommentTexts(commentsRun.output, 15));
+      }
+    } catch (error) {
+      if (error instanceof AnalysisControlError || error instanceof MonidBudgetExceededError) {
+        throw error;
+      }
     }
   }
 

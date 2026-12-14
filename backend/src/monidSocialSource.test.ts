@@ -806,3 +806,91 @@ test("runSourceSearchRecovery retries Monid once after redirect unwraps TikTok s
   );
   assert.deepEqual(expiredCalls, ["https://vt.tiktok.com/ZS2gone/"]);
 });
+
+test("resolveTikTokPost tolerates transport errors in primary sft and optional transcript/comments enrichment without discarding litescrape recovery", async () => {
+  // (a) sft 502 -> litescrape recovers < 250 caption -> transcript & comments transport errors still preserve recovered post
+  const seenEnrichmentCalls: string[] = [];
+  const clientEnrichmentError = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string };
+      seenEnrichmentCalls.push(`${payload.provider}${payload.endpoint}`);
+      if (payload.provider === "sft" && payload.endpoint === "/free/tiktok/video") {
+        return jsonResponse({ message: "Bad Gateway" }, 502);
+      }
+      if (payload.provider === "litescrape" && payload.endpoint === "/tiktok/video") {
+        return jsonResponse({
+          status: "COMPLETED",
+          billing: { reportedCost: { value: 150, unit: "MICRO_DOLLAR" } },
+          output: {
+            item: {
+              id: "7650052642089225493",
+              desc: "Kichi Kichi Omurice Kyoto",
+            },
+          },
+        });
+      }
+      throw new Error("socket hang up");
+    },
+  });
+
+  const preserved = await resolveMonidSocialPost("https://www.tiktok.com/@foodie/video/7650052642089225493", {
+    client: clientEnrichmentError,
+  });
+  assert.ok(preserved, "transport error in optional transcript/comments must not discard recovered post");
+  assert.equal(preserved.canonicalContentID, "7650052642089225493");
+  assert.match(preserved.caption, /Kichi Kichi Omurice Kyoto/);
+  assert.equal(preserved.costMicros, 150);
+  assert.deepEqual(seenEnrichmentCalls, [
+    "sft/free/tiktok/video",
+    "litescrape/tiktok/video",
+    "sft/free/tiktok/transcript",
+    "sft/free/tiktok/comments",
+  ]);
+
+  // (b) Primary sft transport error (e.g. ETIMEDOUT) still fails over to litescrape /tiktok/video
+  const seenPrimaryErrorCalls: string[] = [];
+  const clientPrimaryError = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body)) as { provider: string; endpoint: string };
+      seenPrimaryErrorCalls.push(`${payload.provider}${payload.endpoint}`);
+      if (payload.provider === "sft") {
+        throw new Error("ETIMEDOUT");
+      }
+      return jsonResponse({
+        status: "COMPLETED",
+        billing: { reportedCost: { value: 150, unit: "MICRO_DOLLAR" } },
+        output: {
+          item: {
+            id: "7650052642089225493",
+            desc: "Best gyukatsu in Shibuya: Gyukatsu Motomura 3-18-10 Shibuya ".padEnd(260, "."),
+          },
+        },
+      });
+    },
+  });
+
+  const failoverAfterThrow = await resolveMonidSocialPost("https://www.tiktok.com/@foodie/video/7650052642089225493", {
+    client: clientPrimaryError,
+  });
+  assert.ok(failoverAfterThrow, "transport error on primary sft must still trigger litescrape failover");
+  assert.match(failoverAfterThrow.caption, /Gyukatsu Motomura/);
+  assert.equal(failoverAfterThrow.costMicros, 150);
+  assert.deepEqual(seenPrimaryErrorCalls, ["sft/free/tiktok/video", "litescrape/tiktok/video"]);
+
+  // (c) AnalysisControlError must still rethrow (never swallowed by transport error catch)
+  const clientControlError = new MonidClient({
+    apiKey: "monid_test",
+    fetchImpl: async () => {
+      throw new AnalysisControlError(429, "analysis_budget_exceeded", "Daily budget reached");
+    },
+  });
+  await assert.rejects(
+    () =>
+      resolveMonidSocialPost("https://www.tiktok.com/@foodie/video/7650052642089225493", {
+        client: clientControlError,
+      }),
+    AnalysisControlError,
+  );
+});

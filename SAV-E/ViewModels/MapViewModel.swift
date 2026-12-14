@@ -944,6 +944,10 @@ final class MapViewModel: ObservableObject {
     @Published var showsLocationDeniedNotice = false
     /// The 51st free save was parked in Review. ContentView presents Pro.
     @Published var shouldPresentSavedPlaceLimitPaywall = false
+    /// Highest confirmed saved-place count observed for this account session
+    /// (loaded from server/vault or previously saved) so the first-save
+    /// onboarding Pro offer only fires on a genuine `0 -> >= 1` transition.
+    private var highestKnownSavedPlaceCount = 0
 
     private let supabaseService: SupabaseServiceProtocol
     private let mapCandidatePlaceSaver: (Place, String) async throws -> Void
@@ -1357,6 +1361,7 @@ final class MapViewModel: ObservableObject {
         if !usesRemotePersistence {
             clearAuthoritativeSavedPlaceCount()
             places = localConfirmedPlaces(markCollectionReady: true)
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             reviewCandidates = localReviewCandidates()
             socialPlaces = []
             return
@@ -1365,6 +1370,7 @@ final class MapViewModel: ObservableObject {
         guard let userId = authService.currentUserId else {
             clearAuthoritativeSavedPlaceCount()
             places = mergeRemotePlaces([], withLocalPlaces: localConfirmedPlaces())
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             importPendingPlacesForLocalUse()
             reviewCandidates = []
             socialPlaces = []
@@ -1379,6 +1385,7 @@ final class MapViewModel: ObservableObject {
                 owner: userId
             )
             places = mergeRemotePlaces(remotePlaces, withLocalPlaces: localConfirmedPlaces())
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             if authService.currentUserId == userId, authService.sessionGeneration == loadGeneration {
                 savedCollectionOwner = userId
                 savedCollectionGeneration = loadGeneration
@@ -1402,6 +1409,7 @@ final class MapViewModel: ObservableObject {
             if places.isEmpty {
                 places = localConfirmedPlaces()
             }
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
             importPendingPlacesForLocalUse()
             // The place fetch failing says nothing about the candidate
             // endpoint; still try so Home can show waiting clues.
@@ -4275,9 +4283,21 @@ final class MapViewModel: ObservableObject {
 
     private func recordFirstPlaceSavedFunnelEventIfNeeded(source: String) {
         guard !authService.isReviewerDemo else { return }
+        let previousCount = highestKnownSavedPlaceCount
+        let currentCount = places.count
+        highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, currentCount)
         SaveFunnelAnalytics.shared.track(
             .firstPlaceSaved(source: source),
             accountID: authService.currentUserId
+        )
+        NotificationCenter.default.post(
+            name: SaveFirstPlaceSavedNotification.didConfirmPlace,
+            object: SaveFirstPlaceSavedNotification.Payload(
+                savedPlaceCount: currentCount,
+                previousSavedPlaceCount: previousCount,
+                ownerSubject: authService.currentUserId,
+                sessionGeneration: authService.sessionGeneration
+            )
         )
     }
 

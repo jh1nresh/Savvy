@@ -40,7 +40,8 @@ Savvy ships with a zero-dependency, fail-open 5-step funnel telemetry loop acros
      - `NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com` (optional, defaults to US Cloud)
 5. **Create the 1-page PostHog Funnel Insight:**
    - Steps: `app_first_open` → `onboarding_completed` → `first_place_saved` → `paywall_viewed` → `trial_or_purchase_started` → `purchase_completed`
-   - Breakdown by `locale` or `trigger` to see onboarding paywall vs. 15-place cap conversion.
+   - Breakdown by `locale` or `trigger` to see first-save onboarding paywall vs. 15-place cap conversion.
+   - **Launch & Billing Cohort Alignment (`2026-12-22T08:00:00Z` / Dec 22 16:00 UTC+8):** Launch-day annual 7-day free trials (`savvy.pro.annual`) started on **Dec 22** convert to paid billing on **Dec 29**; monthly (`savvy.pro.monthly`) subscriptions bill immediately on **Dec 22**.
 
 ---
 
@@ -86,7 +87,7 @@ savvy_funnel_event
 ```
 Every client event emits a single structured JSON line:
 ```json
-{"kind":"savvy_funnel_event","received_at":"2026-12-21T08:00:00.000Z","event":"paywall_viewed","distinct_id":"acct_...","timestamp":"2026-12-21T08:00:00.000Z","properties":{"trigger":"onboarding_offer","free_limit":15,"platform":"ios","app_version":"1.0.1","locale":"zh-Hant"}}
+{"kind":"savvy_funnel_event","received_at":"2026-12-22T08:00:00.000Z","event":"paywall_viewed","distinct_id":"acct_...","timestamp":"2026-12-22T08:00:00.000Z","properties":{"trigger":"onboarding_offer","free_limit":15,"platform":"ios","app_version":"1.0.1","locale":"zh-Hant"}}
 ```
 
 ---

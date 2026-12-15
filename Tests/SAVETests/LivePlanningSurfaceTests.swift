@@ -965,8 +965,8 @@ final class LivePlanningSurfaceTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(paywallComponents.contains("無限地點收藏（免費版 \\(SAVEProAccessPolicy.freeSavedPlaceLimit) 個）"))
-        XCTAssertTrue(paywallComponents.contains("無限 Savvy AI 行程討論（免費版每日 \\(SAVEProAccessPolicy.freeDailyAILimit) 次）"))
-        XCTAssertTrue(paywallComponents.contains("無限截圖與分享即 Prompt"))
+        XCTAssertTrue(paywallComponents.contains("一鍵匯入 IG、Threads 與地圖多店清單"))
+        XCTAssertTrue(paywallComponents.contains("無限 Savvy AI 與截圖存店（免費版每日 \\(SAVEProAccessPolicy.freeDailyAILimit) 次）"))
 
         let captureSource = try String(
             contentsOf: rootDir.appendingPathComponent("SAV-E/Views/Capture/SaveCaptureFlowView.swift"),

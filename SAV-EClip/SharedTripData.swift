@@ -771,7 +771,12 @@ struct SharedListPayload: Codable {
                         coordinateSystem: item.coordinateSystem,
                         locationProvider: item.locationProvider,
                         providerMapUrl: item.providerMapUrl,
-                        googlePlaceId: item.googlePlaceId
+                        googlePlaceId: item.googlePlaceId,
+                        normalizedPlaceKey: item.normalizedPlaceKey,
+                        overlapCount: item.overlapCount,
+                        isOverlapping: item.isOverlapping,
+                        voteCount: item.voteCount,
+                        viewerVoted: false
                     )
                 },
                 createdAt: list.createdAt,
@@ -850,6 +855,100 @@ struct SharedListItem: Codable, Identifiable {
     var locationProvider: String? = nil
     var providerMapUrl: String? = nil
     var googlePlaceId: String? = nil
+    var normalizedPlaceKey: String? = nil
+    var overlapCount: Int = 1
+    var isOverlapping: Bool = false
+    var voteCount: Int = 0
+    var viewerVoted: Bool = false
+
+    init(
+        id: UUID,
+        source: String,
+        sourceID: String,
+        title: String,
+        subtitle: String,
+        latitude: Double,
+        longitude: Double,
+        category: String?,
+        rating: Double?,
+        reviewCount: Int?,
+        sourceURL: String?,
+        photoURLs: [String],
+        note: String?,
+        addedByDisplayName: String,
+        addedAt: Date,
+        coordinateSystem: String? = nil,
+        locationProvider: String? = nil,
+        providerMapUrl: String? = nil,
+        googlePlaceId: String? = nil,
+        normalizedPlaceKey: String? = nil,
+        overlapCount: Int = 1,
+        isOverlapping: Bool = false,
+        voteCount: Int = 0,
+        viewerVoted: Bool = false
+    ) {
+        self.id = id
+        self.source = source
+        self.sourceID = sourceID
+        self.title = title
+        self.subtitle = subtitle
+        self.latitude = latitude
+        self.longitude = longitude
+        self.category = category
+        self.rating = rating
+        self.reviewCount = reviewCount
+        self.sourceURL = sourceURL
+        self.photoURLs = photoURLs
+        self.note = note
+        self.addedByDisplayName = addedByDisplayName
+        self.addedAt = addedAt
+        self.coordinateSystem = coordinateSystem
+        self.locationProvider = locationProvider
+        self.providerMapUrl = providerMapUrl
+        self.googlePlaceId = googlePlaceId
+        self.normalizedPlaceKey = normalizedPlaceKey
+        self.overlapCount = max(1, overlapCount)
+        self.isOverlapping = isOverlapping || overlapCount >= 2
+        self.voteCount = max(0, voteCount)
+        self.viewerVoted = viewerVoted
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, source, sourceID, title, subtitle, latitude, longitude, category
+        case rating, reviewCount, sourceURL, photoURLs, note, addedByDisplayName, addedAt
+        case coordinateSystem, locationProvider, providerMapUrl, googlePlaceId
+        case normalizedPlaceKey, overlapCount, isOverlapping, voteCount, viewerVoted
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        source = try container.decode(String.self, forKey: .source)
+        sourceID = try container.decode(String.self, forKey: .sourceID)
+        title = try container.decode(String.self, forKey: .title)
+        subtitle = try container.decode(String.self, forKey: .subtitle)
+        latitude = try container.decode(Double.self, forKey: .latitude)
+        longitude = try container.decode(Double.self, forKey: .longitude)
+        category = try container.decodeIfPresent(String.self, forKey: .category)
+        rating = try container.decodeIfPresent(Double.self, forKey: .rating)
+        reviewCount = try container.decodeIfPresent(Int.self, forKey: .reviewCount)
+        sourceURL = try container.decodeIfPresent(String.self, forKey: .sourceURL)
+        photoURLs = try container.decodeIfPresent([String].self, forKey: .photoURLs) ?? []
+        note = try container.decodeIfPresent(String.self, forKey: .note)
+        addedByDisplayName = try container.decodeIfPresent(String.self, forKey: .addedByDisplayName) ?? "Shared list"
+        addedAt = try container.decode(Date.self, forKey: .addedAt)
+        coordinateSystem = try container.decodeIfPresent(String.self, forKey: .coordinateSystem)
+        locationProvider = try container.decodeIfPresent(String.self, forKey: .locationProvider)
+        providerMapUrl = try container.decodeIfPresent(String.self, forKey: .providerMapUrl)
+        googlePlaceId = try container.decodeIfPresent(String.self, forKey: .googlePlaceId)
+        normalizedPlaceKey = try container.decodeIfPresent(String.self, forKey: .normalizedPlaceKey)
+        let decodedOverlap = try container.decodeIfPresent(Int.self, forKey: .overlapCount) ?? 1
+        overlapCount = max(1, decodedOverlap)
+        let decodedOverlapping = try container.decodeIfPresent(Bool.self, forKey: .isOverlapping) ?? false
+        isOverlapping = decodedOverlapping || overlapCount >= 2
+        voteCount = max(0, try container.decodeIfPresent(Int.self, forKey: .voteCount) ?? 0)
+        viewerVoted = try container.decodeIfPresent(Bool.self, forKey: .viewerVoted) ?? false
+    }
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)

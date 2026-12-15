@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import UserNotifications
 
 #if SAVVY_MAIN_APP
 private enum ProfileEditsPalette {
@@ -300,6 +301,7 @@ private enum OfflineVaultLoadState: Equatable {
 struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appLanguageSettings) private var languageSettings
     @StateObject private var viewModel = ProfileViewModel()
     @State private var showEditProfile = false
@@ -315,6 +317,8 @@ struct ProfileView: View {
     @State private var isRestoringPurchases = false
     @State private var restoreStatusMessage: String?
     @State private var aiConsentStore = SaveAIConsentStore.shared
+    @ObservedObject private var nearbyWakeupManager = SaveNearbyWakeupManager.shared
+    @ObservedObject private var locationService = LocationService.shared
     var savedPlaces: [Place] = []
     var onUpdatePlaceVisibility: (Place, PlaceVisibility) async throws -> Void = { _, _ in }
     var currentUserID: String?
@@ -795,6 +799,8 @@ struct ProfileView: View {
             .padding(.vertical, 8)
             Divider().overlay(ProfileEditsPalette.hairline)
             if !PrivyAuthService.shared.isReviewerDemo {
+                nearbyWakeupToggleRow
+                Divider().overlay(ProfileEditsPalette.hairline)
                 compactButton(
                     icon: "arrow.left.arrow.right",
                     title: languageSettings.localized(
@@ -858,6 +864,96 @@ struct ProfileView: View {
         .compactProfileCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.controlPocket")
+    }
+
+    private var nearbyWakeupToggleRow: some View {
+        let places = passportPlaces
+        let isEligible = SaveNearbyWakeupPolicy.isOptInEligible(savedPlacesCount: places.count)
+        let authStatus = locationService.authorizationStatus
+        let notifStatus = nearbyWakeupManager.notificationAuthorizationStatus
+        let showNotificationsDenied = isEligible
+            && (nearbyWakeupManager.blockedByDeniedNotifications || (nearbyWakeupManager.isEnabled && notifStatus == .denied))
+        let effectiveNotifStatus: UNAuthorizationStatus = showNotificationsDenied
+            ? .denied
+            : (notifStatus == .denied ? .notDetermined : notifStatus)
+        let needsSettingsLink = showNotificationsDenied
+            || (nearbyWakeupManager.isEnabled
+                && (authStatus == .denied || authStatus == .restricted || authStatus == .authorizedWhenInUse))
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "bell.badge")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(ProfileEditsPalette.ink)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(SaveNearbyWakeupCopy.toggleTitle(language: languageSettings.language))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(ProfileEditsPalette.ink)
+                    Text(SaveNearbyWakeupCopy.toggleDetail(
+                        enabled: nearbyWakeupManager.isEnabled,
+                        isEligible: isEligible,
+                        authorizationStatus: authStatus,
+                        notificationAuthorizationStatus: effectiveNotifStatus,
+                        language: languageSettings.language
+                    ))
+                    .font(.system(size: 12))
+                    .foregroundStyle(ProfileEditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { nearbyWakeupManager.isEnabled },
+                        set: { newValue in
+                            SaveHaptics.tap()
+                            Task {
+                                _ = await nearbyWakeupManager.setEnabled(
+                                    newValue,
+                                    places: places,
+                                    ownerID: currentUserID,
+                                    currentLocation: locationService.currentLocation
+                                )
+                            }
+                        }
+                    )
+                )
+                .labelsHidden()
+                .disabled(!isEligible && !nearbyWakeupManager.isEnabled)
+                .tint(ProfileEditsPalette.ink)
+                .accessibilityLabel(SaveNearbyWakeupCopy.toggleTitle(language: languageSettings.language))
+                .accessibilityIdentifier("profile.nearbyWakeup")
+            }
+            if needsSettingsLink, let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                Button {
+                    SaveHaptics.tap()
+                    openURL(settingsURL)
+                } label: {
+                    Text(SaveNearbyWakeupCopy.openSettingsLabel(language: languageSettings.language))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ProfileEditsPalette.ink)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(ProfileEditsPalette.surface, in: Capsule())
+                        .overlay(Capsule().stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
+                }
+                .savvyPressFeedback()
+                .accessibilityIdentifier("profile.nearbyWakeup.openSettings")
+                .padding(.leading, 34)
+            }
+        }
+        .padding(.vertical, 8)
+        .task {
+            await nearbyWakeupManager.refreshNotificationAuthorizationStatus()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task {
+                await nearbyWakeupManager.refreshNotificationAuthorizationStatus()
+            }
+        }
     }
 
     private var offlineVaultCachedPlaces: [Place] {

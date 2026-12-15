@@ -142,6 +142,8 @@ struct LivePlanningMapRoot: View {
     @State private var pendingUnifiedAIQuery: (query: String, resetConversation: Bool, cityContext: LiveCityFilter?)? = nil
     @State private var newListTitle = ""
     @State private var joinCode = ""
+    @State private var isCloningCollaborativeList = false
+    @State private var collaborativeCloneFeedback: String? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.scenePhase) private var scenePhase
@@ -269,18 +271,27 @@ struct LivePlanningMapRoot: View {
         return searchRegion.center
     }
 
+    private var hasActiveCollaborativeList: Bool {
+        outing.selectedListID != nil
+    }
+
+    private var sortedOutingItems: [SaveListItem] {
+        SaveCollaborativeList.sortedByOverlapAndVotes(outing.items)
+    }
+
     private var pins: [LiveMapPlace] {
+        let activeList = hasActiveCollaborativeList
         let scoped = LiveMapPinScope.resolve(
             saved: saved,
             discovery: mergedDiscoveryPins,
             friendEntries: [],
-            groupPlaces: [],
+            groupPlaces: activeList ? groupPlaces : [],
             savedPlaces: mapVM.places,
             searchPin: searchPin,
             savedOnly: exploreState.savedOnly,
-            showsFriends: false,
-            hasActiveCollaborativeList: false,
-            broadenActiveList: false,
+            showsFriends: activeList,
+            hasActiveCollaborativeList: activeList,
+            broadenActiveList: activeList ? exploreState.broadenActiveList : false,
             city: cityFilter,
             category: savedCategory,
             status: statusFilter,
@@ -306,7 +317,7 @@ struct LivePlanningMapRoot: View {
         currentSession()
     }
     private var shouldRefreshOuting: Bool {
-        false
+        isMounted && scenePhase == .active && (teamPresented || outing.hasSelectedOrPendingListIntent || guideListToOpen != nil)
     }
     private var weatherArea: PocketCityForecast.Area? {
         guard isMounted, destination == .map, scenePhase == .active,
@@ -402,7 +413,10 @@ struct LivePlanningMapRoot: View {
                     .modifier(LivePlaceSheetMaterial())
             }
             .onChange(of: selected?.id) { _, _ in saveError = nil }
-            .sheet(isPresented: $teamPresented, onDismiss: finishSiblingSheetDismissal) { teamSheet.presentationDetents([.large]).modifier(LivePlaceSheetMaterial()) }
+            .sheet(isPresented: $teamPresented, onDismiss: {
+                reconcilePlan()
+                finishSiblingSheetDismissal()
+            }) { teamSheet.presentationDetents([.large]).modifier(LivePlaceSheetMaterial()) }
             .sheet(isPresented: $starterBundlePresented, onDismiss: finishSiblingSheetDismissal) {
                 LiveStarterBundleSheet(
                     isImporting: isImportingStarterPack,
@@ -795,6 +809,10 @@ struct LivePlanningMapRoot: View {
             }
             .task(id: shouldRefreshOuting) {
                 await refreshOutingIfNeeded()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: SaveReviewJobNotification.didReceiveCandidates)) { _ in
+                guard sessionIsCurrent else { return }
+                reviewInboxPresented = true
             }
             .preferredColorScheme(.light)
             .tint(EditsPalette.ink)
@@ -2013,7 +2031,7 @@ struct LivePlanningMapRoot: View {
 
     private var heatZones: [LiveMapHeatZone] {
         guard showsHeatZones else { return [] }
-        let publicVenues = exploreState.wantsDiscovery(hasSelectedList: false)
+        let publicVenues = exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList)
             ? (discovery.page?.venues ?? [])
             : []
         let activeSavedPlaces = pins.filter { $0.origin == .saved }.map(\.place)
@@ -2032,7 +2050,7 @@ struct LivePlanningMapRoot: View {
         LiveInteractiveMapSurface(
             position: $camera, pins: pins, routes: activeMapRoutes, isInteractive: mapCanSelect,
             activePinID: selected?.id ?? openNearbyPicker?.current?.pin.id, friends: [],
-            publicVenues: exploreState.wantsDiscovery(hasSelectedList: false) ? (discovery.page?.venues ?? []) : [],
+            publicVenues: exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) ? (discovery.page?.venues ?? []) : [],
             heatZones: heatZones,
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
@@ -2320,7 +2338,7 @@ struct LivePlanningMapRoot: View {
                 }
                 .accessibilityIdentifier("live.map.heatZones.toggle")
             }
-            if destination == .map && exploreState.wantsDiscovery(hasSelectedList: false) {
+            if destination == .map && exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) {
                 if discovery.unavailable || discovery.paginationFailed {
                     Button {
                         discoveryReload &+= 1
@@ -2442,6 +2460,9 @@ struct LivePlanningMapRoot: View {
     }
 
     private func openTripListOnMap(_ listID: UUID) {
+        activeMapFieldFilters = []
+        dismissOpenNearbyPicker()
+        dismissMicroRoute()
         exploreState.openTripList()
         guideListToOpen = listID
         navigate(to: .map)
@@ -2802,24 +2823,33 @@ struct LivePlanningMapRoot: View {
                                 )
                             }
                         } else {
-                            ForEach(groupPlaces) { pin in
-                                HStack {
-                                    Button {
-                                        SaveHaptics.tap()
-                                        selected = pin
-                                    } label: { venueRow(name: pin.place.name, address: pin.place.address, symbol: pin.place.category.iconName, suffix: copy("Group candidate", "隊伍候選", "同行候选", "グループ候補", "그룹 후보")) }
+                            let groupPinsByID = Dictionary(uniqueKeysWithValues: groupPlaces.map { ($0.id, $0) })
+                            ForEach(sortedOutingItems) { item in
+                                if let listID = outing.selectedListID,
+                                   let pin = groupPinsByID["list:\(listID.uuidString):\(item.id.uuidString)"] {
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            SaveHaptics.tap()
+                                            selected = pin
+                                        } label: {
+                                            collaborativeVenueRow(item: item)
+                                        }
                                         .savvyPressFeedback()
-                                    Button {
-                                        SaveHaptics.select()
-                                        toggleStop(pin.id)
-                                    } label: {
-                                        Image(systemName: selectedStops.contains(pin.id) ? "checkmark.circle.fill" : "plus.circle")
-                                            .font(.system(size: 24, weight: selectedStops.contains(pin.id) ? .semibold : .regular))
-                                            .frame(width: 44, height: 48)
+
+                                        collaborativeHeartVoteButton(for: item)
+
+                                        Button {
+                                            SaveHaptics.select()
+                                            toggleStop(pin.id)
+                                        } label: {
+                                            Image(systemName: selectedStops.contains(pin.id) ? "checkmark.circle.fill" : "plus.circle")
+                                                .font(.system(size: 24, weight: selectedStops.contains(pin.id) ? .semibold : .regular))
+                                                .frame(width: 44, height: 48)
+                                        }
+                                        .savvyPressFeedback()
+                                        .foregroundStyle(selectedStops.contains(pin.id) ? EditsPalette.ink : EditsPalette.muted)
+                                        .disabled(plan.isLoading)
                                     }
-                                    .savvyPressFeedback()
-                                    .foregroundStyle(selectedStops.contains(pin.id) ? EditsPalette.ink : EditsPalette.muted)
-                                    .disabled(plan.isLoading)
                                 }
                             }
                             if groupPlaces.isEmpty {
@@ -4233,7 +4263,92 @@ struct LivePlanningMapRoot: View {
                         .disabled(outing.isLoading || outing.isWorking)
                     }
                 }.listRowBackground(EditsPalette.card)
-                if outing.selectedListID != nil {
+                if let selectedListID = outing.selectedListID {
+                    Section(copy("Active list places", "目前清單地點", "当前清单地点", "選択中リストの場所", "선택한 리스트 장소")) {
+                        if sortedOutingItems.isEmpty {
+                            Text(copy("No places in this shared list yet.", "這份共同清單還沒有地點。", "这份共享清单还没有地点。", "この共有リストにはまだ場所がありません。", "이 공유 리스트에 아직 장소가 없어요."))
+                                .font(.caption)
+                                .foregroundStyle(EditsPalette.muted)
+                        } else {
+                            ForEach(sortedOutingItems) { item in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(item.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(EditsPalette.ink)
+                                                .lineLimit(1)
+                                            if item.isOverlapping || item.overlapCount >= 2 {
+                                                collaborativeOverlapBadge(count: item.overlapCount)
+                                            }
+                                        }
+                                        if !item.subtitle.isEmpty {
+                                            Text(item.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(EditsPalette.muted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    collaborativeHeartVoteButton(for: item)
+                                    if outing.canDelete(item) {
+                                        Button(role: .destructive) {
+                                            SaveHaptics.tap()
+                                            performOutingAction { await outing.deleteItem(itemID: item.id) }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundStyle(EditsPalette.muted)
+                                                .frame(width: 44, height: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(copy("Remove place", "移除地點", "移除地点", "場所を削除", "장소 삭제"))
+                                        .accessibilityIdentifier("live.team.item.delete.\(item.id.uuidString)")
+                                    }
+                                }
+                                .accessibilityIdentifier("live.team.item.\(item.id.uuidString)")
+                            }
+                        }
+
+                        Button {
+                            SaveHaptics.tap()
+                            Task { await cloneCollaborativeListToMyMap(listID: selectedListID) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "map.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(isCloningCollaborativeList
+                                     ? copy("Saving to my map…", "正在收進我的地圖…", "正在收进我的地图…", "マイマップに保存中…", "내 지도에 저장 중…")
+                                     : copy("Save to my map", "收進我的地圖", "收进我的地图", "マイマップに保存", "내 지도에 저장"))
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .foregroundStyle(EditsPalette.ink)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }
+                        .disabled(isCloningCollaborativeList || sortedOutingItems.isEmpty)
+                        .accessibilityIdentifier("live.team.cloneToMyMap")
+
+                        if let collaborativeCloneFeedback {
+                            Text(collaborativeCloneFeedback)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(EditsPalette.muted)
+                                .accessibilityIdentifier("live.team.cloneFeedback")
+                        }
+
+                        Button {
+                            SaveHaptics.tap()
+                            collaborativeCloneFeedback = nil
+                            performOutingAction { await outing.selectList(nil) }
+                        } label: {
+                            Text(copy("Return to personal map", "返回個人地圖", "返回个人地图", "個人マップに戻る", "개인 지도로 돌아가기"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(EditsPalette.muted)
+                                .frame(minHeight: 44, alignment: .leading)
+                        }
+                        .accessibilityIdentifier("live.team.clearActiveList")
+                    }.listRowBackground(EditsPalette.card)
+
                     Section(copy("Members", "已加入成員", "已加入成员", "メンバー", "멤버")) {
                         ForEach(outing.members) { member in
                             Label(member.displayName, systemImage: member.role == .owner ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
@@ -4263,7 +4378,7 @@ struct LivePlanningMapRoot: View {
                     }
                     .disabled(joinCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || outing.isWorking)
                 }.listRowBackground(EditsPalette.card)
-                Text(copy("Places sync to the shared list. You arrange this route; it does not cast votes for friends.", "共同清單會同步地點；此版本由你安排路線，不會代替朋友投票。", "共享清单会同步地点；此版本由你安排路线，不会代替朋友投票。", "場所は共有リストに同期されます。ルートの組み立てはあなたが行い、友だちの代わりに投票することはありません。", "장소는 공유 리스트에 동기화됩니다. 경로는 직접 구성하며 친구를 대신해 투표하지 않아요."))
+                Text(copy("Tap the heart to vote on shared spots. Places saved by 2+ people highlight automatically.", "點擊愛心可幫地點投票；雙方都存的地點會自動標示重疊徽章。", "点击爱心可为地点投票；双方都存的地点会自动标出重叠徽章。", "ハートをタップして投票できます。2人以上が保存した場所は自動でハイライトされます。", "하트를 눌러 장소에 투표할 수 있어요. 2명 이상 저장한 장소는 자동으로 강조돼요."))
                     .font(.caption).foregroundStyle(EditsPalette.muted)
             }.scrollContentBackground(.hidden)
                 .background(EditsPalette.canvas)
@@ -4274,6 +4389,142 @@ struct LivePlanningMapRoot: View {
         .preferredColorScheme(.light)
         .tint(EditsPalette.ink)
         .foregroundStyle(EditsPalette.ink)
+    }
+
+    private func collaborativeOverlapBadge(count: Int) -> some View {
+        let label = count > 2
+            ? copy("\(count) saved", "\(count) 人都存", "\(count) 人都存", "\(count)人が保存", "\(count)명 저장")
+            : copy("Both saved", "雙方都存", "双方都存", "どちらも保存", "둘 다 저장")
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(EditsPalette.accent)
+                .frame(width: 6, height: 6)
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(EditsPalette.ink)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(EditsPalette.canvas, in: Capsule())
+        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.5))
+        .accessibilityIdentifier("live.team.overlapBadge")
+    }
+
+    private func collaborativeHeartVoteButton(for item: SaveListItem) -> some View {
+        Button {
+            SaveHaptics.select()
+            performOutingAction { await outing.toggleVote(itemID: item.id) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: item.viewerVoted ? "heart.fill" : "heart")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(item.viewerVoted ? EditsPalette.accent : EditsPalette.muted)
+                Text("\(item.voteCount)")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(EditsPalette.ink)
+            }
+            .padding(.horizontal, 10)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(EditsPalette.canvas, in: Capsule())
+            .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .disabled(outing.pendingVoteItemIDs.contains(item.id))
+        .accessibilityLabel(
+            item.viewerVoted
+                ? copy("Remove heart vote, \(item.voteCount) votes", "取消愛心投票，目前 \(item.voteCount) 票", "取消爱心投票，当前 \(item.voteCount) 票", "ハート投票を取り消す、現在 \(item.voteCount) 票", "하트 투표 취소, 현재 \(item.voteCount)표")
+                : copy("Vote with heart, \(item.voteCount) votes", "愛心投票，目前 \(item.voteCount) 票", "爱心投票，当前 \(item.voteCount) 票", "ハートで投票、現在 \(item.voteCount) 票", "하트로 투표, 현재 \(item.voteCount)표")
+        )
+        .accessibilityIdentifier("live.team.vote.\(item.id.uuidString)")
+    }
+
+    private func collaborativeVenueRow(item: SaveListItem) -> some View {
+        let symbol = (item.category ?? .food).iconName
+        return HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(EditsPalette.ink)
+                .frame(width: 42, height: 42)
+                .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(item.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .lineLimit(1)
+                    if item.isOverlapping || item.overlapCount >= 2 {
+                        collaborativeOverlapBadge(count: item.overlapCount)
+                    }
+                }
+                Text(item.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(EditsPalette.muted)
+                    .lineLimit(2)
+                Text(item.addedByDisplayName)
+                    .font(.caption2)
+                    .foregroundStyle(EditsPalette.muted)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        .padding(10)
+        .background(EditsPalette.canvas, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(EditsPalette.hairline, lineWidth: 0.75)
+        )
+    }
+
+    @MainActor
+    private func cloneCollaborativeListToMyMap(listID: UUID) async {
+        guard !isCloningCollaborativeList, sessionIsCurrent else { return }
+        isCloningCollaborativeList = true
+        collaborativeCloneFeedback = nil
+        defer { isCloningCollaborativeList = false }
+        do {
+            let result = try await mapVM.cloneCollaborativeListToMyMap(listID: listID)
+            if result.overCap > 0 {
+                SaveHaptics.warning()
+                let capLimit = result.limit ?? SAVEProAccessPolicy.freeSavedPlaceLimit
+                collaborativeCloneFeedback = copy(
+                    "Saved \(result.newlySaved) spots (\(result.alreadySaved) already saved). \(result.overCap) exceeded the \(capLimit)-place free cap.",
+                    "已收進 \(result.newlySaved) 個地點（\(result.alreadySaved) 個已在你的地圖），另有 \(result.overCap) 個超過免費 \(capLimit) 點上限。",
+                    "已收进 \(result.newlySaved) 个地点（\(result.alreadySaved) 个已在你的地图），另有 \(result.overCap) 个超过免费 \(capLimit) 点上限。",
+                    "\(result.newlySaved) 件を保存しました（\(result.alreadySaved) 件は保存済み）。\(result.overCap) 件は無料上限 \(capLimit) 件を超えています。",
+                    "\(result.newlySaved)곳 저장 완료(\(result.alreadySaved)곳 이미 저장됨). \(result.overCap)곳은 무료 \(capLimit)곳 한도를 초과했어요."
+                )
+            } else if result.newlySaved > 0 {
+                SaveHaptics.select()
+                collaborativeCloneFeedback = copy(
+                    "Saved \(result.newlySaved) \(result.newlySaved == 1 ? "spot" : "spots") to your map.",
+                    "已將 \(result.newlySaved) 個地點收進你的地圖。",
+                    "已将 \(result.newlySaved) 个地点收进你的地图。",
+                    "\(result.newlySaved) 件をマイマップに保存しました。",
+                    "\(result.newlySaved)곳을 내 지도에 저장했어요."
+                )
+            } else {
+                collaborativeCloneFeedback = copy(
+                    "All spots in this list are already on your map.",
+                    "這份清單的地點都已經在你的地圖裡了。",
+                    "这份清单的地点都已经在你的地图里了。",
+                    "このリストの場所はすべてマイマップに保存済みです。",
+                    "이 리스트의 장소는 모두 내 지도에 이미 저장되어 있어요."
+                )
+            }
+        } catch {
+            SaveHaptics.warning()
+            collaborativeCloneFeedback = copy(
+                "Couldn’t save this list to your map right now. Try again.",
+                "暫時無法收進我的地圖，請稍後再試。",
+                "暂时无法收进我的地图，请稍后再试。",
+                "現在マイマップに保存できませんでした。もう一度お試しください。",
+                "지금은 내 지도에 저장할 수 없어요. 다시 시도해 주세요."
+            )
+        }
     }
 
     private func venueRow(name: String, address: String, symbol: String, suffix: String) -> some View {

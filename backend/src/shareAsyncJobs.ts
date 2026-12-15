@@ -16,7 +16,10 @@ import {
 } from "./publicUrlExtractionCache.js";
 import { analyzeSocialCaption } from "./socialSemanticExtraction.js";
 import { runSourceSearchRecovery, type SourceSearchOutput } from "./sourceSearchWorker.js";
-import { shareExtensionAnalysisResponse } from "./shareExtensionSessions.js";
+import {
+  shareAnalysisMatchesAsyncInput,
+  shareExtensionAnalysisResponse,
+} from "./shareExtensionSessions.js";
 
 export const SHARE_ASYNC_JOB_STATUSES = [
   "queued",
@@ -65,6 +68,8 @@ const ALLOWED_CREATE_KEYS = new Set([
   "ocrText",
   "idempotency_key",
   "idempotencyKey",
+  "foreground_analysis_id",
+  "foregroundAnalysisId",
 ]);
 
 export class ShareAsyncJobError extends Error {
@@ -89,6 +94,7 @@ export type ShareAsyncJobCreateInput = {
   caption?: string;
   ocrText?: string;
   idempotencyKey?: string;
+  foregroundAnalysisId?: string;
 };
 
 export type ShareAsyncJobRecord = {
@@ -121,8 +127,37 @@ export type ShareAsyncExtractionExecutor = (input: {
   sourceUrl: string;
   caption?: string;
   ocrText?: string;
+  foregroundAnalysisId?: string;
+  idempotencyKey?: string;
   signal: AbortSignal;
 }) => Promise<Record<string, unknown>>;
+
+export type ShareAsyncForegroundReuseResult =
+  | { kind: "reused"; payload: Record<string, unknown> }
+  | { kind: "none"; reuseAnalysisId?: string };
+
+export type ShareAsyncForegroundReuser = (input: {
+  jobId: string;
+  userId: string;
+  ownerSubject?: string;
+  sourceUrl: string;
+  caption?: string;
+  ocrText?: string;
+  foregroundAnalysisId?: string;
+  idempotencyKey?: string;
+  signal: AbortSignal;
+}) => Promise<ShareAsyncForegroundReuseResult>;
+
+export type InFlightForegroundShareAnalysis = {
+  userId: string;
+  sessionId: string;
+  analysisId: string;
+  requestHash: string;
+  sourceUrl: string;
+  caption?: string;
+  ocrText?: string;
+  promise: Promise<Record<string, unknown>>;
+};
 
 type QueryResult = { rows: Array<Record<string, unknown>>; rowCount?: number | null };
 type Queryable = { query(sql: string, values?: unknown[]): Promise<QueryResult> };
@@ -249,11 +284,28 @@ export function normalizeShareAsyncJobCreateInput(
     throw new ShareAsyncJobError(400, "Invalid idempotency_key format");
   }
 
+  if (
+    body.foreground_analysis_id !== undefined
+    && body.foregroundAnalysisId !== undefined
+    && body.foreground_analysis_id !== body.foregroundAnalysisId
+  ) {
+    throw new ShareAsyncJobError(400, "Conflicting foreground_analysis_id fields");
+  }
+  const rawForegroundId = body.foreground_analysis_id ?? body.foregroundAnalysisId;
+  let foregroundAnalysisId: string | undefined;
+  if (rawForegroundId !== undefined && rawForegroundId !== null) {
+    if (typeof rawForegroundId !== "string" || !UUID_PATTERN.test(rawForegroundId.trim())) {
+      throw new ShareAsyncJobError(400, "Invalid foreground_analysis_id");
+    }
+    foregroundAnalysisId = rawForegroundId.trim().toLowerCase();
+  }
+
   return {
     sourceUrl: parsedUrl.href,
     ...(typeof caption === "string" ? { caption } : {}),
     ...(typeof ocrText === "string" ? { ocrText } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    ...(foregroundAnalysisId !== undefined ? { foregroundAnalysisId } : {}),
   };
 }
 
@@ -580,6 +632,9 @@ export class ShareAsyncJobRunner {
         : job.idempotencyKey !== null
           ? { idempotencyKey: job.idempotencyKey }
           : {}),
+      ...(input?.foregroundAnalysisId !== undefined
+        ? { foregroundAnalysisId: input.foregroundAnalysisId }
+        : {}),
     };
 
     const promise = this.executeInternal(job, effectiveInput).finally(() => {
@@ -646,6 +701,8 @@ export class ShareAsyncJobRunner {
           sourceUrl: input.sourceUrl,
           caption: input.caption,
           ocrText: input.ocrText,
+          foregroundAnalysisId: input.foregroundAnalysisId,
+          idempotencyKey: input.idempotencyKey,
           signal,
         }),
         this.timeoutMs,
@@ -715,6 +772,73 @@ export class ShareAsyncJobRunner {
   }
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new ShareAsyncJobError(408, "Share async extraction aborted", "timeout"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new ShareAsyncJobError(408, "Share async extraction aborted", "timeout"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export function createForegroundShareAnalysisReuser(deps: {
+  inFlight: ReadonlyMap<string, InFlightForegroundShareAnalysis>;
+  findOwnerAnalysis: (
+    userId: string,
+    analysisId: string,
+  ) => Promise<{ sessionId: string; requestHash: string; status: string; response: Record<string, unknown> | null } | null>;
+}): ShareAsyncForegroundReuser {
+  return async ({
+    userId,
+    sourceUrl,
+    caption,
+    ocrText,
+    foregroundAnalysisId,
+    idempotencyKey,
+    signal,
+  }) => {
+    const candidateId = foregroundAnalysisId
+      ?? (idempotencyKey && UUID_PATTERN.test(idempotencyKey) ? idempotencyKey.toLowerCase() : undefined);
+    if (!candidateId) return { kind: "none" };
+
+    const active = deps.inFlight.get(`${userId}:${candidateId}`);
+    if (
+      active
+      && active.sourceUrl === sourceUrl
+      && (active.caption ?? "").trim() === (caption ?? "").trim()
+      && (active.ocrText ?? "").trim() === (ocrText ?? "").trim()
+    ) {
+      const payload = await raceWithAbort(active.promise, signal);
+      return { kind: "reused", payload };
+    }
+
+    const stored = await deps.findOwnerAnalysis(userId, candidateId);
+    if (!stored || !shareAnalysisMatchesAsyncInput(stored.requestHash, { sourceUrl, caption, ocrText })) {
+      return { kind: "none" };
+    }
+    if (stored.status === "completed" && stored.response) {
+      return { kind: "reused", payload: stored.response };
+    }
+    if (stored.status === "failed") {
+      throw new ShareAsyncJobError(502, "Foreground share analysis failed", "extraction_failed");
+    }
+    return { kind: "none", reuseAnalysisId: candidateId };
+  };
+}
+
 export function createShareAsyncExtractionExecutor(deps: {
   analysisUsageStore: AnalysisUsageStore;
   ownerCacheForUser: (userId: string) => Parameters<typeof composeLayeredExtractionCache>[0]["ownerCache"];
@@ -722,10 +846,30 @@ export function createShareAsyncExtractionExecutor(deps: {
   search: NonNullable<Parameters<typeof analyzeSocialCaption>[1]>["search"];
   lookupSavedPlaceIds: (userId: string, verifiedPlaceIds: string[]) => Promise<ReadonlySet<string> | undefined>;
   runRecovery?: typeof runSourceSearchRecovery;
+  reuseForegroundAnalysis?: ShareAsyncForegroundReuser;
 }): ShareAsyncExtractionExecutor {
   const executeRecovery = deps.runRecovery ?? runSourceSearchRecovery;
-  return async ({ jobId, userId, ownerSubject, sourceUrl, caption, ocrText, signal }) => {
-    let analysisId = jobId;
+  return async ({ jobId, userId, ownerSubject, sourceUrl, caption, ocrText, foregroundAnalysisId, idempotencyKey, signal }) => {
+    let reuseAnalysisId: string | undefined;
+    if (deps.reuseForegroundAnalysis) {
+      const reused = await deps.reuseForegroundAnalysis({
+        jobId,
+        userId,
+        ownerSubject,
+        sourceUrl,
+        caption,
+        ocrText,
+        foregroundAnalysisId,
+        idempotencyKey,
+        signal,
+      });
+      if (reused.kind === "reused") {
+        return reused.payload;
+      }
+      reuseAnalysisId = reused.reuseAnalysisId;
+    }
+
+    let analysisId = reuseAnalysisId ?? jobId;
     let usageStarted = false;
     let usageFinished = false;
     const finishUsage = async (
@@ -750,6 +894,23 @@ export function createShareAsyncExtractionExecutor(deps: {
         await deps.analysisUsageStore.start(userId, analysisId, false, false);
       } catch (error) {
         if (error instanceof AnalysisControlError && error.code === "analysis_closed") {
+          if (reuseAnalysisId && deps.reuseForegroundAnalysis) {
+            const retried = await deps.reuseForegroundAnalysis({
+              jobId,
+              userId,
+              ownerSubject,
+              sourceUrl,
+              caption,
+              ocrText,
+              foregroundAnalysisId: reuseAnalysisId,
+              idempotencyKey,
+              signal,
+            });
+            if (retried.kind === "reused") {
+              return retried.payload;
+            }
+            throw new ShareAsyncJobError(502, "Foreground share analysis already closed", "extraction_failed");
+          }
           analysisId = randomUUID();
           await deps.analysisUsageStore.start(userId, analysisId, false, true);
         } else {

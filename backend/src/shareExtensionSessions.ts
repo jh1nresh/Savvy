@@ -109,12 +109,28 @@ export function shareTokenHash(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
-export function shareAnalysisInputHash(input: ShareExtensionAnalyzeInput): string {
+export function shareAnalysisInputHash(input: Omit<ShareExtensionAnalyzeInput, "analysisId">): string {
   return createHash("sha256").update(JSON.stringify({
     source_url: input.sourceUrl,
     caption: input.caption ?? null,
     ...(input.ocrText === undefined ? {} : { ocr_text: input.ocrText }),
   }), "utf8").digest("hex");
+}
+
+export function shareAnalysisMatchesAsyncInput(
+  requestHash: string,
+  input: { sourceUrl: string; caption?: string; ocrText?: string },
+): boolean {
+  if (requestHash === shareAnalysisInputHash(input)) return true;
+  if (input.caption === undefined) {
+    const emptyCaptionHash = shareAnalysisInputHash({
+      sourceUrl: input.sourceUrl,
+      caption: "",
+      ...(input.ocrText === undefined ? {} : { ocrText: input.ocrText }),
+    });
+    if (requestHash === emptyCaptionHash) return true;
+  }
+  return false;
 }
 
 export function normalizeShareInstallationId(value: unknown): string {
@@ -290,6 +306,36 @@ export class ShareExtensionSessionStore {
        where session_id=$1 and analysis_id=$2 and request_hash=$3 and status='pending'`,
       [sessionId, analysisId, requestHash],
     );
+  }
+
+  async findOwnerAnalysis(
+    ownerId: string,
+    analysisId: string,
+  ): Promise<{ sessionId: string; requestHash: string; status: string; response: Record<string, unknown> | null } | null> {
+    const normalizedId = analysisId.trim().toLowerCase();
+    if (!ownerId.trim() || !uuidPattern.test(normalizedId)) return null;
+    const result = await this.pool.query(
+      `/* share-extension:analysis-owner-lookup */
+       select a.session_id, a.request_hash, a.status, a.response
+       from share_extension_analyses a
+       join share_extension_sessions s on s.id = a.session_id
+       where a.analysis_id = $1 and s.owner_id = $2
+       limit 1`,
+      [normalizedId, ownerId],
+    );
+    const row = result.rows[0];
+    if (!row || typeof row.session_id !== "string" || typeof row.request_hash !== "string" || typeof row.status !== "string") {
+      return null;
+    }
+    const response = row.response && typeof row.response === "object" && !Array.isArray(row.response)
+      ? row.response as Record<string, unknown>
+      : null;
+    return {
+      sessionId: row.session_id,
+      requestHash: row.request_hash,
+      status: row.status,
+      response,
+    };
   }
 }
 

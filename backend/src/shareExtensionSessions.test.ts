@@ -7,6 +7,7 @@ import {
   isValidShareSessionTokenFormat,
   normalizeShareAnalyzeInput,
   shareAnalysisInputHash,
+  shareAnalysisMatchesAsyncInput,
   shareExtensionAnalysisResponse,
   shareExtensionSessionTTLMillis,
   shareTokenHash,
@@ -84,6 +85,13 @@ class FakeSharePool {
       const row = this.analyses.get(String(values[1]));
       if (row && row.session_id === values[0] && row.request_hash === values[2] && row.status === "pending") row.status = "failed";
       return { rows: [], rowCount: row ? 1 : 0 };
+    }
+    if (sql.includes("share-extension:analysis-owner-lookup")) {
+      const [analysisId, ownerId] = values as [string, string];
+      const row = this.analyses.get(analysisId);
+      if (!row) return { rows: [], rowCount: 0 };
+      const session = this.sessions.find(item => item.id === row.session_id && item.owner_id === ownerId);
+      return { rows: session ? [row] : [], rowCount: session ? 1 : 0 };
     }
     throw new Error(`Unexpected SQL: ${sql}`);
   }
@@ -667,4 +675,41 @@ test("mediaRecoveryTimeoutMs bounds OCR and video semantic analysis and preserve
   } finally {
     for (const timer of timers) clearTimeout(timer);
   }
+});
+
+test("findOwnerAnalysis scopes lookup by owner and matches empty-caption async handoff inputs", async () => {
+  const pool = new FakeSharePool();
+  const store = new ShareExtensionSessionStore(pool as any);
+  const { session: sessionA } = await store.issue("profile-a", "did:privy:a", randomUUID());
+  const { session: sessionB } = await store.issue("profile-b", "did:privy:b", randomUUID());
+  const analysisId = randomUUID();
+  const input = normalizeShareAnalyzeInput({
+    source_url: "https://www.instagram.com/reel/empty-caption/",
+    caption: "",
+    analysis_id: analysisId,
+  });
+  const hash = shareAnalysisInputHash(input);
+  await store.claimAnalysis(sessionA.id, analysisId, hash);
+  const payload = { owner_subject: "did:privy:a", candidates: [{ name: "Kissa" }], receipt: { output: "review_candidate" } };
+  await store.completeAnalysis(sessionA.id, analysisId, hash, payload);
+
+  const found = await store.findOwnerAnalysis("profile-a", analysisId);
+  assert.ok(found);
+  assert.equal(found.status, "completed");
+  assert.deepEqual(found.response, payload);
+  assert.equal(await store.findOwnerAnalysis("profile-b", analysisId), null, "other owner must not read analysis");
+  assert.equal(await store.findOwnerAnalysis(sessionB.ownerId, analysisId), null);
+
+  assert.equal(
+    shareAnalysisMatchesAsyncInput(found.requestHash, { sourceUrl: "https://instagram.com/reel/empty-caption/" }),
+    true,
+    "omitted async caption must match empty foreground caption",
+  );
+  assert.equal(
+    shareAnalysisMatchesAsyncInput(found.requestHash, {
+      sourceUrl: "https://instagram.com/reel/empty-caption/",
+      caption: "Different caption",
+    }),
+    false,
+  );
 });

@@ -1,10 +1,400 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 #if DEBUG
 import DebugBridgeCore
 import DebugBridgeUI
 #endif
+
+/// Pure mapper converting a completed async share job into `PendingReviewCandidate`
+/// rows for the existing `Plan to review` / `To review` confirmation flow.
+/// Never creates confirmed `Place` records directly.
+enum SaveAsyncJobReviewMapper {
+    static func reviewCandidates(
+        from job: ShareAsyncJobStatusResponse,
+        ownerSubject: String?,
+        now: Date = Date()
+    ) -> [PendingReviewCandidate] {
+        let sourceURL = job.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let caption = job.caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates = job.resolvedCandidates
+        return candidates.compactMap { candidate -> PendingReviewCandidate? in
+            let name = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            let quickFacts = candidate.quickFacts ?? (candidates.count == 1 ? job.quickFacts : nil)
+            let joinedHours: String? = {
+                if let weekday = quickFacts?.weekdayHours, !weekday.isEmpty {
+                    return weekday.joined(separator: "\n")
+                }
+                return quickFacts?.hoursSummary
+            }()
+            let periods: [SavePlaceOpeningPeriod]? = quickFacts?.openingPeriods?.map {
+                SavePlaceOpeningPeriod(day: $0.day, openMinutes: $0.openMinutes, closeMinutes: $0.closeMinutes)
+            }
+            var evidence = candidate.evidence
+            let dishes = candidate.sanitizedDishes
+            if !dishes.isEmpty {
+                let dishLine = "Must-order dishes: \(dishes.joined(separator: ", "))"
+                if !evidence.contains(dishLine) { evidence.append(dishLine) }
+            }
+            let refreshedAt: Date? = (joinedHours != nil || periods?.isEmpty == false || quickFacts?.reservable != nil || quickFacts?.bookingUrl != nil) ? now : nil
+            return PendingReviewCandidate(
+                ownerSubject: ownerSubject,
+                candidateName: name,
+                address: candidate.address,
+                category: candidate.category,
+                latitude: candidate.isVerified ? candidate.latitude : nil,
+                longitude: candidate.isVerified ? candidate.longitude : nil,
+                sourceURL: sourceURL?.isEmpty == false ? sourceURL : nil,
+                sourceText: caption?.isEmpty == false ? caption : nil,
+                evidence: evidence,
+                confidence: candidate.confidence,
+                missingInfo: candidate.missingInfo + ["User confirmation before saving as Map Stamp"],
+                savedAt: now,
+                isSourceOnly: false,
+                reviewState: "unresolved_place_candidate",
+                googlePlaceId: candidate.placeId,
+                googleTypes: candidate.types ?? [],
+                openingHours: joinedHours,
+                weekdayHours: quickFacts?.weekdayHours,
+                openingPeriods: periods,
+                reservable: quickFacts?.reservable,
+                bookingUrl: quickFacts?.bookingUrl,
+                bookingProvider: quickFacts?.bookingProvider,
+                hoursRefreshedAt: refreshedAt
+            )
+        }
+    }
+}
+
+protocol SavePushTokenTransport {
+    func registerDevicePushToken(_ deviceToken: String, platform: String, environment: String) async throws
+    func unregisterDevicePushToken(_ deviceToken: String) async throws
+}
+
+extension SupabaseService: SavePushTokenTransport {}
+
+/// Coordinates APNs device-token registration against `POST/DELETE /v0/devices/push-token`
+/// while degrading cleanly on unsigned simulator builds when APNs registration fails.
+@MainActor
+final class SavePushTokenCoordinator {
+    static let shared = SavePushTokenCoordinator()
+
+    enum NotificationRegistrationAction: Equatable {
+        case requestAuthorizationThenRegister
+        case registerImmediately
+        case skip
+    }
+
+    private(set) var lastDeviceTokenHex: String?
+    private(set) var lastRegisteredPair: (userId: String, token: String)?
+    private var inFlightRegistration: (id: UUID, userId: String, token: String, task: Task<Void, Never>)?
+    private var unregisteringUserIds: Set<String> = []
+
+    static var apnsEnvironment: String {
+#if DEBUG
+        return "sandbox"
+#else
+        return "production"
+#endif
+    }
+
+    static func hexToken(from data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func registrationAction(
+        for status: UNAuthorizationStatus,
+        isAuthenticated: Bool,
+        isReviewerDemo: Bool,
+        isUITest: Bool
+    ) -> NotificationRegistrationAction {
+        guard isAuthenticated, !isReviewerDemo, !isUITest else { return .skip }
+        switch status {
+        case .notDetermined:
+            return .requestAuthorizationThenRegister
+        case .authorized, .provisional, .ephemeral:
+            return .registerImmediately
+        case .denied:
+            return .skip
+        @unknown default:
+            return .skip
+        }
+    }
+
+    func requestAuthorizationAndRegisterIfNeeded(
+        notificationCenter: UNUserNotificationCenter = .current(),
+        application: UIApplication = .shared,
+        isUITest: Bool = ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--uitest") || $0 == "UI_TESTING" })
+    ) async {
+        let auth = PrivyAuthService.shared
+        let isAuthenticated: Bool = {
+            if case .authenticated = auth.authState { return auth.currentUserId != nil }
+            return false
+        }()
+        let settings = await notificationCenter.notificationSettings()
+        switch Self.registrationAction(
+            for: settings.authorizationStatus,
+            isAuthenticated: isAuthenticated,
+            isReviewerDemo: auth.isReviewerDemo,
+            isUITest: isUITest
+        ) {
+        case .requestAuthorizationThenRegister:
+            do {
+                let granted = try await notificationCenter.requestAuthorization(options: [.alert, .badge, .sound])
+                if granted {
+                    application.registerForRemoteNotifications()
+                }
+            } catch {
+                print("Savvy notification authorization failed: \(error.localizedDescription)")
+            }
+        case .registerImmediately:
+            application.registerForRemoteNotifications()
+        case .skip:
+            break
+        }
+    }
+
+    func didReceiveDeviceToken(_ tokenData: Data, triggerSync: Bool = true) {
+        let hex = Self.hexToken(from: tokenData)
+        guard !hex.isEmpty else { return }
+        lastDeviceTokenHex = hex
+        if triggerSync {
+            Task { await syncIfAuthenticated() }
+        }
+    }
+
+    func syncIfAuthenticated(
+        userId overrideUserId: String? = nil,
+        isAuthenticated overrideAuthenticated: Bool? = nil,
+        isReviewerDemo overrideReviewerDemo: Bool? = nil,
+        service: any SavePushTokenTransport = SupabaseService.shared
+    ) async {
+        let auth = PrivyAuthService.shared
+        let authenticated: Bool = overrideAuthenticated ?? {
+            if case .authenticated = auth.authState { return true }
+            return false
+        }()
+        let reviewerDemo = overrideReviewerDemo ?? auth.isReviewerDemo
+        let resolvedUserId = overrideUserId ?? auth.currentUserId
+        guard authenticated,
+              !reviewerDemo,
+              let userId = resolvedUserId,
+              !unregisteringUserIds.contains(userId),
+              let token = lastDeviceTokenHex else {
+            return
+        }
+        if let pending = inFlightRegistration {
+            if pending.userId == userId, pending.token == token {
+                await pending.task.value
+                return
+            }
+            await pending.task.value
+            guard !unregisteringUserIds.contains(userId), lastDeviceTokenHex == token else { return }
+        }
+        if let pair = lastRegisteredPair, pair.userId == userId, pair.token == token {
+            return
+        }
+        let regID = UUID()
+        let regTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.inFlightRegistration?.id == regID {
+                    self?.inFlightRegistration = nil
+                }
+            }
+            do {
+                try await service.registerDevicePushToken(token, platform: "ios", environment: Self.apnsEnvironment)
+                self?.lastRegisteredPair = (userId: userId, token: token)
+            } catch {
+                print("Savvy APNs token registration skipped: \(error.localizedDescription)")
+            }
+        }
+        inFlightRegistration = (id: regID, userId: userId, token: token, task: regTask)
+        await regTask.value
+    }
+
+    func unregisterCurrentTokenIfNeeded(
+        expectedUserId: String? = nil,
+        service: any SavePushTokenTransport = SupabaseService.shared
+    ) async {
+        if let expectedUserId {
+            unregisteringUserIds.insert(expectedUserId)
+        }
+        defer {
+            if let expectedUserId {
+                unregisteringUserIds.remove(expectedUserId)
+            }
+        }
+        // Drain any in-flight registration POST for this account before evaluating
+        // `lastRegisteredPair`, while the signing-out user's credentials are still valid.
+        var drainedIDs: Set<UUID> = []
+        while let pending = inFlightRegistration,
+              !drainedIDs.contains(pending.id),
+              expectedUserId == nil || pending.userId == expectedUserId {
+            drainedIDs.insert(pending.id)
+            await pending.task.value
+        }
+        guard let pair = lastRegisteredPair else { return }
+        if let expectedUserId, pair.userId != expectedUserId { return }
+        lastRegisteredPair = nil
+        do {
+            try await service.unregisterDevicePushToken(pair.token)
+        } catch {
+            print("Savvy APNs token unregistration skipped: \(error.localizedDescription)")
+        }
+    }
+
+    func clearRegistrationIfMatches(userId: String) {
+        if lastRegisteredPair?.userId == userId {
+            lastRegisteredPair = nil
+        }
+    }
+
+#if DEBUG
+    func resetForTesting() {
+        lastDeviceTokenHex = nil
+        lastRegisteredPair = nil
+        inFlightRegistration = nil
+        unregisteringUserIds.removeAll()
+    }
+#endif
+}
+
+final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    private weak var chainedNotificationDelegate: (any UNUserNotificationCenterDelegate)?
+
+    enum NotificationTapRoute: Equatable {
+        case asyncReviewJob(URL)
+        case nearbyWakeup(UUID)
+        case unhandled
+    }
+
+    /// Cold-launch buffer for APNs `share_async_job_ready` notification taps that arrive
+    /// before SwiftUI attaches `.onReceive(SaveReviewJobNotification.didReceiveDeepLinkURL)`.
+    @MainActor
+    private(set) static var pendingReviewJobDeepLinkURL: URL?
+
+    @MainActor
+    static func bufferReviewJobDeepLink(_ url: URL) {
+        pendingReviewJobDeepLinkURL = url
+    }
+
+    @MainActor
+    static func consumePendingReviewJobDeepLinkURL() -> URL? {
+        defer { pendingReviewJobDeepLinkURL = nil }
+        return pendingReviewJobDeepLinkURL
+    }
+
+    static func presentationOptions(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions? {
+        if (userInfo["type"] as? String) == "share_async_job_ready" {
+            return [.banner, .list, .sound]
+        }
+        if SaveNearbyWakeupPayload(userInfo: userInfo) != nil {
+            return [.banner, .list, .sound]
+        }
+        return nil
+    }
+
+    static func resolveNotificationTapRoute(
+        userInfo: [AnyHashable: Any],
+        actionIdentifier: String
+    ) -> NotificationTapRoute {
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else {
+            return .unhandled
+        }
+        if let raw = userInfo["deepLink"] as? String,
+           let url = URL(string: raw),
+           ShareAsyncJobDeepLink.jobID(from: url) != nil {
+            return .asyncReviewJob(url)
+        }
+        if let jobID = userInfo["jobId"] as? String,
+           let url = ShareAsyncJobDeepLink.url(for: jobID) {
+            return .asyncReviewJob(url)
+        }
+        if let wakeupPayload = SaveNearbyWakeupPayload(userInfo: userInfo) {
+            return .nearbyWakeup(wakeupPayload.placeID)
+        }
+        return .unhandled
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        let center = UNUserNotificationCenter.current()
+        if let existing = center.delegate, existing !== self {
+            chainedNotificationDelegate = existing
+        }
+        center.delegate = self
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task { @MainActor in
+            SavePushTokenCoordinator.shared.didReceiveDeviceToken(deviceToken)
+        }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // Unsigned simulator builds and denied permissions land here cleanly without crashing.
+        print("Savvy APNs registration unavailable: \(error.localizedDescription)")
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let userInfo = notification.request.content.userInfo
+        if let options = Self.presentationOptions(for: userInfo) {
+            completionHandler(options)
+            return
+        }
+        if let chained = chainedNotificationDelegate,
+           chained.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
+            chained.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
+            return
+        }
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        switch Self.resolveNotificationTapRoute(userInfo: userInfo, actionIdentifier: response.actionIdentifier) {
+        case .asyncReviewJob(let deepLinkURL):
+            Task { @MainActor in
+                Self.bufferReviewJobDeepLink(deepLinkURL)
+                NotificationCenter.default.post(
+                    name: SaveReviewJobNotification.didReceiveDeepLinkURL,
+                    object: deepLinkURL
+                )
+            }
+            completionHandler()
+            return
+        case .nearbyWakeup:
+            if let wakeupPayload = SaveNearbyWakeupPayload(userInfo: userInfo) {
+                Task { @MainActor in
+                    SaveNearbyWakeupManager.shared.handleNotificationTap(userInfo: wakeupPayload.userInfo)
+                }
+            }
+            completionHandler()
+            return
+        case .unhandled:
+            break
+        }
+        if let chained = chainedNotificationDelegate,
+           chained.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))) {
+            chained.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
+            return
+        }
+        completionHandler()
+    }
+}
 
 private struct DeferredAccountScopedLink: Equatable {
     let id: UUID
@@ -151,6 +541,7 @@ nonisolated enum SaveFirstPlaceSavedNotification {
 
 @main
 struct SaveApp: App {
+    @UIApplicationDelegateAdaptor(SaveAppDelegate.self) private var appDelegate
     @StateObject private var authService = PrivyAuthService.shared
     @StateObject private var languageSettings: AppLanguageSettings
     @Environment(\.scenePhase) private var scenePhase
@@ -223,6 +614,7 @@ struct SaveApp: App {
             diskCapacity: 200 * 1024 * 1024
         )
         SaveFunnelAnalytics.shared.track(.appFirstOpen)
+        SaveNearbyWakeupNotificationDelegate.shared.install()
 #if DEBUG
         DebugBridgeUIWiring.installAll()
         DebugBridgeManager.shared.start(
@@ -321,6 +713,11 @@ struct SaveApp: App {
             }
         }
         .onOpenURL(perform: handleIncomingURL)
+        .onReceive(NotificationCenter.default.publisher(for: SaveReviewJobNotification.didReceiveDeepLinkURL)) { notification in
+            let buffered = SaveAppDelegate.consumePendingReviewJobDeepLinkURL()
+            guard let url = (notification.object as? URL) ?? buffered else { return }
+            handleIncomingURL(url)
+        }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             guard let url = activity.webpageURL else { return }
             handleIncomingURL(url)
@@ -514,6 +911,18 @@ struct SaveApp: App {
             return
         }
 #endif
+        if ShareAsyncJobDeepLink.jobID(from: url) != nil {
+            requiresShareConfirmation = false
+            deferredAccountScopedLink = DeferredAccountScopedLink(
+                id: UUID(),
+                url: url,
+                ownerGeneration: isCurrentAccountVerified ? authService.sessionGeneration : nil
+            )
+            accountScopedURLProcessingID = nil
+            processDeferredAccountURLIfVerified()
+            return
+        }
+
         if SaveSharedListPayload.isListLink(url) {
             guard let accepted = ClipListHandoff.acceptedListURL(
                 pending: PendingShareStore.load(),
@@ -579,6 +988,10 @@ struct SaveApp: App {
         verifiedAccountGeneration = verifiedGeneration
         if verifiedGeneration != nil {
             processDeferredAccountURLIfVerified()
+            Task {
+                await SavePushTokenCoordinator.shared.requestAuthorizationAndRegisterIfNeeded()
+                await SavePushTokenCoordinator.shared.syncIfAuthenticated(service: supabaseService)
+            }
         }
     }
 
@@ -593,6 +1006,7 @@ struct SaveApp: App {
         let currentUserId = authService.currentUserId
         lastAccountUserId = currentUserId
         postOnboardingPaywallReadyToPresent = false
+        SaveNearbyWakeupManager.shared.handleAccountChange(currentUserId: currentUserId)
         syncAuthenticatedFunnel()
         verifiedAccountGeneration = nil
         accountScopedURLProcessingID = nil
@@ -604,6 +1018,12 @@ struct SaveApp: App {
         openedReferral = nil
         linkErrorTitle = nil
         linkErrorMessage = nil
+        if previousUserId != currentUserId {
+            SharePartnerHandoffCache.clear()
+        }
+        if currentUserId == nil, let previousUserId {
+            SavePushTokenCoordinator.shared.clearRegistrationIfMatches(userId: previousUserId)
+        }
         guard ClipPlaceHandoff.shouldResetHandoffOnAccountChange(
             previousUserId: previousUserId,
             currentUserId: currentUserId
@@ -729,6 +1149,21 @@ struct SaveApp: App {
             deferredAccountScopedLink = link
         }
 
+        if let jobID = ShareAsyncJobDeepLink.jobID(from: link.url) {
+            let processingID = UUID()
+            let linkID = link.id
+            accountScopedURLProcessingID = processingID
+            Task {
+                await completeDeferredReviewJob(
+                    jobID: jobID,
+                    linkID: linkID,
+                    processingID: processingID,
+                    generation: generation
+                )
+            }
+            return
+        }
+
         if let target = SaveReferralLink.target(from: link.url) {
             let processingID = UUID()
             let linkID = link.id
@@ -773,6 +1208,119 @@ struct SaveApp: App {
         }
         if deferredAccountScopedLink?.id == link.id {
             deferredAccountScopedLink = nil
+        }
+    }
+
+    @MainActor
+    private func completeDeferredReviewJob(
+        jobID: String,
+        linkID: UUID,
+        processingID: UUID,
+        generation: Int
+    ) async {
+        var fetchedJob: ShareAsyncJobStatusResponse?
+        var fetchError: Error?
+        do {
+            fetchedJob = try await supabaseService.fetchShareAsyncJob(jobId: jobID)
+        } catch {
+            fetchError = error
+        }
+
+        guard accountScopedURLProcessingID == processingID else { return }
+        accountScopedURLProcessingID = nil
+        guard let link = deferredAccountScopedLink,
+              link.id == linkID,
+              link.ownerGeneration == generation,
+              isCurrentAccountVerified,
+              authService.sessionGeneration == generation,
+              ShareAsyncJobDeepLink.jobID(from: link.url) == jobID else {
+            if deferredAccountScopedLink?.id == linkID {
+                deferredAccountScopedLink = nil
+            }
+            return
+        }
+        deferredAccountScopedLink = nil
+
+        guard let job = fetchedJob else {
+            print("Savvy review-job fetch failed: \(fetchError?.localizedDescription ?? "unknown")")
+            linkErrorTitle = languageSettings.localized(
+                english: "Could not load review job",
+                traditionalChinese: "無法讀取背景解析結果",
+                simplifiedChinese: "无法读取后台解析结果",
+                japanese: "解析結果を読み込めませんでした",
+                korean: "분석 결과를 불러올 수 없어요"
+            )
+            linkErrorMessage = languageSettings.localized(
+                english: "This background analysis could not be loaded right now. Check your connection and try again.",
+                traditionalChinese: "目前無法載入這筆背景解析結果。請檢查網路後再試。",
+                simplifiedChinese: "目前无法加载这笔后台解析结果。请检查网络后再试。",
+                japanese: "現在このバックグラウンド解析を読み込めません。通信を確認してもう一度お試しください。",
+                korean: "지금은 백그라운드 분석 결과를 불러올 수 없어요. 연결을 확인하고 다시 시도해 주세요."
+            )
+            return
+        }
+
+        switch job.parsedStatus {
+        case .queued, .processing:
+            linkErrorTitle = languageSettings.localized(
+                english: "Still analyzing",
+                traditionalChinese: "仍在背景解析中",
+                simplifiedChinese: "仍在后台解析中",
+                japanese: "バックグラウンド解析中",
+                korean: "백그라운드 분석 중"
+            )
+            linkErrorMessage = languageSettings.localized(
+                english: "Savvy is still reading this post. We'll notify you as soon as places are ready to review.",
+                traditionalChinese: "Savvy 還在解析這篇內容，完成後會通知你到待確認清單核對。",
+                simplifiedChinese: "Savvy 还在解析这篇内容，完成后会通知你到待确认列表核对。",
+                japanese: "Savvy が投稿を解析しています。確認の準備ができたらお知らせします。",
+                korean: "Savvy가 게시물을 분석하고 있어요. 확인 준비가 되면 알려드릴게요."
+            )
+            return
+        case .failed:
+            linkErrorTitle = languageSettings.localized(
+                english: "Analysis incomplete",
+                traditionalChinese: "這次背景解析未能完成",
+                simplifiedChinese: "本次后台解析未能完成",
+                japanese: "解析を完了できませんでした",
+                korean: "분석을 완료하지 못했어요"
+            )
+            linkErrorMessage = languageSettings.localized(
+                english: "No exact place could be confirmed from this link. Try sharing a screenshot or caption.",
+                traditionalChinese: "這次沒有核對到確切地點，可以改分享截圖或貼文文字再試一次。",
+                simplifiedChinese: "这次未能核对到确切地点，可以改分享截图或帖子文字再试一次。",
+                japanese: "このリンクから正確な場所を特定できませんでした。スクリーンショットや本文の共有をお試しください。",
+                korean: "이 링크에서 정확한 장소를 확인하지 못했어요. 스크린샷이나 본문을 공유해 보세요."
+            )
+            return
+        case .readyForReview, .none:
+            let reviewCandidates = SaveAsyncJobReviewMapper.reviewCandidates(
+                from: job,
+                ownerSubject: authService.currentUserId
+            )
+            guard !reviewCandidates.isEmpty else {
+                linkErrorTitle = languageSettings.localized(
+                    english: "No places found",
+                    traditionalChinese: "沒有找到待確認地點",
+                    simplifiedChinese: "没有找到待确认地点",
+                    japanese: "確認待ちの場所がありません",
+                    korean: "확인할 장소가 없어요"
+                )
+                linkErrorMessage = languageSettings.localized(
+                    english: "This background analysis did not return any places to review.",
+                    traditionalChinese: "這次背景解析沒有回傳可供核對的候選地點。",
+                    simplifiedChinese: "本次后台解析没有返回可供核对的候选地点。",
+                    japanese: "この解析では確認できる候補が見つかりませんでした。",
+                    korean: "이 분석에서 확인할 후보 장소를 찾지 못했어요."
+                )
+                return
+            }
+            // Land directly into the existing Plan to review / To review queue (never auto-confirm to `places`).
+            pendingImportService.restorePendingReviewCandidates(reviewCandidates)
+            NotificationCenter.default.post(
+                name: SaveReviewJobNotification.didReceiveCandidates,
+                object: jobID
+            )
         }
     }
 
@@ -933,6 +1481,10 @@ struct SaveApp: App {
     private func restorePendingShare() {
         if lastAccountUserId == nil {
             lastAccountUserId = authService.currentUserId
+        }
+        if let pendingReviewJobURL = SaveAppDelegate.consumePendingReviewJobDeepLinkURL() {
+            handleIncomingURL(pendingReviewJobURL)
+            return
         }
         guard incomingPlaceReceipt == nil else { return }
         if let payload = PendingShareStore.load(), let url = URL(string: payload.url) {

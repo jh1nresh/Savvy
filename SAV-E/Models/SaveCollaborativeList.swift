@@ -52,6 +52,111 @@ struct SaveListItem: Identifiable, Codable, Hashable {
     var locationProvider: PlaceMatchProvider? = nil
     var providerMapUrl: String? = nil
     var googlePlaceId: String? = nil
+    var addedByUserId: String? = nil
+    var normalizedPlaceKey: String? = nil
+    var overlapCount: Int = 1
+    var coSaverUserIds: [String] = []
+    var isOverlapping: Bool = false
+    var voteCount: Int = 0
+    var viewerVoted: Bool = false
+
+    init(
+        id: UUID,
+        source: SaveListItemSource,
+        sourceID: String,
+        title: String,
+        subtitle: String,
+        latitude: Double,
+        longitude: Double,
+        category: PlaceCategory? = nil,
+        rating: Double? = nil,
+        reviewCount: Int? = nil,
+        sourceURL: String? = nil,
+        photoURLs: [String] = [],
+        note: String? = nil,
+        addedByDisplayName: String = "You",
+        addedAt: Date = Date(),
+        extraPlaceIds: [String]? = nil,
+        coordinateSystem: PlaceCoordinateSystem? = nil,
+        locationProvider: PlaceMatchProvider? = nil,
+        providerMapUrl: String? = nil,
+        googlePlaceId: String? = nil,
+        addedByUserId: String? = nil,
+        normalizedPlaceKey: String? = nil,
+        overlapCount: Int = 1,
+        coSaverUserIds: [String] = [],
+        isOverlapping: Bool = false,
+        voteCount: Int = 0,
+        viewerVoted: Bool = false
+    ) {
+        self.id = id
+        self.source = source
+        self.sourceID = sourceID
+        self.title = title
+        self.subtitle = subtitle
+        self.latitude = latitude
+        self.longitude = longitude
+        self.category = category
+        self.rating = rating
+        self.reviewCount = reviewCount
+        self.sourceURL = sourceURL
+        self.photoURLs = photoURLs
+        self.note = note
+        self.addedByDisplayName = addedByDisplayName
+        self.addedAt = addedAt
+        self.extraPlaceIds = extraPlaceIds
+        self.coordinateSystem = coordinateSystem
+        self.locationProvider = locationProvider
+        self.providerMapUrl = providerMapUrl
+        self.googlePlaceId = googlePlaceId
+        self.addedByUserId = addedByUserId
+        self.normalizedPlaceKey = normalizedPlaceKey
+        self.overlapCount = max(1, overlapCount)
+        self.coSaverUserIds = coSaverUserIds
+        self.isOverlapping = isOverlapping || overlapCount >= 2
+        self.voteCount = max(0, voteCount)
+        self.viewerVoted = viewerVoted
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, source, sourceID, title, subtitle, latitude, longitude, category
+        case rating, reviewCount, sourceURL, photoURLs, note, addedByDisplayName, addedAt
+        case extraPlaceIds, coordinateSystem, locationProvider, providerMapUrl, googlePlaceId
+        case addedByUserId, normalizedPlaceKey, overlapCount, coSaverUserIds, isOverlapping, voteCount, viewerVoted
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        source = try container.decode(SaveListItemSource.self, forKey: .source)
+        sourceID = try container.decode(String.self, forKey: .sourceID)
+        title = try container.decode(String.self, forKey: .title)
+        subtitle = try container.decode(String.self, forKey: .subtitle)
+        latitude = try container.decode(Double.self, forKey: .latitude)
+        longitude = try container.decode(Double.self, forKey: .longitude)
+        category = try container.decodeIfPresent(PlaceCategory.self, forKey: .category)
+        rating = try container.decodeIfPresent(Double.self, forKey: .rating)
+        reviewCount = try container.decodeIfPresent(Int.self, forKey: .reviewCount)
+        sourceURL = try container.decodeIfPresent(String.self, forKey: .sourceURL)
+        photoURLs = try container.decodeIfPresent([String].self, forKey: .photoURLs) ?? []
+        note = try container.decodeIfPresent(String.self, forKey: .note)
+        addedByDisplayName = try container.decodeIfPresent(String.self, forKey: .addedByDisplayName) ?? "You"
+        addedAt = try container.decode(Date.self, forKey: .addedAt)
+        extraPlaceIds = try container.decodeIfPresent([String].self, forKey: .extraPlaceIds)
+        coordinateSystem = try container.decodeIfPresent(PlaceCoordinateSystem.self, forKey: .coordinateSystem)
+        locationProvider = try container.decodeIfPresent(PlaceMatchProvider.self, forKey: .locationProvider)
+        providerMapUrl = try container.decodeIfPresent(String.self, forKey: .providerMapUrl)
+        googlePlaceId = try container.decodeIfPresent(String.self, forKey: .googlePlaceId)
+        addedByUserId = try container.decodeIfPresent(String.self, forKey: .addedByUserId)
+        normalizedPlaceKey = try container.decodeIfPresent(String.self, forKey: .normalizedPlaceKey)
+        let decodedOverlap = try container.decodeIfPresent(Int.self, forKey: .overlapCount) ?? 1
+        overlapCount = max(1, decodedOverlap)
+        coSaverUserIds = try container.decodeIfPresent([String].self, forKey: .coSaverUserIds) ?? []
+        let decodedIsOverlapping = try container.decodeIfPresent(Bool.self, forKey: .isOverlapping) ?? false
+        isOverlapping = decodedIsOverlapping || overlapCount >= 2
+        voteCount = max(0, try container.decodeIfPresent(Int.self, forKey: .voteCount) ?? 0)
+        viewerVoted = try container.decodeIfPresent(Bool.self, forKey: .viewerVoted) ?? false
+    }
 
     var coordinate: CLLocationCoordinate2D {
         let projected = ChinaCoordinateTransform.mapKitCoordinate(
@@ -236,6 +341,29 @@ struct SaveCollaborativeList: Identifiable, Codable, Hashable {
         viewerRole.canEdit
     }
 
+    /// Overlapping places float first, then highest heart votes, then newest.
+    var itemsSortedByOverlapAndVotes: [SaveListItem] {
+        Self.sortedByOverlapAndVotes(items)
+    }
+
+    static func sortedByOverlapAndVotes(_ items: [SaveListItem]) -> [SaveListItem] {
+        items.sorted { lhs, rhs in
+            if lhs.isOverlapping != rhs.isOverlapping {
+                return lhs.isOverlapping && !rhs.isOverlapping
+            }
+            if lhs.overlapCount != rhs.overlapCount {
+                return lhs.overlapCount > rhs.overlapCount
+            }
+            if lhs.voteCount != rhs.voteCount {
+                return lhs.voteCount > rhs.voteCount
+            }
+            if lhs.addedAt != rhs.addedAt {
+                return lhs.addedAt > rhs.addedAt
+            }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+
     mutating func add(_ item: SaveListItem, now: Date = Date()) {
         guard canEdit else { return }
         guard !items.contains(where: { $0.matches(item) }) else { return }
@@ -350,12 +478,35 @@ struct SaveCollaborativeListServerItemRow: Codable, Hashable {
     var payload: SaveListItem?
     var added_by: String?
     var created_at: String?
+    var normalizedPlaceKey: String?
+    var overlapCount: Int?
+    var coSaverUserIds: [String]?
+    var isOverlapping: Bool?
+    var voteCount: Int?
+    var viewerVoted: Bool?
 
-    init(id: String? = nil, payload: SaveListItem?, added_by: String? = nil, created_at: String? = nil) {
+    init(
+        id: String? = nil,
+        payload: SaveListItem?,
+        added_by: String? = nil,
+        created_at: String? = nil,
+        normalizedPlaceKey: String? = nil,
+        overlapCount: Int? = nil,
+        coSaverUserIds: [String]? = nil,
+        isOverlapping: Bool? = nil,
+        voteCount: Int? = nil,
+        viewerVoted: Bool? = nil
+    ) {
         self.id = id
         self.payload = payload
         self.added_by = added_by
         self.created_at = created_at
+        self.normalizedPlaceKey = normalizedPlaceKey
+        self.overlapCount = overlapCount
+        self.coSaverUserIds = coSaverUserIds
+        self.isOverlapping = isOverlapping
+        self.voteCount = voteCount
+        self.viewerVoted = viewerVoted
     }
 
     init(from decoder: Decoder) throws {
@@ -364,6 +515,70 @@ struct SaveCollaborativeListServerItemRow: Codable, Hashable {
         payload = try? container.decodeIfPresent(SaveListItem.self, forKey: .payload)
         added_by = try? container.decodeIfPresent(String.self, forKey: .added_by)
         created_at = try? container.decodeIfPresent(String.self, forKey: .created_at)
+        normalizedPlaceKey = try? container.decodeIfPresent(String.self, forKey: .normalizedPlaceKey)
+        overlapCount = try? container.decodeIfPresent(Int.self, forKey: .overlapCount)
+        coSaverUserIds = try? container.decodeIfPresent([String].self, forKey: .coSaverUserIds)
+        isOverlapping = try? container.decodeIfPresent(Bool.self, forKey: .isOverlapping)
+        voteCount = try? container.decodeIfPresent(Int.self, forKey: .voteCount)
+        viewerVoted = try? container.decodeIfPresent(Bool.self, forKey: .viewerVoted)
+    }
+
+    /// Merges authoritative server row metadata (item ID, overlap counts, heart votes)
+    /// onto the client-authored `payload` snapshot.
+    var resolvedListItem: SaveListItem? {
+        guard var item = payload else { return nil }
+        if let id, let serverID = UUID(uuidString: id) {
+            item.id = serverID
+        }
+        if let added_by, !added_by.isEmpty {
+            item.addedByUserId = added_by
+        }
+        if let normalizedPlaceKey {
+            item.normalizedPlaceKey = normalizedPlaceKey
+        }
+        if let overlapCount {
+            item.overlapCount = max(1, overlapCount)
+        }
+        if let coSaverUserIds {
+            item.coSaverUserIds = coSaverUserIds
+        }
+        if let isOverlapping {
+            item.isOverlapping = isOverlapping || item.overlapCount >= 2
+        } else {
+            item.isOverlapping = item.overlapCount >= 2
+        }
+        if let voteCount {
+            item.voteCount = max(0, voteCount)
+        }
+        if let viewerVoted {
+            item.viewerVoted = viewerVoted
+        }
+        return item
+    }
+}
+
+struct SaveListItemVoteResponse: Codable, Equatable, Sendable {
+    var listId: String
+    var itemId: String
+    var voteCount: Int
+    var viewerVoted: Bool
+}
+
+struct SaveListCloneToMyMapResponse: Codable, Equatable, Sendable {
+    var listId: String
+    var newlySaved: Int
+    var alreadySaved: Int
+    var overCap: Int
+    var remaining: Int?
+    var limit: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case listId
+        case newlySaved = "newly_saved"
+        case alreadySaved = "already_saved"
+        case overCap = "over_cap"
+        case remaining
+        case limit
     }
 }
 
@@ -384,7 +599,7 @@ extension SaveCollaborativeList {
     init?(serverRow row: SaveCollaborativeListServerRow) {
         guard let listID = UUID(uuidString: row.id) else { return nil }
         let role = SaveListRole(rawValue: row.viewer_role ?? "") ?? .viewer
-        let items = (row.items ?? []).compactMap(\.payload)
+        let items = (row.items ?? []).compactMap(\.resolvedListItem)
         let createdAt = Self.serverDate(row.created_at) ?? Date()
         let updatedAt = Self.serverDate(row.updated_at) ?? createdAt
         self.init(
@@ -414,6 +629,11 @@ extension SaveCollaborativeList {
 
 enum SaveCollaborativeListNotification {
     static let didJoin = Notification.Name("SaveCollaborativeListDidJoin")
+}
+
+enum SaveReviewJobNotification {
+    static let didReceiveCandidates = Notification.Name("SaveReviewJobDidReceiveCandidates")
+    static let didReceiveDeepLinkURL = Notification.Name("SaveReviewJobDidReceiveDeepLinkURL")
 }
 
 @MainActor
@@ -478,6 +698,9 @@ private extension SaveCollaborativeList {
             var safeItem = item
             safeItem.sourceURL = ShareRoutePayloadSanitizer.publicURL(from: item.sourceURL)?.absoluteString
             safeItem.photoURLs = ShareRoutePayloadSanitizer.persistablePhotoURLs(item.photoURLs)
+            safeItem.coSaverUserIds = []
+            safeItem.addedByUserId = nil
+            safeItem.viewerVoted = false
             return safeItem
         }
         return copy

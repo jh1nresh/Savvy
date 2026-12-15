@@ -17,6 +17,37 @@ enum SaveLocationFreshness {
     }
 }
 
+/// Explicit 2-step contextual upgrade outcome (`WhenInUse` -> `Always`).
+/// Never requested on cold launch; gated on `SaveNearbyWakeupPolicy.isOptInEligible`.
+nonisolated enum SaveAlwaysAuthorizationStep: Equatable, Sendable {
+    case ineligible
+    case requestedWhenInUse
+    case requestedAlways
+    case alreadyAuthorizedAlways
+    case denied
+
+    static func resolve(
+        status: CLAuthorizationStatus,
+        savedPlacesCount: Int
+    ) -> SaveAlwaysAuthorizationStep {
+        guard SaveNearbyWakeupPolicy.isOptInEligible(savedPlacesCount: savedPlacesCount) else {
+            return .ineligible
+        }
+        switch status {
+        case .notDetermined:
+            return .requestedWhenInUse
+        case .authorizedWhenInUse:
+            return .requestedAlways
+        case .authorizedAlways:
+            return .alreadyAuthorizedAlways
+        case .denied, .restricted:
+            return .denied
+        @unknown default:
+            return .denied
+        }
+    }
+}
+
 @MainActor
 final class LocationService: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     static let shared = LocationService()
@@ -28,6 +59,7 @@ final class LocationService: NSObject, ObservableObject, @preconcurrency CLLocat
     private let territoryGeocoder = CLGeocoder()
     private var territoryRequest = UUID()
     private var pendingContinuations: [CheckedContinuation<CLLocation?, Never>] = []
+    private var pendingAlwaysUpgradeAfterWhenInUse = false
 
 #if DEBUG
     /// Deterministic denied-state for UI tests — springboard permission
@@ -115,12 +147,62 @@ final class LocationService: NSObject, ObservableObject, @preconcurrency CLLocat
         }
     }
 
+    /// Explicit 2-step contextual upgrade (`WhenInUse` -> `Always`) for opt-in nearby reminders.
+    /// Never called on cold launch; returns `.ineligible` until the user has >= 2 saved places.
+    @discardableResult
+    func requestAlwaysAuthorizationIfEligible(savedPlacesCount: Int) -> SaveAlwaysAuthorizationStep {
+        guard SaveNearbyWakeupPolicy.isOptInEligible(savedPlacesCount: savedPlacesCount) else {
+            pendingAlwaysUpgradeAfterWhenInUse = false
+            return .ineligible
+        }
+        if simulatesDeniedAuthorization {
+            pendingAlwaysUpgradeAfterWhenInUse = false
+            return .denied
+        }
+        if simulatesAllowedAuthorization {
+            pendingAlwaysUpgradeAfterWhenInUse = false
+            return .alreadyAuthorizedAlways
+        }
+
+        let step = SaveAlwaysAuthorizationStep.resolve(
+            status: manager.authorizationStatus,
+            savedPlacesCount: savedPlacesCount
+        )
+        switch step {
+        case .requestedWhenInUse:
+            pendingAlwaysUpgradeAfterWhenInUse = true
+            manager.requestWhenInUseAuthorization()
+        case .requestedAlways:
+            pendingAlwaysUpgradeAfterWhenInUse = false
+            manager.requestAlwaysAuthorization()
+        case .alreadyAuthorizedAlways, .denied, .ineligible:
+            pendingAlwaysUpgradeAfterWhenInUse = false
+        }
+        return step
+    }
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         if simulatesDeniedAuthorization || simulatesAllowedAuthorization { return }
         authorizationStatus = manager.authorizationStatus
         if authorizationStatus != .authorizedAlways && authorizationStatus != .authorizedWhenInUse {
             invalidateTerritory()
         }
+
+        if pendingAlwaysUpgradeAfterWhenInUse {
+            switch manager.authorizationStatus {
+            case .authorizedWhenInUse:
+                pendingAlwaysUpgradeAfterWhenInUse = false
+                manager.requestAlwaysAuthorization()
+            case .authorizedAlways, .denied, .restricted:
+                pendingAlwaysUpgradeAfterWhenInUse = false
+            case .notDetermined:
+                break
+            @unknown default:
+                pendingAlwaysUpgradeAfterWhenInUse = false
+            }
+        }
+
+        SaveNearbyWakeupManager.shared.handleLocationAuthorizationChanged(authorizationStatus)
 
         guard !pendingContinuations.isEmpty else { return }
 

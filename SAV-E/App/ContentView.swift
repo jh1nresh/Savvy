@@ -637,12 +637,17 @@ struct ContentView: View {
         .onChange(of: mapVM.places) { _, places in
             drawerVM.places = places
             refreshSelectedMapDetailPlace(from: places)
+            syncNearbyWakeupPlacesIfNeeded(places)
+            consumePendingNearbyWakeupPlaceIfReady()
         }
         .onChange(of: mapVM.mapCandidates) { _, candidates in
             drawerVM.mapCandidates = candidates
         }
         .onReceive(NotificationCenter.default.publisher(for: SaveCollaborativeListNotification.didJoin)) { _ in
             mapVM.reloadCollaborativeLists()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SaveReviewJobNotification.didReceiveCandidates)) { _ in
+            Task { await mapVM.handleSceneDidBecomeActive() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .saveMemoryPreferencesDidChange)) { _ in
 #if SAVVY_MAIN_APP
@@ -652,6 +657,9 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: SavePlaceLimitHandoff.paywallRequestedNotification)) { _ in
             presentSavedPlaceLimitPaywall()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SaveNearbyWakeupNotification.didTapPlace)) { _ in
+            consumePendingNearbyWakeupPlaceIfReady()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -691,6 +699,8 @@ struct ContentView: View {
             await drawerVM.loadMemoryPreferences()
         }
         await mapVM.loadPlaces()
+        syncNearbyWakeupPlacesIfNeeded(mapVM.places)
+        consumePendingNearbyWakeupPlaceIfReady()
         await tripStore.load()
         if storageScope == .reviewerDemo {
             await tripStore.seedReviewerDemoIfNeeded(confirmedPlaces: mapVM.places)
@@ -727,6 +737,26 @@ struct ContentView: View {
         if mapVM.consumePendingSavedPlaceLimitPaywall() {
             presentSavedPlaceLimitPaywall()
         }
+    }
+
+    private func syncNearbyWakeupPlacesIfNeeded(_ places: [Place]) {
+        guard storageScope == .production else { return }
+#if SAVVY_MAIN_APP
+        guard !usesLiveReviewFixture else { return }
+        let owner = rootOwner
+#else
+        let owner: String? = nil
+#endif
+        SaveNearbyWakeupManager.shared.syncMonitoredPlaces(places, ownerID: owner)
+    }
+
+    private func consumePendingNearbyWakeupPlaceIfReady() {
+        guard let targetID = SaveNearbyWakeupManager.shared.pendingOpenedPlaceID,
+              let place = mapVM.places.first(where: { $0.id == targetID || $0.savedIDs.contains(targetID) }) else {
+            return
+        }
+        _ = SaveNearbyWakeupManager.shared.consumePendingOpenedPlaceID()
+        openMapDetail(.savedPlace(place))
     }
 
     /// Passport. Reachable two ways since the five-tab restructure: as the

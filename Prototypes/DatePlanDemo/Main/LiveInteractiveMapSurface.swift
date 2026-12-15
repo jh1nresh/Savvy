@@ -603,6 +603,22 @@ struct LiveInteractiveMapSurface: View {
                     ? "\(pin.place.name), \(friendSummary), \(copy("Saved", "已收藏", "已收藏", "保存済み", "저장됨"))"
                     : "\(pin.place.name), \(friendSummary)"
             }()
+            let isVisited = isSaved && pin.place.status == .visited
+            let endorsementSourceCount = pin.origin == .saved ? pin.place.sourceCount : 1
+            let hasVerifiedBooking = pin.place.verifiedBookingURL != nil
+            var a11yTraitsSummary: [String] = []
+            if isRecentTopic {
+                a11yTraitsSummary.append(copy("Recent topic", "近期話題", "近期热门", "最近の話題", "최근 화제"))
+            }
+            if isVisited {
+                a11yTraitsSummary.append(copy("Visited", "已去過", "已去过", "訪問済み", "방문함"))
+            }
+            if endorsementSourceCount >= 2 {
+                a11yTraitsSummary.append(copy("\(endorsementSourceCount) sources", "\(endorsementSourceCount) 個來源", "\(endorsementSourceCount) 个来源", "\(endorsementSourceCount) 件のソース", "\(endorsementSourceCount)개 출처"))
+            }
+            if hasVerifiedBooking {
+                a11yTraitsSummary.append(copy("Bookable", "可訂位", "可预订", "予約可", "예약 가능"))
+            }
             result.append(LiveLoupeSinglePinDescriptor(
                 id: "pin:\(pin.id)",
                 pin: pin,
@@ -616,11 +632,14 @@ struct LiveInteractiveMapSurface: View {
                 publicPostCount: publicVenue?.posts.count,
                 isRecentTopic: isRecentTopic,
                 isHotSpot: isHotSpot,
+                isVisited: isVisited,
+                endorsementSourceCount: endorsementSourceCount,
+                hasVerifiedBooking: hasVerifiedBooking,
                 subtitle: subtitle,
                 priority: priority,
                 accessibilityID: "live.map.pin.\(pin.id)",
                 accessibilityLabel: a11yLabel,
-                accessibilityValue: isRecentTopic ? copy("Recent topic", "近期話題", "近期热门", "最近の話題", "최근 화제") : ""
+                accessibilityValue: a11yTraitsSummary.joined(separator: " · ")
             ))
         }
         return result
@@ -1392,7 +1411,7 @@ nonisolated enum LiveMapAnnotationDiff {
     }
 }
 
-private struct LiveLoupeSinglePinDescriptor {
+struct LiveLoupeSinglePinDescriptor {
     let id: String
     let pin: LiveMapPlace
     let coordinate: CLLocationCoordinate2D
@@ -1405,11 +1424,23 @@ private struct LiveLoupeSinglePinDescriptor {
     let publicPostCount: Int?
     let isRecentTopic: Bool
     let isHotSpot: Bool
+    let isVisited: Bool
+    let endorsementSourceCount: Int
+    let hasVerifiedBooking: Bool
     let subtitle: String?
     let priority: Int
     let accessibilityID: String
     let accessibilityLabel: String
     let accessibilityValue: String
+
+    var showsMultiSourceBadge: Bool {
+        endorsementSourceCount >= 2 && publicPostCount == nil
+    }
+
+    var multiSourceBadgeLabel: String? {
+        guard showsMultiSourceBadge else { return nil }
+        return endorsementSourceCount > 99 ? "99+" : "\(endorsementSourceCount)"
+    }
 
     var visualSignature: Int {
         var hasher = Hasher()
@@ -1423,12 +1454,56 @@ private struct LiveLoupeSinglePinDescriptor {
         hasher.combine(publicPostCount ?? -1)
         hasher.combine(isRecentTopic)
         hasher.combine(isHotSpot)
+        hasher.combine(isVisited)
+        hasher.combine(endorsementSourceCount)
+        hasher.combine(hasVerifiedBooking)
         hasher.combine(subtitle)
         return hasher.finalize()
     }
+
+    func renderCacheKey(scale: CGFloat) -> String {
+        let s = Int(max(scale, 2.0))
+        let isPostPreview = visual?.isPostPreview ?? false
+        return "pin|\(id)|\(visual?.version ?? -1)|\(isPostPreview ? 1 : 0)|\(categoryIconName)|\(isActive ? 1 : 0)|\(showsBookmarkBadge ? 1 : 0)|\(publicPostCount ?? -1)|\(isRecentTopic ? 1 : 0)|\(isHotSpot ? 1 : 0)|\(isVisited ? 1 : 0)|\(endorsementSourceCount)|\(hasVerifiedBooking ? 1 : 0)|\(s)"
+    }
+
+    static func makeForSavedPin(
+        _ pin: LiveMapPlace,
+        visual: LiveMapPinImageStore.LoadedPinVisual? = nil,
+        showsDetails: Bool = false,
+        isActive: Bool = false,
+        isHotSpot: Bool = false
+    ) -> Self {
+        let isSaved = pin.origin == .saved
+        let isVisited = isSaved && pin.place.status == .visited
+        let endorsementCount = isSaved ? pin.place.sourceCount : 1
+        let hasBooking = pin.place.verifiedBookingURL != nil
+        return Self(
+            id: "pin:\(pin.id)",
+            pin: pin,
+            coordinate: pin.coordinate,
+            visual: visual,
+            categoryIconName: pin.place.category.iconName,
+            showsDetails: showsDetails,
+            isActive: isActive,
+            isSaved: isSaved,
+            showsBookmarkBadge: false,
+            publicPostCount: nil,
+            isRecentTopic: false,
+            isHotSpot: isHotSpot,
+            isVisited: isVisited,
+            endorsementSourceCount: endorsementCount,
+            hasVerifiedBooking: hasBooking,
+            subtitle: nil,
+            priority: isSaved ? 4 : 1,
+            accessibilityID: "live.map.pin.\(pin.id)",
+            accessibilityLabel: pin.place.name,
+            accessibilityValue: ""
+        )
+    }
 }
 
-private struct LiveLoupeGroupDescriptor {
+struct LiveLoupeGroupDescriptor {
     let id: String
     let group: LiveExplorePinGroup
     let coordinate: CLLocationCoordinate2D
@@ -1450,7 +1525,7 @@ private struct LiveLoupeGroupDescriptor {
     }
 }
 
-private struct LiveLoupeHeatZoneDescriptor {
+struct LiveLoupeHeatZoneDescriptor {
     let id: String
     let zone: LiveMapHeatZone
     let coordinate: CLLocationCoordinate2D
@@ -1468,7 +1543,7 @@ private struct LiveLoupeHeatZoneDescriptor {
     }
 }
 
-private final class LiveLoupeSinglePinAnnotation: NSObject, MKAnnotation {
+final class LiveLoupeSinglePinAnnotation: NSObject, MKAnnotation {
     let id: String
     nonisolated(unsafe) var descriptor: LiveLoupeSinglePinDescriptor
     @objc nonisolated(unsafe) dynamic var coordinate: CLLocationCoordinate2D
@@ -1482,7 +1557,7 @@ private final class LiveLoupeSinglePinAnnotation: NSObject, MKAnnotation {
     }
 }
 
-private final class LiveLoupeGroupAnnotation: NSObject, MKAnnotation {
+final class LiveLoupeGroupAnnotation: NSObject, MKAnnotation {
     let id: String
     nonisolated(unsafe) var descriptor: LiveLoupeGroupDescriptor
     @objc nonisolated(unsafe) dynamic var coordinate: CLLocationCoordinate2D
@@ -1496,7 +1571,7 @@ private final class LiveLoupeGroupAnnotation: NSObject, MKAnnotation {
     }
 }
 
-private final class LiveLoupeHeatZoneAnnotation: NSObject, MKAnnotation {
+final class LiveLoupeHeatZoneAnnotation: NSObject, MKAnnotation {
     let id: String
     nonisolated(unsafe) var descriptor: LiveLoupeHeatZoneDescriptor
     @objc nonisolated(unsafe) dynamic var coordinate: CLLocationCoordinate2D
@@ -1515,7 +1590,7 @@ private final class LiveLoupeHeatZoneAnnotation: NSObject, MKAnnotation {
 /// Every returned `UIImage` passes through `preparingForDisplay()` and is cached in `NSCache`
 /// so reused `MKAnnotationView` cells blit in O(1) with zero offscreen passes.
 @MainActor
-private final class LiveLoupePinRenderer {
+final class LiveLoupePinRenderer {
     static let shared = LiveLoupePinRenderer()
 
     private let cache = NSCache<NSString, UIImage>()
@@ -1525,6 +1600,10 @@ private final class LiveLoupePinRenderer {
     private init() {
         cache.countLimit = 260
         cache.totalCostLimit = 28 * 1024 * 1024
+    }
+
+    func cachedSinglePinSprite(for descriptor: LiveLoupeSinglePinDescriptor, scale: CGFloat) -> UIImage? {
+        cache.object(forKey: descriptor.renderCacheKey(scale: scale) as NSString)
     }
 
     struct RenderedSprite {
@@ -1549,19 +1628,7 @@ private final class LiveLoupePinRenderer {
         )
         let cornerRadius: CGFloat = isPostPreview ? 11 : coreDiameter / 2
 
-        let cacheKey = [
-            "pin",
-            descriptor.id,
-            "\(descriptor.visual?.version ?? -1)",
-            isPostPreview ? "post" : "photo",
-            descriptor.categoryIconName,
-            descriptor.isActive ? "1" : "0",
-            descriptor.showsBookmarkBadge ? "1" : "0",
-            "\(descriptor.publicPostCount ?? -1)",
-            descriptor.isRecentTopic ? "1" : "0",
-            descriptor.isHotSpot ? "1" : "0",
-            "\(Int(s))"
-        ].joined(separator: "|")
+        let cacheKey = descriptor.renderCacheKey(scale: s)
 
         if let hit = cache.object(forKey: cacheKey as NSString) {
             return RenderedSprite(image: hit, coreRect: coreRect, cornerRadius: cornerRadius)
@@ -1574,6 +1641,16 @@ private final class LiveLoupePinRenderer {
             let cg = ctx.cgContext
             let borderColor = descriptor.isActive ? inkColor : UIColor.white
             let borderWidth: CGFloat = descriptor.isActive ? 3.0 : 2.5
+
+            if descriptor.isVisited && !descriptor.isActive {
+                // Crisp monochrome visited stamp ring framing the white border so visited pins light up cleanly.
+                let ringRect = coreRect.insetBy(dx: -1.75, dy: -1.75)
+                let ringRadius = cornerRadius + 1.75
+                cg.setStrokeColor(inkColor.cgColor)
+                cg.setLineWidth(1.5)
+                cg.addPath(UIBezierPath(roundedRect: ringRect, cornerRadius: ringRadius).cgPath)
+                cg.strokePath()
+            }
 
             if let visual = descriptor.visual {
                 let outerPath = UIBezierPath(roundedRect: coreRect, cornerRadius: cornerRadius)
@@ -1606,7 +1683,7 @@ private final class LiveLoupePinRenderer {
                 cg.addPath(UIBezierPath(roundedRect: coreRect.insetBy(dx: 0.25, dy: 0.25), cornerRadius: cornerRadius).cgPath)
                 cg.strokePath()
 
-                if isPostPreview {
+                if isPostPreview && !descriptor.showsMultiSourceBadge {
                     drawMicroBadge(
                         symbol: "link",
                         tint: .white,
@@ -1654,6 +1731,15 @@ private final class LiveLoupePinRenderer {
                     diameter: 16,
                     cg: cg
                 )
+            } else if descriptor.isVisited {
+                drawMicroBadge(
+                    symbol: "checkmark",
+                    tint: .white,
+                    fill: inkColor,
+                    center: CGPoint(x: coreRect.maxX - 2, y: coreRect.minY + 2),
+                    diameter: 15,
+                    cg: cg
+                )
             }
 
             if descriptor.isHotSpot {
@@ -1667,10 +1753,26 @@ private final class LiveLoupePinRenderer {
                 )
             }
 
+            if descriptor.hasVerifiedBooking {
+                drawInvertedMonochromeMicroBadge(
+                    symbol: "calendar",
+                    center: CGPoint(x: coreRect.minX + 2, y: coreRect.maxY - 2),
+                    diameter: 14,
+                    cg: cg
+                )
+            }
+
             if let count = descriptor.publicPostCount, count > 0, descriptor.visual != nil {
                 drawPublicPostCountPill(
                     count: count,
                     isRecentTopic: descriptor.isRecentTopic,
+                    anchor: CGPoint(x: coreRect.maxX + 2, y: coreRect.maxY - 2),
+                    canvasWidth: canvasSize.width,
+                    cg: cg
+                )
+            } else if let label = descriptor.multiSourceBadgeLabel {
+                drawMultiSourceCountPill(
+                    label: label,
                     anchor: CGPoint(x: coreRect.maxX + 2, y: coreRect.maxY - 2),
                     canvasWidth: canvasSize.width,
                     cg: cg
@@ -1802,6 +1904,39 @@ private final class LiveLoupePinRenderer {
         cg.setFillColor(fill.cgColor)
         cg.fillEllipse(in: rect.insetBy(dx: 1.5, dy: 1.5))
         drawSymbol(symbol, pointSize: 7.5, weight: .bold, color: tint, in: rect)
+    }
+
+    private func drawInvertedMonochromeMicroBadge(symbol: String, center: CGPoint, diameter: CGFloat, cg: CGContext) {
+        let rect = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
+        cg.setFillColor(UIColor.white.cgColor)
+        cg.fillEllipse(in: rect)
+        cg.setStrokeColor(inkColor.cgColor)
+        cg.setLineWidth(1.2)
+        cg.strokeEllipse(in: rect.insetBy(dx: 0.6, dy: 0.6))
+        drawSymbol(symbol, pointSize: 7.0, weight: .bold, color: inkColor, in: rect)
+    }
+
+    private func drawMultiSourceCountPill(label: String, anchor: CGPoint, canvasWidth: CGFloat, cg: CGContext) {
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: inkColor]
+        let textSize = (label as NSString).size(withAttributes: attrs)
+        let pillW = max(16, ceil(textSize.width + 8))
+        let pillH: CGFloat = 14
+        let pillX = min(canvasWidth - pillW - 0.5, anchor.x - pillW)
+        let pillY = anchor.y - pillH
+        let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+        let path = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2)
+        cg.setFillColor(UIColor.white.withAlphaComponent(0.97).cgColor)
+        cg.addPath(path.cgPath)
+        cg.fillPath()
+        cg.setStrokeColor(inkColor.cgColor)
+        cg.setLineWidth(1.1)
+        cg.addPath(path.cgPath)
+        cg.strokePath()
+        (label as NSString).draw(
+            at: CGPoint(x: pillRect.midX - textSize.width / 2, y: pillRect.midY - textSize.height / 2),
+            withAttributes: attrs
+        )
     }
 
     private func drawPublicPostCountPill(count: Int, isRecentTopic: Bool, anchor: CGPoint, canvasWidth: CGFloat, cg: CGContext) {
@@ -2157,7 +2292,7 @@ nonisolated struct LiveMapCameraSyncState: Equatable, Sendable {
     }
 }
 
-private struct LiveLoupeMapRepresentable: UIViewRepresentable {
+struct LiveLoupeMapRepresentable: UIViewRepresentable {
     @Binding var position: MapCameraPosition
     var singlePins: [LiveLoupeSinglePinDescriptor]
     var groupedPins: [LiveLoupeGroupDescriptor]
@@ -2691,8 +2826,7 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
             updateLoupeTransforms(on: mapView)
         }
 
-        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-            guard let annotation = view.annotation else { return }
+        func mapView(_ mapView: MKMapView, didSelect annotation: any MKAnnotation) {
             guard parent.isInteractive else {
                 mapView.deselectAnnotation(annotation, animated: false)
                 return
@@ -2715,9 +2849,9 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
             }
         }
 
-        func mapView(_ mapView: MKMapView, didDeselect view: MKAnnotationView) {
+        func mapView(_ mapView: MKMapView, didDeselect annotation: any MKAnnotation) {
             guard !isUpdatingFromSwiftUI else { return }
-            if view.annotation is MKMapFeatureAnnotation {
+            if annotation is MKMapFeatureAnnotation {
                 parent.onDeselectFeatureAnnotation()
             }
         }

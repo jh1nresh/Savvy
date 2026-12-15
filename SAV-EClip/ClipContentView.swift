@@ -282,6 +282,10 @@ struct ClipContentView: View {
                                 .font(ClipJournalType.system(15, weight: .regular, relativeTo: .subheadline))
                                 .foregroundStyle(ClipEditsPalette.muted)
                         }
+                        if listTitle != nil && (draft.isOverlapping || draft.overlapCount >= 2 || draft.voteCount > 0) {
+                            clipCollaborativeSignalsRow(draft: draft)
+                                .padding(.top, 2)
+                        }
                     }
                     if let note = draft.note, !note.isEmpty {
                         ClipWashiNote(text: note, attribution: sender)
@@ -298,13 +302,21 @@ struct ClipContentView: View {
                         .accessibilityHint(ClipCopy.format("clip.signin.reason", draft.name))
                         if listTitle != nil, pageCount > 0 {
                             ClipJournalSecondaryButton(
-                                title: ClipCopy.format("clip.saveAll", pageCount),
+                                title: clipSaveAllButtonTitle(pageCount: pageCount),
                                 enabled: !isSaving
                             ) {
                                 SavvyClipHaptics.tap()
                                 beginSaveWholeList()
                             }
                             .accessibilityIdentifier("clip.list.saveAll")
+                            if pageCount > ClipListSaveCounts.freeLimit {
+                                Text(clipFreeCapNotice(limit: ClipListSaveCounts.freeLimit))
+                                    .font(ClipJournalType.system(12, weight: .medium, relativeTo: .caption))
+                                    .monospacedDigit()
+                                    .foregroundStyle(ClipEditsPalette.muted)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .accessibilityIdentifier("clip.list.freeCapNotice")
+                            }
                         }
                         if let maps = draft.mapsURL() {
                             ClipMapsTextLink(title: ClipCopy.string("clip.openMaps")) {
@@ -536,6 +548,77 @@ struct ClipContentView: View {
         .padding(.horizontal, ClipJournalLayout.screenMargin)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("clip.pending")
+    }
+
+    private func clipCollaborativeSignalsRow(draft: ClipPlaceDraft) -> some View {
+        let isZH = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+        return HStack(spacing: 8) {
+            if draft.isOverlapping || draft.overlapCount >= 2 {
+                let overlapText: String = {
+                    if draft.overlapCount > 2 {
+                        return isZH ? "\(draft.overlapCount) 人都存" : "\(draft.overlapCount) saved"
+                    }
+                    return isZH ? "雙方都存" : "Both saved"
+                }()
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(ClipEditsPalette.roseAccent)
+                        .frame(width: 6, height: 6)
+                    Text(overlapText)
+                        .font(ClipJournalType.system(12, weight: .semibold, relativeTo: .caption))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(ClipEditsPalette.ink)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(ClipEditsPalette.card, in: Capsule())
+                .overlay(Capsule().stroke(ClipEditsPalette.hairline, lineWidth: 0.5))
+                .accessibilityIdentifier("clip.list.overlapBadge")
+            }
+            if draft.voteCount > 0 {
+                HStack(spacing: 4) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ClipEditsPalette.roseAccent)
+                    Text("\(draft.voteCount)")
+                        .font(ClipJournalType.system(12, weight: .semibold, relativeTo: .caption))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(ClipEditsPalette.ink)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(ClipEditsPalette.card, in: Capsule())
+                .overlay(Capsule().stroke(ClipEditsPalette.hairline, lineWidth: 0.5))
+                .accessibilityIdentifier("clip.list.voteBadge")
+            }
+        }
+    }
+
+    private func clipSaveAllButtonTitle(pageCount: Int) -> String {
+        let preferred = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        if preferred.hasPrefix("zh-hant") || preferred.hasPrefix("zh-tw") || preferred.hasPrefix("zh-hk") {
+            return "收進我的地圖（\(pageCount)）"
+        }
+        if preferred.hasPrefix("zh") {
+            return "收进我的地图（\(pageCount)）"
+        }
+        if preferred.hasPrefix("en") {
+            return pageCount == 1 ? "Save to my map" : "Save to my map (\(pageCount))"
+        }
+        return ClipCopy.format("clip.saveAll", pageCount)
+    }
+
+    private func clipFreeCapNotice(limit: Int) -> String {
+        let preferred = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        if preferred.hasPrefix("zh-hant") || preferred.hasPrefix("zh-tw") || preferred.hasPrefix("zh-hk") {
+            return "免費方案最多直接收進 \(limit) 個地點，其餘將保留於待確認。"
+        }
+        if preferred.hasPrefix("zh") {
+            return "免费方案最多直接收进 \(limit) 个地点，其余将保留于待确认。"
+        }
+        return "Free plan saves up to \(limit) spots; extras park safely in Review."
     }
 
     private func areaCategoryLine(_ draft: ClipPlaceDraft) -> String? {

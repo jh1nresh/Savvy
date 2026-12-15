@@ -6850,6 +6850,10 @@ struct LiveMapUpwardGlassSheet: View {
     let onPasteLinkFromClipboard: () -> Void
     let onCapturePhotoOrManual: () -> Void
     var onCapturePhoto: (() -> Void)? = nil
+    var activeFieldFilters: Set<LiveMapFieldFilter> = []
+    var onToggleFieldFilter: ((LiveMapFieldFilter) -> Void)? = nil
+    var onPickOpenNearby: (() -> Void)? = nil
+    var onPlanMicroRoute: (() -> Void)? = nil
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -6871,7 +6875,7 @@ struct LiveMapUpwardGlassSheet: View {
     }
 
     private var hasActiveFilters: Bool {
-        savedOnly || selectedStatus != nil || selectedCategory != nil || !showsHeatZones
+        savedOnly || selectedStatus != nil || selectedCategory != nil || !activeFieldFilters.isEmpty || !showsHeatZones
     }
 
     var body: some View {
@@ -6923,6 +6927,47 @@ struct LiveMapUpwardGlassSheet: View {
                                 selected: savedOnly,
                                 id: "live.map.glass.scope.saved"
                             ) { onSelectSavedOnly(true) }
+                        }
+                    }
+
+                    // Field filters: Open now / Walk 10m / Multi-source (keeps Map canvas 100% unobstructed by default)
+                    if let onToggleFieldFilter {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(copy("Field filters", "現場篩選", "现场筛选", "現地フィルター", "현장 필터"))
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(EditsPalette.muted)
+                            HStack(spacing: 6) {
+                                ForEach(LiveMapFieldFilter.allCases) { filter in
+                                    let selected = activeFieldFilters.contains(filter)
+                                    Button {
+                                        SaveHaptics.select()
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                            onToggleFieldFilter(filter)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: filter.iconName)
+                                                .font(.caption2.weight(.semibold))
+                                            Text(filter.title(language: language.language))
+                                                .font(.caption.weight(selected ? .bold : .semibold))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.82)
+                                        }
+                                        .foregroundStyle(selected ? Color.white : EditsPalette.ink)
+                                        .padding(.horizontal, 8)
+                                        .frame(maxWidth: .infinity, minHeight: 36)
+                                        .background(selected ? EditsPalette.ink : Color.white.opacity(0.92), in: Capsule())
+                                        .overlay(
+                                            Capsule().stroke(selected ? EditsPalette.ink : EditsPalette.hairline, lineWidth: selected ? 1 : 0.75)
+                                        )
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .savvyPressFeedback(prominent: selected)
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                                    .accessibilityIdentifier("live.map.glass.fieldFilter.\(filter.rawValue)")
+                                }
+                            }
                         }
                     }
 
@@ -7008,6 +7053,63 @@ struct LiveMapUpwardGlassSheet: View {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .stroke(EditsPalette.hairline, lineWidth: 0.75)
                     )
+
+                    // Quick Map Actions wired into the Unified Bottom Dock (Open Nearby + Half-day Micro-Route)
+                    if onPickOpenNearby != nil || onPlanMicroRoute != nil {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(copy("Quick plan", "快速決定", "快速决定", "クイック提案", "빠른 결정"))
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(EditsPalette.muted)
+                            HStack(spacing: 8) {
+                                if let onPickOpenNearby {
+                                    Button {
+                                        SaveHaptics.tap()
+                                        onPickOpenNearby()
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "clock.fill")
+                                                .font(.system(size: 11, weight: .semibold))
+                                            Text(copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.82)
+                                        }
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .padding(.horizontal, 10)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .background(Color.white.opacity(0.95), in: Capsule())
+                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                                        .contentShape(Capsule())
+                                    }
+                                    .savvyPressFeedback()
+                                    .accessibilityIdentifier("live.map.dock.quick.openNearby")
+                                }
+                                if let onPlanMicroRoute {
+                                    Button {
+                                        SaveHaptics.tap()
+                                        onPlanMicroRoute()
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                                                .font(.system(size: 11, weight: .semibold))
+                                            Text(copy("Plan micro-route", "排半日順路微行程", "排半日顺路微行程", "半日ルート作成", "반나절 동선 짜기"))
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.82)
+                                        }
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .padding(.horizontal, 10)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .background(Color.white.opacity(0.95), in: Capsule())
+                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                                        .contentShape(Capsule())
+                                    }
+                                    .savvyPressFeedback()
+                                    .accessibilityIdentifier("live.map.dock.quick.microRoute")
+                                }
+                            }
+                        }
+                    }
 
                     // Compact Quick Add strip inside Map Tool Card
                     HStack(spacing: 8) {
@@ -7658,6 +7760,8 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
     var savedThreads: [SavvyAIChatThreadRecord] = []
     var onOpenHistory: (() -> Void)? = nil
     var onSelectHistoryThread: ((SavvyAIChatThreadRecord) -> Void)? = nil
+    var onPickOpenNearby: (() -> Void)? = nil
+    var onPlanMicroRoute: (() -> Void)? = nil
 
     @Environment(\.appLanguageSettings) private var language
 
@@ -7966,6 +8070,72 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
         }()
         let recent = Array(places.sorted { $0.createdAt > $1.createdAt }.prefix(3))
         return VStack(alignment: .leading, spacing: 12) {
+            if onPickOpenNearby != nil || onPlanMicroRoute != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(copy("On the map right now", "現在就能走", "现在就能走", "今すぐマップで使う", "지금 지도에서 바로 쓰기"))
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(EditsPalette.muted)
+                    HStack(spacing: 8) {
+                        if let onPickOpenNearby {
+                            Button {
+                                SaveHaptics.tap()
+                                onPickOpenNearby()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "clock.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(EditsPalette.ink)
+                                    Text(copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.80)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .background(Color.white.opacity(0.95), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(EditsPalette.ink.opacity(0.16), lineWidth: 0.75)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .savvyPressFeedback()
+                            .accessibilityIdentifier("live.searchAI.quick.openNearby")
+                        }
+                        if let onPlanMicroRoute {
+                            Button {
+                                SaveHaptics.tap()
+                                onPlanMicroRoute()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(EditsPalette.ink)
+                                    Text(copy("Plan micro-route", "排半日順路微行程", "排半日顺路微行程", "半日ルート作成", "반나절 동선 짜기"))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.80)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .background(Color.white.opacity(0.95), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(EditsPalette.ink.opacity(0.16), lineWidth: 0.75)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .savvyPressFeedback()
+                            .accessibilityIdentifier("live.searchAI.quick.microRoute")
+                        }
+                    }
+                }
+            }
+
             // City-aware quick prompt chips
             VStack(alignment: .leading, spacing: 6) {
                 Text(copy("Try asking", "試試這樣問", "试试这样问", "こんな聞き方も", "이렇게 물어보세요"))

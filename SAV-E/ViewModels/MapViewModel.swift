@@ -3580,6 +3580,13 @@ final class MapViewModel: ObservableObject {
                 markCollaborativeListServerBacked(current.id)
             }
             let grant = try await supabaseService.createListShareCode(listID: current.id, role: role)
+            if let ownerSubject = authService.currentUserId {
+                SharePartnerHandoffCache.save(SharePartnerListSummary(
+                    ownerSubject: ownerSubject,
+                    listTitle: current.title,
+                    shareURL: grant.url.absoluteString
+                ))
+            }
             return grant.url
         } catch {
             print("MapViewModel: falling back to legacy share link for \(current.title): \(error)")
@@ -3654,6 +3661,169 @@ final class MapViewModel: ObservableObject {
     func revokeListShareCode(_ code: String, for list: SaveCollaborativeList) async throws {
         guard usesRemotePersistence else { return }
         try await supabaseService.revokeListShareCode(listID: list.id, code: code)
+    }
+
+    /// Pure optimistic heart-vote transition for deterministic UI & tests.
+    nonisolated static func optimisticallyToggledVote(_ item: SaveListItem) -> SaveListItem {
+        var next = item
+        next.viewerVoted.toggle()
+        next.voteCount = max(0, next.voteCount + (next.viewerVoted ? 1 : -1))
+        return next
+    }
+
+    /// Toggles the caller's heart vote on a collaborative list item with optimistic
+    /// UI update and strict rollback on server error.
+    @discardableResult
+    func toggleVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse {
+        guard let listIndex = collaborativeLists.firstIndex(where: { $0.id == listID }),
+              let itemIndex = collaborativeLists[listIndex].items.firstIndex(where: { $0.id == itemID }) else {
+            throw SaveCollaborativeListError.listNotFound
+        }
+        let previousItem = collaborativeLists[listIndex].items[itemIndex]
+        let optimistic = Self.optimisticallyToggledVote(previousItem)
+        let isServerBacked = collaborativeLists[listIndex].serverBacked
+        collaborativeLists[listIndex].items[itemIndex] = optimistic
+        persistCollaborativeLists()
+
+        guard usesRemotePersistence, isServerBacked, supabaseService.isConfigured else {
+            return SaveListItemVoteResponse(
+                listId: listID.uuidString.lowercased(),
+                itemId: itemID.uuidString.lowercased(),
+                voteCount: optimistic.voteCount,
+                viewerVoted: optimistic.viewerVoted
+            )
+        }
+
+        do {
+            let response = try await supabaseService.toggleListItemVote(listID: listID, itemID: itemID)
+            if let currentListIdx = collaborativeLists.firstIndex(where: { $0.id == listID }),
+               let currentItemIdx = collaborativeLists[currentListIdx].items.firstIndex(where: { $0.id == itemID }) {
+                collaborativeLists[currentListIdx].items[currentItemIdx].voteCount = max(0, response.voteCount)
+                collaborativeLists[currentListIdx].items[currentItemIdx].viewerVoted = response.viewerVoted
+                persistCollaborativeLists()
+            }
+            return response
+        } catch {
+            if let currentListIdx = collaborativeLists.firstIndex(where: { $0.id == listID }),
+               let currentItemIdx = collaborativeLists[currentListIdx].items.firstIndex(where: { $0.id == itemID }) {
+                collaborativeLists[currentListIdx].items[currentItemIdx].voteCount = previousItem.voteCount
+                collaborativeLists[currentListIdx].items[currentItemIdx].viewerVoted = previousItem.viewerVoted
+                persistCollaborativeLists()
+            }
+            throw error
+        }
+    }
+
+    /// Deletes an item from a collaborative list (`DELETE /v0/lists/:id/items/:itemId`),
+    /// rolling back optimistically if the server rejects the request (e.g. 403 non-author).
+    func deleteListItem(listID: UUID, itemID: UUID) async throws {
+        guard let listIndex = collaborativeLists.firstIndex(where: { $0.id == listID }),
+              let itemIndex = collaborativeLists[listIndex].items.firstIndex(where: { $0.id == itemID }) else {
+            throw SaveCollaborativeListError.listNotFound
+        }
+        let previousItems = collaborativeLists[listIndex].items
+        let previousUpdatedAt = collaborativeLists[listIndex].updatedAt
+        let isServerBacked = collaborativeLists[listIndex].serverBacked
+        collaborativeLists[listIndex].items.remove(at: itemIndex)
+        collaborativeLists[listIndex].updatedAt = Date()
+        persistCollaborativeLists()
+
+        guard usesRemotePersistence, isServerBacked, supabaseService.isConfigured else { return }
+
+        do {
+            try await supabaseService.deleteCollaborativeListItem(listID: listID, itemID: itemID)
+        } catch {
+            if let currentListIdx = collaborativeLists.firstIndex(where: { $0.id == listID }) {
+                collaborativeLists[currentListIdx].items = previousItems
+                collaborativeLists[currentListIdx].updatedAt = previousUpdatedAt
+                persistCollaborativeLists()
+            }
+            throw error
+        }
+    }
+
+    /// Pure local cap-accounting planner matching `POST /v0/lists/:id/clone-to-my-map`
+    /// semantics (15-place free cap, Pro unlimited, deduplication against existing places).
+    static func planLocalCloneToMyMap(
+        listID: UUID,
+        items: [SaveListItem],
+        existingPlaces: [Place],
+        isPro: Bool,
+        freeLimit: Int = SAVEProAccessPolicy.freeSavedPlaceLimit
+    ) -> (toSave: [Place], response: SaveListCloneToMyMapResponse) {
+        var workingPlaces = existingPlaces
+        var toSave: [Place] = []
+        var alreadySaved = 0
+        var overCap = 0
+
+        for item in items {
+            if item.alreadySaved(in: workingPlaces) {
+                alreadySaved += 1
+                continue
+            }
+            if !isPro && workingPlaces.count >= freeLimit {
+                overCap += 1
+                continue
+            }
+            let place = item.asPlace(includeSenderMemory: false)
+            workingPlaces.append(place)
+            toSave.append(place)
+        }
+
+        let remaining: Int? = isPro ? nil : max(0, freeLimit - workingPlaces.count)
+        let response = SaveListCloneToMyMapResponse(
+            listId: listID.uuidString.lowercased(),
+            newlySaved: toSave.count,
+            alreadySaved: alreadySaved,
+            overCap: overCap,
+            remaining: remaining,
+            limit: isPro ? nil : freeLimit
+        )
+        return (toSave, response)
+    }
+
+    /// Clones a collaborative list (or selected subset of item IDs) into the caller's
+    /// personal map (`POST /v0/lists/:id/clone-to-my-map`), respecting the 15-place free cap.
+    @discardableResult
+    func cloneCollaborativeListToMyMap(
+        listID: UUID,
+        itemIDs: [UUID]? = nil
+    ) async throws -> SaveListCloneToMyMapResponse {
+        if usesRemotePersistence && supabaseService.isConfigured {
+            let response = try await supabaseService.cloneCollaborativeListToMyMap(listID: listID, itemIDs: itemIDs)
+            if response.newlySaved > 0 {
+                await loadPlaces(force: true)
+                syncSavedPlaceLimitCache()
+            } else if response.overCap > 0 {
+                await refreshReviewCandidatesLoggingFailures()
+            }
+            return response
+        }
+
+        guard let list = collaborativeLists.first(where: { $0.id == listID }) else {
+            throw SaveCollaborativeListError.listNotFound
+        }
+        let targetItems: [SaveListItem]
+        if let itemIDs, !itemIDs.isEmpty {
+            let idSet = Set(itemIDs)
+            targetItems = list.items.filter { idSet.contains($0.id) }
+        } else {
+            targetItems = list.items
+        }
+        let isPro = currentSavedPlaceTier == .pro
+        let plan = Self.planLocalCloneToMyMap(
+            listID: listID,
+            items: targetItems,
+            existingPlaces: places,
+            isPro: isPro
+        )
+        for place in plan.toSave {
+            places.append(place)
+        }
+        if !plan.toSave.isEmpty {
+            syncSavedPlaceLimitCache()
+        }
+        return plan.response
     }
 
     /// The caller's own invite link (`GET /v0/me/referral`, mints on first

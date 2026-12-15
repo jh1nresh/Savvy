@@ -1,7 +1,8 @@
 #if DEBUG && SAVVY_MAIN_APP && SAVVY_DATE_PLAN_PHONE_PREVIEW
 import Foundation
-import XCTest
 import MapKit
+import SwiftUI
+import XCTest
 @testable import SAVE
 
 @MainActor
@@ -513,14 +514,129 @@ final class LiveMapPlaceTests: XCTestCase {
             )
         }
     }
+
+    func testLiveLoupeCoordinatorUsesIOS16DidSelectAnnotationAndRoutesSelections() throws {
+        var selectedPinIDs: [String] = []
+        var selectedGroupIDs: [String] = []
+        var selectedHeatZoneIDs: [String] = []
+        var selectedFeaturesCount = 0
+        var deselectedFeaturesCount = 0
+
+        let makeRepresentable: (Bool) -> LiveLoupeMapRepresentable = { isInteractive in
+            LiveLoupeMapRepresentable(
+                position: .constant(.automatic),
+                singlePins: [],
+                groupedPins: [],
+                heatZonePills: [],
+                heatZoneCircles: [],
+                routes: [],
+                activePinID: nil,
+                isInteractive: isInteractive,
+                reduceMotion: false,
+                featureDeselectSerial: 0,
+                onSelectPin: { selectedPinIDs.append($0.id) },
+                onSelectGroup: { selectedGroupIDs.append($0.id) },
+                onSelectHeatZone: { selectedHeatZoneIDs.append($0.id) },
+                onSelectFeatureAnnotation: { _ in selectedFeaturesCount += 1 },
+                onDeselectFeatureAnnotation: { deselectedFeaturesCount += 1 },
+                onCameraSettled: { _, _ in }
+            )
+        }
+
+        let coordinator = makeRepresentable(true).makeCoordinator()
+        XCTAssertTrue(
+            coordinator.responds(to: Selector(("mapView:didSelectAnnotation:"))),
+            "Coordinator must implement iOS 16+ mapView(_:didSelect annotation:) so MKMapFeatureAnnotation POI taps fire"
+        )
+        XCTAssertTrue(
+            coordinator.responds(to: Selector(("mapView:didDeselectAnnotation:"))),
+            "Coordinator must implement iOS 16+ mapView(_:didDeselect annotation:) for MKMapFeatureAnnotation deselection"
+        )
+        XCTAssertFalse(
+            coordinator.responds(to: Selector(("mapView:didSelectAnnotationView:"))),
+            "Coordinator must not implement legacy didSelectAnnotationView: (prevents double-fire and regression)"
+        )
+        XCTAssertFalse(
+            coordinator.responds(to: Selector(("mapView:didDeselectAnnotationView:"))),
+            "Coordinator must not implement legacy didDeselectAnnotationView:"
+        )
+
+        let mapView = MKMapView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let pin = try XCTUnwrap(LiveMapPlace.saved(savedFixture()))
+        let pinDescriptor = LiveLoupeSinglePinDescriptor.makeForSavedPin(pin)
+        let pinAnnotation = LiveLoupeSinglePinAnnotation(descriptor: pinDescriptor)
+
+        let group = LiveExplorePinGroup(pins: [pin], center: pin.coordinate)
+        let groupDescriptor = LiveLoupeGroupDescriptor(
+            id: "group:\(group.id)",
+            group: group,
+            coordinate: group.center,
+            symbolName: "fork.knife",
+            count: 2,
+            prominent: true,
+            accessibilityID: "group.fixture",
+            accessibilityLabel: "Group",
+            accessibilityValue: "2",
+            accessibilityHint: ""
+        )
+        let groupAnnotation = LiveLoupeGroupAnnotation(descriptor: groupDescriptor)
+
+        let zone = LiveMapHeatZone(
+            id: "zone:daan",
+            label: "大安區",
+            center: pin.coordinate,
+            radiusMeters: 450,
+            discussionCount: 12,
+            placeCount: 5,
+            heatScore: 8.5,
+            isSocialBacked: true,
+            hotPlaceIDs: [pin.id]
+        )
+        let zoneDescriptor = LiveLoupeHeatZoneDescriptor(
+            id: "heat:\(zone.id)",
+            zone: zone,
+            coordinate: zone.center,
+            label: zone.label,
+            discussionCount: zone.discussionCount,
+            accessibilityID: "heat.fixture",
+            accessibilityLabel: zone.label,
+            accessibilityHint: ""
+        )
+        let zoneAnnotation = LiveLoupeHeatZoneAnnotation(descriptor: zoneDescriptor)
+
+        // Interactive mode routes custom pin, cluster group, and heat-zone annotations, while ignoring unknown annotations.
+        coordinator.mapView(mapView, didSelect: pinAnnotation)
+        coordinator.mapView(mapView, didSelect: groupAnnotation)
+        coordinator.mapView(mapView, didSelect: zoneAnnotation)
+        let unrelated = MKPointAnnotation()
+        unrelated.coordinate = pin.coordinate
+        coordinator.mapView(mapView, didSelect: unrelated)
+
+        XCTAssertEqual(selectedPinIDs, [pin.id])
+        XCTAssertEqual(selectedGroupIDs, [group.id])
+        XCTAssertEqual(selectedHeatZoneIDs, [zone.id])
+        XCTAssertEqual(selectedFeaturesCount, 0)
+        XCTAssertEqual(deselectedFeaturesCount, 0)
+
+        // Non-interactive mode suppresses all selection routing.
+        coordinator.parent = makeRepresentable(false)
+        coordinator.mapView(mapView, didSelect: pinAnnotation)
+        coordinator.mapView(mapView, didSelect: groupAnnotation)
+        coordinator.mapView(mapView, didSelect: zoneAnnotation)
+
+        XCTAssertEqual(selectedPinIDs, [pin.id])
+        XCTAssertEqual(selectedGroupIDs, [group.id])
+        XCTAssertEqual(selectedHeatZoneIDs, [zone.id])
+    }
 }
 
 #endif
 
 #if DEBUG && SAVVY_DATE_PLAN_PHONE_PREVIEW
 import Foundation
-import XCTest
 import MapKit
+import SwiftUI
+import XCTest
 @testable import SAVE
 
 @MainActor

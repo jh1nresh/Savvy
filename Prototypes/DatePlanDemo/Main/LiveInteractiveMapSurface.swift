@@ -1503,7 +1503,7 @@ struct LiveLoupeSinglePinDescriptor {
     }
 }
 
-private struct LiveLoupeGroupDescriptor {
+struct LiveLoupeGroupDescriptor {
     let id: String
     let group: LiveExplorePinGroup
     let coordinate: CLLocationCoordinate2D
@@ -1525,7 +1525,7 @@ private struct LiveLoupeGroupDescriptor {
     }
 }
 
-private struct LiveLoupeHeatZoneDescriptor {
+struct LiveLoupeHeatZoneDescriptor {
     let id: String
     let zone: LiveMapHeatZone
     let coordinate: CLLocationCoordinate2D
@@ -1543,7 +1543,7 @@ private struct LiveLoupeHeatZoneDescriptor {
     }
 }
 
-private final class LiveLoupeSinglePinAnnotation: NSObject, MKAnnotation {
+final class LiveLoupeSinglePinAnnotation: NSObject, MKAnnotation {
     let id: String
     nonisolated(unsafe) var descriptor: LiveLoupeSinglePinDescriptor
     @objc nonisolated(unsafe) dynamic var coordinate: CLLocationCoordinate2D
@@ -1557,7 +1557,7 @@ private final class LiveLoupeSinglePinAnnotation: NSObject, MKAnnotation {
     }
 }
 
-private final class LiveLoupeGroupAnnotation: NSObject, MKAnnotation {
+final class LiveLoupeGroupAnnotation: NSObject, MKAnnotation {
     let id: String
     nonisolated(unsafe) var descriptor: LiveLoupeGroupDescriptor
     @objc nonisolated(unsafe) dynamic var coordinate: CLLocationCoordinate2D
@@ -1571,7 +1571,7 @@ private final class LiveLoupeGroupAnnotation: NSObject, MKAnnotation {
     }
 }
 
-private final class LiveLoupeHeatZoneAnnotation: NSObject, MKAnnotation {
+final class LiveLoupeHeatZoneAnnotation: NSObject, MKAnnotation {
     let id: String
     nonisolated(unsafe) var descriptor: LiveLoupeHeatZoneDescriptor
     @objc nonisolated(unsafe) dynamic var coordinate: CLLocationCoordinate2D
@@ -2292,7 +2292,7 @@ nonisolated struct LiveMapCameraSyncState: Equatable, Sendable {
     }
 }
 
-private struct LiveLoupeMapRepresentable: UIViewRepresentable {
+struct LiveLoupeMapRepresentable: UIViewRepresentable {
     @Binding var position: MapCameraPosition
     var singlePins: [LiveLoupeSinglePinDescriptor]
     var groupedPins: [LiveLoupeGroupDescriptor]
@@ -2826,8 +2826,7 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
             updateLoupeTransforms(on: mapView)
         }
 
-        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-            guard let annotation = view.annotation else { return }
+        func mapView(_ mapView: MKMapView, didSelect annotation: any MKAnnotation) {
             guard parent.isInteractive else {
                 mapView.deselectAnnotation(annotation, animated: false)
                 return
@@ -2850,9 +2849,9 @@ private struct LiveLoupeMapRepresentable: UIViewRepresentable {
             }
         }
 
-        func mapView(_ mapView: MKMapView, didDeselect view: MKAnnotationView) {
+        func mapView(_ mapView: MKMapView, didDeselect annotation: any MKAnnotation) {
             guard !isUpdatingFromSwiftUI else { return }
-            if view.annotation is MKMapFeatureAnnotation {
+            if annotation is MKMapFeatureAnnotation {
                 parent.onDeselectFeatureAnnotation()
             }
         }

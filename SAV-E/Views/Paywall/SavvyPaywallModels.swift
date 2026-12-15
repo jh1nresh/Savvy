@@ -1228,7 +1228,6 @@ final class SavvyPaywallViewModel {
             state = .purchased
             return true
         case .userCancelled:
-            SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
             await reminderScheduler.cancelReminder()
             statusBanner = nil
             state = .loaded(plans: plans, selectedPlanID: selectedPlanID)
@@ -1259,7 +1258,6 @@ final class SavvyPaywallViewModel {
             state = .loaded(plans: plans, selectedPlanID: selectedPlanID)
             return false
         case .failed(let message):
-            SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
             await reminderScheduler.cancelReminder()
             statusBanner = Self.localizedFailureBanner(
                 rawMessage: message,
@@ -1268,7 +1266,6 @@ final class SavvyPaywallViewModel {
             state = .loaded(plans: plans, selectedPlanID: selectedPlanID)
             return false
         case .unavailable:
-            SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
             await reminderScheduler.cancelReminder()
             statusBanner = Self.purchasingUnavailableBanner
             state = .loaded(plans: plans, selectedPlanID: selectedPlanID)

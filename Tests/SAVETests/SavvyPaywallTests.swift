@@ -1334,6 +1334,28 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertEqual(persisted.language, .traditionalChinese)
         XCTAssertEqual(persisted.owner, "owner-ask-to-buy")
 
+        // A subsequent cancelled/failed/unavailable retry attempt must NOT erase an outstanding pending intent.
+        for retryOutcome: SaveStoreKitService.PurchaseOutcome in [
+            .userCancelled,
+            .failed("Temporary error"),
+            .unavailable,
+        ] {
+            let retryVM = SavvyPaywallViewModel(
+                trigger: .onboardingOffer,
+                client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: retryOutcome),
+                reminderScheduler: scheduler,
+                userDefaults: defaults,
+                currentOwner: { "owner-ask-to-buy" }
+            )
+            await retryVM.load()
+            _ = await retryVM.purchaseSelected(language: .english)
+            XCTAssertEqual(
+                SavvyPendingTrialReminderIntentStore.load(userDefaults: defaults),
+                persisted,
+                "Subsequent \(retryOutcome) must preserve pending Ask-to-Buy reminder intent"
+            )
+        }
+
         // Another account must not consume or schedule this user's pending reminder intent.
         let wrongOwnerFulfilled = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
             productID: annual.id,

@@ -1,12 +1,295 @@
 import Foundation
 import CoreLocation
 
+/// Actor-isolated in-memory session cache and in-flight request coalescer for
+/// Google Places enrichment (both saved places and unsaved Apple Maps POI
+/// candidates). Prevents repeat API calls within a session — even when Google
+/// returns partial/empty details — and coalesces concurrent `.task` opens into
+/// a single outbound Google Places call.
+actor PlaceEnrichmentSessionCache {
+    static let shared = PlaceEnrichmentSessionCache()
+
+    nonisolated enum Ticket<Value: Sendable>: Sendable {
+        case cached(Value)
+        case runAsLeader(token: UUID)
+    }
+
+    /// Distinguishes distinct live service instances (e.g. test stubs vs production
+    /// `GooglePlacesService.shared`) while preventing false hits if ARC recycles a
+    /// freed stub's heap address across consecutive calls.
+    nonisolated final class ServiceToken: @unchecked Sendable {
+        private weak var object: AnyObject?
+        private let identifier: ObjectIdentifier?
+        let key: String
+
+        init(_ service: GooglePlacesServiceProtocol) {
+            let typeKey = String(reflecting: type(of: service))
+            if type(of: service) is AnyClass {
+                let obj = service as AnyObject
+                let id = ObjectIdentifier(obj)
+                self.object = obj
+                self.identifier = id
+                self.key = "\(typeKey)#\(id)"
+            } else {
+                self.object = nil
+                self.identifier = nil
+                self.key = typeKey
+            }
+        }
+
+        func isSameLiveInstance(as other: ServiceToken) -> Bool {
+            if let lhsID = identifier, let rhsID = other.identifier {
+                guard let lhsObj = object, let rhsObj = other.object else { return false }
+                return lhsID == rhsID && lhsObj === rhsObj
+            }
+            return identifier == nil && other.identifier == nil && key == other.key
+        }
+    }
+
+    nonisolated struct PlaceKey: Hashable, Sendable {
+        let placeID: UUID
+        let serviceKey: String
+    }
+
+    nonisolated struct CandidateKey: Hashable, Sendable {
+        let normalizedKey: String
+        let serviceKey: String
+        let includePhotos: Bool
+    }
+
+    private struct CompletedEntry<Value: Sendable> {
+        let attemptedAt: Date
+        let serviceToken: ServiceToken
+        let value: Value
+    }
+
+    private struct InFlightState<Value: Sendable> {
+        let token: UUID
+        let serviceToken: ServiceToken
+        var waiters: [UUID: CheckedContinuation<Ticket<Value>, Never>] = [:]
+    }
+
+    private struct Table<Key: Hashable & Sendable, Value: Sendable> {
+        let maxEntries: Int
+        var completed: [Key: CompletedEntry<Value>] = [:]
+        var insertionOrder: [Key] = []
+        var inFlight: [Key: InFlightState<Value>] = [:]
+
+        func freshHit(for key: Key, serviceToken: ServiceToken, now: Date) -> Value? {
+            guard let entry = completed[key],
+                  entry.serviceToken.isSameLiveInstance(as: serviceToken),
+                  PlaceBusinessEnricher.isWithinEnrichmentCooldown(entry.attemptedAt, now: now) else {
+                return nil
+            }
+            return entry.value
+        }
+
+        func hasMatchingInFlight(for key: Key, serviceToken: ServiceToken) -> Bool {
+            guard let state = inFlight[key] else { return false }
+            return state.serviceToken.isSameLiveInstance(as: serviceToken)
+        }
+
+        mutating func store(key: Key, entry: CompletedEntry<Value>) {
+            if completed[key] == nil {
+                insertionOrder.append(key)
+            }
+            completed[key] = entry
+            while insertionOrder.count > maxEntries {
+                let evicted = insertionOrder.removeFirst()
+                completed.removeValue(forKey: evicted)
+            }
+        }
+
+        mutating func finish(
+            key: Key,
+            token: UUID,
+            serviceToken: ServiceToken,
+            attemptedAt: Date,
+            value: Value,
+            shouldCache: Bool
+        ) {
+            if shouldCache {
+                store(key: key, entry: CompletedEntry(attemptedAt: attemptedAt, serviceToken: serviceToken, value: value))
+            }
+            guard let state = inFlight[key], state.token == token else { return }
+            inFlight.removeValue(forKey: key)
+            for continuation in state.waiters.values {
+                continuation.resume(returning: .cached(value))
+            }
+        }
+
+        mutating func reset(emptyValue: Value) {
+            completed.removeAll()
+            insertionOrder.removeAll()
+            let waiters = inFlight.values.flatMap(\.waiters.values)
+            inFlight.removeAll()
+            for continuation in waiters {
+                continuation.resume(returning: .cached(emptyValue))
+            }
+        }
+    }
+
+    private var places: Table<PlaceKey, PlaceBusinessEnricher.Update?>
+    private var candidates: Table<CandidateKey, PlaceBusinessEnricher.CandidateEnrichmentPayload?>
+
+    init(maxEntries: Int = 500) {
+        let cap = max(16, maxEntries)
+        self.places = Table(maxEntries: cap)
+        self.candidates = Table(maxEntries: cap)
+    }
+
+    func beginPlace(
+        key: PlaceKey,
+        serviceToken: ServiceToken,
+        now: Date,
+        bypassCache: Bool
+    ) async -> Ticket<PlaceBusinessEnricher.Update?> {
+        if !bypassCache, let hit = places.freshHit(for: key, serviceToken: serviceToken, now: now) {
+            return .cached(hit)
+        }
+        if places.hasMatchingInFlight(for: key, serviceToken: serviceToken) {
+            return await waitForPlace(key: key, serviceToken: serviceToken, now: now, bypassCache: bypassCache)
+        }
+        let token = UUID()
+        places.inFlight[key] = InFlightState(token: token, serviceToken: serviceToken)
+        return .runAsLeader(token: token)
+    }
+
+    func finishPlace(
+        key: PlaceKey,
+        token: UUID,
+        serviceToken: ServiceToken,
+        attemptedAt: Date,
+        value: PlaceBusinessEnricher.Update?,
+        shouldCache: Bool
+    ) {
+        places.finish(
+            key: key,
+            token: token,
+            serviceToken: serviceToken,
+            attemptedAt: attemptedAt,
+            value: value,
+            shouldCache: shouldCache
+        )
+    }
+
+    func beginCandidate(
+        key: CandidateKey,
+        serviceToken: ServiceToken,
+        now: Date
+    ) async -> Ticket<PlaceBusinessEnricher.CandidateEnrichmentPayload?> {
+        if let hit = candidates.freshHit(for: key, serviceToken: serviceToken, now: now) {
+            return .cached(hit)
+        }
+        if candidates.hasMatchingInFlight(for: key, serviceToken: serviceToken) {
+            return await waitForCandidate(key: key, serviceToken: serviceToken, now: now)
+        }
+        let token = UUID()
+        candidates.inFlight[key] = InFlightState(token: token, serviceToken: serviceToken)
+        return .runAsLeader(token: token)
+    }
+
+    func finishCandidate(
+        key: CandidateKey,
+        token: UUID,
+        serviceToken: ServiceToken,
+        attemptedAt: Date,
+        value: PlaceBusinessEnricher.CandidateEnrichmentPayload?,
+        shouldCache: Bool
+    ) {
+        candidates.finish(
+            key: key,
+            token: token,
+            serviceToken: serviceToken,
+            attemptedAt: attemptedAt,
+            value: value,
+            shouldCache: shouldCache
+        )
+    }
+
+    func reset() {
+        places.reset(emptyValue: nil)
+        candidates.reset(emptyValue: nil)
+    }
+
+    private func waitForPlace(
+        key: PlaceKey,
+        serviceToken: ServiceToken,
+        now: Date,
+        bypassCache: Bool
+    ) async -> Ticket<PlaceBusinessEnricher.Update?> {
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if !bypassCache, let hit = places.freshHit(for: key, serviceToken: serviceToken, now: now) {
+                    continuation.resume(returning: .cached(hit))
+                    return
+                }
+                if places.hasMatchingInFlight(for: key, serviceToken: serviceToken) {
+                    if Task.isCancelled {
+                        continuation.resume(returning: .cached(nil))
+                        return
+                    }
+                    places.inFlight[key]?.waiters[waiterID] = continuation
+                } else {
+                    let token = UUID()
+                    places.inFlight[key] = InFlightState(token: token, serviceToken: serviceToken)
+                    continuation.resume(returning: .runAsLeader(token: token))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelPlaceWaiter(key: key, waiterID: waiterID) }
+        }
+    }
+
+    private func cancelPlaceWaiter(key: PlaceKey, waiterID: UUID) {
+        if let continuation = places.inFlight[key]?.waiters.removeValue(forKey: waiterID) {
+            continuation.resume(returning: .cached(nil))
+        }
+    }
+
+    private func waitForCandidate(
+        key: CandidateKey,
+        serviceToken: ServiceToken,
+        now: Date
+    ) async -> Ticket<PlaceBusinessEnricher.CandidateEnrichmentPayload?> {
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let hit = candidates.freshHit(for: key, serviceToken: serviceToken, now: now) {
+                    continuation.resume(returning: .cached(hit))
+                    return
+                }
+                if candidates.hasMatchingInFlight(for: key, serviceToken: serviceToken) {
+                    if Task.isCancelled {
+                        continuation.resume(returning: .cached(nil))
+                        return
+                    }
+                    candidates.inFlight[key]?.waiters[waiterID] = continuation
+                } else {
+                    let token = UUID()
+                    candidates.inFlight[key] = InFlightState(token: token, serviceToken: serviceToken)
+                    continuation.resume(returning: .runAsLeader(token: token))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelCandidateWaiter(key: key, waiterID: waiterID) }
+        }
+    }
+
+    private func cancelCandidateWaiter(key: CandidateKey, waiterID: UUID) {
+        if let continuation = candidates.inFlight[key]?.waiters.removeValue(forKey: waiterID) {
+            continuation.resume(returning: .cached(nil))
+        }
+    }
+}
+
 /// Shared business-details enrichment for the canonical saved-place detail.
-/// Resolves Google Places photo references / rating / price / hours for a place
-/// and returns an updated `Place` with the new values merged in (existing
-/// values win).
+/// Resolves Google Places rating / price / hours (and photos ONLY when no
+/// zero-cost photo already exists) under a persisted 30-day cooldown plus
+/// actor-isolated session caching and request coalescing.
 enum PlaceBusinessEnricher {
-    struct Update {
+    nonisolated struct Update: Sendable {
         let photoURLs: [URL]
         let photoRecords: [GooglePlacePhotoRecord]
         let rating: Double?
@@ -22,20 +305,117 @@ enum PlaceBusinessEnricher {
         let replacedProviderMatch: Bool
     }
 
-    /// The photo carousel should offer a real gallery, not a single shot.
-    /// Places below this depth re-enrich (Google returns up to 6 here).
-    static let desiredPhotoDepth = 5
+    nonisolated struct CandidateEnrichmentPayload: Sendable {
+        let photoURLs: [String]
+        let photoRecords: [GooglePlacePhotoRecord]
+        let rating: Double?
+        let reviewCount: Int?
+        let categoryRawValue: String?
+        let address: String
+        let priceLevel: Int?
+        let openingHours: String?
+    }
 
-    /// Whether the place is still missing details worth fetching, or its
-    /// persisted structured opening periods have expired past `maxAge`.
+    /// Minimum interval between automatic Google Places enrichment runs per place.
+    nonisolated static let enrichmentCooldown: TimeInterval = 30 * 86_400
+
+    /// Tolerance for slight forward clock skew between devices before treating a
+    /// far-future timestamp as corrupted/expired.
+    nonisolated static let maxFutureClockSkew: TimeInterval = 86_400
+
+    /// Returns `true` when `timestamp` falls within the active cooldown window
+    /// relative to `now` (handling minor forward clock skew safely while not
+    /// freezing forever on corrupted far-future timestamps).
+    nonisolated static func isWithinEnrichmentCooldown(
+        _ timestamp: Date,
+        now: Date = Date(),
+        cooldown: TimeInterval = enrichmentCooldown
+    ) -> Bool {
+        let age = now.timeIntervalSince(timestamp)
+        return age >= -maxFutureClockSkew && age < cooldown
+    }
+
+    /// Returns `true` if `raw` points to a paid Google Places photo (direct
+    /// Google photo URL, photo reference, or Railway `/v0/places/photo` proxy).
+    nonisolated static func isPaidGooglePhotoURLString(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let decoded = GooglePlacesPhotoURL.decodePercentLayers(trimmed)
+        if GooglePlacesPhotoURL.looksLikeGooglePlacesPhotoReference(decoded) {
+            return true
+        }
+        guard let url = URL(string: decoded) else { return false }
+        if GooglePlacesPhotoURL.isGooglePlacesPhotoURL(url) {
+            return true
+        }
+        let lowerPath = url.path.lowercased()
+        return lowerPath == "/v0/places/photo" || lowerPath.hasSuffix("/v0/places/photo")
+    }
+
+    /// Returns `true` when `place` already has at least one `$0` photo
+    /// (bundled editorial photo, saved social/user `sourceImageUrl`, or a
+    /// non-Google HTTPS/file URL in `businessPhotoUrls`).
+    static func hasZeroCostPhoto(_ place: Place) -> Bool {
+#if SAVVY_MAIN_APP
+        if LiveBundledBusinessPhoto.resolve(place) != nil {
+            return true
+        }
+#endif
+        if isUsableZeroCostPhotoURLString(place.sourceImageUrl) {
+            return true
+        }
+        if let businessURLs = place.businessPhotoUrls,
+           businessURLs.contains(where: { isUsableZeroCostPhotoURLString($0) }) {
+            return true
+        }
+        return false
+    }
+
+    /// Returns `true` when an unsaved map candidate already carries at least one
+    /// `$0` (non-Google) photo URL.
+    static func hasZeroCostPhoto(_ candidate: SaveMapCandidate) -> Bool {
+        if isUsableZeroCostPhotoURLString(candidate.photoURL) {
+            return true
+        }
+        if let urls = candidate.businessPhotoURLs,
+           urls.contains(where: { isUsableZeroCostPhotoURLString($0) }) {
+            return true
+        }
+        return false
+    }
+
+    nonisolated private static func isUsableZeroCostPhotoURLString(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !isPaidGooglePhotoURLString(trimmed),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" || scheme == "file" else {
+            return false
+        }
+        if scheme == "file" {
+            return !url.path.isEmpty
+        }
+        return url.host?.isEmpty == false && url.user == nil && url.password == nil
+    }
+
+    /// Whether the place is eligible for Google Places enrichment.
+    /// Enforces a 30-day cooldown (`enrichedAt`) and never re-calls Google just
+    /// because a small shop lacks `priceRange`, `googleRating`, or `< 5` photos.
     static func needsEnrichment(_ place: Place, now: Date = Date()) -> Bool {
+        if let enrichedAt = place.enrichedAt,
+           isWithinEnrichmentCooldown(enrichedAt, now: now) {
+            return false
+        }
         let hasExpiredStructuredHours = (place.openingPeriods?.isEmpty == false)
             && needsStructuredHoursRefresh(place, now: now)
-        return place.businessPhotoURLStrings.count < desiredPhotoDepth ||
-            place.googleRating == nil ||
-            place.priceRange == nil ||
-            place.openingHours == nil ||
-            hasExpiredStructuredHours
+        if hasExpiredStructuredHours {
+            return true
+        }
+        let hasUsablePhoto = hasZeroCostPhoto(place) || !place.businessPhotoURLStrings.isEmpty
+        let hasOpeningHours = !(place.openingHours?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || (place.openingPeriods?.isEmpty == false)
+        return !hasUsablePhoto || !hasOpeningHours
     }
 
     /// Whether structured opening hours (`openingPeriods`) are missing or older than `maxAge`.
@@ -49,23 +429,162 @@ enum PlaceBusinessEnricher {
         return now.timeIntervalSince(refreshed) >= maxAge
     }
 
+    /// Normalized `(quantizedCoord + name)` session cache key for unsaved Apple
+    /// Maps POI candidates so repeated taps coalesce and hit Google at most once.
+    static func candidateCacheKey(for candidate: SaveMapCandidate) -> String {
+        let normalizedTitle = SavePlaceScriptNormalizer.convertSimplifiedToTraditional(candidate.title)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .lowercased(with: Locale(identifier: "en_US_POSIX"))
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let latBucket = candidate.latitude.isFinite ? Int((candidate.latitude * 10_000).rounded()) : 0
+        let lonBucket = candidate.longitude.isFinite ? Int((candidate.longitude * 10_000).rounded()) : 0
+        return "\(latBucket),\(lonBucket)|\(normalizedTitle)"
+    }
+
     /// Returns a place with freshly enriched fields merged in, or `nil` if no
-    /// new details were found. Existing photos stay first unless a stale Google
-    /// ID was rebound to a tighter match.
+    /// enrichment was needed or no matching venue was found. Always stamps
+    /// `enrichedAt = now` when enrichment resolves a venue (including partial/empty
+    /// details) and coalesces concurrent requests via `PlaceEnrichmentSessionCache`.
     static func enrich(
         _ place: Place,
         service: GooglePlacesServiceProtocol = GooglePlacesService.shared,
         refreshPhotos: Bool = false,
         mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed(),
-        now: Date = Date()
+        now: Date = Date(),
+        sessionCache: PlaceEnrichmentSessionCache = .shared
     ) async -> Place? {
 #if DEBUG && SAVVY_MAIN_APP && targetEnvironment(simulator)
         if LivePlanningReviewFixture.isRequested { return nil }
 #endif
         guard mapsPlatformAllowed else { return nil }
         guard refreshPhotos || needsEnrichment(place, now: now) else { return nil }
-        guard let update = await businessDetails(for: place, service: service, now: now) else { return nil }
 
+        let serviceToken = PlaceEnrichmentSessionCache.ServiceToken(service)
+        let cacheKey = PlaceEnrichmentSessionCache.PlaceKey(
+            placeID: place.id,
+            serviceKey: serviceToken.key
+        )
+        let ticket = await sessionCache.beginPlace(
+            key: cacheKey,
+            serviceToken: serviceToken,
+            now: now,
+            bypassCache: refreshPhotos
+        )
+
+        let update: Update?
+        switch ticket {
+        case .cached(let cachedUpdate):
+            update = cachedUpdate
+        case .runAsLeader(let token):
+            let shouldFetchPhotos = refreshPhotos || !hasZeroCostPhoto(place)
+            let fetched = await businessDetails(
+                for: place,
+                service: service,
+                includePhotos: shouldFetchPhotos,
+                refreshPhotos: refreshPhotos,
+                now: now
+            )
+            let wasCancelled = Task.isCancelled
+            await sessionCache.finishPlace(
+                key: cacheKey,
+                token: token,
+                serviceToken: serviceToken,
+                attemptedAt: now,
+                value: fetched,
+                shouldCache: !wasCancelled
+            )
+            if wasCancelled { return nil }
+            update = fetched
+        }
+
+        guard let update else { return nil }
+        return applying(update, to: place, refreshPhotos: refreshPhotos, now: now)
+    }
+
+    /// Fetches Google Places business photo URLs for an unsaved map candidate.
+    /// Returns `nil` if no new photos were found or zero-cost photos already exist.
+    static func candidatePhotoURLs(
+        for candidate: SaveMapCandidate,
+        service: GooglePlacesServiceProtocol = GooglePlacesService.shared,
+        mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed(),
+        includePhotos: Bool? = nil,
+        now: Date = Date(),
+        sessionCache: PlaceEnrichmentSessionCache = .shared
+    ) async -> [String]? {
+        let urls = await enrichedCandidate(
+            candidate,
+            service: service,
+            mapsPlatformAllowed: mapsPlatformAllowed,
+            includePhotos: includePhotos,
+            now: now,
+            sessionCache: sessionCache
+        )?.businessPhotoURLs
+        return urls?.isEmpty == false ? urls : nil
+    }
+
+    /// Fully enriches an unsaved map candidate by best-match Google Places lookup,
+    /// coalesced and cached per `(normalizedCoord + name)` in `PlaceEnrichmentSessionCache`.
+    /// Skips paid Google photo URLs when the candidate already has a zero-cost photo
+    /// or when `includePhotos == false`.
+    static func enrichedCandidate(
+        _ candidate: SaveMapCandidate,
+        service: GooglePlacesServiceProtocol = GooglePlacesService.shared,
+        mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed(),
+        includePhotos: Bool? = nil,
+        now: Date = Date(),
+        sessionCache: PlaceEnrichmentSessionCache = .shared
+    ) async -> SaveMapCandidate? {
+#if DEBUG && SAVVY_MAIN_APP && targetEnvironment(simulator)
+        if LivePlanningReviewFixture.isRequested { return nil }
+#endif
+        guard mapsPlatformAllowed else { return nil }
+        let shouldFetchPhotos = includePhotos ?? !hasZeroCostPhoto(candidate)
+        let serviceToken = PlaceEnrichmentSessionCache.ServiceToken(service)
+        let cacheKey = PlaceEnrichmentSessionCache.CandidateKey(
+            normalizedKey: candidateCacheKey(for: candidate),
+            serviceKey: serviceToken.key,
+            includePhotos: shouldFetchPhotos
+        )
+        let ticket = await sessionCache.beginCandidate(
+            key: cacheKey,
+            serviceToken: serviceToken,
+            now: now
+        )
+
+        let payload: CandidateEnrichmentPayload?
+        switch ticket {
+        case .cached(let cachedPayload):
+            payload = cachedPayload
+        case .runAsLeader(let token):
+            let fetched = await fetchCandidatePayload(
+                for: candidate,
+                service: service,
+                includePhotos: shouldFetchPhotos
+            )
+            let wasCancelled = Task.isCancelled
+            await sessionCache.finishCandidate(
+                key: cacheKey,
+                token: token,
+                serviceToken: serviceToken,
+                attemptedAt: now,
+                value: fetched,
+                shouldCache: !wasCancelled
+            )
+            if wasCancelled { return nil }
+            payload = fetched
+        }
+
+        guard let payload else { return nil }
+        return applying(payload, to: candidate)
+    }
+
+    private static func applying(
+        _ update: Update,
+        to place: Place,
+        refreshPhotos: Bool,
+        now: Date
+    ) -> Place {
         var updated = place
         if !update.photoRecords.isEmpty {
             GooglePlacePhotoSessionStore.remember(update.photoRecords)
@@ -117,127 +636,136 @@ enum PlaceBusinessEnricher {
         if let refreshedAt = update.hoursRefreshedAt, update.openingPeriods?.isEmpty == false {
             updated.hoursRefreshedAt = refreshedAt
         }
+        updated.enrichedAt = now
         return updated
     }
 
-    /// Fetches Google Places business photo URLs for an unsaved map candidate.
-    /// The candidate is a lightweight value type (no `Place`), so this resolves
-    /// photos by best-match search on name + coordinates. Returns `nil` if no
-    /// new photos were found. Never throws — safe for fire-and-forget `.task`.
-    static func candidatePhotoURLs(
-        for candidate: SaveMapCandidate,
-        service: GooglePlacesServiceProtocol = GooglePlacesService.shared,
-        mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed()
-    ) async -> [String]? {
-        let urls = await enrichedCandidate(
-            candidate,
-            service: service,
-            mapsPlatformAllowed: mapsPlatformAllowed
-        )?.businessPhotoURLs
-        return urls?.isEmpty == false ? urls : nil
-    }
-
-    /// Fully enriches an unsaved map candidate — photos, rating, review count,
-    /// price, hours, category, and a real address for placeholder subtitles —
-    /// by best-match Google Places lookup. Existing candidate values win.
-    /// Returns `nil` when no new details were found. Never throws — safe for
-    /// fire-and-forget `.task`, and self-contained so any surface (drawer,
-    /// full-screen detail) can enrich without depending on map selection state.
-    static func enrichedCandidate(
-        _ candidate: SaveMapCandidate,
-        service: GooglePlacesServiceProtocol = GooglePlacesService.shared,
-        mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed()
-    ) async -> SaveMapCandidate? {
-#if DEBUG && SAVVY_MAIN_APP && targetEnvironment(simulator)
-        if LivePlanningReviewFixture.isRequested { return nil }
-#endif
-        guard mapsPlatformAllowed else { return nil }
-        let coordinate = CLLocationCoordinate2D(latitude: candidate.latitude, longitude: candidate.longitude)
-        guard let match = await bestGoogleMatch(
-            name: candidate.title,
-            address: candidate.subtitle,
-            coordinate: coordinate,
-            service: service
-        ) else { return nil }
-
-        let details = try? await service.getPlaceDetails(placeId: match.id)
-        let mapsURI = GooglePlacesHTMLAttribution.mapsURL(
-            placeId: details?.placeId ?? match.id,
-            explicit: details?.googleMapsUri
-        )
-        let photoRecords = sessionPhotoRecords(
-            details: details,
-            fallbackReference: match.photoReference,
-            mapsURI: mapsURI,
-            service: service
-        )
-        if !photoRecords.isEmpty {
-            GooglePlacePhotoSessionStore.remember(photoRecords)
+    private static func applying(
+        _ payload: CandidateEnrichmentPayload,
+        to candidate: SaveMapCandidate
+    ) -> SaveMapCandidate {
+        if !payload.photoRecords.isEmpty {
+            GooglePlacePhotoSessionStore.remember(payload.photoRecords)
         }
-        let photoURLs = photoRecords.map(\.url.absoluteString)
-        let rating = details?.rating ?? match.rating
-        let priceLevel = details?.priceLevel ?? match.priceLevel
-        let openingHours = details?.openingHours?.first
-        let hasDetails = !photoURLs.isEmpty ||
-            rating != nil ||
-            match.reviewCount != nil ||
-            priceLevel != nil ||
-            openingHours != nil
-        guard hasDetails else { return nil }
-
         var updated = candidate
-        if !photoURLs.isEmpty {
-            updated.photoURL = updated.photoURL ?? photoURLs.first
-            updated.businessPhotoURLs = photoURLs
+        if !payload.photoURLs.isEmpty {
+            updated.photoURL = updated.photoURL ?? payload.photoURLs.first
+            updated.businessPhotoURLs = ((updated.businessPhotoURLs ?? []) + payload.photoURLs)
+                .removingDuplicatePhotoURLs()
         }
-        updated.rating = updated.rating ?? rating
-        updated.reviewCount = updated.reviewCount ?? match.reviewCount
-        if let category = PlaceCategory.from(googleTypes: details?.types ?? match.types) {
+        updated.rating = updated.rating ?? payload.rating
+        updated.reviewCount = updated.reviewCount ?? payload.reviewCount
+        if let rawCategory = payload.categoryRawValue,
+           let category = PlaceCategory(rawValue: rawCategory) {
             updated.category = category
         }
         // POI taps carry "Selected on map" instead of an address; show the
         // matched street address once Google resolves one.
-        let address = (details?.formattedAddress ?? match.address)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
         let existingSubtitle = updated.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !address.isEmpty, existingSubtitle.isEmpty || existingSubtitle == "Selected on map" {
-            updated.subtitle = address
+        if !payload.address.isEmpty, existingSubtitle.isEmpty || existingSubtitle == "Selected on map" {
+            updated.subtitle = payload.address
         }
-        if let priceLevel,
+        if let priceLevel = payload.priceLevel,
            !updated.evidence.contains(where: { $0.localizedCaseInsensitiveContains("Price:") }) {
             updated.evidence.append("Price: \(String(repeating: "$", count: max(1, priceLevel)))")
         }
-        if let openingHours,
+        if let openingHours = payload.openingHours,
            !updated.evidence.contains(where: { $0.localizedCaseInsensitiveContains("Hours:") }) {
             updated.evidence.append("Hours: \(openingHours)")
         }
         return updated
     }
 
+    private static func fetchCandidatePayload(
+        for candidate: SaveMapCandidate,
+        service: GooglePlacesServiceProtocol,
+        includePhotos: Bool
+    ) async -> CandidateEnrichmentPayload? {
+        let coordinate = CLLocationCoordinate2D(latitude: candidate.latitude, longitude: candidate.longitude)
+        guard let match = await bestGoogleMatch(
+            name: candidate.title,
+            address: candidate.subtitle,
+            coordinate: coordinate,
+            includePhotos: includePhotos,
+            service: service
+        ) else { return nil }
+
+        let details = try? await service.getPlaceDetails(placeId: match.id, includePhotos: includePhotos)
+        let mapsURI = GooglePlacesHTMLAttribution.mapsURL(
+            placeId: details?.placeId ?? match.id,
+            explicit: details?.googleMapsUri
+        )
+        let photoRecords: [GooglePlacePhotoRecord] = includePhotos
+            ? sessionPhotoRecords(
+                details: details,
+                fallbackReference: match.photoReference,
+                mapsURI: mapsURI,
+                service: service
+            )
+            : []
+        let photoURLs = photoRecords.map(\.url.absoluteString)
+        let rating = details?.rating ?? match.rating
+        let priceLevel = details?.priceLevel ?? match.priceLevel
+        let openingHours = details?.openingHours?.first
+        let address = (details?.formattedAddress ?? match.address)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let categoryRawValue = PlaceCategory.from(googleTypes: details?.types ?? match.types)?.rawValue
+        let hasDetails = !photoURLs.isEmpty ||
+            rating != nil ||
+            match.reviewCount != nil ||
+            priceLevel != nil ||
+            openingHours != nil ||
+            !address.isEmpty
+        guard hasDetails else { return nil }
+
+        return CandidateEnrichmentPayload(
+            photoURLs: photoURLs,
+            photoRecords: photoRecords,
+            rating: rating,
+            reviewCount: match.reviewCount,
+            categoryRawValue: categoryRawValue,
+            address: address,
+            priceLevel: priceLevel,
+            openingHours: openingHours
+        )
+    }
+
     private static func businessDetails(
         for place: Place,
         service: GooglePlacesServiceProtocol,
+        includePhotos: Bool,
+        refreshPhotos: Bool,
         now: Date
     ) async -> Update? {
         var details: GooglePlaceDetails?
         var fallbackMatch: GooglePlaceMatch?
+        var effectiveIncludePhotos = includePhotos
         if let googlePlaceId = place.googlePlaceId {
-            details = try? await service.getPlaceDetails(placeId: googlePlaceId)
+            details = try? await service.getPlaceDetails(
+                placeId: googlePlaceId,
+                includePhotos: includePhotos
+            )
 
-            // Saved provider IDs can become stale or point to a record without
-            // photos. Recover by matching the current name, address, and
-            // coordinates instead of leaving the sheet permanently empty.
-            if details?.photoReferences?.isEmpty != false {
+            // Recover only when the saved provider ID itself failed (stale/invalid ID).
+            // Never trigger extra search calls when `getPlaceDetails` succeeded for a valid
+            // venue that simply has no photos or when photos were deliberately omitted.
+            if details == nil {
+                let recoverPhotos = includePhotos || !isUsableZeroCostPhotoURLString(place.sourceImageUrl)
                 fallbackMatch = await bestGoogleMatch(
                     name: place.name,
                     alternateName: place.businessLookupName,
                     address: place.address,
                     coordinate: place.wgs84Coordinate,
+                    includePhotos: recoverPhotos,
                     service: service
                 )
                 if let fallbackMatch,
-                   let recoveredDetails = try? await service.getPlaceDetails(placeId: fallbackMatch.id) {
+                   let recoveredDetails = try? await service.getPlaceDetails(
+                       placeId: fallbackMatch.id,
+                       includePhotos: recoverPhotos
+                   ) {
                     details = recoveredDetails
+                    effectiveIncludePhotos = recoverPhotos
                 }
             }
         } else {
@@ -246,26 +774,37 @@ enum PlaceBusinessEnricher {
                 alternateName: place.businessLookupName,
                 address: place.address,
                 coordinate: place.wgs84Coordinate,
+                includePhotos: includePhotos,
                 service: service
             ) else { return nil }
-            details = try? await service.getPlaceDetails(placeId: match.id)
+            details = try? await service.getPlaceDetails(
+                placeId: match.id,
+                includePhotos: includePhotos
+            )
             fallbackMatch = match
         }
+
+        guard details != nil || fallbackMatch != nil else { return nil }
 
         let resolvedGooglePlaceId = details.flatMap { value -> String? in
             let trimmed = value.placeId.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         } ?? fallbackMatch?.id
+        let replacedProviderMatch = place.googlePlaceId != nil
+            && resolvedGooglePlaceId != place.googlePlaceId
+        let shouldEmitPhotos = effectiveIncludePhotos || refreshPhotos || (replacedProviderMatch && !isUsableZeroCostPhotoURLString(place.sourceImageUrl))
         let mapsURI = GooglePlacesHTMLAttribution.mapsURL(
             placeId: resolvedGooglePlaceId,
             explicit: details?.googleMapsUri
         )
-        let photoRecords = sessionPhotoRecords(
-            details: details,
-            fallbackReference: fallbackMatch?.photoReference,
-            mapsURI: mapsURI,
-            service: service
-        )
+        let photoRecords: [GooglePlacePhotoRecord] = shouldEmitPhotos
+            ? sessionPhotoRecords(
+                details: details,
+                fallbackReference: fallbackMatch?.photoReference,
+                mapsURI: mapsURI,
+                service: service
+            )
+            : []
         let photoURLs = photoRecords.map(\.url)
         let priceLevel = details?.priceLevel ?? fallbackMatch?.priceLevel
         let weekdayLines: [String]? = {
@@ -280,19 +819,6 @@ enum PlaceBusinessEnricher {
             return periods
         }()
         let booking = SaveBookingURLClassifier.classify(details?.websiteUrl)
-        let hasStructuredMeta = joinedOpeningHours != nil
-            || openingPeriods != nil
-            || details?.reservable != nil
-            || booking != nil
-        let hasDetails = !photoURLs.isEmpty ||
-            details?.rating != nil ||
-            fallbackMatch?.rating != nil ||
-            priceLevel != nil ||
-            hasStructuredMeta
-        guard hasDetails else { return nil }
-
-        let replacedProviderMatch = place.googlePlaceId != nil
-            && resolvedGooglePlaceId != place.googlePlaceId
 
         return Update(
             photoURLs: photoURLs,
@@ -345,12 +871,14 @@ enum PlaceBusinessEnricher {
         alternateName: String? = nil,
         address: String,
         coordinate: CLLocationCoordinate2D,
+        includePhotos: Bool,
         service: GooglePlacesServiceProtocol
     ) async -> GooglePlaceMatch? {
         do {
             let matches = try await service.searchPlace(
                 query: "\(name) \(address)",
-                near: coordinate
+                near: coordinate,
+                includePhotos: includePhotos
             )
             return matches
                 .compactMap { match -> (match: GooglePlaceMatch, score: Double)? in

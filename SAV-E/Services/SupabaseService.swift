@@ -2529,6 +2529,7 @@ private struct PlaceRow: Codable {
             bookingUrl: meta?.bookingUrl,
             bookingProvider: meta?.bookingProvider,
             hoursRefreshedAt: meta?.parsedHoursRefreshedAt,
+            enrichedAt: meta?.parsedEnrichedAt,
             visitedAt: meta?.parsedVisitedAt,
             mergedSources: meta?.sources
         )

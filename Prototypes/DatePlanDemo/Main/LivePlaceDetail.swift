@@ -51,6 +51,7 @@ struct LivePlaceDetail: View {
     @State private var isHydratingCover = false
     @State private var failedPhotoItemIDs: Set<String> = []
     @State private var failedSourceImageURL: URL?
+    @State private var lookAroundFallbackImage: UIImage?
     @State private var galleryWidth: CGFloat = GooglePlacesPhotoSourceMarkMetrics.typicalContainerWidth
     @State private var resolvedShareURL: URL?
 
@@ -1159,10 +1160,27 @@ struct LivePlaceDetail: View {
     private var galleryItems: [LivePlaceDetailGallery.PhotoItem] {
         let cachedSet = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: pin.place)
         let cachedExtras = LivePlaceDetailGallery.extraPhotoInputs(from: cachedSet.urls)
+        let combinedExtras = hydratedExtraPhotos + cachedExtras
+        let publicCovers = LivePlaceDetailGallery.publicCoverURLs(from: publicVenue)
+        let hasBundled = LiveBundledBusinessPhoto.resolve(pin.place) != nil
+        let hasLegacyGoogle = combinedExtras.contains(where: \.requiresGoogleAttribution)
+            || (pin.place.businessPhotoUrls ?? []).contains(where: PlaceBusinessEnricher.isPaidGooglePhotoURLString)
+            || {
+                switch hydratedCover {
+                case .source(.googleBusiness), .proxiedGoogle: return true
+                default: return false
+                }
+            }()
+        let shouldIncludeSourceCover = pin.origin != .shared
+            && failedSourceImageURL == nil
+            && !hasBundled
+            && hasLegacyGoogle
         return LivePlaceDetailGallery.resolveItems(
             for: pin.place,
             hydrated: hydratedCover,
-            extraPhotoURLs: hydratedExtraPhotos + cachedExtras
+            extraPhotoURLs: combinedExtras,
+            publicCoverURLs: publicCovers,
+            includeSavedSourceCover: shouldIncludeSourceCover
         )
     }
 
@@ -1192,10 +1210,19 @@ struct LivePlaceDetail: View {
                 }
                 .frame(height: 196)
                 .accessibilityIdentifier("live.place.businessPhoto")
+                if visibleItems.first?.isSavedSourceCover == true {
+                    Label(copy("Saved source image", "收藏來源圖片", "收藏来源图片", "保存した元画像", "저장한 출처 이미지"), systemImage: "link")
+                        .font(.caption).foregroundStyle(EditsPalette.muted)
+                        .accessibilityIdentifier("live.place.sourcePhotoLabel")
+                }
             } else if let first = visibleItems.first {
                 galleryCard(for: first, width: nil, height: 196)
                     .accessibilityIdentifier("live.place.businessPhoto")
-                if case .bundled(let photo) = first.kind, let source = photo.original {
+                if first.isSavedSourceCover {
+                    Label(copy("Saved source image", "收藏來源圖片", "收藏来源图片", "保存した元画像", "저장한 출처 이미지"), systemImage: "link")
+                        .font(.caption).foregroundStyle(EditsPalette.muted)
+                        .accessibilityIdentifier("live.place.sourcePhotoLabel")
+                } else if case .bundled(let photo) = first.kind, let source = photo.original {
                     Link(photo.credit, destination: source).font(.caption).foregroundStyle(EditsPalette.muted)
                 }
             } else if case .savedSource(let url) = displayedPhoto, failedSourceImageURL != url {
@@ -1274,6 +1301,15 @@ struct LivePlaceDetail: View {
                             .font(.caption).foregroundStyle(EditsPalette.muted)
                     }
                 }.accessibilityIdentifier("live.place.businessPhoto")
+            } else if let lookAroundImage = lookAroundFallbackImage {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(uiImage: lookAroundImage).resizable().scaledToFill()
+                        .frame(maxWidth: .infinity).frame(height: 196).clipped()
+                        .background(EditsPalette.searchField)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    Label(copy("Apple Look Around", "Apple 環視街景", "Apple 环视街景", "Apple Look Around", "Apple 둘러보기"), systemImage: "binoculars")
+                        .font(.caption).foregroundStyle(EditsPalette.muted)
+                }
             } else if isHydratingCover || websitePhoto.isLoading {
                 // Fixed 196pt Reduce-Motion-safe monochrome skeleton prevents vertical layout shift.
                 LivePlacePhotoSkeletonView(reduceMotion: reduceMotion)
@@ -1296,30 +1332,40 @@ struct LivePlaceDetail: View {
         .task(id: pin.place.id) {
             failedPhotoItemIDs = []
             failedSourceImageURL = nil
+            lookAroundFallbackImage = nil
             let initialSet = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: pin.place)
             hydratedExtraPhotos = LivePlaceDetailGallery.extraPhotoInputs(from: initialSet.urls)
             hydratedCover = LiveSavedPlacePhotoHydrator.shared.cachedCover(for: pin.place.id)
 
-            let existingCount = LivePlaceDetailGallery.resolveItems(
-                for: pin.place,
-                hydrated: hydratedCover,
-                extraPhotoURLs: hydratedExtraPhotos
-            ).count
-            if existingCount >= 2 {
+            let currentItems = galleryItems
+            let hasFreeVisual = currentItems.contains { !$0.requiresGoogleAttribution }
+                || (pin.origin != .shared && displayedPhoto != .missing && !displayedPhoto.requiresGoogleAttribution)
+                || PlaceBusinessEnricher.hasZeroCostPhoto(pin.place)
+            if hasFreeVisual || currentItems.count >= 2 {
                 isHydratingCover = false
                 return
             }
 
-            isHydratingCover = existingCount == 0
+            isHydratingCover = currentItems.isEmpty
             _ = await LiveSavedPlacePhotoHydrator.shared.resolveIfNeeded(
                 for: pin.place,
-                forceRetryWhenMissingBusinessPhotos: true
+                forceRetryWhenMissingBusinessPhotos: currentItems.isEmpty
             )
             guard !Task.isCancelled else { return }
             let updatedSet = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: pin.place)
             hydratedExtraPhotos = LivePlaceDetailGallery.extraPhotoInputs(from: updatedSet.urls)
             hydratedCover = LiveSavedPlacePhotoHydrator.shared.cachedCover(for: pin.place.id)
             isHydratingCover = false
+
+            let stillNoVisual = galleryItems.isEmpty
+                && displayedPhoto == .missing
+                && hydratedCover?.hasVisual != true
+                && websitePhoto.image == nil
+            if stillNoVisual, LiveMapPinPhotoSource.isLookAroundEligible(pin.place) {
+                let snapshot = await LiveMapLookAroundCache.shared.snapshot(for: pin.place.mapKitCoordinate)
+                guard !Task.isCancelled else { return }
+                lookAroundFallbackImage = snapshot
+            }
         }
         .task(id: failedSourceImageURL) {
             guard failedSourceImageURL != nil else { return }
@@ -1370,6 +1416,9 @@ struct LivePlaceDetail: View {
                         } else {
                             galleryPlaceholder.onAppear {
                                 failedPhotoItemIDs.insert(item.id)
+                                if item.isSavedSourceCover, failedSourceImageURL != url {
+                                    failedSourceImageURL = url
+                                }
                             }
                         }
                     default:
@@ -2796,9 +2845,47 @@ enum LivePlaceDetailGallery {
         let id: String
         let kind: PhotoKind
         let requiresGoogleAttribution: Bool
+        let isSavedSourceCover: Bool
+
+        init(
+            id: String,
+            kind: PhotoKind,
+            requiresGoogleAttribution: Bool,
+            isSavedSourceCover: Bool = false
+        ) {
+            self.id = id
+            self.kind = kind
+            self.requiresGoogleAttribution = requiresGoogleAttribution
+            self.isSavedSourceCover = isSavedSourceCover
+        }
     }
 
     static let maxGalleryPhotos = 6
+
+    /// Extracts non-expired, non-Google `$0` cover URLs from a matched public venue.
+    static func publicCoverURLs(
+        from publicVenue: LivePublicDiscoveryVenue?,
+        now: Date = Date(),
+        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL
+    ) -> [URL] {
+        guard let publicVenue else { return [] }
+        var urls: [URL] = []
+        var seen = Set<String>()
+        for post in publicVenue.postsByHighlight {
+            guard let cover = post.cover else { continue }
+            if let expiry = PlaceMetaDateCoder.decode(cover.expiresAt), expiry <= now {
+                continue
+            }
+            let candidate = LivePublicDiscoveryCover.validatedURL(cover.url, platform: post.platform)
+                ?? URL(string: cover.url)
+            if let url = candidate,
+               LiveMapPinPhotoSource.isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL),
+               seen.insert(url.absoluteString).inserted {
+                urls.append(url)
+            }
+        }
+        return urls
+    }
 
     static func extraPhotoInputs(
         from urls: [URL],
@@ -2844,6 +2931,9 @@ enum LivePlaceDetailGallery {
         for place: Place,
         hydrated: LiveSavedPlacePhotoHydrator.HydratedCover?,
         extraPhotoURLs: [(url: URL, requiresGoogleAttribution: Bool)] = [],
+        userPhotoURLs: [URL] = [],
+        publicCoverURLs: [URL] = [],
+        includeSavedSourceCover: Bool = false,
         allowsGooglePhotos: Bool? = nil,
         platformAllowsGoogle: Bool = GoogleMapsPlatformAvailability.isAllowed(),
         hasDirectGoogleKey: Bool? = nil,
@@ -2854,102 +2944,135 @@ enum LivePlaceDetailGallery {
             platformAllowsGoogle: platformAllowsGoogle
         )
         let allowDirectGoogle = allowsGooglePhotos ?? platformAllowsGoogle
-        var items: [PhotoItem] = []
+        var freeItems: [PhotoItem] = []
+        var paidGoogleItems: [PhotoItem] = []
         var seen = Set<String>()
 
-        func append(_ item: PhotoItem) {
-            guard items.count < maxGalleryPhotos, seen.insert(item.id).inserted else { return }
-            items.append(item)
+        func isValidHTTPS(_ url: URL) -> Bool {
+            url.scheme?.lowercased() == "https"
+                && (url.host?.isEmpty == false)
+                && url.user == nil
+                && url.password == nil
         }
 
+        func appendFree(_ item: PhotoItem) {
+            guard seen.insert(item.id).inserted else { return }
+            freeItems.append(item)
+        }
+
+        func appendPaidGoogle(_ item: PhotoItem) {
+            guard seen.insert(item.id).inserted else { return }
+            paidGoogleItems.append(item)
+        }
+
+        func appendDirectOrProxiedGoogle(_ url: URL) {
+            guard effectiveAllowsGooglePhotos else { return }
+            let canDirect = allowDirectGoogle && (hasDirectGoogleKey ?? (GooglePlacesService.shared.authorizedPhotoRequest(for: url) != nil))
+            if canDirect {
+                appendPaidGoogle(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: true))
+            } else if let proxied = LiveRailwayPlacePhotoClient.proxyPhotoURL(for: url, apiBaseURL: apiBaseURL) {
+                appendPaidGoogle(PhotoItem(id: proxied.absoluteString, kind: .proxied(proxied), requiresGoogleAttribution: true))
+            } else if allowDirectGoogle {
+                appendPaidGoogle(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: true))
+            }
+        }
+
+        // Tier 0 ($0): User-captured / check-in uploaded photos always lead the gallery.
+        for url in userPhotoURLs {
+            guard isValidHTTPS(url),
+                  !GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(url),
+                  !LiveRailwayPlacePhotoClient.isProxyPhotoURL(url, apiBaseURL: apiBaseURL) else { continue }
+            appendFree(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: false))
+        }
+
+        // Tier 1 ($0): Bundled editorial venue photos.
         if let bundled = LiveBundledBusinessPhoto.resolve(place) {
-            append(PhotoItem(id: "bundled:\(bundled.id)", kind: .bundled(bundled), requiresGoogleAttribution: false))
+            appendFree(PhotoItem(id: "bundled:\(bundled.id)", kind: .bundled(bundled), requiresGoogleAttribution: false))
+        }
+        if case .source(.business(.bundled(let photo))) = hydrated {
+            appendFree(PhotoItem(id: "bundled:\(photo.id)", kind: .bundled(photo), requiresGoogleAttribution: false))
         }
 
+        // Tier 2 ($0): Free verified non-Google URLs (businessPhotoUrls, publicCoverURLs, extraPhotoURLs, hydrated).
         let sourceImage = place.sourceImageUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
         for raw in (place.businessPhotoUrls ?? []) {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed != sourceImage,
                   let url = URL(string: trimmed),
-                  url.scheme?.lowercased() == "https",
-                  let host = url.host, !host.isEmpty,
-                  url.user == nil, url.password == nil else { continue }
+                  isValidHTTPS(url) else { continue }
             if GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(url) {
-                guard effectiveAllowsGooglePhotos else { continue }
-                let canDirect = allowDirectGoogle && (hasDirectGoogleKey ?? (GooglePlacesService.shared.authorizedPhotoRequest(for: url) != nil))
-                if canDirect {
-                    append(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: true))
-                } else if let proxied = LiveRailwayPlacePhotoClient.proxyPhotoURL(for: url, apiBaseURL: apiBaseURL) {
-                    append(PhotoItem(id: proxied.absoluteString, kind: .proxied(proxied), requiresGoogleAttribution: true))
-                } else if allowDirectGoogle {
-                    append(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: true))
-                }
+                appendDirectOrProxiedGoogle(url)
             } else if LiveRailwayPlacePhotoClient.isProxyPhotoURL(url, apiBaseURL: apiBaseURL) {
-                guard effectiveAllowsGooglePhotos else { continue }
-                append(PhotoItem(id: url.absoluteString, kind: .proxied(url), requiresGoogleAttribution: true))
+                if effectiveAllowsGooglePhotos {
+                    appendPaidGoogle(PhotoItem(id: url.absoluteString, kind: .proxied(url), requiresGoogleAttribution: true))
+                }
             } else {
-                append(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: false))
+                appendFree(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: false))
             }
+        }
+
+        for url in publicCoverURLs {
+            guard isValidHTTPS(url),
+                  !GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(url),
+                  !LiveRailwayPlacePhotoClient.isProxyPhotoURL(url, apiBaseURL: apiBaseURL) else { continue }
+            appendFree(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: false))
         }
 
         for extra in extraPhotoURLs {
             let trimmed = extra.url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed != sourceImage,
-                  extra.url.scheme?.lowercased() == "https",
-                  let host = extra.url.host, !host.isEmpty,
-                  extra.url.user == nil, extra.url.password == nil else { continue }
+                  isValidHTTPS(extra.url) else { continue }
             let isProxy = LiveRailwayPlacePhotoClient.isProxyPhotoURL(extra.url, apiBaseURL: apiBaseURL)
             let isDirectGoogle = GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(extra.url)
             let needsGoogle = extra.requiresGoogleAttribution || isProxy || isDirectGoogle
             if needsGoogle {
                 guard effectiveAllowsGooglePhotos else { continue }
                 if isDirectGoogle {
-                    let canDirect = allowDirectGoogle && (hasDirectGoogleKey ?? (GooglePlacesService.shared.authorizedPhotoRequest(for: extra.url) != nil))
-                    if canDirect {
-                        append(PhotoItem(id: extra.url.absoluteString, kind: .remote(extra.url), requiresGoogleAttribution: true))
-                    } else if let proxied = LiveRailwayPlacePhotoClient.proxyPhotoURL(for: extra.url, apiBaseURL: apiBaseURL) {
-                        append(PhotoItem(id: proxied.absoluteString, kind: .proxied(proxied), requiresGoogleAttribution: true))
-                    } else if allowDirectGoogle {
-                        append(PhotoItem(id: extra.url.absoluteString, kind: .remote(extra.url), requiresGoogleAttribution: true))
-                    }
+                    appendDirectOrProxiedGoogle(extra.url)
                     continue
                 }
                 if !isProxy && !allowDirectGoogle { continue }
-                append(PhotoItem(id: extra.url.absoluteString,
-                                 kind: isProxy ? .proxied(extra.url) : .remote(extra.url),
-                                 requiresGoogleAttribution: true))
+                appendPaidGoogle(PhotoItem(
+                    id: extra.url.absoluteString,
+                    kind: isProxy ? .proxied(extra.url) : .remote(extra.url),
+                    requiresGoogleAttribution: true
+                ))
             } else {
-                append(PhotoItem(id: extra.url.absoluteString, kind: .remote(extra.url), requiresGoogleAttribution: false))
+                appendFree(PhotoItem(id: extra.url.absoluteString, kind: .remote(extra.url), requiresGoogleAttribution: false))
             }
         }
 
         if let hydrated {
             switch hydrated {
-            case .source(.business(.bundled(let photo))):
-                append(PhotoItem(id: "bundled:\(photo.id)", kind: .bundled(photo), requiresGoogleAttribution: false))
-            case .source(.business(.available(let url))):
-                append(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: false))
+            case .source(.business(.available(let url))) where isValidHTTPS(url):
+                appendFree(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: false))
             case .source(.googleBusiness(let url)):
-                if effectiveAllowsGooglePhotos {
-                    let canDirect = allowDirectGoogle && (hasDirectGoogleKey ?? (GooglePlacesService.shared.authorizedPhotoRequest(for: url) != nil))
-                    if canDirect {
-                        append(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: true))
-                    } else if let proxied = LiveRailwayPlacePhotoClient.proxyPhotoURL(for: url, apiBaseURL: apiBaseURL) {
-                        append(PhotoItem(id: proxied.absoluteString, kind: .proxied(proxied), requiresGoogleAttribution: true))
-                    } else if allowDirectGoogle {
-                        append(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: true))
-                    }
-                }
+                appendDirectOrProxiedGoogle(url)
             case .proxiedGoogle(let url):
                 if effectiveAllowsGooglePhotos {
-                    append(PhotoItem(id: url.absoluteString, kind: .proxied(url), requiresGoogleAttribution: true))
+                    appendPaidGoogle(PhotoItem(id: url.absoluteString, kind: .proxied(url), requiresGoogleAttribution: true))
                 }
-            case .source(.savedSource), .socialImage, .source(.postPreview), .source(.missing), .source(.business), .missing:
+            case .source(.business(.bundled)), .source(.savedSource), .socialImage, .source(.postPreview), .source(.missing), .source(.business), .missing:
                 break
             }
         }
 
-        return items
+        // Tier 3 ($0): Saved social/post cover ordered strictly ahead of any legacy paid Google photo.
+        if includeSavedSourceCover,
+           let sourceImage, !sourceImage.isEmpty,
+           let url = URL(string: sourceImage),
+           isValidHTTPS(url),
+           !GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(url),
+           !LiveRailwayPlacePhotoClient.isProxyPhotoURL(url, apiBaseURL: apiBaseURL) {
+            appendFree(PhotoItem(
+                id: url.absoluteString,
+                kind: .remote(url),
+                requiresGoogleAttribution: false,
+                isSavedSourceCover: true
+            ))
+        }
+
+        return Array((freeItems + paidGoogleItems).prefix(maxGalleryPhotos))
     }
 }
 

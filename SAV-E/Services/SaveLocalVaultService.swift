@@ -637,6 +637,7 @@ final class SaveLocalVaultService: Sendable {
         merged.bookingUrl = merged.bookingUrl ?? incoming.bookingUrl ?? existing.bookingUrl
         merged.bookingProvider = merged.bookingProvider ?? incoming.bookingProvider ?? existing.bookingProvider
         merged.hoursRefreshedAt = merged.hoursRefreshedAt ?? incoming.hoursRefreshedAt ?? existing.hoursRefreshedAt
+        merged.enrichedAt = [merged.enrichedAt, incoming.enrichedAt, existing.enrichedAt].compactMap { $0 }.max()
         return merged
     }
 
@@ -687,6 +688,7 @@ final class SaveLocalVaultService: Sendable {
                     bookingUrl: place.bookingUrl,
                     bookingProvider: place.bookingProvider,
                     hoursRefreshedAt: place.hoursRefreshedAt,
+                    enrichedAt: place.enrichedAt,
                     visitedAt: place.visitedAt,
                     mergedSources: place.mergedSources
                 )
@@ -1295,6 +1297,7 @@ private extension SaveMemoryRecord {
             bookingUrl: bookingUrl,
             bookingProvider: bookingProvider,
             hoursRefreshedAt: hoursRefreshedAt,
+            enrichedAt: enrichedAt,
             visitedAt: visitedAt,
             mergedSources: mergedSources
         )

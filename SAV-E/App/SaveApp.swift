@@ -266,6 +266,7 @@ final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
 
     enum NotificationTapRoute: Equatable {
         case asyncReviewJob(URL)
+        case nearbyWakeup(UUID)
         case unhandled
     }
 
@@ -289,6 +290,9 @@ final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         if (userInfo["type"] as? String) == "share_async_job_ready" {
             return [.banner, .list, .sound]
         }
+        if SaveNearbyWakeupPayload(userInfo: userInfo) != nil {
+            return [.banner, .list, .sound]
+        }
         return nil
     }
 
@@ -307,6 +311,9 @@ final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         if let jobID = userInfo["jobId"] as? String,
            let url = ShareAsyncJobDeepLink.url(for: jobID) {
             return .asyncReviewJob(url)
+        }
+        if let wakeupPayload = SaveNearbyWakeupPayload(userInfo: userInfo) {
+            return .nearbyWakeup(wakeupPayload.placeID)
         }
         return .unhandled
     }
@@ -366,6 +373,14 @@ final class SaveAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
                     name: SaveReviewJobNotification.didReceiveDeepLinkURL,
                     object: deepLinkURL
                 )
+            }
+            completionHandler()
+            return
+        case .nearbyWakeup:
+            if let wakeupPayload = SaveNearbyWakeupPayload(userInfo: userInfo) {
+                Task { @MainActor in
+                    SaveNearbyWakeupManager.shared.handleNotificationTap(userInfo: wakeupPayload.userInfo)
+                }
             }
             completionHandler()
             return

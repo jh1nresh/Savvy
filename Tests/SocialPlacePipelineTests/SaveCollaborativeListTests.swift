@@ -1991,6 +1991,7 @@ final class SaveCollaborativeListTests: XCTestCase {
     @MainActor
     func testOverlordReplaySeedAppDelegateColdLaunchAndNotificationActionGuard() {
         let jobUUID = "11111111-2222-4333-8444-555555555555"
+        let placeUUID = UUID(uuidString: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")!
         let asyncPayload: [AnyHashable: Any] = [
             "type": "share_async_job_ready",
             "jobId": jobUUID,
@@ -2000,12 +2001,17 @@ final class SaveCollaborativeListTests: XCTestCase {
             "type": "share_async_job_ready",
             "jobId": jobUUID,
         ]
+        let wakeupPayload = SaveNearbyWakeupPayload(placeID: placeUUID).userInfo
+        var combinedPayload: [AnyHashable: Any] = wakeupPayload
+        for (k, v) in asyncPayload { combinedPayload[k] = v }
 
-        // 1. Async review job notification presents banner/list/sound in foreground; unrelated returns nil.
+        // 1. Both notification kinds present banners cleanly in foreground; unrelated returns nil.
         XCTAssertEqual(SaveAppDelegate.presentationOptions(for: asyncPayload), [.banner, .list, .sound])
+        XCTAssertEqual(SaveAppDelegate.presentationOptions(for: wakeupPayload), [.banner, .list, .sound])
+        XCTAssertEqual(SaveAppDelegate.presentationOptions(for: combinedPayload), [.banner, .list, .sound])
         XCTAssertNil(SaveAppDelegate.presentationOptions(for: ["other": "value"]))
 
-        // 2. Dismiss action must NEVER route to the review job.
+        // 2. Dismiss action must NEVER route to the review job or nearby wakeup.
         XCTAssertEqual(
             SaveAppDelegate.resolveNotificationTapRoute(
                 userInfo: asyncPayload,
@@ -2013,8 +2019,15 @@ final class SaveCollaborativeListTests: XCTestCase {
             ),
             .unhandled
         )
+        XCTAssertEqual(
+            SaveAppDelegate.resolveNotificationTapRoute(
+                userInfo: wakeupPayload,
+                actionIdentifier: UNNotificationDismissActionIdentifier
+            ),
+            .unhandled
+        )
 
-        // 3. Default tap resolves async review job from deepLink or jobId and rejects invalid payloads.
+        // 3. Default tap resolves async review job, nearby wakeup, and dual-payload deterministically.
         let expectedURL = URL(string: "savvy://review-job/\(jobUUID)")!
         XCTAssertEqual(
             SaveAppDelegate.resolveNotificationTapRoute(
@@ -2026,6 +2039,20 @@ final class SaveCollaborativeListTests: XCTestCase {
         XCTAssertEqual(
             SaveAppDelegate.resolveNotificationTapRoute(
                 userInfo: jobIDOnlyPayload,
+                actionIdentifier: UNNotificationDefaultActionIdentifier
+            ),
+            .asyncReviewJob(expectedURL)
+        )
+        XCTAssertEqual(
+            SaveAppDelegate.resolveNotificationTapRoute(
+                userInfo: wakeupPayload,
+                actionIdentifier: UNNotificationDefaultActionIdentifier
+            ),
+            .nearbyWakeup(placeUUID)
+        )
+        XCTAssertEqual(
+            SaveAppDelegate.resolveNotificationTapRoute(
+                userInfo: combinedPayload,
                 actionIdentifier: UNNotificationDefaultActionIdentifier
             ),
             .asyncReviewJob(expectedURL)

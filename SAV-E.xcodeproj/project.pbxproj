@@ -241,6 +241,8 @@
 		E0A5663B068E5D2C3AD4D762 /* ReviewDemoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF1F2705D6D9ECEFEFE4D199 /* ReviewDemoService.swift */; };
 		E1765044D53DA1C39EA3DC25 /* AIDrawerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9966E7EDF4329227F19046D /* AIDrawerView.swift */; };
 		E17BEBC37B30AA0723DEB99F /* SaveAppStoreReviewPromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD15F3BF313D99D451D16BBC /* SaveAppStoreReviewPromptTests.swift */; };
+		B2C1F4A10000000000000002 /* SaveNearbyWakeupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C1F4A10000000000000001 /* SaveNearbyWakeupManager.swift */; };
+		B2C1F4A20000000000000002 /* SaveNearbyWakeupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C1F4A20000000000000001 /* SaveNearbyWakeupTests.swift */; };
 		E30AD6B041F5D36963F0FB89 /* SavePlanAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98AFE6F9668FA6D64BD227DE /* SavePlanAgent.swift */; };
 		E3D819C012DD625873A9DAFB /* SaveHomeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 846AC5DD5727099018919319 /* SaveHomeSearch.swift */; };
 		E4C22B184E0F159096CD5304 /* UserProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F32313D7425E554355EEDF42 /* UserProfile.swift */; };
@@ -623,6 +625,8 @@
 		EE8304D0127240B880B8DE0B /* SaveDayRhythmSchedulerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveDayRhythmSchedulerTests.swift; sourceTree = "<group>"; };
 		EFA0C8D8324DF32424B5147A /* SocialLinkReviewCandidateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialLinkReviewCandidateService.swift; sourceTree = "<group>"; };
 		F1974222FBD914DA6249A96E /* LocationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationService.swift; sourceTree = "<group>"; };
+		B2C1F4A10000000000000001 /* SaveNearbyWakeupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveNearbyWakeupManager.swift; sourceTree = "<group>"; };
+		B2C1F4A20000000000000001 /* SaveNearbyWakeupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveNearbyWakeupTests.swift; sourceTree = "<group>"; };
 		F2A0F64C102747295852D0AA /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		F3135221D36FECA7C8473668 /* SAVEGooglePhotoAttributionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SAVEGooglePhotoAttributionTests.swift; sourceTree = "<group>"; };
 		F32313D7425E554355EEDF42 /* UserProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserProfile.swift; sourceTree = "<group>"; };
@@ -915,6 +919,7 @@
 				DFC9BC0C7A83CBF9C8941D35 /* SaveLLMClient.swift */,
 				2D5A7F09B9AE3F2129C605FE /* SaveLocalVaultService.swift */,
 				425593995B5ED04867AD5D34 /* SaveLocationIntentRecommendationService.swift */,
+				B2C1F4A10000000000000001 /* SaveNearbyWakeupManager.swift */,
 				98AFE6F9668FA6D64BD227DE /* SavePlanAgent.swift */,
 				304B0FEE8F342B7098719D56 /* SavePlanDraftBuilder.swift */,
 				5633EED48BFC9E8EE7B3B1F7 /* SaveSearchController.swift */,
@@ -1170,6 +1175,7 @@
 				3DB9B8A72DFC94DADBF96113 /* LiveSourcePostTests.swift */,
 				AD15F3BF313D99D451D16BBC /* SaveAppStoreReviewPromptTests.swift */,
 				C16BE4C08878D0DD9EBC6087 /* SaveFunnelAnalyticsTests.swift */,
+				B2C1F4A20000000000000001 /* SaveNearbyWakeupTests.swift */,
 				DA12FE6B62F67B6E9EBFCB7C /* SavvyAIChatHistoryStoreTests.swift */,
 				DCAD14A0DF4C54F65BA0761B /* SavvyClipOnboardingPaywallTests.swift */,
 				A2A9D9E72AE73E970028239A /* SavvyOnboardingTests.swift */,
@@ -1696,6 +1702,7 @@
 				23F27DF2E5652340485DE6A3 /* SaveLocalVaultServiceTests.swift in Sources */,
 				CAC07FED23417B9E3A51D005 /* SaveLocationIntentRecommendationServiceTests.swift in Sources */,
 				C8FF7715D956A20E2753009E /* SaveMapIntentFilterTests.swift in Sources */,
+				B2C1F4A20000000000000002 /* SaveNearbyWakeupTests.swift in Sources */,
 				9214690FCE4C303443620FFE /* SavePlaceCorrectionEventTests.swift in Sources */,
 				B95C1CA456E9C2C0ECF11BE5 /* SavePlaceShareButtonTests.swift in Sources */,
 				D8BD69A00F63486109044A87 /* SavePlanAgentTests.swift in Sources */,
@@ -1829,6 +1836,7 @@
 				8CCC0AB8E6DF42CD81E8DBFC /* LiveSourcePost.swift in Sources */,
 				B8E498471AEBBDD9F8D721B7 /* LiveSourcePostView.swift in Sources */,
 				E962B07677F83EC27DB285FB /* LocationService.swift in Sources */,
+				B2C1F4A10000000000000002 /* SaveNearbyWakeupManager.swift in Sources */,
 				97D2C4B481F634DA55B6437C /* MapViewModel.swift in Sources */,
 				8D622D0CF6A3524A97914E46 /* NavigationService.swift in Sources */,
 				844C5DFFA7360163B84BA62A /* OnboardingInkCollectionWall.swift in Sources */,

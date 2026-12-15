@@ -529,6 +529,200 @@ final class LiveOutingModelTests: XCTestCase {
         XCTAssertEqual(plan.stops.map(\.id), pins.map(\.id))
     }
 
+    func testSuspendedListIntentPreservesOutingRefreshGateAcrossBackgrounding() async throws {
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Weekend")])
+        let session = OutingSession()
+        let model = makeModel(backend, session: session)
+
+        XCTAssertFalse(model.hasSelectedOrPendingListIntent)
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        XCTAssertTrue(model.hasSelectedOrPendingListIntent)
+
+        // Backgrounding clears published payloads/selectedListID but keeps requestedListID
+        // so returning to foreground still triggers outing refresh.
+        model.suspendForNavigation()
+        XCTAssertNil(model.selectedListID)
+        XCTAssertEqual(model.requestedListID, OutingFixtures.a)
+        XCTAssertTrue(model.hasSelectedOrPendingListIntent)
+
+        // Returning to foreground resumes and restores the preserved list.
+        model.resumeAfterNavigation()
+        await model.refresh()
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        XCTAssertTrue(model.hasSelectedOrPendingListIntent)
+
+        // Explicit deactivation or ended session clears the intent so stale lists never resume.
+        model.deactivate()
+        XCTAssertFalse(model.hasSelectedOrPendingListIntent)
+
+        model.resumeAfterNavigation()
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        session.isCurrent = false
+        model.suspendForNavigation()
+        XCTAssertFalse(model.hasSelectedOrPendingListIntent)
+    }
+
+    func testOverlappingDeleteItemRollsBackOnlyFailedItem() async throws {
+        let itemsJSON = [
+            OutingFixtures.entry(1, payload: OutingFixtures.payload(latitude: 25.031, longitude: 121.541)),
+            OutingFixtures.entry(2, payload: OutingFixtures.payload(latitude: 25.032, longitude: 121.542)),
+            OutingFixtures.entry(3, payload: OutingFixtures.payload(latitude: 25.033, longitude: 121.543)),
+        ].joined(separator: ",")
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Dinner", items: itemsJSON)])
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.items.count, 3)
+
+        let itemA = model.items[0].id
+        let itemB = model.items[1].id
+        let itemC = model.items[2].id
+        let gateA = OutingReadGate()
+        backend.deleteGates[itemA] = gateA
+        backend.deleteFailures[itemA] = SupabaseError.apiError(403, "Forbidden")
+
+        let deleteATask = Task { await model.deleteItem(itemID: itemA) }
+        await fulfillment(of: [gateA.entered], timeout: 3)
+
+        // Delete itemB while itemA's DELETE is still in-flight; itemB succeeds on the server.
+        await model.deleteItem(itemID: itemB)
+        XCTAssertEqual(model.items.map(\.id), [itemC])
+
+        // Now let itemA fail — only itemA should roll back; itemB must stay deleted.
+        gateA.release()
+        await deleteATask.value
+
+        XCTAssertEqual(model.items.map(\.id), [itemA, itemC])
+        XCTAssertNotNil(model.error)
+    }
+
+    func testCanDeleteMatchesCanonicalProfileIDForNonOwnerAuthors() async throws {
+        let editorAddedEntry = """
+        {"id":"33333333-3333-4333-8333-000000000011","payload":\(OutingFixtures.payload(latitude: 25.031, longitude: 121.541)),"added_by":"profile-editor","created_at":"2026-11-14T00:00:00Z"}
+        """
+        let ownerAddedEntry = OutingFixtures.entry(12, payload: OutingFixtures.payload(latitude: 25.032, longitude: 121.542))
+        let backend = try OutingFakeBackend(rows: [
+            try OutingFixtures.row(id: OutingFixtures.a, title: "Shared", role: "editor", items: "\(editorAddedEntry),\(ownerAddedEntry)")
+        ])
+        backend.canonicalProfileID = "profile-editor"
+        // Owner subject is Privy subject (different namespace from canonical profile ID).
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.items.count, 2)
+        XCTAssertEqual(model.canonicalProfileID, "profile-editor")
+
+        let editorItem = try XCTUnwrap(model.items.first(where: { $0.addedByUserId == "profile-editor" }))
+        let ownerItem = try XCTUnwrap(model.items.first(where: { $0.addedByUserId == "profile-owner" }))
+        XCTAssertTrue(model.canDelete(editorItem), "Non-owner editor must be able to delete items matching canonical profile ID")
+        XCTAssertFalse(model.canDelete(ownerItem), "Non-owner editor must not delete items authored by another member")
+    }
+
+    func testToggleVoteSerializesSameItemAndBlocksOverlappingDoubleTap() async throws {
+        let itemsJSON = OutingFixtures.entry(1, payload: OutingFixtures.payload(latitude: 25.031, longitude: 121.541))
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Votes", items: itemsJSON)])
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        let itemID = try XCTUnwrap(model.items.first?.id)
+
+        let gate = OutingReadGate()
+        backend.voteGate = gate
+        backend.voteResponse = SaveListItemVoteResponse(
+            listId: OutingFixtures.a.uuidString.lowercased(),
+            itemId: itemID.uuidString.lowercased(),
+            voteCount: 1,
+            viewerVoted: true
+        )
+
+        let firstTap = Task { await model.toggleVote(itemID: itemID) }
+        await fulfillment(of: [gate.entered], timeout: 3)
+        XCTAssertTrue(model.pendingVoteItemIDs.contains(itemID))
+
+        // Second overlapping tap on the same item must be ignored while the first request is in-flight.
+        await model.toggleVote(itemID: itemID)
+        XCTAssertEqual(backend.voteCalls, 1)
+
+        gate.release()
+        await firstTap.value
+
+        XCTAssertFalse(model.pendingVoteItemIDs.contains(itemID))
+        XCTAssertEqual(backend.voteCalls, 1)
+        XCTAssertEqual(model.items.first?.voteCount, 1)
+        XCTAssertEqual(model.items.first?.viewerVoted, true)
+    }
+
+    func testDeleteItemAdvancesSnapshotRevisionAndReconcilesActiveRouteAcrossOptimisticDeleteAndRollback() async throws {
+        let itemsJSON = [
+            OutingFixtures.entry(1, payload: OutingFixtures.payload(latitude: 25.031, longitude: 121.541)),
+            OutingFixtures.entry(2, payload: OutingFixtures.payload(latitude: 25.032, longitude: 121.542)),
+            OutingFixtures.entry(3, payload: OutingFixtures.payload(latitude: 25.033, longitude: 121.543)),
+        ].joined(separator: ",")
+        let backend = try OutingFakeBackend(rows: [try OutingFixtures.row(id: OutingFixtures.a, title: "Route", items: itemsJSON)])
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        let itemA = model.items[0].id
+        let itemB = model.items[1].id
+        let itemC = model.items[2].id
+
+        let plan = LiveRoutePlan(
+            ownerSubject: "fixture-subject",
+            sessionGeneration: 9,
+            makeDirections: { _ in OutingRouteDirections() },
+            sessionIsCurrent: { true }
+        )
+        let initialPins = model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        await plan.build(Array(initialPins.prefix(2)), listID: OutingFixtures.a)
+        plan.start()
+        var access = LiveGuideAccess()
+        access.reconcile(plan: plan, outing: model, places: initialPins)
+        XCTAssertTrue(access.permits(plan: plan, outing: model))
+        let initialRevision = model.snapshotRevision
+
+        // Optimistically deleting a stop in the active route must immediately advance snapshotRevision
+        // so LiveGuideAccess blocks stale route access and reconciliation cancels the route.
+        let gateA = OutingReadGate()
+        backend.deleteGates[itemA] = gateA
+        backend.deleteFailures[itemA] = SupabaseError.apiError(403, "Forbidden")
+        let deleteATask = Task { await model.deleteItem(itemID: itemA) }
+        await fulfillment(of: [gateA.entered], timeout: 3)
+
+        let optimisticRevision = model.snapshotRevision
+        XCTAssertGreaterThan(optimisticRevision, initialRevision)
+        XCTAssertFalse(access.permits(plan: plan, outing: model))
+        access.reconcile(
+            plan: plan,
+            outing: model,
+            places: model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        )
+        XCTAssertTrue(plan.stops.isEmpty)
+        XCTAssertFalse(access.permits(plan: plan, outing: model))
+
+        // Rollback on failure must also advance snapshotRevision so views/access stay reconciled.
+        gateA.release()
+        await deleteATask.value
+        let rollbackRevision = model.snapshotRevision
+        XCTAssertGreaterThan(rollbackRevision, optimisticRevision)
+        XCTAssertEqual(model.items.map(\.id), [itemA, itemB, itemC])
+
+        // Deleting an unrelated stop (itemA) from a route built on [itemB, itemC] keeps the route valid after reconcile.
+        let remainingPins = model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        await plan.build(Array(remainingPins.suffix(2)), listID: OutingFixtures.a)
+        access.reconcile(plan: plan, outing: model, places: remainingPins)
+        XCTAssertTrue(access.permits(plan: plan, outing: model))
+
+        backend.deleteFailures.removeAll()
+        await model.deleteItem(itemID: itemA)
+        XCTAssertGreaterThan(model.snapshotRevision, rollbackRevision)
+        XCTAssertFalse(access.permits(plan: plan, outing: model))
+        access.reconcile(
+            plan: plan,
+            outing: model,
+            places: model.items.compactMap { LiveMapPlace.shared($0, listID: OutingFixtures.a) }
+        )
+        XCTAssertEqual(plan.stops.map(\.id), remainingPins.suffix(2).map(\.id))
+        XCTAssertTrue(access.permits(plan: plan, outing: model))
+    }
+
     private func makeModel(_ backend: OutingFakeBackend, session: OutingSession? = nil) -> LiveOutingModel {
         let session = session ?? OutingSession()
         return LiveOutingModel(ownerSubject: "fixture-subject", sessionGeneration: 9, backend: backend,
@@ -595,6 +789,13 @@ private final class OutingFakeBackend: LiveOutingBackend {
     var memberGate: (UUID, OutingReadGate)?
     var createGate: OutingReadGate?
     var feedGate: OutingReadGate?
+    var deleteGates: [UUID: OutingReadGate] = [:]
+    var deleteFailures: [UUID: Error] = [:]
+    var deletedItemIDs: [UUID] = []
+    var voteGate: OutingReadGate?
+    var voteResponse: SaveListItemVoteResponse?
+    var voteCalls = 0
+    var canonicalProfileID: String?
     var createdIDs: [UUID] = []
     var added: [SaveListItem] = []
     var joinWrites = 0
@@ -675,6 +876,39 @@ private final class OutingFakeBackend: LiveOutingBackend {
         recordScope()
         added.append(payload)
         if failReadsAfterAdd { listFailure = SupabaseError.apiError(503, "Read unavailable") }
+    }
+
+    func deleteCollaborativeListItem(listID: UUID, itemID: UUID) async throws {
+        recordScope()
+        if let gate = deleteGates.removeValue(forKey: itemID) {
+            await gate.pause()
+        }
+        if let failure = deleteFailures[itemID] {
+            throw failure
+        }
+        deletedItemIDs.append(itemID)
+    }
+
+    func toggleListItemVote(listID: UUID, itemID: UUID) async throws -> SaveListItemVoteResponse {
+        recordScope()
+        voteCalls += 1
+        if let gate = voteGate {
+            voteGate = nil
+            await gate.pause()
+        }
+        if let voteResponse {
+            return voteResponse
+        }
+        return SaveListItemVoteResponse(
+            listId: listID.uuidString.lowercased(),
+            itemId: itemID.uuidString.lowercased(),
+            voteCount: 1,
+            viewerVoted: true
+        )
+    }
+
+    func fetchCanonicalProfileID(for ownerSubject: String) async throws -> String? {
+        canonicalProfileID
     }
 }
 

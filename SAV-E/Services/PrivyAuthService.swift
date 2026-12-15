@@ -57,6 +57,7 @@ final class PrivyAuthService: ObservableObject {
     private var isPerformingInitialRestore = true
     private var signingOutOwners = Set<String>()
     private var signOutWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    var beforeSignOutPushTokenUnregister: ((String?) async -> Void)?
 #if DEBUG
     var signOutSuspension: (() async -> Void)?
     var signOutSDKUserIDProvider: (() async -> String?)?
@@ -334,6 +335,8 @@ final class PrivyAuthService: ObservableObject {
             // A during a real logout or see a signed-out snapshot if this aborts.
             invalidateShareAnalysisSession()
             invalidateShareOwnerCacheIfCurrent(owner)
+            await performPreLogoutCleanup(owner: owner)
+            guard currentUserId == owner, sessionGeneration == generation else { return }
             if let signOutSuspension { await signOutSuspension() }
             guard currentUserId == owner, sessionGeneration == generation else { return }
             sessionOrigin = .restored
@@ -357,6 +360,8 @@ final class PrivyAuthService: ObservableObject {
         guard canLogOutSDKUser(user?.id, startedBy: owner, generation: generation) else { return }
         invalidateShareAnalysisSession()
         invalidateShareOwnerCacheIfCurrent(owner)
+        await performPreLogoutCleanup(owner: owner)
+        guard currentUserId == owner, sessionGeneration == generation else { return }
         await user?.logout()
         guard currentUserId == owner, sessionGeneration == generation else { return }
         sessionOrigin = .restored
@@ -371,6 +376,16 @@ final class PrivyAuthService: ObservableObject {
     private func invalidateShareOwnerCacheIfCurrent(_ owner: String?) {
         if SavePlaceLimitHandoff.cachedActiveOwner() == owner {
             SavePlaceLimitHandoff.syncActiveOwner(nil)
+        }
+        SharePartnerHandoffCache.clear()
+    }
+
+    private func performPreLogoutCleanup(owner: String?) async {
+        SharePartnerHandoffCache.clear()
+        if let beforeSignOutPushTokenUnregister {
+            await beforeSignOutPushTokenUnregister(owner)
+        } else {
+            await SavePushTokenCoordinator.shared.unregisterCurrentTokenIfNeeded(expectedUserId: owner)
         }
     }
 
@@ -506,6 +521,7 @@ final class PrivyAuthService: ObservableObject {
         }
         authState = .unauthenticated
         SavePlaceLimitHandoff.syncActiveOwner(nil)
+        SharePartnerHandoffCache.clear()
     }
 
     private func validateConfig() throws {

@@ -8,9 +8,11 @@ import {
   type AnalysisUsageStore,
 } from "./analysisUsage.js";
 import {
+  createForegroundShareAnalysisReuser,
   createShareAsyncExtractionExecutor,
   formatShareAsyncJobAccepted,
   formatShareAsyncJobDetail,
+  type InFlightForegroundShareAnalysis,
   isShareAsyncJobRecoverable,
   normalizeShareAsyncJobCreateInput,
   SHARE_ASYNC_JOB_STATUSES,
@@ -19,6 +21,7 @@ import {
   ShareAsyncJobStore,
   shareAsyncJobRequestHash,
 } from "./shareAsyncJobs.js";
+import { shareAnalysisInputHash } from "./shareExtensionSessions.js";
 import type { ApnsSendRequest, DevicePushTokenRecord } from "./apnsNotifier.js";
 
 type StoredJobRow = {
@@ -893,4 +896,193 @@ test("async extraction preserves Privy ownerSubject distinct from internal profi
   assert.equal(completed?.status, "ready_for_review");
   assert.equal(completed?.resultPayload?.owner_subject, privyOwnerSubject);
   assert.notEqual(completed?.resultPayload?.owner_subject, internalProfileId);
+});
+
+test("foreground handoff reuses in-flight and completed foreground analysis without consuming a second allowance", async () => {
+  const { db } = createInMemoryAsyncJobDb();
+  const store = new ShareAsyncJobStore(db);
+  const capUsage = createMockAnalysisUsageStore({ dailyAnalysisLimit: 1 });
+  const pushStore = {
+    async listForUser(userId: string): Promise<DevicePushTokenRecord[]> {
+      return userId === "did:privy:alice"
+        ? [{ userId, deviceToken: "c".repeat(64), platform: "ios", environment: "production", updatedAt: null }]
+        : [];
+    },
+    async remove() {
+      return true;
+    },
+  };
+  const sentNotifications: ApnsSendRequest[] = [];
+  const apnsNotifier = {
+    async send(req: ApnsSendRequest) {
+      sentNotifications.push(req);
+      return { ok: true, status: "sent" as const, statusCode: 200 };
+    },
+  };
+
+  const foregroundId = randomUUID().toLowerCase();
+  await capUsage.store.start("did:privy:alice", foregroundId, false, true);
+
+  let resolveForeground!: (value: Record<string, unknown>) => void;
+  const foregroundPromise = new Promise<Record<string, unknown>>((resolve) => {
+    resolveForeground = resolve;
+  });
+  const inFlight = new Map<string, InFlightForegroundShareAnalysis>([
+    [`did:privy:alice:${foregroundId}`, {
+      userId: "did:privy:alice",
+      sessionId: randomUUID(),
+      analysisId: foregroundId,
+      requestHash: shareAnalysisInputHash({
+        sourceUrl: "https://instagram.com/reel/LAST_QUOTA/",
+        caption: "",
+      }),
+      sourceUrl: "https://instagram.com/reel/LAST_QUOTA/",
+      caption: "",
+      promise: foregroundPromise,
+    }],
+  ]);
+
+  let recoveryCalls = 0;
+  const executor = createShareAsyncExtractionExecutor({
+    analysisUsageStore: capUsage.store,
+    ownerCacheForUser: () => ({ async load() { return null; }, async save() {} }),
+    publicCache: { async lookup() { return null; }, async store() {} } as never,
+    search: {} as never,
+    lookupSavedPlaceIds: async () => new Set<string>(),
+    runRecovery: async () => {
+      recoveryCalls += 1;
+      throw new Error("runRecovery must not run when foreground analysis is reused");
+    },
+    reuseForegroundAnalysis: createForegroundShareAnalysisReuser({
+      inFlight,
+      findOwnerAnalysis: async () => null,
+    }),
+  });
+
+  const runner = new ShareAsyncJobRunner({
+    store,
+    executeExtraction: executor,
+    pushTokenStore: pushStore,
+    apnsNotifier,
+    logger: () => {},
+  });
+
+  const input = normalizeShareAsyncJobCreateInput({
+    source_url: "https://www.instagram.com/reel/LAST_QUOTA/",
+    idempotency_key: foregroundId,
+    foreground_analysis_id: foregroundId,
+  });
+  assert.equal(input.foregroundAnalysisId, foregroundId);
+
+  const { job } = await store.enqueue("did:privy:alice", input);
+  const runPromise = runner.runJob(job, input);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  const foregroundPayload = {
+    owner_subject: "did:privy:alice",
+    candidates: [{ name: "Sushi Sawada", address: "Tokyo" }],
+    receipt: { status: "review_candidate" },
+  };
+  await capUsage.store.finish("did:privy:alice", foregroundId, "review_candidate", []);
+  resolveForeground(foregroundPayload);
+  await runPromise;
+
+  const done = await store.getForOwner(job.id, "did:privy:alice");
+  assert.equal(done?.status, "ready_for_review", "last-allowance background job must succeed via foreground reuse");
+  assert.equal(done?.placeCount, 1);
+  assert.deepEqual(done?.resultPayload, foregroundPayload);
+  assert.equal(recoveryCalls, 0);
+  assert.equal(capUsage.sessions.size, 1, "only the foreground analysis session may exist");
+  assert.equal(sentNotifications.length, 1, "completion push must still fire");
+
+  // Also test DB-persisted completed foreground analysis reuse (e.g. finished before async job starts)
+  const completedId = randomUUID().toLowerCase();
+  const completedUrl = "https://instagram.com/reel/ALREADY_DONE/";
+  const completedExecutor = createShareAsyncExtractionExecutor({
+    analysisUsageStore: capUsage.store,
+    ownerCacheForUser: () => ({ async load() { return null; }, async save() {} }),
+    publicCache: { async lookup() { return null; }, async store() {} } as never,
+    search: {} as never,
+    lookupSavedPlaceIds: async () => new Set<string>(),
+    runRecovery: async () => {
+      recoveryCalls += 1;
+      throw new Error("runRecovery must not run when DB foreground analysis completed");
+    },
+    reuseForegroundAnalysis: createForegroundShareAnalysisReuser({
+      inFlight: new Map(),
+      findOwnerAnalysis: async (userId, id) => (
+        userId === "did:privy:alice" && id === completedId
+          ? {
+            sessionId: randomUUID(),
+            requestHash: shareAnalysisInputHash({ sourceUrl: completedUrl, caption: "" }),
+            status: "completed",
+            response: foregroundPayload,
+          }
+          : null
+      ),
+    }),
+  });
+  const dbInput = normalizeShareAsyncJobCreateInput({
+    source_url: completedUrl,
+    idempotency_key: completedId,
+  });
+  const dbRunner = new ShareAsyncJobRunner({
+    store,
+    executeExtraction: completedExecutor,
+    logger: () => {},
+  });
+  const { job: dbJob } = await store.enqueue("did:privy:alice", dbInput);
+  await dbRunner.runJob(dbJob, dbInput);
+  const dbDone = await store.getForOwner(dbJob.id, "did:privy:alice");
+  assert.equal(dbDone?.status, "ready_for_review");
+  assert.deepEqual(dbDone?.resultPayload, foregroundPayload);
+  assert.equal(recoveryCalls, 0);
+
+  // Failed foreground analysis must not burn a second allowance
+  const failedId = randomUUID().toLowerCase();
+  const failedUrl = "https://instagram.com/reel/FAILED_FG/";
+  const failedExecutor = createShareAsyncExtractionExecutor({
+    analysisUsageStore: capUsage.store,
+    ownerCacheForUser: () => ({ async load() { return null; }, async save() {} }),
+    publicCache: { async lookup() { return null; }, async store() {} } as never,
+    search: {} as never,
+    lookupSavedPlaceIds: async () => new Set<string>(),
+    runRecovery: async () => {
+      recoveryCalls += 1;
+      throw new Error("runRecovery must not run when foreground failed");
+    },
+    reuseForegroundAnalysis: createForegroundShareAnalysisReuser({
+      inFlight: new Map(),
+      findOwnerAnalysis: async () => ({
+        sessionId: randomUUID(),
+        requestHash: shareAnalysisInputHash({ sourceUrl: failedUrl, caption: "" }),
+        status: "failed",
+        response: null,
+      }),
+    }),
+  });
+  const failedInput = normalizeShareAsyncJobCreateInput({
+    source_url: failedUrl,
+    idempotency_key: failedId,
+    foreground_analysis_id: failedId,
+  });
+  const { job: failedJob } = await store.enqueue("did:privy:alice", failedInput);
+  await new ShareAsyncJobRunner({ store, executeExtraction: failedExecutor, logger: () => {} }).runJob(failedJob, failedInput);
+  const failedDone = await store.getForOwner(failedJob.id, "did:privy:alice");
+  assert.equal(failedDone?.status, "failed");
+  assert.equal(recoveryCalls, 0);
+
+  // Reject invalid/conflicting foreground_analysis_id
+  assert.throws(
+    () => normalizeShareAsyncJobCreateInput({ source_url: completedUrl, foreground_analysis_id: "not-a-uuid" }),
+    (err: unknown) => err instanceof ShareAsyncJobError && err.status === 400,
+  );
+  assert.throws(
+    () => normalizeShareAsyncJobCreateInput({
+      source_url: completedUrl,
+      foreground_analysis_id: foregroundId,
+      foregroundAnalysisId: completedId,
+    }),
+    (err: unknown) => err instanceof ShareAsyncJobError && err.status === 400,
+  );
 });

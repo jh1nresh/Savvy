@@ -891,6 +891,11 @@ struct ShareExtensionView: View {
     @State private var planVisitIntent: SharePlanVisitIntent = .wantToGo
     @State private var planQuickNote: String = ""
     @State private var showQuickNoteField = false
+    @State private var isEnqueueingAsyncJob = false
+    @State private var asyncJobEnqueued = false
+    @State private var asyncJobNotice: String?
+    @State private var pendingAutoDismissTask: Task<Void, Never>?
+    @State private var isPresentingPartnerShare = false
 
     private let categories = ["food", "cafe", "bar", "attraction", "stay", "shopping"]
 
@@ -899,6 +904,8 @@ struct ShareExtensionView: View {
             VStack(spacing: 24) {
                 if isParsing {
                     checkingPlaceCluesView
+                } else if asyncJobEnqueued {
+                    asyncJobEnqueuedConfirmationView
                 } else if isSaved {
                     savedConfirmationView
                 } else if let error = parseError {
@@ -1117,9 +1124,11 @@ struct ShareExtensionView: View {
             }
         }
         .task(id: analysisAttempt) {
-            // Saving during analysis cancels this task; its replacement must not restart work.
-            guard !isSaved else { return }
+            // Saving or background-enqueueing during analysis cancels this task;
+            // its replacement must not restart foreground work.
+            guard !isSaved, !asyncJobEnqueued else { return }
             isParsing = true
+            asyncJobNotice = nil
             parseError = nil
             parsedPlace = nil
             socialSelection = nil
@@ -1261,29 +1270,65 @@ struct ShareExtensionView: View {
             )
 
             if isSocialAnalysis {
-                ShareScrapbookButton(
-                    title: shareText(
-                        english: "Keep source for later in Savvy",
-                        traditionalChinese: "先保存，稍後在 Savvy 處理",
-                        simplifiedChinese: "先保存，稍后在 Savvy 处理",
-                        japanese: "元情報を保存してあとで Savvy で確認",
-                        korean: "먼저 보관하고 나중에 Savvy에서 확인"
-                    ),
-                    systemImage: "bookmark",
-                    isPrimary: true,
-                    action: keepSocialSource
-                )
-                .accessibilityIdentifier("share.capture.keepWhileAnalyzing")
-                Text(shareText(
-                    english: "Keeps the source clue without adding a place to your map.",
-                    traditionalChinese: "只保留來源線索，尚未加入地圖。",
-                    simplifiedChinese: "只保留来源线索，尚未加入地图。",
-                    japanese: "手がかりだけを残し、地図にはまだ追加しません。",
-                    korean: "출처 단서만 보관하며 아직 지도에 추가하지 않아요."
-                ))
-                    .font(ShareAtlasType.body(12))
-                    .foregroundStyle(SaveTheme.muted)
-                    .multilineTextAlignment(.center)
+                VStack(spacing: 8) {
+                    ShareScrapbookButton(
+                        title: isEnqueueingAsyncJob
+                            ? shareText(
+                                english: "Scheduling background check…",
+                                traditionalChinese: "正在排程背景解析…",
+                                simplifiedChinese: "正在安排后台解析…",
+                                japanese: "バックグラウンド解析を予約中…",
+                                korean: "백그라운드 분석 예약 중…"
+                            )
+                            : shareText(
+                                english: "Notify when ready",
+                                traditionalChinese: "背景解析完成通知我",
+                                simplifiedChinese: "后台解析完成通知我",
+                                japanese: "解析完了を通知してもらう",
+                                korean: "분석 완료되면 알림 받기"
+                            ),
+                        systemImage: "bell.badge",
+                        isPrimary: true,
+                        action: {
+                            Task { await enqueueAsyncSocialAnalysis() }
+                        }
+                    )
+                    .disabled(isEnqueueingAsyncJob)
+                    .accessibilityIdentifier("share.capture.notifyWhenReady")
+
+                    ShareScrapbookButton(
+                        title: shareText(
+                            english: "Keep source for later in Savvy",
+                            traditionalChinese: "先保存，稍後在 Savvy 處理",
+                            simplifiedChinese: "先保存，稍后在 Savvy 处理",
+                            japanese: "元情報を保存してあとで Savvy で確認",
+                            korean: "먼저 보관하고 나중에 Savvy에서 확인"
+                        ),
+                        systemImage: "bookmark",
+                        isPrimary: false,
+                        action: keepSocialSource
+                    )
+                    .accessibilityIdentifier("share.capture.keepWhileAnalyzing")
+
+                    if let asyncJobNotice {
+                        Text(asyncJobNotice)
+                            .font(ShareAtlasType.body(12))
+                            .foregroundStyle(SaveTheme.muted)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("share.capture.asyncNotice")
+                    } else {
+                        Text(shareText(
+                            english: "Closes now and notifies you to review places before saving to your map.",
+                            traditionalChinese: "立即關閉分享視窗，解析完成後通知你進待確認清單核對。",
+                            simplifiedChinese: "立即关闭分享窗口，解析完成后通知你进入待确认列表核对。",
+                            japanese: "今すぐ閉じて、解析が終わったら確認待ちへの通知をお届けします。",
+                            korean: "지금 닫고, 분석이 끝나면 지도에 저장하기 전에 확인 알림을 보내드려요."
+                        ))
+                            .font(ShareAtlasType.body(12))
+                            .foregroundStyle(SaveTheme.muted)
+                            .multilineTextAlignment(.center)
+                    }
+                }
             }
 
             Spacer(minLength: 8)
@@ -1293,6 +1338,61 @@ struct ShareExtensionView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .accessibilityIdentifier("share.capture.loading")
+    }
+
+    private var asyncJobEnqueuedConfirmationView: some View {
+        VStack(spacing: 14) {
+            ShareStatusPill(
+                text: shareText(
+                    english: "Analyzing in background",
+                    traditionalChinese: "背景解析中",
+                    simplifiedChinese: "后台解析中",
+                    japanese: "バックグラウンド解析中",
+                    korean: "백그라운드 분석 중"
+                ),
+                prominent: true
+            )
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    ShareCategoryGlyph(systemImage: "bell.badge.fill")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(shareText(
+                            english: "We'll notify you when ready",
+                            traditionalChinese: "解析完成會通知你",
+                            simplifiedChinese: "解析完成后会通知你",
+                            japanese: "解析完了時にお知らせします",
+                            korean: "분석이 끝나면 알려드릴게요"
+                        ))
+                            .font(ShareAtlasType.display(20, relativeTo: .title3))
+                            .foregroundStyle(SaveTheme.ink)
+                        Text(shareText(
+                            english: "Candidates will wait in Plan to review before anything is pinned to your map.",
+                            traditionalChinese: "候選地點會先送到「待確認」讓你核對，確認前不會釘上地圖。",
+                            simplifiedChinese: "候选地点会先送到“待确认”由你核对，确认前不会钉上地图。",
+                            japanese: "候補は「確認待ち」に届き、確認するまで地図には追加されません。",
+                            korean: "후보 장소는 확인 대기 목록에 먼저 도착하며, 확인 전에는 지도에 추가되지 않아요."
+                        ))
+                            .font(ShareAtlasType.body(13))
+                            .foregroundStyle(SaveTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(16)
+            .background(SaveTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(SaveTheme.hairline, lineWidth: 0.5)
+            )
+
+            Spacer(minLength: 8)
+            ShareCaptureFooter()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .accessibilityIdentifier("share.capture.asyncEnqueued")
     }
 
     private var savedSourceOnly: Bool {
@@ -1425,16 +1525,28 @@ struct ShareExtensionView: View {
                         .stroke(SaveTheme.hairline, lineWidth: 0.5)
                 )
 
-                Text(shareText(
-                    english: "Closing in a moment...",
-                    traditionalChinese: "即將自動關閉…",
-                    simplifiedChinese: "即将自动关闭…",
-                    japanese: "まもなく閉じます…",
-                    korean: "잠시 후 닫힙니다…"
-                ))
-                    .font(ShareAtlasType.strong(12))
-                    .foregroundStyle(SaveTheme.muted)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                if canShareWithPartner {
+                    ShareScrapbookButton(
+                        title: partnerShareButtonTitle,
+                        systemImage: "paperplane",
+                        isPrimary: false,
+                        action: presentPartnerShareSheet
+                    )
+                    .accessibilityIdentifier("share.partner.handoff")
+                }
+
+                if !isPresentingPartnerShare {
+                    Text(shareText(
+                        english: "Closing in a moment...",
+                        traditionalChinese: "即將自動關閉…",
+                        simplifiedChinese: "即将自动关闭…",
+                        japanese: "まもなく閉じます…",
+                        korean: "잠시 후 닫힙니다…"
+                    ))
+                        .font(ShareAtlasType.strong(12))
+                        .foregroundStyle(SaveTheme.muted)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             }
             .padding(16)
             .background(SaveTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -2716,6 +2828,16 @@ struct ShareExtensionView: View {
                 )
 
                 ShareSmartHandoffRow(actions: singleRowHandoffs, onSelect: handleHandoffAction)
+
+                if !current.completed.isEmpty, canShareWithPartner {
+                    ShareScrapbookButton(
+                        title: partnerShareButtonTitle,
+                        systemImage: "paperplane",
+                        isPrimary: false,
+                        action: presentPartnerShareSheet
+                    )
+                    .accessibilityIdentifier("share.partner.handoff")
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -3406,6 +3528,157 @@ struct ShareExtensionView: View {
         } else {
             // Surface a disk-write failure instead of leaving it behind the loading panel.
             isParsing = false
+        }
+    }
+
+    /// Enqueues a 202 Accepted background job (`POST /v0/share-extension/async-jobs`)
+    /// and dismisses the Share Extension immediately. Never auto-confirms to `places`.
+    @MainActor
+    private func enqueueAsyncSocialAnalysis() async {
+        guard !isSaved, !asyncJobEnqueued, !isEnqueueingAsyncJob else { return }
+        guard !sharedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        isEnqueueingAsyncJob = true
+        asyncJobNotice = nil
+        defer { isEnqueueingAsyncJob = false }
+
+        do {
+            guard SaveSharedAIConsent.isGranted() else {
+                throw ShareAnalysisError.aiConsentRequired
+            }
+            bindShareSessionOwnerIfNeeded()
+            guard let snapshot = shareOwnerSnapshot else {
+                throw ShareAnalysisError.sessionChanged
+            }
+            let credential = try snapshot.validatedAnalysisCredential(
+                cachedActiveOwner: SavePlaceLimitHandoff.cachedActiveOwner(),
+                credential: ShareAnalysisKeychain.read()
+            )
+            let shareClient = ShareAnalysisClient(aiConsentCheck: { SaveSharedAIConsent.isGranted() })
+            _ = try await shareClient.enqueueAsyncJob(
+                sourceURL: sharedURL,
+                caption: socialCaption.isEmpty ? nil : socialCaption,
+                ocrText: nil,
+                idempotencyKey: analysisID.uuidString.lowercased(),
+                foregroundAnalysisID: analysisID,
+                credential: credential
+            )
+            asyncJobEnqueued = true
+            isParsing = false
+            analysisAttempt += 1
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let delayNs: UInt64 = reduceMotion ? 100_000_000 : 450_000_000
+            pendingAutoDismissTask?.cancel()
+            pendingAutoDismissTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled else { return }
+                extensionContext?.completeRequest(returningItems: nil)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            let failure = (error as? ShareAnalysisError) ?? .serviceUnavailable
+            asyncJobNotice = failure.errorDescription
+        }
+    }
+
+    private var partnerShareSummary: SharePartnerListSummary? {
+        guard let liveOwner = SavePlaceLimitHandoff.cachedActiveOwner() else {
+            return nil
+        }
+        if let boundOwner = shareOwnerSubject, boundOwner != liveOwner {
+            return nil
+        }
+        return SharePartnerHandoffCache.load(forOwner: liveOwner)
+    }
+
+    private var canShareWithPartner: Bool {
+        if partnerShareSummary != nil { return true }
+        if ShareHandoffResolver.sanitizedHTTPSURL(sharedURL) != nil { return true }
+        if let selectionURL = socialSelection?.sourceURL,
+           ShareHandoffResolver.sanitizedHTTPSURL(selectionURL) != nil {
+            return true
+        }
+        return false
+    }
+
+    private var partnerShareButtonTitle: String {
+        if let listTitle = partnerShareSummary?.listTitle, !listTitle.isEmpty {
+            return shareText(
+                english: "Share with partner · \(listTitle)",
+                traditionalChinese: "同時傳給旅伴 · \(listTitle)",
+                simplifiedChinese: "同时传给旅伴 · \(listTitle)",
+                japanese: "パートナーに共有 · \(listTitle)",
+                korean: "동행에게 공유 · \(listTitle)"
+            )
+        }
+        return shareText(
+            english: "Share with partner",
+            traditionalChinese: "同時傳給旅伴",
+            simplifiedChinese: "同时传给旅伴",
+            japanese: "パートナーに共有",
+            korean: "동행에게 공유"
+        )
+    }
+
+    @MainActor
+    private func presentPartnerShareSheet() {
+        guard let presenter = hostViewController else { return }
+        pendingAutoDismissTask?.cancel()
+        pendingAutoDismissTask = nil
+        isPresentingPartnerShare = true
+
+        var items: [Any] = []
+        let placeLabel: String? = {
+            if let selection = socialSelection, !selection.rows.isEmpty {
+                let names = selection.rows.prefix(3).map(\.candidate.name).joined(separator: "、")
+                return names.isEmpty ? nil : names
+            }
+            if let place = parsedPlace, !place.name.isEmpty {
+                return place.name
+            }
+            let names = reviewCandidates.prefix(3).map(\.candidateName).filter { !$0.isEmpty && $0 != "Source clue" }
+            return names.isEmpty ? nil : names.joined(separator: "、")
+        }()
+
+        if let partnerList = partnerShareSummary,
+           let listURL = ShareHandoffResolver.sanitizedHTTPSURL(partnerList.shareURL) {
+            let text = placeLabel.map { "\($0) — \(partnerList.listTitle)" } ?? partnerList.listTitle
+            items.append(text)
+            items.append(listURL)
+        } else if let url = ShareHandoffResolver.sanitizedHTTPSURL(socialSelection?.sourceURL ?? sharedURL) {
+            if let placeLabel { items.append(placeLabel) }
+            items.append(url)
+        } else if let placeLabel {
+            items.append(placeLabel)
+        }
+
+        guard !items.isEmpty else {
+            isPresentingPartnerShare = false
+            return
+        }
+
+        let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        activity.completionWithItemsHandler = { _, _, _, _ in
+            Task { @MainActor in
+                isPresentingPartnerShare = false
+                if isSaved {
+                    extensionContext?.completeRequest(returningItems: nil)
+                }
+            }
+        }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.maxY - 60, width: 1, height: 1)
+        }
+        presenter.present(activity, animated: !reduceMotion)
+    }
+
+    private func scheduleAutoDismiss() {
+        pendingAutoDismissTask?.cancel()
+        pendingAutoDismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, !isPresentingPartnerShare else { return }
+            extensionContext?.completeRequest(returningItems: nil)
         }
     }
 
@@ -5145,9 +5418,7 @@ struct ShareExtensionView: View {
 
         savedReviewCandidateCount = nil
         isSaved = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            extensionContext?.completeRequest(returningItems: nil)
-        }
+        scheduleAutoDismiss()
     }
 
     private func saveReviewCandidates() {
@@ -5194,9 +5465,7 @@ struct ShareExtensionView: View {
 
         savedReviewCandidateCount = candidates.count
         isSaved = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            extensionContext?.completeRequest(returningItems: nil)
-        }
+        scheduleAutoDismiss()
     }
 
     @discardableResult

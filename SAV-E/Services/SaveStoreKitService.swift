@@ -137,6 +137,7 @@ final class SaveStoreKitService {
     private let loadAppEnvironment: () async -> SaveStoreEnvironment
     private let userDefaults: UserDefaults
     private let onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)?
+    private let onPendingPurchaseApproved: (@MainActor (String, String, Date?) async -> Void)?
     private let fetchStoreProducts: @MainActor () async throws -> [Product]
     private let productFetchTimeoutNanoseconds: UInt64
     private var stateSession: SaveEntitlementSession?
@@ -202,6 +203,7 @@ final class SaveStoreKitService {
         loadAppEnvironment: @escaping () async -> SaveStoreEnvironment = { await SaveStoreKitService.defaultLoadAppEnvironment() },
         userDefaults: UserDefaults = .standard,
         onPurchaseCompletedAnalytics: ((String, Bool, String?) -> Void)? = nil,
+        onPendingPurchaseApproved: (@MainActor (String, String, Date?) async -> Void)? = nil,
         fetchStoreProducts: @escaping @MainActor () async throws -> [Product] = {
             try await Product.products(for: SAVEProAccessPolicy.ProductID.all)
         },
@@ -218,6 +220,7 @@ final class SaveStoreKitService {
         self.now = now
         self.userDefaults = userDefaults
         self.onPurchaseCompletedAnalytics = onPurchaseCompletedAnalytics
+        self.onPendingPurchaseApproved = onPendingPurchaseApproved
         self.fetchStoreProducts = fetchStoreProducts
         self.productFetchTimeoutNanoseconds = productFetchTimeoutNanoseconds
         // Transaction updates must be observed for the whole app lifetime,
@@ -540,6 +543,23 @@ final class SaveStoreKitService {
         )
         if outcome == .success && resolvesPending {
             clearPendingPurchase(productID: transaction.productID, owner: owner)
+            if let onPendingPurchaseApproved {
+                await onPendingPurchaseApproved(
+                    transaction.productID,
+                    owner,
+                    transaction.expirationDate
+                )
+            } else {
+                #if !SAVE_ENTITLEMENT_HOST_CHECK
+                _ = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+                    productID: transaction.productID,
+                    owner: owner,
+                    expirationDate: transaction.expirationDate,
+                    now: now(),
+                    userDefaults: userDefaults
+                )
+                #endif
+            }
         }
     }
 

@@ -933,8 +933,10 @@ struct SavvyPaywallStatusBanner: View {
 struct SavvyPaywallPurchasedSection: View {
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
     @State private var revealed = false
 
+    var reminderScheduleFailed: Bool = false
     let onDone: () -> Void
 
     var body: some View {
@@ -979,6 +981,68 @@ struct SavvyPaywallPurchasedSection: View {
                 .foregroundStyle(SavvyPaywallEditorialColors.muted)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if reminderScheduleFailed {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(SavvyPaywallEditorialColors.ink)
+                            .accessibilityHidden(true)
+
+                        Text(languageSettings.localized(
+                            english: "Your trial is active, but notifications are off so we couldn’t schedule your renewal reminder. Enable notifications in Settings or manage your subscription anytime in Apple Settings.",
+                            traditionalChinese: "你的免費試用已啟用，但因未開啟通知權限，無法排程續訂提醒。你可前往系統設定開啟通知，或隨時於 Apple 設定管理訂閱。",
+                            simplifiedChinese: "你的免费试用已启用，但因未开启通知权限，无法排程续订提醒。你可前往系统设置开启通知，或随时在 Apple 设置管理订阅。",
+                            japanese: "無料トライアルは開始されましたが、通知がオフのため更新リマインダーを設定できませんでした。「設定」から通知をオンにするか、Apple の「設定」でいつでも管理できます。",
+                            korean: "무료 체험이 시작되었지만 알림이 꺼져 있어 갱신 알림을 예약하지 못했습니다. 설정에서 알림을 켜거나 Apple 설정에서 언제든 구독을 관리할 수 있어요."
+                        ))
+                        .font(.footnote)
+                        .foregroundStyle(SavvyPaywallEditorialColors.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                        Button {
+                            SaveHaptics.tap()
+                            openURL(settingsURL)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "gearshape.fill")
+                                    .font(.caption.weight(.bold))
+                                    .accessibilityHidden(true)
+                                Text(languageSettings.localized(
+                                    english: "Enable notifications in Settings",
+                                    traditionalChinese: "前往設定開啟通知",
+                                    simplifiedChinese: "前往设置开启通知",
+                                    japanese: "設定で通知をオンにする",
+                                    korean: "설정에서 알림 켜기"
+                                ))
+                                .font(.footnote.weight(.bold))
+                            }
+                            .foregroundStyle(SavvyPaywallEditorialColors.ink)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Color.white, in: Capsule())
+                            .overlay(
+                                Capsule().stroke(SavvyPaywallEditorialColors.hairline, lineWidth: 1)
+                            )
+                        }
+                        .savvyPressFeedback()
+                        .accessibilityIdentifier("savvyPaywall.openNotificationSettings")
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    SavvyPaywallEditorialColors.card,
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(SavvyPaywallEditorialColors.hairline, lineWidth: 0.75)
+                )
+                .accessibilityIdentifier("savvyPaywall.reminderFailedNotice")
             }
 
             Button(action: onDone) {

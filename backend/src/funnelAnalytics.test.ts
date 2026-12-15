@@ -245,3 +245,39 @@ test("normalizeFunnelEventPayload strictly allowlists properties and rejects raw
     });
   }
 });
+
+test("normalizeFunnelEventPayload retains allowlisted onboarding source_app and backlog_tier and drops invalid values", () => {
+  const valid = normalizeFunnelEventPayload({
+    event: "onboarding_completed",
+    distinct_id: "inst_abcdef1234567890",
+    properties: {
+      platform: "ios",
+      source_app: "instagram",
+      backlog_tier: "hundredPlus",
+    },
+  });
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.deepEqual(valid.value.properties, {
+      platform: "ios",
+      source_app: "instagram",
+      backlog_tier: "hundredPlus",
+    });
+  }
+
+  const invalid = normalizeFunnelEventPayload({
+    event: "onboarding_completed",
+    distinct_id: "inst_abcdef1234567890",
+    properties: {
+      platform: "ios",
+      source_app: "alice@example.com",
+      backlog_tier: "123 Secret Cafe Rd",
+    },
+  });
+  assert.equal(invalid.ok, true);
+  if (invalid.ok) {
+    assert.deepEqual(invalid.value.properties, {
+      platform: "ios",
+    });
+  }
+});

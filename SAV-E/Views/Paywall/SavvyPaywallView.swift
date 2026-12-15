@@ -65,8 +65,11 @@ struct SavvyPaywallView: View {
 
                         VStack(alignment: .leading, spacing: 9) {
                             if isPurchased {
-                                SavvyPaywallPurchasedSection(onDone: dismissPaywall)
-                                    .padding(.top, SaveSpace.xs)
+                                SavvyPaywallPurchasedSection(
+                                    reminderScheduleFailed: viewModel.reminderScheduleFailed,
+                                    onDone: completePurchasedDismissal
+                                )
+                                .padding(.top, SaveSpace.xs)
                             } else {
                                 headerSection
 
@@ -484,6 +487,13 @@ struct SavvyPaywallView: View {
         dismiss()
     }
 
+    private func completePurchasedDismissal() {
+        guard !viewModel.isDismissDisabled else { return }
+        SaveHaptics.tap()
+        onPurchaseSuccess?()
+        dismiss()
+    }
+
     private func handlePurchase() {
         SaveHaptics.tap()
         let activeLanguage = languageSettings.language
@@ -491,7 +501,9 @@ struct SavvyPaywallView: View {
             let succeeded = await viewModel.purchaseSelected(language: activeLanguage)
             if succeeded {
                 SaveHaptics.stamp()
-                onPurchaseSuccess?()
+                if viewModel.shouldAutoDismissAfterPurchase {
+                    onPurchaseSuccess?()
+                }
             } else if viewModel.statusBanner?.kind == .error {
                 SaveHaptics.warning()
             }

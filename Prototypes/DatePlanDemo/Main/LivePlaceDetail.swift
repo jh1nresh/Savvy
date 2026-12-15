@@ -232,6 +232,9 @@ struct LivePlaceDetail: View {
                 VStack(alignment: .leading, spacing: 16) {
                     identity
                     actions
+                    if !fulfillment.recommendedDishes.isEmpty {
+                        recommendedDishesStrip(fulfillment.recommendedDishes)
+                    }
                     businessPhotos
                     if pin.origin == .saved {
                         visitStatusSection
@@ -312,6 +315,10 @@ struct LivePlaceDetail: View {
         LivePlaceGuideSummary.build(place: pin.place, language: language.language)
     }
 
+    private var fulfillment: LivePlaceFulfillmentModel {
+        LivePlaceFulfillmentModel.build(for: pin.place, language: language.language)
+    }
+
     private var canEditPersonalNote: Bool {
         onSaveNote != nil || onUpdatePlace != nil
     }
@@ -345,83 +352,124 @@ struct LivePlaceDetail: View {
     }
 
     private func guideCard(_ guide: LivePlaceGuideSummary) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let alreadyShownDishes = Set(fulfillment.recommendedDishes.map { $0.lowercased() })
+        let remainingMustOrder = guide.mustOrder.filter { !alreadyShownDishes.contains($0.lowercased()) }
+        return Group {
+            if !remainingMustOrder.isEmpty || !guide.highlights.isEmpty || !guide.tips.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "book.pages.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(EditsPalette.ink)
+                        Text(copy("Guide", "攻略", "攻略", "ガイド", "가이드"))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(EditsPalette.ink)
+                    }
+
+                    if !remainingMustOrder.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(copy("Must-order", "必點", "必点", "おすすめ", "추천 메뉴"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(EditsPalette.muted)
+                            FlowLayout(spacing: 6) {
+                                ForEach(remainingMustOrder, id: \.self) { item in
+                                    Text(verbatim: item)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.white, in: Capsule())
+                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.5))
+                                }
+                            }
+                        }
+                    }
+
+                    if !guide.highlights.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !remainingMustOrder.isEmpty {
+                                Text(copy("Highlights", "重點", "亮点", "ポイント", "핵심 포인트"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(EditsPalette.muted)
+                            }
+                            ForEach(guide.highlights, id: \.self) { item in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Circle()
+                                        .fill(EditsPalette.ink.opacity(0.6))
+                                        .frame(width: 4, height: 4)
+                                        .padding(.top, 7)
+                                    Text(verbatim: item)
+                                        .font(.subheadline)
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+
+                    if !guide.tips.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(copy("Tips", "提醒", "贴士", "メモ・注意点", "팁"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(EditsPalette.muted)
+                            ForEach(guide.tips, id: \.self) { tip in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Circle()
+                                        .fill(EditsPalette.muted)
+                                        .frame(width: 4, height: 4)
+                                        .padding(.top, 7)
+                                    Text(verbatim: tip)
+                                        .font(.subheadline)
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(EditsPalette.hairline, lineWidth: 0.5))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("live.place.guide")
+            }
+        }
+    }
+
+    private func recommendedDishesStrip(_ dishes: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "book.pages.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: "fork.knife")
+                    .font(.caption2.weight(.bold))
                     .foregroundStyle(EditsPalette.ink)
-                Text(copy("Guide", "攻略", "攻略", "ガイド", "가이드"))
-                    .font(.subheadline.weight(.bold))
+                Text(copy("Recommended dishes", "必點推薦", "必点推荐", "おすすめメニュー", "추천 메뉴"))
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(EditsPalette.ink)
+                Text("\(dishes.count)")
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(EditsPalette.muted)
             }
-
-            if !guide.mustOrder.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(copy("Must-order", "必點", "必点", "おすすめ", "추천 메뉴"))
+            FlowLayout(spacing: 6) {
+                ForEach(dishes, id: \.self) { dish in
+                    Text(verbatim: dish)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditsPalette.muted)
-                    FlowLayout(spacing: 6) {
-                        ForEach(guide.mustOrder, id: \.self) { item in
-                            Text(verbatim: item)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Color.white, in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.5))
-                        }
-                    }
-                }
-            }
-
-            if !guide.highlights.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !guide.mustOrder.isEmpty {
-                        Text(copy("Highlights", "重點", "亮点", "ポイント", "핵심 포인트"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(EditsPalette.muted)
-                    }
-                    ForEach(guide.highlights, id: \.self) { item in
-                        HStack(alignment: .top, spacing: 8) {
-                            Circle()
-                                .fill(EditsPalette.ink.opacity(0.6))
-                                .frame(width: 4, height: 4)
-                                .padding(.top, 7)
-                            Text(verbatim: item)
-                                .font(.subheadline)
-                                .foregroundStyle(EditsPalette.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-
-            if !guide.tips.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(copy("Tips", "提醒", "贴士", "メモ・注意点", "팁"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditsPalette.muted)
-                    ForEach(guide.tips, id: \.self) { tip in
-                        HStack(alignment: .top, spacing: 8) {
-                            Circle()
-                                .fill(EditsPalette.muted)
-                                .frame(width: 4, height: 4)
-                                .padding(.top, 7)
-                            Text(verbatim: tip)
-                                .font(.subheadline)
-                                .foregroundStyle(EditsPalette.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+                        .foregroundStyle(EditsPalette.ink)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white, in: Capsule())
+                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
                 }
             }
         }
-        .padding(16)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(EditsPalette.hairline, lineWidth: 0.5))
+        .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(EditsPalette.hairline, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("live.place.guide")
+        .accessibilityIdentifier("live.place.dishes")
     }
 
     @ViewBuilder
@@ -692,6 +740,29 @@ struct LivePlaceDetail: View {
             .foregroundStyle(EditsPalette.muted)
             .lineLimit(1)
             .accessibilityIdentifier("live.place.source")
+
+            if let openNow = fulfillment.isOpenNow {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(openNow ? EditsPalette.ink : EditsPalette.muted.opacity(0.45))
+                        .frame(width: 6, height: 6)
+                    Text(openNow
+                         ? copy("Open now", "營業中", "营业中", "営業中", "영업 중")
+                         : copy("Closed", "休息中", "休息中", "営業時間外", "영업 종료"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(openNow ? EditsPalette.ink : EditsPalette.muted)
+                    if openNow, let closing = fulfillment.closingLabel {
+                        Text("·")
+                            .foregroundStyle(EditsPalette.muted)
+                        Text(closing)
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(EditsPalette.muted)
+                    }
+                }
+                .lineLimit(1)
+                .accessibilityIdentifier("live.place.hoursStatus")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -721,60 +792,154 @@ struct LivePlaceDetail: View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(spacing: 10) {
                 directionsAction
+                if let bookingURL = fulfillment.bookingURL {
+                    bookingFulfillmentLink(url: bookingURL, providerName: fulfillment.bookingProviderName)
+                }
+                if pin.origin == .saved, onChangeVisitStatus != nil {
+                    quickCheckInAction
+                }
+                if let googleMapsURL = fulfillment.googleMapsURL {
+                    googleMapsFulfillmentLink(url: googleMapsURL)
+                }
                 if taxiCardModel != nil { showDriverAction }
                 primaryAction
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("live.place.fulfillmentBar")
         } else {
             VStack(spacing: 10) {
                 HStack(spacing: 6) {
                     directionsAction
                     if taxiCardModel != nil { showDriverAction }
                     primaryAction
-                    if phoneURL != nil && taxiCardModel == nil, let phoneURL {
-                        Link(destination: phoneURL) {
-                            Image(systemName: "phone.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(EditsPalette.ink)
-                                .frame(width: 46, height: 46)
-                                .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .accessibilityLabel(copy("Call", "撥打電話", "拨打电话", "電話する", "전화 걸기"))
-                    }
-                    if webURL != nil && taxiCardModel == nil, let webURL {
-                        Link(destination: webURL) {
-                            Image(systemName: "safari.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(EditsPalette.ink)
-                                .frame(width: 46, height: 46)
-                                .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .accessibilityLabel(copy("Website", "開啟網站", "打开网站", "ウェブサイトを開く", "웹사이트 열기"))
-                    }
                 }
-                if taxiCardModel != nil && (phoneURL != nil || webURL != nil) {
-                    HStack(spacing: 8) {
-                        if let phoneURL {
-                            Link(destination: phoneURL) {
-                                Label(copy("Call", "撥打電話", "拨打电话", "電話する", "전화 걸기"), systemImage: "phone.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                let hasSecondaryFulfillment = fulfillment.bookingURL != nil
+                    || (pin.origin == .saved && onChangeVisitStatus != nil)
+                    || fulfillment.googleMapsURL != nil
+                    || phoneURL != nil
+                    || webURL != nil
+
+                if hasSecondaryFulfillment {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            if let bookingURL = fulfillment.bookingURL {
+                                bookingFulfillmentLink(url: bookingURL, providerName: fulfillment.bookingProviderName)
                             }
-                        }
-                        if let webURL {
-                            Link(destination: webURL) {
-                                Label(copy("Website", "開啟網站", "打开网站", "ウェブサイトを開く", "웹사이트 열기"), systemImage: "safari.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(EditsPalette.searchField, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            if pin.origin == .saved, onChangeVisitStatus != nil {
+                                quickCheckInAction
+                            }
+                            if let googleMapsURL = fulfillment.googleMapsURL {
+                                googleMapsFulfillmentLink(url: googleMapsURL)
+                            }
+                            if let phoneURL {
+                                Link(destination: phoneURL) {
+                                    Label(copy("Call", "撥打電話", "拨打电话", "電話する", "전화 걸기"), systemImage: "phone.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 44)
+                                        .background(EditsPalette.searchField, in: Capsule())
+                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                                }
+                            }
+                            if let webURL {
+                                Link(destination: webURL) {
+                                    Label(copy("Website", "開啟網站", "打开网站", "ウェブサイトを開く", "웹사이트 열기"), systemImage: "safari.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                        .foregroundStyle(EditsPalette.ink)
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 44)
+                                        .background(EditsPalette.searchField, in: Capsule())
+                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                                }
                             }
                         }
                     }
+                    .scrollIndicators(.hidden)
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("live.place.fulfillmentBar")
         }
+    }
+
+    private func bookingFulfillmentLink(url: URL, providerName: String?) -> some View {
+        let labelText: String = {
+            if let providerName, !providerName.isEmpty {
+                return copy("Book · \(providerName)", "訂位 · \(providerName)", "预订 · \(providerName)", "予約 · \(providerName)", "예약 · \(providerName)")
+            }
+            return copy("Book table", "立即訂位", "立即预订", "予約する", "예약하기")
+        }()
+        return Link(destination: url) {
+            HStack(spacing: 5) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.caption.weight(.semibold))
+                Text(labelText)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption2.weight(.bold))
+            }
+            .foregroundStyle(EditsPalette.ink)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(Color.white, in: Capsule())
+            .overlay(Capsule().stroke(EditsPalette.ink, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .accessibilityIdentifier("live.place.booking")
+    }
+
+    private var quickCheckInAction: some View {
+        let isVisited = currentStatus == .visited
+        return Button {
+            handleVisitStatusToggle(isVisited ? .wantToGo : .visited)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isVisited ? "checkmark.circle.fill" : "checkmark")
+                    .font(.caption.weight(.bold))
+                Text(isVisited
+                     ? copy("Visited", "已去過", "已去过", "訪問済み", "방문함")
+                     : copy("Check in", "去過打卡", "去过打卡", "チェックイン", "방문 체크인"))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isVisited ? Color.white : EditsPalette.ink)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(isVisited ? EditsPalette.ink : EditsPalette.searchField, in: Capsule())
+            .overlay(Capsule().stroke(isVisited ? EditsPalette.ink : EditsPalette.hairline, lineWidth: 0.75))
+            .contentShape(Capsule())
+        }
+        .disabled(isSaving || onChangeVisitStatus == nil)
+        .savvyPressFeedback(prominent: isVisited)
+        .accessibilityAddTraits(isVisited ? .isSelected : [])
+        .accessibilityIdentifier("live.place.checkin")
+    }
+
+    private func googleMapsFulfillmentLink(url: URL) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 5) {
+                Image(systemName: "map.fill")
+                    .font(.caption2.weight(.semibold))
+                Text(copy("Google Maps", "Google 地圖", "Google 地图", "Google マップ", "Google 지도"))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(EditsPalette.muted)
+            }
+            .foregroundStyle(EditsPalette.ink)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(EditsPalette.searchField, in: Capsule())
+            .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+            .contentShape(Capsule())
+        }
+        .accessibilityIdentifier("live.place.directions.google")
     }
 
     private var showDriverAction: some View {
@@ -1937,6 +2102,66 @@ enum LivePlaceNotePersistence {
 }
 
 /// Pure, sanitized guide model for the "攻略 / Guide" card on Place Detail.
+/// Pure, testable fulfillment projection for `LivePlaceDetail`:
+/// verified booking link + provider, Google Maps walking link, saved dishes, and persisted open status.
+struct LivePlaceFulfillmentModel: Equatable, Sendable {
+    let bookingURL: URL?
+    let bookingProviderName: String?
+    let googleMapsURL: URL?
+    let recommendedDishes: [String]
+    let isOpenNow: Bool?
+    let closingLabel: String?
+
+    static func build(
+        for place: Place,
+        at date: Date = Date(),
+        calendar: Calendar = .current,
+        language: AppLanguage = .traditionalChinese
+    ) -> Self {
+        let bookingURL = place.verifiedBookingURL
+        let bookingProviderName = place.bookingProviderDisplayName
+
+        let googleMapsURL: URL? = {
+            guard place.isMapKitMappable else { return nil }
+            let wgs = place.wgs84Coordinate
+            guard wgs.latitude.isFinite, wgs.longitude.isFinite else { return nil }
+            var comps = URLComponents(string: "https://www.google.com/maps/dir/")
+            comps?.queryItems = [
+                URLQueryItem(name: "api", value: "1"),
+                URLQueryItem(name: "destination", value: "\(wgs.latitude),\(wgs.longitude)"),
+                URLQueryItem(name: "travelmode", value: "walking")
+            ]
+            return comps?.url
+        }()
+
+        var seen = Set<String>()
+        var dishes: [String] = []
+        for item in place.savedRecommendedItems {
+            let trimmed = item.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                dishes.append(trimmed)
+                if dishes.count >= 6 { break }
+            }
+        }
+
+        let isOpenNow = place.isOpenNow(at: date, calendar: calendar)
+        let closingLabel = isOpenNow == true
+            ? place.nextClosingLabel(at: date, calendar: calendar, language: language)
+            : nil
+
+        return Self(
+            bookingURL: bookingURL,
+            bookingProviderName: bookingProviderName,
+            googleMapsURL: googleMapsURL,
+            recommendedDishes: dishes,
+            isOpenNow: isOpenNow,
+            closingLabel: closingLabel
+        )
+    }
+}
+
 /// Aggregates only concise, human-readable tips (must-order items, highlights, vibe/access tips)
 /// and guarantees internal pipeline/debug metadata never surfaces.
 struct LivePlaceGuideSummary: Equatable, Sendable {

@@ -49,6 +49,7 @@ actor PlaceEnrichmentSessionCache {
     nonisolated struct PlaceKey: Hashable, Sendable {
         let placeID: UUID
         let serviceKey: String
+        let includePhotos: Bool
     }
 
     nonisolated struct CandidateKey: Hashable, Sendable {
@@ -460,10 +461,12 @@ enum PlaceBusinessEnricher {
         guard mapsPlatformAllowed else { return nil }
         guard refreshPhotos || needsEnrichment(place, now: now) else { return nil }
 
+        let shouldFetchPhotos = refreshPhotos || !hasZeroCostPhoto(place)
         let serviceToken = PlaceEnrichmentSessionCache.ServiceToken(service)
         let cacheKey = PlaceEnrichmentSessionCache.PlaceKey(
             placeID: place.id,
-            serviceKey: serviceToken.key
+            serviceKey: serviceToken.key,
+            includePhotos: shouldFetchPhotos
         )
         let ticket = await sessionCache.beginPlace(
             key: cacheKey,
@@ -477,7 +480,6 @@ enum PlaceBusinessEnricher {
         case .cached(let cachedUpdate):
             update = cachedUpdate
         case .runAsLeader(let token):
-            let shouldFetchPhotos = refreshPhotos || !hasZeroCostPhoto(place)
             let fetched = await businessDetails(
                 for: place,
                 service: service,
@@ -491,11 +493,11 @@ enum PlaceBusinessEnricher {
                 token: token,
                 serviceToken: serviceToken,
                 attemptedAt: now,
-                value: fetched,
-                shouldCache: !wasCancelled
+                value: fetched.update,
+                shouldCache: !wasCancelled && !fetched.isTransientFailure
             )
             if wasCancelled { return nil }
-            update = fetched
+            update = fetched.update
         }
 
         guard let update else { return nil }
@@ -568,11 +570,11 @@ enum PlaceBusinessEnricher {
                 token: token,
                 serviceToken: serviceToken,
                 attemptedAt: now,
-                value: fetched,
-                shouldCache: !wasCancelled
+                value: fetched.payload,
+                shouldCache: !wasCancelled && !fetched.isTransientFailure
             )
             if wasCancelled { return nil }
-            payload = fetched
+            payload = fetched.payload
         }
 
         guard let payload else { return nil }
@@ -676,21 +678,56 @@ enum PlaceBusinessEnricher {
         return updated
     }
 
+    private enum GoogleMatchLookup {
+        case matched(GooglePlaceMatch)
+        case noMatch
+        case transientFailure
+    }
+
+    private static func fetchPlaceDetails(
+        placeId: String,
+        includePhotos: Bool,
+        service: GooglePlacesServiceProtocol
+    ) async -> (details: GooglePlaceDetails?, isTransientFailure: Bool) {
+        do {
+            let details = try await service.getPlaceDetails(placeId: placeId, includePhotos: includePhotos)
+            return (details, false)
+        } catch GooglePlacesError.noResults {
+            return (nil, false)
+        } catch {
+            return (nil, true)
+        }
+    }
+
     private static func fetchCandidatePayload(
         for candidate: SaveMapCandidate,
         service: GooglePlacesServiceProtocol,
         includePhotos: Bool
-    ) async -> CandidateEnrichmentPayload? {
+    ) async -> (payload: CandidateEnrichmentPayload?, isTransientFailure: Bool) {
         let coordinate = CLLocationCoordinate2D(latitude: candidate.latitude, longitude: candidate.longitude)
-        guard let match = await bestGoogleMatch(
+        let matchLookup = await bestGoogleMatch(
             name: candidate.title,
             address: candidate.subtitle,
             coordinate: coordinate,
             includePhotos: includePhotos,
             service: service
-        ) else { return nil }
+        )
+        let match: GooglePlaceMatch
+        switch matchLookup {
+        case .matched(let found):
+            match = found
+        case .noMatch:
+            return (nil, false)
+        case .transientFailure:
+            return (nil, true)
+        }
 
-        let details = try? await service.getPlaceDetails(placeId: match.id, includePhotos: includePhotos)
+        let detailsResult = await fetchPlaceDetails(
+            placeId: match.id,
+            includePhotos: includePhotos,
+            service: service
+        )
+        let details = detailsResult.details
         let mapsURI = GooglePlacesHTMLAttribution.mapsURL(
             placeId: details?.placeId ?? match.id,
             explicit: details?.googleMapsUri
@@ -716,17 +753,20 @@ enum PlaceBusinessEnricher {
             priceLevel != nil ||
             openingHours != nil ||
             !address.isEmpty
-        guard hasDetails else { return nil }
+        guard hasDetails else { return (nil, detailsResult.isTransientFailure) }
 
-        return CandidateEnrichmentPayload(
-            photoURLs: photoURLs,
-            photoRecords: photoRecords,
-            rating: rating,
-            reviewCount: match.reviewCount,
-            categoryRawValue: categoryRawValue,
-            address: address,
-            priceLevel: priceLevel,
-            openingHours: openingHours
+        return (
+            CandidateEnrichmentPayload(
+                photoURLs: photoURLs,
+                photoRecords: photoRecords,
+                rating: rating,
+                reviewCount: match.reviewCount,
+                categoryRawValue: categoryRawValue,
+                address: address,
+                priceLevel: priceLevel,
+                openingHours: openingHours
+            ),
+            false
         )
     }
 
@@ -736,55 +776,81 @@ enum PlaceBusinessEnricher {
         includePhotos: Bool,
         refreshPhotos: Bool,
         now: Date
-    ) async -> Update? {
+    ) async -> (update: Update?, isTransientFailure: Bool) {
         var details: GooglePlaceDetails?
         var fallbackMatch: GooglePlaceMatch?
         var effectiveIncludePhotos = includePhotos
+        var hadTransientFailure = false
         if let googlePlaceId = place.googlePlaceId {
-            details = try? await service.getPlaceDetails(
+            let primaryDetails = await fetchPlaceDetails(
                 placeId: googlePlaceId,
-                includePhotos: includePhotos
+                includePhotos: includePhotos,
+                service: service
             )
+            details = primaryDetails.details
+            hadTransientFailure = primaryDetails.isTransientFailure
 
             // Recover only when the saved provider ID itself failed (stale/invalid ID).
             // Never trigger extra search calls when `getPlaceDetails` succeeded for a valid
             // venue that simply has no photos or when photos were deliberately omitted.
             if details == nil {
                 let recoverPhotos = includePhotos || !isUsableZeroCostPhotoURLString(place.sourceImageUrl)
-                fallbackMatch = await bestGoogleMatch(
+                switch await bestGoogleMatch(
                     name: place.name,
                     alternateName: place.businessLookupName,
                     address: place.address,
                     coordinate: place.wgs84Coordinate,
                     includePhotos: recoverPhotos,
                     service: service
-                )
-                if let fallbackMatch,
-                   let recoveredDetails = try? await service.getPlaceDetails(
-                       placeId: fallbackMatch.id,
-                       includePhotos: recoverPhotos
-                   ) {
-                    details = recoveredDetails
-                    effectiveIncludePhotos = recoverPhotos
+                ) {
+                case .matched(let recovered):
+                    fallbackMatch = recovered
+                    let recoveredDetails = await fetchPlaceDetails(
+                        placeId: recovered.id,
+                        includePhotos: recoverPhotos,
+                        service: service
+                    )
+                    if let recoveredValue = recoveredDetails.details {
+                        details = recoveredValue
+                        effectiveIncludePhotos = recoverPhotos
+                        hadTransientFailure = false
+                    } else if recoveredDetails.isTransientFailure {
+                        hadTransientFailure = true
+                    }
+                case .noMatch:
+                    break
+                case .transientFailure:
+                    hadTransientFailure = true
                 }
             }
         } else {
-            guard let match = await bestGoogleMatch(
+            switch await bestGoogleMatch(
                 name: place.name,
                 alternateName: place.businessLookupName,
                 address: place.address,
                 coordinate: place.wgs84Coordinate,
                 includePhotos: includePhotos,
                 service: service
-            ) else { return nil }
-            details = try? await service.getPlaceDetails(
-                placeId: match.id,
-                includePhotos: includePhotos
-            )
-            fallbackMatch = match
+            ) {
+            case .matched(let match):
+                fallbackMatch = match
+                let fetched = await fetchPlaceDetails(
+                    placeId: match.id,
+                    includePhotos: includePhotos,
+                    service: service
+                )
+                details = fetched.details
+                hadTransientFailure = fetched.isTransientFailure
+            case .noMatch:
+                return (nil, false)
+            case .transientFailure:
+                return (nil, true)
+            }
         }
 
-        guard details != nil || fallbackMatch != nil else { return nil }
+        guard details != nil || fallbackMatch != nil else {
+            return (nil, hadTransientFailure)
+        }
 
         let resolvedGooglePlaceId = details.flatMap { value -> String? in
             let trimmed = value.placeId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -820,20 +886,23 @@ enum PlaceBusinessEnricher {
         }()
         let booking = SaveBookingURLClassifier.classify(details?.websiteUrl)
 
-        return Update(
-            photoURLs: photoURLs,
-            photoRecords: photoRecords,
-            rating: details?.rating ?? fallbackMatch?.rating,
-            priceRange: priceLevel.map { String(repeating: "$", count: max(1, $0)) },
-            openingHours: joinedOpeningHours,
-            weekdayHours: weekdayLines,
-            openingPeriods: openingPeriods,
-            reservable: details?.reservable,
-            bookingUrl: booking?.url,
-            bookingProvider: booking?.provider,
-            hoursRefreshedAt: openingPeriods != nil ? now : nil,
-            resolvedGooglePlaceId: resolvedGooglePlaceId,
-            replacedProviderMatch: replacedProviderMatch
+        return (
+            Update(
+                photoURLs: photoURLs,
+                photoRecords: photoRecords,
+                rating: details?.rating ?? fallbackMatch?.rating,
+                priceRange: priceLevel.map { String(repeating: "$", count: max(1, $0)) },
+                openingHours: joinedOpeningHours,
+                weekdayHours: weekdayLines,
+                openingPeriods: openingPeriods,
+                reservable: details?.reservable,
+                bookingUrl: booking?.url,
+                bookingProvider: booking?.provider,
+                hoursRefreshedAt: openingPeriods != nil ? now : nil,
+                resolvedGooglePlaceId: resolvedGooglePlaceId,
+                replacedProviderMatch: replacedProviderMatch
+            ),
+            false
         )
     }
 
@@ -873,15 +942,15 @@ enum PlaceBusinessEnricher {
         coordinate: CLLocationCoordinate2D,
         includePhotos: Bool,
         service: GooglePlacesServiceProtocol
-    ) async -> GooglePlaceMatch? {
+    ) async -> GoogleMatchLookup {
         do {
             let matches = try await service.searchPlace(
                 query: "\(name) \(address)",
                 near: coordinate,
                 includePhotos: includePhotos
             )
-            return matches
-                .compactMap { match -> (match: GooglePlaceMatch, score: Double)? in
+            if let best = matches
+                .compactMap({ match -> (match: GooglePlaceMatch, score: Double)? in
                     guard let score = PlaceBusinessMatchPolicy.score(
                         name: name,
                         alternateName: alternateName,
@@ -889,11 +958,16 @@ enum PlaceBusinessEnricher {
                         match: match
                     ) else { return nil }
                     return (match, score)
-                }
-                .min { $0.score < $1.score }?
-                .match
+                })
+                .min(by: { $0.score < $1.score })?
+                .match {
+                return .matched(best)
+            }
+            return .noMatch
+        } catch GooglePlacesError.noResults {
+            return .noMatch
         } catch {
-            return nil
+            return .transientFailure
         }
     }
 }

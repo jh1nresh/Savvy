@@ -2466,8 +2466,8 @@ final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
         var detailIncludePhotosHistory: [Bool] = []
         var photoURLCalls = 0
         var artificialDelayNanoseconds: UInt64 = 0
-        var searchHandler: ((String, CLLocationCoordinate2D?, Bool) -> [GooglePlaceMatch])?
-        var detailsHandler: ((String, Bool) -> GooglePlaceDetails?)?
+        var searchHandler: ((String, CLLocationCoordinate2D?, Bool) throws -> [GooglePlaceMatch])?
+        var detailsHandler: ((String, Bool) throws -> GooglePlaceDetails?)?
 
         func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] {
             try await searchPlace(query: query, near: near, includePhotos: true)
@@ -2479,7 +2479,7 @@ final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
             if artificialDelayNanoseconds > 0 {
                 try? await Task.sleep(nanoseconds: artificialDelayNanoseconds)
             }
-            return searchHandler?(query, near, includePhotos) ?? []
+            return try searchHandler?(query, near, includePhotos) ?? []
         }
 
         func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
@@ -2492,7 +2492,7 @@ final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
             if artificialDelayNanoseconds > 0 {
                 try? await Task.sleep(nanoseconds: artificialDelayNanoseconds)
             }
-            guard let details = detailsHandler?(placeId, includePhotos) else {
+            guard let details = try detailsHandler?(placeId, includePhotos) else {
                 throw GooglePlacesError.noResults
             }
             return details
@@ -3186,6 +3186,169 @@ final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
             afterEstimatedCostUSD,
             elapsedMs
         ))
+    }
+
+    func testTransientProviderFailureIsNotCachedFor30DaysAndRecoversOnline() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        var isOffline = true
+
+        // 1. Saved place opened while offline -> transient error is NOT negative-cached -> recovers once online
+        let savedStub = CountingGooglePlacesStub()
+        savedStub.searchHandler = { _, _, _ in
+            if isOffline { throw URLError(.notConnectedToInternet) }
+            return [
+                GooglePlaceMatch(
+                    id: "ChIJ_recovered_shop",
+                    name: "山海樓",
+                    address: "Taipei",
+                    latitude: 25.041,
+                    longitude: 121.525,
+                    rating: 4.6,
+                    photoReference: "shanhai-1"
+                )
+            ]
+        }
+        savedStub.detailsHandler = { placeId, _ in
+            if isOffline { throw URLError(.notConnectedToInternet) }
+            return GooglePlaceDetails(
+                placeId: placeId,
+                name: "山海樓",
+                formattedAddress: "Taipei",
+                latitude: 25.041,
+                longitude: 121.525,
+                rating: 4.6,
+                priceLevel: 3,
+                openingHours: ["Daily: 12:00 – 9:30 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: ["shanhai-1"],
+                types: ["restaurant"]
+            )
+        }
+
+        let shop = makePlace(name: "山海樓", address: "Taipei", lat: 25.041, lon: 121.525)
+        let offlineSaved = await PlaceBusinessEnricher.enrich(
+            shop,
+            service: savedStub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        XCTAssertNil(offlineSaved)
+        XCTAssertEqual(savedStub.searchCalls, 1)
+
+        isOffline = false
+        let recoveredSavedResult = await PlaceBusinessEnricher.enrich(
+            shop,
+            service: savedStub,
+            mapsPlatformAllowed: true,
+            now: now.addingTimeInterval(5),
+            sessionCache: cache
+        )
+        let recoveredSaved = try XCTUnwrap(recoveredSavedResult)
+        XCTAssertEqual(recoveredSaved.googlePlaceId, "ChIJ_recovered_shop")
+        XCTAssertEqual(recoveredSaved.googleRating, 4.6)
+        XCTAssertEqual(savedStub.searchCalls, 2)
+
+        // 2. Unsaved POI candidate opened while offline -> recovers once online
+        isOffline = true
+        let poiStub = CountingGooglePlacesStub()
+        poiStub.searchHandler = savedStub.searchHandler
+        poiStub.detailsHandler = savedStub.detailsHandler
+        let candidate = SaveMapCandidate(
+            id: "poi-offline",
+            title: "山海樓",
+            subtitle: "Selected on map",
+            latitude: 25.041,
+            longitude: 121.525,
+            category: .food,
+            sourcePlatform: .other
+        )
+        let offlinePOI = await PlaceBusinessEnricher.enrichedCandidate(
+            candidate,
+            service: poiStub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        XCTAssertNil(offlinePOI)
+        XCTAssertEqual(poiStub.searchCalls, 1)
+
+        isOffline = false
+        let recoveredPOIResult = await PlaceBusinessEnricher.enrichedCandidate(
+            candidate,
+            service: poiStub,
+            mapsPlatformAllowed: true,
+            now: now.addingTimeInterval(5),
+            sessionCache: cache
+        )
+        let recoveredPOI = try XCTUnwrap(recoveredPOIResult)
+        XCTAssertEqual(recoveredPOI.rating, 4.6)
+        XCTAssertEqual(poiStub.searchCalls, 2)
+    }
+
+    func testConcurrentRefreshPhotosDoesNotJoinMetadataOnlyFlight() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.artificialDelayNanoseconds = 40_000_000
+        stub.detailsHandler = { placeId, includePhotos in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: "雙月食品社",
+                formattedAddress: "Taipei",
+                latitude: 25.044,
+                longitude: 121.523,
+                rating: 4.5,
+                priceLevel: 2,
+                openingHours: ["Daily: 11:00 AM – 8:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: includePhotos ? ["shuangyue-recovered-1"] : nil,
+                types: ["restaurant"]
+            )
+        }
+
+        // Place has a broken/existing free sourceImageUrl so automatic enrichment runs with includePhotos: false,
+        // while a concurrent explicit refreshPhotos: true repair MUST still fetch photos!
+        var place = makePlace(name: "雙月食品社", address: "Taipei", lat: 25.044, lon: 121.523)
+        place.googlePlaceId = "ChIJ_shuangyue"
+        place.sourceImageUrl = "https://cdn.instagram.example/broken-cover.jpg"
+
+        let metaTask = Task { @MainActor in
+            await PlaceBusinessEnricher.enrich(
+                place,
+                service: stub,
+                refreshPhotos: false,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+        }
+        let refreshTask = Task { @MainActor in
+            await PlaceBusinessEnricher.enrich(
+                place,
+                service: stub,
+                refreshPhotos: true,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+        }
+
+        let metaRaw = await metaTask.value
+        let refreshRaw = await refreshTask.value
+        let metaResult = try XCTUnwrap(metaRaw)
+        let refreshResult = try XCTUnwrap(refreshRaw)
+
+        XCTAssertEqual(Set(stub.detailIncludePhotosHistory), Set([false, true]))
+        XCTAssertEqual(metaResult.businessPhotoUrls, nil, "Metadata-only flight must not append paid photos")
+        XCTAssertEqual(
+            refreshResult.businessPhotoUrls?.first,
+            "https://places.googleapis.com/v1/places/ChIJstub/photos/shuangyue-recovered-1/media?maxWidthPx=900",
+            "Concurrent refreshPhotos: true must not inherit photo-less metadata-only flight"
+        )
     }
 }
 #endif

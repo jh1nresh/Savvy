@@ -1152,6 +1152,78 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
         XCTAssertNil(draft.reconciled(with: [renamedP2]), "Deleting a stop must invalidate the active micro-route draft")
     }
 
+    func testMicroRoutePlannerRespectsKnownOpeningHoursAndFlagsConflicts() throws {
+        // Wednesday (day = 3):
+        // - Dinner-Only Izakaya (closer to center, so it comes first in geo order): 18:00–22:00
+        // - Lunch Ramen: 11:30–14:30
+        // - Afternoon Cafe: 13:00–18:00
+        // - Closed-All-Day Bistro: open only on Monday (day = 1)
+        let dinnerOnly = makePlace(
+            name: "Dinner Only Izakaya",
+            category: .food,
+            status: .wantToGo,
+            latOffset: 0.0005,
+            lonOffset: 0.0005,
+            openingPeriods: [SavePlaceOpeningPeriod(day: 3, openMinutes: 18 * 60, closeMinutes: 22 * 60)]
+        )
+        let lunchSpot = makePlace(
+            name: "Lunch Ramen",
+            category: .food,
+            status: .wantToGo,
+            latOffset: 0.002,
+            lonOffset: 0.002,
+            openingPeriods: [SavePlaceOpeningPeriod(day: 3, openMinutes: 11 * 60 + 30, closeMinutes: 14 * 60 + 30)]
+        )
+        let afternoonCafe = makePlace(
+            name: "Afternoon Cafe",
+            category: .cafe,
+            status: .wantToGo,
+            latOffset: 0.003,
+            lonOffset: 0.002,
+            openingPeriods: [SavePlaceOpeningPeriod(day: 3, openMinutes: 13 * 60, closeMinutes: 18 * 60)]
+        )
+
+        let draft = LiveMicroRoutePlanner.plan(
+            from: [dinnerOnly, lunchSpot, afternoonCafe],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(draft.stops.count, 3)
+        XCTAssertFalse(draft.hasOpeningHoursConflict, "Compatible lunch, cafe, and dinner slots must have zero hours conflicts")
+
+        let lunchAssigned = try XCTUnwrap(draft.stops.first(where: { $0.role == .lunch }))
+        let dinnerAssigned = try XCTUnwrap(draft.stops.first(where: { $0.role == .dinner }))
+        XCTAssertEqual(lunchAssigned.pin.place.id, lunchSpot.id, "Lunch slot must pick lunch-open restaurant, not dinner-only venue")
+        XCTAssertEqual(dinnerAssigned.pin.place.id, dinnerOnly.id, "Dinner-only restaurant must be routed to dinner slot (18:30)")
+        XCTAssertFalse(lunchAssigned.hasOpeningHoursConflict)
+        XCTAssertFalse(dinnerAssigned.hasOpeningHoursConflict)
+
+        // When only a closed-on-Wednesday spot and an open cafe exist, the closed stop must explicitly surface an hours conflict.
+        let closedOnWednesday = makePlace(
+            name: "Monday Only Bistro",
+            category: .food,
+            status: .wantToGo,
+            latOffset: 0.001,
+            lonOffset: 0.001,
+            openingPeriods: [SavePlaceOpeningPeriod(day: 1, openMinutes: 11 * 60, closeMinutes: 21 * 60)]
+        )
+        let conflictDraft = LiveMicroRoutePlanner.plan(
+            from: [closedOnWednesday, afternoonCafe],
+            referenceCoordinate: taipeiCenter,
+            outputLanguage: .traditionalChinese,
+            now: wednesday1PM,
+            calendar: utcCalendar
+        )
+        XCTAssertEqual(conflictDraft.stops.count, 2)
+        XCTAssertTrue(conflictDraft.hasOpeningHoursConflict)
+        let closedStop = try XCTUnwrap(conflictDraft.stops.first(where: { $0.pin.place.id == closedOnWednesday.id }))
+        let openStop = try XCTUnwrap(conflictDraft.stops.first(where: { $0.pin.place.id == afternoonCafe.id }))
+        XCTAssertTrue(closedStop.hasOpeningHoursConflict, "Stop known to be closed at its scheduled time must flag hasOpeningHoursConflict")
+        XCTAssertFalse(openStop.hasOpeningHoursConflict)
+    }
+
     func testMicroRoutePlannerAdvancesStartTimesForLongWalkingLegs() throws {
         // Place lunch and cafe ~2.4 km apart (~30 min walk) within the 3.5 km cluster radius.
         let lunch = makePlace(name: "North Lunch", category: .food, latOffset: 0.0, lonOffset: 0.0)

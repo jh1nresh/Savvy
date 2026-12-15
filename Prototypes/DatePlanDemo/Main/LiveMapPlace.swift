@@ -2031,6 +2031,21 @@ struct LiveMicroRouteStop: Identifiable {
     let role: SlotRole
     let scheduledTimeLabel: String
     let durationMinutes: Int
+    let hasOpeningHoursConflict: Bool
+
+    init(
+        pin: LiveMapPlace,
+        role: SlotRole,
+        scheduledTimeLabel: String,
+        durationMinutes: Int,
+        hasOpeningHoursConflict: Bool = false
+    ) {
+        self.pin = pin
+        self.role = role
+        self.scheduledTimeLabel = scheduledTimeLabel
+        self.durationMinutes = durationMinutes
+        self.hasOpeningHoursConflict = hasOpeningHoursConflict
+    }
 }
 
 struct LiveMicroRouteDraft {
@@ -2039,6 +2054,7 @@ struct LiveMicroRouteDraft {
 
     var pins: [LiveMapPlace] { stops.map(\.pin) }
     var isEmpty: Bool { stops.count < 2 }
+    var hasOpeningHoursConflict: Bool { stops.contains(where: \.hasOpeningHoursConflict) }
 
     var boundingRegion: MKCoordinateRegion? {
         guard !stops.isEmpty else { return nil }
@@ -2065,9 +2081,13 @@ struct LiveMicroRouteDraft {
         )
     }
 
-    /// Reconciles captured route stops against the current saved places.
-    /// Returns `nil` when any stop was deleted or became unmappable, invalidating the draft.
-    func reconciled(with places: [Place]) -> Self? {
+    /// Reconciles captured route stops against the current saved places and re-validates
+    /// opening-hours conflicts for the current day. Returns `nil` when any stop was deleted or unmappable.
+    func reconciled(
+        with places: [Place],
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Self? {
         let byID = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         var refreshed: [(pin: LiveMapPlace, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)] = []
         refreshed.reserveCapacity(stops.count)
@@ -2080,7 +2100,10 @@ struct LiveMicroRouteDraft {
             refreshed.append((freshPin, stop.role, nominal, stop.durationMinutes))
         }
         guard refreshed.count >= 2 else { return nil }
-        return LiveMicroRoutePlanner.buildTimedDraft(from: refreshed)
+        return LiveMicroRoutePlanner.buildTimedDraft(
+            from: refreshed,
+            day: LiveMicroRoutePlanner.weekdayIndex(from: now, calendar: calendar)
+        )
     }
 }
 
@@ -2098,14 +2121,33 @@ enum LiveMicroRoutePlanner {
         dayEndMinutes: 22 * 60 + 30
     )
 
+    static func weekdayIndex(from date: Date, calendar: Calendar = .current) -> Int? {
+        guard let weekday = calendar.dateComponents([.weekday], from: date).weekday else { return nil }
+        return (weekday - 1 + 7) % 7
+    }
+
+    /// Returns `true` when the place either has no structured opening periods (unknown hours)
+    /// or is explicitly open on `day` at `startMinutes`.
+    static func isPlaceOpenOrUnknown(_ place: Place, day: Int?, atMinutes startMinutes: Int) -> Bool {
+        guard let day,
+              let periods = place.openingPeriods,
+              !periods.isEmpty else {
+            return true
+        }
+        return SavePlaceOpeningHours(periods: periods).isOpen(day: day, atMinutes: startMinutes)
+    }
+
     static func plan(
         from places: [Place],
         referenceCoordinate: CLLocationCoordinate2D?,
         outputLanguage: AppLanguage = .traditionalChinese,
         maxStops: Int = 4,
-        clusterRadiusMeters: Double = 3_500.0
+        clusterRadiusMeters: Double = 3_500.0,
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> LiveMicroRouteDraft {
         let clampedMax = max(2, min(6, maxStops))
+        let day = weekdayIndex(from: now, calendar: calendar)
         let mappable = places.filter { $0.isMapKitMappable && $0.category != .stay }
         guard mappable.count >= 2 else {
             return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
@@ -2166,7 +2208,13 @@ enum LiveMicroRoutePlanner {
             }
         }
 
-        // Build canonical Lunch -> Cafe -> Walk -> Dinner rhythm sequence (up to maxStops).
+        // Build canonical Lunch -> Cafe -> Walk -> Dinner rhythm sequence (up to maxStops),
+        // respecting known opening hours so dinner-only spots are routed to dinner rather than lunch.
+        let lunchStart = 12 * 60 + 30
+        let cafeStart = 14 * 60
+        let walkStart = 15 * 60 + 15
+        let dinnerStart = 18 * 60 + 30
+
         var lunchItem: Place?
         var cafeItem: Place?
         var walkItem: Place?
@@ -2177,27 +2225,27 @@ enum LiveMicroRoutePlanner {
             let place = entry.place
             switch place.category {
             case .food:
-                if lunchItem == nil {
+                if lunchItem == nil && isPlaceOpenOrUnknown(place, day: day, atMinutes: lunchStart) {
                     lunchItem = place
-                } else if dinnerItem == nil {
+                } else if dinnerItem == nil && isPlaceOpenOrUnknown(place, day: day, atMinutes: dinnerStart) {
                     dinnerItem = place
                 } else {
                     extras.append(place)
                 }
             case .cafe:
-                if cafeItem == nil {
+                if cafeItem == nil && isPlaceOpenOrUnknown(place, day: day, atMinutes: cafeStart) {
                     cafeItem = place
                 } else {
                     extras.append(place)
                 }
             case .attraction, .shopping:
-                if walkItem == nil {
+                if walkItem == nil && isPlaceOpenOrUnknown(place, day: day, atMinutes: walkStart) {
                     walkItem = place
                 } else {
                     extras.append(place)
                 }
             case .bar:
-                if dinnerItem == nil {
+                if dinnerItem == nil && isPlaceOpenOrUnknown(place, day: day, atMinutes: dinnerStart) {
                     dinnerItem = place
                 } else {
                     extras.append(place)
@@ -2213,26 +2261,34 @@ enum LiveMicroRoutePlanner {
                    && place.id != lunchItem?.id
                    && place.id != walkItem?.id
                    && place.id != dinnerItem?.id
+                   && isPlaceOpenOrUnknown(place, day: day, atMinutes: cafeStart)
            }) {
             cafeItem = afternoonCafe
+            extras.removeAll { $0.id == afternoonCafe.id }
         }
 
         var sequenced: [(place: Place, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)] = []
         if let lunch = lunchItem {
-            sequenced.append((lunch, .lunch, 12 * 60 + 30, 75))
+            sequenced.append((lunch, .lunch, lunchStart, 75))
         }
         if let cafe = cafeItem {
-            sequenced.append((cafe, .cafe, 14 * 60, 60))
+            sequenced.append((cafe, .cafe, cafeStart, 60))
         }
         if let walk = walkItem {
-            sequenced.append((walk, .walk, 15 * 60 + 15, 90))
+            sequenced.append((walk, .walk, walkStart, 90))
         }
         if let dinner = dinnerItem {
-            sequenced.append((dinner, .dinner, 18 * 60 + 30, 90))
+            sequenced.append((dinner, .dinner, dinnerStart, 90))
         }
 
         let extraBaseStart = (sequenced.last.map { $0.nominalStartMinutes + $0.duration + 15 }) ?? (13 * 60)
-        for (offset, extra) in extras.enumerated() where sequenced.count < clampedMax {
+        // Prefer extras that are open at the candidate slot before falling back to hours-conflicting extras.
+        let orderedExtras = extras.sorted { lhs, rhs in
+            let lhsOpen = isPlaceOpenOrUnknown(lhs, day: day, atMinutes: extraBaseStart)
+            let rhsOpen = isPlaceOpenOrUnknown(rhs, day: day, atMinutes: extraBaseStart)
+            return lhsOpen && !rhsOpen
+        }
+        for (offset, extra) in orderedExtras.enumerated() where sequenced.count < clampedMax {
             sequenced.append((extra, .spot, extraBaseStart + offset * 75, 60))
         }
 
@@ -2247,13 +2303,15 @@ enum LiveMicroRoutePlanner {
         guard resolvedPins.count >= 2 else {
             return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
         }
-        return buildTimedDraft(from: resolvedPins)
+        return buildTimedDraft(from: resolvedPins, day: day)
     }
 
     /// Assigns feasible start times by advancing each stop past `previousEnd + walkMinutes`
-    /// (rounded up to a 5-minute mark) whenever the walking leg exceeds the nominal slot gap.
+    /// (rounded up to a 5-minute mark) whenever the walking leg exceeds the nominal slot gap,
+    /// and flags any stop whose known opening periods are closed at its scheduled arrival time.
     static func buildTimedDraft(
-        from resolvedPins: [(pin: LiveMapPlace, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)]
+        from resolvedPins: [(pin: LiveMapPlace, role: LiveMicroRouteStop.SlotRole, nominalStartMinutes: Int, duration: Int)],
+        day: Int? = nil
     ) -> LiveMicroRouteDraft {
         guard resolvedPins.count >= 2 else {
             return LiveMicroRouteDraft(stops: [], estimatedWalkMinutesBetweenStops: [])
@@ -2282,11 +2340,13 @@ enum LiveMicroRoutePlanner {
                     : item.nominalStartMinutes
             }
             previousEndMinutes = startMinutes + item.duration
+            let hasConflict = !isPlaceOpenOrUnknown(item.pin.place, day: day, atMinutes: startMinutes)
             stops.append(LiveMicroRouteStop(
                 pin: item.pin,
                 role: item.role,
                 scheduledTimeLabel: TripClock.display(from: startMinutes),
-                durationMinutes: item.duration
+                durationMinutes: item.duration,
+                hasOpeningHoursConflict: hasConflict
             ))
         }
 

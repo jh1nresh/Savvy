@@ -1728,6 +1728,16 @@ struct LivePlanningMapRoot: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(EditsPalette.ink)
                                     .lineLimit(1)
+                                if stop.hasOpeningHoursConflict {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "clock.badge.exclamationmark")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(copy("Check hours", "留意營業時段", "留意营业时段", "営業時間を確認", "영업시간 확인"))
+                                            .font(.caption2.weight(.semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(EditsPalette.muted)
+                                }
                             }
                             .padding(.horizontal, 11)
                             .padding(.vertical, 8)

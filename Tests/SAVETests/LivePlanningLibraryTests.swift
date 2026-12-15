@@ -3408,5 +3408,60 @@ final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
         XCTAssertEqual(stub.photoURLCalls, 0)
         XCTAssertEqual(recovered.businessPhotoURLStrings, ["https://store.is.autonavi.com/showpic/free-amap-cover.jpg"])
     }
+
+    func testEditingSavedPlaceIdentityInvalidatesSessionCacheEntry() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.searchHandler = { query, _, _ in
+            if query.contains("老店麵攤") {
+                return [GooglePlaceMatch(id: "ChIJ_old_noodle", name: "老店麵攤", address: "1 Old Rd", latitude: 25.033, longitude: 121.545, rating: 4.1)]
+            }
+            return [GooglePlaceMatch(id: "ChIJ_new_bistro", name: "新開餐酒館", address: "99 New Blvd", latitude: 25.033, longitude: 121.545, rating: 4.8)]
+        }
+        stub.detailsHandler = { placeId, _ in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: placeId == "ChIJ_old_noodle" ? "老店麵攤" : "新開餐酒館",
+                formattedAddress: placeId == "ChIJ_old_noodle" ? "1 Old Rd" : "99 New Blvd",
+                latitude: 25.033,
+                longitude: 121.545,
+                rating: placeId == "ChIJ_old_noodle" ? 4.1 : 4.8,
+                priceLevel: 2,
+                openingHours: ["Daily: 11:00 AM – 9:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: nil,
+                types: ["restaurant"]
+            )
+        }
+
+        let sharedID = UUID()
+        let original = makePlace(id: sharedID, name: "老店麵攤", address: "1 Old Rd", lat: 25.033, lon: 121.545)
+        let firstRaw = await PlaceBusinessEnricher.enrich(
+            original,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let first = try XCTUnwrap(firstRaw)
+        XCTAssertEqual(first.googlePlaceId, "ChIJ_old_noodle")
+        XCTAssertEqual(first.googleRating, 4.1)
+
+        // User edits the saved place's name & address (same UUID, enrichedAt nil) -> must NOT reuse ChIJ_old_noodle!
+        let edited = makePlace(id: sharedID, name: "新開餐酒館", address: "99 New Blvd", lat: 25.033, lon: 121.545)
+        let secondRaw = await PlaceBusinessEnricher.enrich(
+            edited,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let second = try XCTUnwrap(secondRaw)
+        XCTAssertEqual(second.googlePlaceId, "ChIJ_new_bistro")
+        XCTAssertEqual(second.googleRating, 4.8)
+        XCTAssertEqual(stub.searchCalls, 2)
+    }
 }
 #endif

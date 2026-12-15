@@ -48,6 +48,7 @@ actor PlaceEnrichmentSessionCache {
 
     nonisolated struct PlaceKey: Hashable, Sendable {
         let placeID: UUID
+        let venueFingerprint: String
         let serviceKey: String
         let includePhotos: Bool
     }
@@ -450,6 +451,18 @@ enum PlaceBusinessEnricher {
         return now.timeIntervalSince(refreshed) >= maxAge
     }
 
+    /// Stable lookup identity fingerprint for a saved place so editing a place's
+    /// name, address, coordinates, or `googlePlaceId` never reuses a cached
+    /// enrichment result from the previous venue identity.
+    static func placeLookupFingerprint(for place: Place) -> String {
+        let latBucket = place.latitude.isFinite ? Int((place.latitude * 10_000).rounded()) : 0
+        let lonBucket = place.longitude.isFinite ? Int((place.longitude * 10_000).rounded()) : 0
+        let normalizedName = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedAddress = place.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedGoogleID = place.googlePlaceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(normalizedGoogleID)|\(normalizedName)|\(normalizedAddress)|\(latBucket),\(lonBucket)"
+    }
+
     /// Normalized `(quantizedCoord + name)` session cache key for unsaved Apple
     /// Maps POI candidates so repeated taps coalesce and hit Google at most once.
     static func candidateCacheKey(for candidate: SaveMapCandidate) -> String {
@@ -485,6 +498,7 @@ enum PlaceBusinessEnricher {
         let serviceToken = PlaceEnrichmentSessionCache.ServiceToken(service)
         let cacheKey = PlaceEnrichmentSessionCache.PlaceKey(
             placeID: place.id,
+            venueFingerprint: placeLookupFingerprint(for: place),
             serviceKey: serviceToken.key,
             includePhotos: shouldFetchPhotos
         )

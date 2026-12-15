@@ -7,7 +7,7 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
         let primary = app.buttons["onboarding.primary"]
         XCTAssertTrue(primary.waitForExistence(timeout: launchTimeout))
         XCTAssertEqual(primary.label, "Try this example")
-        XCTAssertFalse(app.textViews["onboarding.clueEditor"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["onboarding.clueEditor"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.companionAvatar"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.wall.exampleHeader"].exists)
         XCTAssertTrue(app.buttons["onboarding.wall.tile.tpe-beef-noodle"].exists)
@@ -22,7 +22,7 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
 
         primary.tap()
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.starterCount"].waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(primary.label, "Save my first place")
+        XCTAssertEqual(primary.label, "Continue to create your map")
         attach(app, name: "selected-a-en-stamp")
     }
 
@@ -46,7 +46,7 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
 
         primary.tap()
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.starterCount"].waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(primary.label, "存我的第一個地點")
+        XCTAssertEqual(primary.label, "繼續建立你的地圖")
         attach(app, name: "selected-a-zh-stamp")
     }
 
@@ -74,7 +74,7 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
         let own = app.buttons["onboarding.ownClue"]
         XCTAssertTrue(own.waitForExistence(timeout: launchTimeout))
         own.tap()
-        let editor = app.textViews["onboarding.clueEditor"]
+        let editor = app.textFields["onboarding.clueEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: stepTimeout))
         let next = app.buttons["onboarding.continueClue"]
         XCTAssertFalse(next.isEnabled)

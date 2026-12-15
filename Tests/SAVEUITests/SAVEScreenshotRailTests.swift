@@ -693,7 +693,7 @@ final class SAVEScreenshotRailTests: SAVEUITestCase {
         XCTAssertTrue(primary.waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(app.buttons["onboarding.ownClue"].exists)
         XCTAssertTrue(app.buttons["onboarding.close"].isHittable)
-        XCTAssertFalse(app.textViews["onboarding.clueEditor"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["onboarding.clueEditor"].exists)
         attach(app, name: "tutorial-replay-sample")
         primary.tap()
         XCTAssertTrue(app.staticTexts["Review Candidate"].waitForExistence(timeout: stepTimeout))

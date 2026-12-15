@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Editorial v2 Palette
+// MARK: - Editorial v2 Palette (Pure Edits Monochrome Light)
 
 enum SavvyPaywallEditorialColors {
     /// Savvy Rose-Coral subtle badge accent on Pure Edits Monochrome Light canvas (`#FFFFFF`).
@@ -10,21 +10,12 @@ enum SavvyPaywallEditorialColors {
     static let coralText = Color(hex: "C9184A")
     static let canvas = Color.white
     static let card = Color(hex: "F2F2F5")
+    static let timelineCard = Color(hex: "F7F7F9")
     static let ink = Color(hex: "111111")
     static let muted = Color(hex: "6E6E73")
     static let hairline = Color(hex: "E5E5EA")
-
-    static func consensusForeground(_ scheme: ColorScheme) -> Color {
-        Color(red: 0.09, green: 0.44, blue: 0.27)
-    }
-
-    static func consensusBackground(_ scheme: ColorScheme) -> Color {
-        Color(red: 0.87, green: 0.96, blue: 0.91)
-    }
-
-    static func tileBorder(_ scheme: ColorScheme) -> Color {
-        hairline
-    }
+    static let consensusForeground = Color(red: 0.09, green: 0.44, blue: 0.27)
+    static let consensusBackground = Color(red: 0.87, green: 0.96, blue: 0.91)
 }
 
 // MARK: - Real Photo Loader (Asset Catalog + BundledVenuePhotos)
@@ -54,17 +45,20 @@ enum SavvyPaywallPhotoAsset {
 
 // MARK: - Full-Bleed Angled Multi-Photo Gallery Wall Hero
 
-/// Edge-to-edge editorial Gallery Wall hero using real Savvy venue photography,
-/// bleeding into the top safe area and dissolving seamlessly into `SaveBrandUI.canvas`.
+/// Compact edge-to-edge editorial Gallery Wall hero (~22–26% viewport height) using real
+/// Savvy venue photography, bleeding into the top safe area and dissolving into white canvas.
 struct SavvyPaywallEditorialHero: View {
     @Environment(\.appLanguageSettings) private var languageSettings
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var heroRevealed = false
 
     let width: CGFloat
     let height: CGFloat
     let isPurchased: Bool
 
     var body: some View {
+        let isShown = reduceMotion || heroRevealed
+
         Color.clear
             .frame(width: width, height: height)
             .overlay(alignment: .bottom) {
@@ -80,8 +74,8 @@ struct SavvyPaywallEditorialHero: View {
                         .overlay(
                             LinearGradient(
                                 colors: [
-                                    Color.black.opacity(colorScheme == .dark ? 0.50 : 0.24),
-                                    Color.black.opacity(colorScheme == .dark ? 0.34 : 0.08),
+                                    Color.black.opacity(0.24),
+                                    Color.black.opacity(0.08),
                                     .clear
                                 ],
                                 startPoint: .top,
@@ -90,23 +84,29 @@ struct SavvyPaywallEditorialHero: View {
                         )
                         .clipped()
 
-                    // Angled 3-photo editorial gallery spread — rendered immediately at full opacity
-                    HStack(alignment: .center, spacing: -18) {
+                    // Compact angled 3-photo editorial gallery spread with Reduce-Motion-safe spring entrance
+                    HStack(alignment: .center, spacing: -16) {
                         editorialPrint(
                             asset: .bundledVenue("mei-36.jpg"),
-                            width: 112,
-                            height: 142,
+                            width: 90,
+                            height: 112,
                             rotation: -6.5,
-                            yOffset: 14
+                            yOffset: isShown ? 10 : 24
+                        )
+                        .scaleEffect(isShown ? 1 : 0.94)
+                        .opacity(isShown ? 1 : 0.01)
+                        .animation(
+                            reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.82).delay(0.06),
+                            value: heroRevealed
                         )
                         .zIndex(1)
 
                         editorialPrint(
                             asset: .catalog("OnboardingNightCafe"),
-                            width: 140,
-                            height: 172,
+                            width: 112,
+                            height: 136,
                             rotation: 0,
-                            yOffset: -2,
+                            yOffset: isShown ? -2 : 12,
                             badge: isPurchased
                                 ? languageSettings.localized(
                                     english: "Savvy Pro",
@@ -123,26 +123,38 @@ struct SavvyPaywallEditorialHero: View {
                                     korean: "광고 없는 후기"
                                 )
                         )
+                        .scaleEffect(isShown ? 1 : 0.95)
+                        .opacity(isShown ? 1 : 0.01)
+                        .animation(
+                            reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.84).delay(0.02),
+                            value: heroRevealed
+                        )
                         .zIndex(3)
 
                         editorialPrint(
                             asset: .bundledVenue("raohe-pepper-bun.jpg"),
-                            width: 112,
-                            height: 142,
+                            width: 90,
+                            height: 112,
                             rotation: 6.5,
-                            yOffset: 16
+                            yOffset: isShown ? 12 : 26
+                        )
+                        .scaleEffect(isShown ? 1 : 0.94)
+                        .opacity(isShown ? 1 : 0.01)
+                        .animation(
+                            reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.82).delay(0.10),
+                            value: heroRevealed
                         )
                         .zIndex(2)
                     }
-                    .padding(.bottom, 34)
+                    .padding(.bottom, 18)
 
-                    // Tall multi-stop feathered gradient dissolving smoothly into crisp white canvas
+                    // Multi-stop feathered gradient dissolving smoothly into crisp white canvas
                     LinearGradient(
                         stops: [
                             .init(color: SavvyPaywallEditorialColors.canvas.opacity(0.0), location: 0.0),
-                            .init(color: SavvyPaywallEditorialColors.canvas.opacity(0.0), location: 0.44),
-                            .init(color: SavvyPaywallEditorialColors.canvas.opacity(0.42), location: 0.68),
-                            .init(color: SavvyPaywallEditorialColors.canvas.opacity(0.88), location: 0.87),
+                            .init(color: SavvyPaywallEditorialColors.canvas.opacity(0.0), location: 0.42),
+                            .init(color: SavvyPaywallEditorialColors.canvas.opacity(0.46), location: 0.68),
+                            .init(color: SavvyPaywallEditorialColors.canvas.opacity(0.90), location: 0.88),
                             .init(color: SavvyPaywallEditorialColors.canvas, location: 1.0)
                         ],
                         startPoint: .top,
@@ -155,6 +167,9 @@ struct SavvyPaywallEditorialHero: View {
             }
             .clipped()
             .accessibilityHidden(true)
+            .onAppear {
+                heroRevealed = true
+            }
     }
 
     private func editorialPrint(
@@ -165,11 +180,7 @@ struct SavvyPaywallEditorialHero: View {
         yOffset: CGFloat,
         badge: String? = nil
     ) -> some View {
-        let matColor = colorScheme == .dark
-            ? Color.white.opacity(0.86)
-            : Color.white.opacity(0.96)
-
-        return ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .bottomLeading) {
             asset.makeImage()
                 .resizable()
                 .scaledToFill()
@@ -180,41 +191,41 @@ struct SavvyPaywallEditorialHero: View {
                 HStack(spacing: 4) {
                     Image(systemName: isPurchased ? "checkmark.seal.fill" : "checkmark.shield.fill")
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(SavvyPaywallEditorialColors.consensusForeground(colorScheme))
+                        .foregroundStyle(SavvyPaywallEditorialColors.consensusForeground)
                     Text(badge)
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(SavvyPaywallEditorialColors.ink)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(
                     Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.8)
                 )
-                .padding(8)
+                .padding(6)
             }
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(3.5)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(3)
         .background(
-            RoundedRectangle(cornerRadius: 19.5, style: .continuous)
-                .fill(matColor)
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .fill(Color.white.opacity(0.96))
         )
         .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.20),
-            radius: 16,
-            y: 8
+            color: Color.black.opacity(0.18),
+            radius: 14,
+            y: 6
         )
         .rotationEffect(.degrees(rotation))
         .offset(y: yOffset)
     }
 }
 
-// MARK: - Floating Frosted Close Control
+// MARK: - Floating Circular Close Control
 
-/// Always-visible 44×44 frosted glass close button floating in the top-right safe area.
+/// Always-visible circular close button floating in the top-right safe area (36pt visual badge, accessible tap target).
 struct SavvyPaywallFloatingCloseButton: View {
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -226,6 +237,7 @@ struct SavvyPaywallFloatingCloseButton: View {
     var body: some View {
         Button(action: onClose) {
             buttonChrome
+                .frame(minWidth: 36, minHeight: 36)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -245,18 +257,18 @@ struct SavvyPaywallFloatingCloseButton: View {
     @ViewBuilder
     private var buttonChrome: some View {
         let icon = Image(systemName: "xmark")
-            .font(.system(size: 15, weight: .bold))
+            .font(.system(size: 13, weight: .bold))
             .foregroundStyle(Color.white)
             .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
-            .frame(width: SaveLayout.minTap, height: SaveLayout.minTap)
+            .frame(width: 36, height: 36)
 
         if #available(iOS 26.0, *), !reduceTransparency {
             icon
-                .background(Color.black.opacity(0.18), in: Circle())
+                .background(Color.black.opacity(0.24), in: Circle())
                 .glassEffect(.regular.interactive(!reduceMotion), in: Circle())
         } else {
             icon
-                .background(.ultraThinMaterial, in: Circle())
+                .background(Color.black.opacity(0.36), in: Circle())
                 .overlay(
                     Circle().stroke(Color.white.opacity(0.28), lineWidth: 0.9)
                 )
@@ -264,14 +276,14 @@ struct SavvyPaywallFloatingCloseButton: View {
     }
 }
 
-// MARK: - Borderless Editorial Value List
+// MARK: - Borderless Editorial Value List (3 Crisp Outcome Rows)
 
-/// Clean, borderless value statements directly on the canvas.
+/// Clean, borderless 3-row outcome list directly on the canvas.
 struct SavvyPaywallEditorialBenefits: View {
     @Environment(\.appLanguageSettings) private var languageSettings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 5) {
             benefitRow(
                 symbol: "infinity",
                 text: languageSettings.localized(
@@ -285,31 +297,21 @@ struct SavvyPaywallEditorialBenefits: View {
             benefitRow(
                 symbol: "square.stack.3d.up.fill",
                 text: languageSettings.localized(
-                    english: "Import multi-spot social & map lists past \(SAVEProAccessPolicy.freeSavedPlaceLimit) places",
-                    traditionalChinese: "匯入多店社群與地圖清單，不受 \(SAVEProAccessPolicy.freeSavedPlaceLimit) 家上限限制",
-                    simplifiedChinese: "导入多店社媒与地图清单，不受 \(SAVEProAccessPolicy.freeSavedPlaceLimit) 家上限限制",
-                    japanese: "SNS・マップの複数スポットを一括保存（\(SAVEProAccessPolicy.freeSavedPlaceLimit) 件上限なし）",
-                    korean: "SNS·지도 다중 장소 리스트를 \(SAVEProAccessPolicy.freeSavedPlaceLimit)곳 제한 없이 저장"
+                    english: "Batch-import IG, Threads & map lists",
+                    traditionalChinese: "一鍵匯入 IG、Threads 與地圖多店清單",
+                    simplifiedChinese: "一键导入 IG、Threads 与地图多店清单",
+                    japanese: "IG・Threads・マップの複数スポットを一括保存",
+                    korean: "IG·Threads·지도 다중 장소 일괄 저장"
                 )
             )
             benefitRow(
                 symbol: "sparkles",
                 text: languageSettings.localized(
-                    english: "Unlimited Savvy AI trip chat (Free: \(SAVEProAccessPolicy.freeDailyAILimit)/day)",
-                    traditionalChinese: "無限 Savvy AI 行程討論（免費版每日 \(SAVEProAccessPolicy.freeDailyAILimit) 次）",
-                    simplifiedChinese: "无限 Savvy AI 行程讨论（免费版每日 \(SAVEProAccessPolicy.freeDailyAILimit) 次）",
-                    japanese: "Savvy AI プラン相談が無制限（無料版は1日 \(SAVEProAccessPolicy.freeDailyAILimit) 回）",
-                    korean: "무제한 Savvy AI 여행 채팅 (무료: 하루 \(SAVEProAccessPolicy.freeDailyAILimit)회)"
-                )
-            )
-            benefitRow(
-                symbol: "camera.viewfinder",
-                text: languageSettings.localized(
-                    english: "Unlimited screenshot & link extraction",
-                    traditionalChinese: "無限截圖與分享即 Prompt",
-                    simplifiedChinese: "无限截图与链接快速存店",
-                    japanese: "スクショ・リンクからの抽出が無制限",
-                    korean: "무제한 스크린샷·링크 장소 추출"
+                    english: "Unlimited Savvy AI (Free: \(SAVEProAccessPolicy.freeDailyAILimit)/day)",
+                    traditionalChinese: "無限 Savvy AI 與截圖存店（免費版每日 \(SAVEProAccessPolicy.freeDailyAILimit) 次）",
+                    simplifiedChinese: "无限 Savvy AI 与截图存店（免费版每日 \(SAVEProAccessPolicy.freeDailyAILimit) 次）",
+                    japanese: "Savvy AI とスクショ抽出が無制限（無料版は1日 \(SAVEProAccessPolicy.freeDailyAILimit) 回）",
+                    korean: "무제한 Savvy AI·스크린샷 (무료: 하루 \(SAVEProAccessPolicy.freeDailyAILimit)회)"
                 )
             )
         }
@@ -317,11 +319,11 @@ struct SavvyPaywallEditorialBenefits: View {
     }
 
     private func benefitRow(symbol: String, text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: symbol)
-                .font(.footnote.weight(.bold))
+                .font(.caption.weight(.bold))
                 .foregroundStyle(SavvyPaywallEditorialColors.coralText)
-                .frame(width: 18, alignment: .center)
+                .frame(width: 16, alignment: .center)
                 .accessibilityHidden(true)
 
             Text(text)
@@ -340,7 +342,6 @@ struct SavvyPaywallEditorialBenefits: View {
 /// Compact, equal-height editorial subscription tile designed for a 2-column side-by-side layout.
 struct SavvyPaywallPlanTile: View {
     @Environment(\.appLanguageSettings) private var languageSettings
-    @Environment(\.colorScheme) private var colorScheme
 
     let plan: SavvyPaywallPlan
     let isSelected: Bool
@@ -348,11 +349,11 @@ struct SavvyPaywallPlanTile: View {
     let onSelect: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         let selectedStroke = SavvyPaywallEditorialColors.ink
 
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 // Row 1: Plan name + selection check
                 HStack(alignment: .center, spacing: 6) {
                     Text(planTitle)
@@ -366,24 +367,25 @@ struct SavvyPaywallPlanTile: View {
                     selectionIndicator
                 }
 
-                // Row 2: Dynamic StoreKit price
+                // Row 2: Dynamic StoreKit price with smooth numeric text transition
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text(plan.displayPrice)
-                        .font(.title2.weight(.bold))
+                        .font(.title3.weight(.bold))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                         .foregroundStyle(SavvyPaywallEditorialColors.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
 
-                    Text(shortPeriodSuffix)
+                    Text(plan.shortPeriodSuffix(language: languageSettings.language))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(SavvyPaywallEditorialColors.muted)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
-                // Row 3: Monthly equivalent / flexibility + dynamic Save XX% pill
-                HStack(alignment: .center, spacing: 6) {
+                // Row 3: Monthly equivalent / billing cadence + dynamic Save XX% pill
+                HStack(alignment: .center, spacing: 5) {
                     if let monthlyEquivalent = plan.monthlyEquivalentPrice {
                         Text(languageSettings.localized(
                             english: "\(monthlyEquivalent)/mo",
@@ -394,6 +396,7 @@ struct SavvyPaywallPlanTile: View {
                         ))
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                         .foregroundStyle(SavvyPaywallEditorialColors.muted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
@@ -414,7 +417,7 @@ struct SavvyPaywallPlanTile: View {
 
                     if let savingsPercent = plan.savingsPercent {
                         Text(languageSettings.localized(
-                            english: "Save \(savingsPercent)%",
+                            english: "SAVE \(savingsPercent)%",
                             traditionalChinese: "省 \(savingsPercent)%",
                             simplifiedChinese: "省 \(savingsPercent)%",
                             japanese: "\(savingsPercent)% お得",
@@ -425,26 +428,37 @@ struct SavvyPaywallPlanTile: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
                         .background(Capsule().fill(SavvyPaywallEditorialColors.coralText))
                     }
                 }
 
                 Spacer(minLength: 2)
 
-                // Row 4: Trial tag or cancel-anytime whisper
+                // Row 4: Honest trial tag (only when eligible) or No trial / Cancel anytime
                 if let trialDays = plan.freeTrialDays, trialDays > 0 {
                     Text(languageSettings.localized(
-                        english: "\(trialDays)-day free trial",
-                        traditionalChinese: "含 \(trialDays) 天免費試用",
-                        simplifiedChinese: "含 \(trialDays) 天免费试用",
-                        japanese: "\(trialDays)日間の無料トライアル",
-                        korean: "\(trialDays)일 무료 체험"
+                        english: "\(trialDays) DAYS FREE",
+                        traditionalChinese: "享 \(trialDays) 天免費",
+                        simplifiedChinese: "享 \(trialDays) 天免费",
+                        japanese: "\(trialDays)日間無料",
+                        korean: "\(trialDays)일 무료"
                     ))
                     .font(.caption2.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(SavvyPaywallEditorialColors.coralText)
+                    .lineLimit(1)
+                } else if !plan.isAnnual {
+                    Text(languageSettings.localized(
+                        english: "No trial",
+                        traditionalChinese: "無免費試用",
+                        simplifiedChinese: "无免费试用",
+                        japanese: "トライアルなし",
+                        korean: "무료 체험 없음"
+                    ))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(SavvyPaywallEditorialColors.muted)
                     .lineLimit(1)
                 } else {
                     Text(languageSettings.localized(
@@ -459,8 +473,8 @@ struct SavvyPaywallPlanTile: View {
                     .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 shape.fill(
@@ -504,7 +518,7 @@ struct SavvyPaywallPlanTile: View {
                     .stroke(SavvyPaywallEditorialColors.muted.opacity(0.42), lineWidth: 1.6)
             }
         }
-        .frame(width: 20, height: 20)
+        .frame(width: 19, height: 19)
         .accessibilityHidden(true)
     }
 
@@ -526,68 +540,149 @@ struct SavvyPaywallPlanTile: View {
             korean: "월간"
         )
     }
-
-    private var shortPeriodSuffix: String {
-        switch plan.renewalPeriodUnit {
-        case .year:
-            return languageSettings.localized(
-                english: "/yr",
-                traditionalChinese: "/年",
-                simplifiedChinese: "/年",
-                japanese: "/年",
-                korean: "/년"
-            )
-        case .month:
-            return languageSettings.localized(
-                english: "/mo",
-                traditionalChinese: "/月",
-                simplifiedChinese: "/月",
-                japanese: "/月",
-                korean: "/월"
-            )
-        case .week:
-            return languageSettings.localized(
-                english: "/wk",
-                traditionalChinese: "/週",
-                simplifiedChinese: "/周",
-                japanese: "/週",
-                korean: "/주"
-            )
-        case .day:
-            return languageSettings.localized(
-                english: "/day",
-                traditionalChinese: "/天",
-                simplifiedChinese: "/天",
-                japanese: "/日",
-                korean: "/일"
-            )
-        }
-    }
 }
 
-// MARK: - Trial Reassurance Strip & Renewal Disclosure
+// MARK: - 3-Node Trial Timeline & Renewal Copy (Guideline 3.1.2)
+
+nonisolated struct SavvyPaywallTimelineNode: Identifiable, Equatable, Sendable {
+    let id: String
+    let symbol: String
+    let dayLabel: String
+    let detail: String
+    let isReminderRow: Bool
+}
 
 enum SavvyPaywallRenewalCopy {
-    static func trialTimeline(for trialDays: Int, language: AppLanguage) -> String? {
-        guard trialDays > 0 else {
-            return nil
+    /// Builds the honest 3-node Trial Timeline (`Today` -> `Day 5` -> `Day 7`) for a trial-eligible plan.
+    /// Returns an empty array whenever `plan.freeTrialDays` is nil or non-positive (ineligible or Monthly).
+    static func trialTimelineNodes(
+        for plan: SavvyPaywallPlan,
+        reminderEnabled: Bool,
+        language: AppLanguage
+    ) -> [SavvyPaywallTimelineNode] {
+        guard let trialDays = plan.freeTrialDays,
+              trialDays > 0,
+              let reminderDay = SavvyPaywallPlan.trialReminderDay(for: trialDays) else {
+            return []
         }
-        return language.localized(
-            english: "Today: Full access · Anytime: Cancel in Settings · Day \(trialDays): Renews",
-            traditionalChinese: "今天：完整解鎖 · 隨時：於設定取消 · 第 \(trialDays) 天：續訂",
-            simplifiedChinese: "今天：完整解锁 · 随时：在设置取消 · 第 \(trialDays) 天：续订",
-            japanese: "今日：全機能を利用 · いつでも：設定でキャンセル · \(trialDays)日目：更新",
-            korean: "오늘: 전체 이용 · 언제든: 설정에서 취소 · \(trialDays)일차: 갱신"
+
+        let todayDetail: String
+        if let zeroPrice = plan.zeroDisplayPrice {
+            todayDetail = language.localized(
+                english: "Full access (\(zeroPrice) today)",
+                traditionalChinese: "立即解鎖完整功能（今日 \(zeroPrice)）",
+                simplifiedChinese: "立即解锁完整功能（今日 \(zeroPrice)）",
+                japanese: "すべての機能を利用（本日 \(zeroPrice)）",
+                korean: "모든 기능 즉시 이용 (오늘 \(zeroPrice))"
+            )
+        } else {
+            todayDetail = language.localized(
+                english: "Full access (Free today)",
+                traditionalChinese: "立即解鎖完整功能（今日免費）",
+                simplifiedChinese: "立即解锁完整功能（今日免费）",
+                japanese: "すべての機能を利用（本日無料）",
+                korean: "모든 기능 즉시 이용 (오늘 무료)"
+            )
+        }
+
+        let reminderDetail: String
+        if reminderEnabled {
+            reminderDetail = language.localized(
+                english: "Trial reminder",
+                traditionalChinese: "試用結束前通知提醒",
+                simplifiedChinese: "试用结束前通知提醒",
+                japanese: "更新前リマインダー通知",
+                korean: "체험 종료 전 알림"
+            )
+        } else {
+            reminderDetail = language.localized(
+                english: "Cancel anytime in Settings",
+                traditionalChinese: "隨時可在設定中取消",
+                simplifiedChinese: "随时可在设置中取消",
+                japanese: "いつでも設定からキャンセル可能",
+                korean: "언제든 설정에서 취소 가능"
+            )
+        }
+
+        let priceWithUnit = "\(plan.displayPrice)\(plan.shortPeriodSuffix(language: language))"
+        let renewalDetail = language.localized(
+            english: "Renews at \(priceWithUnit) · Cancel anytime",
+            traditionalChinese: "以 \(priceWithUnit) 續訂 · 隨時可取消",
+            simplifiedChinese: "以 \(priceWithUnit) 续订 · 随时可取消",
+            japanese: "\(priceWithUnit) で更新 · いつでもキャンセル可能",
+            korean: "\(priceWithUnit) 갱신 · 언제든 취소 가능"
+        )
+
+        return [
+            SavvyPaywallTimelineNode(
+                id: "today",
+                symbol: "lock.open.fill",
+                dayLabel: language.localized(
+                    english: "Today",
+                    traditionalChinese: "今天",
+                    simplifiedChinese: "今天",
+                    japanese: "今日",
+                    korean: "오늘"
+                ),
+                detail: todayDetail,
+                isReminderRow: false
+            ),
+            SavvyPaywallTimelineNode(
+                id: "reminder",
+                symbol: reminderEnabled ? "bell.badge.fill" : "calendar.badge.checkmark",
+                dayLabel: language.localized(
+                    english: "Day \(reminderDay)",
+                    traditionalChinese: "第 \(reminderDay) 天",
+                    simplifiedChinese: "第 \(reminderDay) 天",
+                    japanese: "\(reminderDay)日目",
+                    korean: "\(reminderDay)일차"
+                ),
+                detail: reminderDetail,
+                isReminderRow: true
+            ),
+            SavvyPaywallTimelineNode(
+                id: "renewal",
+                symbol: "calendar",
+                dayLabel: language.localized(
+                    english: "Day \(trialDays)",
+                    traditionalChinese: "第 \(trialDays) 天",
+                    simplifiedChinese: "第 \(trialDays) 天",
+                    japanese: "\(trialDays)日目",
+                    korean: "\(trialDays)일차"
+                ),
+                detail: renewalDetail,
+                isReminderRow: false
+            )
+        ]
+    }
+
+    static func trialReminderToggleLabel(reminderDay: Int, language: AppLanguage) -> String {
+        language.localized(
+            english: "Day \(reminderDay) trial reminder",
+            traditionalChinese: "第 \(reminderDay) 天試用提醒",
+            simplifiedChinese: "第 \(reminderDay) 天试用提醒",
+            japanese: "\(reminderDay)日目のトライアル通知",
+            korean: "\(reminderDay)일차 체험 알림"
         )
     }
 
-    static func trialCancelReassurance(language: AppLanguage) -> String {
+    static func noPaymentDueCopy(language: AppLanguage) -> String {
         language.localized(
-            english: "Cancel anytime in Apple Account Settings before trial ends",
-            traditionalChinese: "試用結束前隨時可在 Apple 帳號設定取消，不扣款",
-            simplifiedChinese: "试用结束前随时可在 Apple 账号设置取消，不扣费",
-            japanese: "トライアル終了前ならいつでも Apple アカウント設定からキャンセル可能",
-            korean: "체험 종료 전 언제든 Apple 계정 설정에서 취소할 수 있어요"
+            english: "No payment due now",
+            traditionalChinese: "今日無須付款",
+            simplifiedChinese: "今日无需付款",
+            japanese: "今日のお支払いはありません",
+            korean: "오늘은 결제되지 않습니다"
+        )
+    }
+
+    static func directBillingReassurance(language: AppLanguage) -> String {
+        language.localized(
+            english: "Billed today · Cancel anytime in Apple Settings",
+            traditionalChinese: "今日扣款 · 隨時可在 Apple 設定取消",
+            simplifiedChinese: "今日扣款 · 随时可在 Apple 设置取消",
+            japanese: "本日請求 · Apple の設定からいつでもキャンセル可能",
+            korean: "오늘 결제 · Apple 설정에서 언제든 취소 가능"
         )
     }
 
@@ -633,50 +728,140 @@ enum SavvyPaywallRenewalCopy {
 
         if let trialDays = plan.freeTrialDays, trialDays > 0 {
             return language.localized(
-                english: "Free for \(trialDays) days, then \(plan.displayPrice)/\(englishPeriod). Auto-renews unless cancelled at least 24 hours before renewal in Settings.",
-                traditionalChinese: "免費試用 \(trialDays) 天，之後每 \(zhHantPeriod) \(plan.displayPrice)。自動續訂，除非於續訂前至少 24 小時在「設定」取消。",
-                simplifiedChinese: "免费试用 \(trialDays) 天，之后每 \(zhHansPeriod) \(plan.displayPrice)。自动续订，除非在续订前至少 24 小时于“设置”中取消。",
-                japanese: "\(trialDays)日間無料、その後は \(jaPeriod) ごとに \(plan.displayPrice)。更新の24時間前までに「設定」でキャンセルしない限り自動更新されます。",
-                korean: "\(trialDays)일 무료 체험 후 \(koPeriod)마다 \(plan.displayPrice). 갱신 최소 24시간 전까지 ‘설정’에서 취소하지 않으면 자동 갱신됩니다."
+                english: "Free for \(trialDays) days, then \(plan.displayPrice)/\(englishPeriod). Payment is charged to your Apple Account. Auto-renews unless cancelled at least 24 hours before renewal in Settings.",
+                traditionalChinese: "免費試用 \(trialDays) 天，之後每 \(zhHantPeriod) \(plan.displayPrice)。款項將向你的 Apple 帳號收取。自動續訂，除非於續訂前至少 24 小時在「設定」取消。",
+                simplifiedChinese: "免费试用 \(trialDays) 天，之后每 \(zhHansPeriod) \(plan.displayPrice)。款项将向你的 Apple 账号收取。自动续订，除非在续订前至少 24 小时于“设置”中取消。",
+                japanese: "\(trialDays)日間無料、その後は \(jaPeriod) ごとに \(plan.displayPrice)。料金は Apple Account に請求されます。更新の24時間前までに「設定」でキャンセルしない限り自動更新されます。",
+                korean: "\(trialDays)일 무료 체험 후 \(koPeriod)마다 \(plan.displayPrice). 결제는 Apple 계정으로 청구됩니다. 갱신 최소 24시간 전까지 ‘설정’에서 취소하지 않으면 자동 갱신됩니다."
             )
         }
         return language.localized(
-            english: "Auto-renews at \(plan.displayPrice)/\(englishPeriod) unless cancelled 24h before renewal in Settings.",
-            traditionalChinese: "每 \(zhHantPeriod)以 \(plan.displayPrice) 自動續訂，除非於到期前 24 小時在「設定」取消。",
-            simplifiedChinese: "每 \(zhHansPeriod)以 \(plan.displayPrice) 自动续订，除非在到期前 24 小时于“设置”中取消。",
-            japanese: "更新の24時間前までに「設定」でキャンセルしない限り、\(jaPeriod) ごとに \(plan.displayPrice) で自動更新されます。",
-            korean: "갱신 24시간 전까지 ‘설정’에서 취소하지 않으면 \(koPeriod)마다 \(plan.displayPrice)로 자동 갱신됩니다."
+            english: "Payment is charged to your Apple Account. Auto-renews at \(plan.displayPrice)/\(englishPeriod) unless cancelled 24h before renewal in Settings.",
+            traditionalChinese: "款項將向你的 Apple 帳號收取。每 \(zhHantPeriod)以 \(plan.displayPrice) 自動續訂，除非於到期前 24 小時在「設定」取消。",
+            simplifiedChinese: "款项将向你的 Apple 账号收取。每 \(zhHansPeriod)以 \(plan.displayPrice) 自动续订，除非在到期前 24 小时于“设置”中取消。",
+            japanese: "料金は Apple Account に請求されます。更新の24時間前までに「設定」でキャンセルしない限り、\(jaPeriod) ごとに \(plan.displayPrice) で自動更新されます。",
+            korean: "결제는 Apple 계정으로 청구됩니다. 갱신 24시간 전까지 ‘설정’에서 취소하지 않으면 \(koPeriod)마다 \(plan.displayPrice)로 자동 갱신됩니다."
         )
     }
 }
 
-/// Whisper-clean, borderless 1-line trial reassurance strip (zero card chrome).
-struct SavvyPaywallTrialReassuranceStrip: View {
+/// Compact, honest 3-node trial timeline with integrated Day-5 local notification reminder toggle.
+/// Hidden completely whenever the selected plan has no eligible free trial.
+struct SavvyPaywallTrialTimelineCard: View {
     @Environment(\.appLanguageSettings) private var languageSettings
-    let trialDays: Int
+
+    let plan: SavvyPaywallPlan
+    @Binding var isReminderEnabled: Bool
+    let isDisabled: Bool
 
     var body: some View {
-        if let timeline = SavvyPaywallRenewalCopy.trialTimeline(
-            for: trialDays,
+        let nodes = SavvyPaywallRenewalCopy.trialTimelineNodes(
+            for: plan,
+            reminderEnabled: isReminderEnabled,
             language: languageSettings.language
-        ) {
-            HStack(spacing: 5) {
-                Image(systemName: "bell.badge")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(SavvyPaywallEditorialColors.coralText)
-                    .accessibilityHidden(true)
+        )
 
-                Text(timeline)
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(SavvyPaywallEditorialColors.ink.opacity(0.84))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
+        if !nodes.isEmpty,
+           let trialDays = plan.freeTrialDays,
+           let reminderDay = SavvyPaywallPlan.trialReminderDay(for: trialDays) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
+                    HStack(alignment: .center, spacing: 10) {
+                        timelineGlyph(for: node, isLast: index == nodes.count - 1)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(node.dayLabel)
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(SavvyPaywallEditorialColors.ink)
+                            Text(node.detail)
+                                .font(.caption2.weight(.medium))
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                                .foregroundStyle(SavvyPaywallEditorialColors.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if node.isReminderRow {
+                            Toggle(
+                                SavvyPaywallRenewalCopy.trialReminderToggleLabel(
+                                    reminderDay: reminderDay,
+                                    language: languageSettings.language
+                                ),
+                                isOn: $isReminderEnabled
+                            )
+                            .labelsHidden()
+                            .tint(SavvyPaywallEditorialColors.ink)
+                            .controlSize(.small)
+                            .disabled(isDisabled)
+                            .accessibilityLabel(
+                                SavvyPaywallRenewalCopy.trialReminderToggleLabel(
+                                    reminderDay: reminderDay,
+                                    language: languageSettings.language
+                                )
+                            )
+                            .accessibilityIdentifier("savvyPaywall.trialReminderToggle")
+                        }
+                    }
+                    .padding(.vertical, 3.5)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .center)
-            .accessibilityElement(children: .combine)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(SavvyPaywallEditorialColors.timelineCard)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(SavvyPaywallEditorialColors.hairline, lineWidth: 1)
+            )
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("savvyPaywall.trialTimeline")
         }
+    }
+
+    private func timelineGlyph(for node: SavvyPaywallTimelineNode, isLast: Bool) -> some View {
+        let iconColor: Color = {
+            if node.id == "today" {
+                return SavvyPaywallEditorialColors.ink
+            }
+            if node.isReminderRow {
+                return isReminderEnabled
+                    ? SavvyPaywallEditorialColors.coralText
+                    : SavvyPaywallEditorialColors.muted
+            }
+            return SavvyPaywallEditorialColors.muted
+        }()
+
+        let badgeFill: Color = {
+            if node.id == "today" {
+                return SavvyPaywallEditorialColors.ink.opacity(0.08)
+            }
+            if node.isReminderRow && isReminderEnabled {
+                return SavvyPaywallEditorialColors.coral.opacity(0.14)
+            }
+            return SavvyPaywallEditorialColors.hairline.opacity(0.75)
+        }()
+
+        return VStack(spacing: 0) {
+            ZStack {
+                Circle()
+                    .fill(badgeFill)
+                    .frame(width: 24, height: 24)
+                Image(systemName: node.symbol)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(iconColor)
+            }
+            if !isLast {
+                Rectangle()
+                    .fill(SavvyPaywallEditorialColors.hairline)
+                    .frame(width: 1.5, height: 8)
+            }
+        }
+        .frame(width: 24)
+        .accessibilityHidden(true)
     }
 }
 
@@ -684,7 +869,6 @@ struct SavvyPaywallTrialReassuranceStrip: View {
 
 struct SavvyPaywallStatusBanner: View {
     @Environment(\.appLanguageSettings) private var languageSettings
-    @Environment(\.colorScheme) private var colorScheme
 
     let banner: SavvyPaywallViewModel.StatusBanner
 
@@ -748,7 +932,6 @@ struct SavvyPaywallStatusBanner: View {
 /// Borderless editorial celebration state once Savvy Pro is confirmed by StoreKit + backend.
 struct SavvyPaywallPurchasedSection: View {
     @Environment(\.appLanguageSettings) private var languageSettings
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed = false
 
@@ -758,11 +941,11 @@ struct SavvyPaywallPurchasedSection: View {
         VStack(alignment: .center, spacing: SaveSpace.md) {
             ZStack {
                 Circle()
-                    .fill(SavvyPaywallEditorialColors.consensusBackground(colorScheme))
+                    .fill(SavvyPaywallEditorialColors.consensusBackground)
                     .frame(width: 76, height: 76)
                 Image(systemName: "checkmark.seal.fill")
                     .font(.system(size: 38, weight: .bold))
-                    .foregroundStyle(SavvyPaywallEditorialColors.consensusForeground(colorScheme))
+                    .foregroundStyle(SavvyPaywallEditorialColors.consensusForeground)
             }
             .scaleEffect(revealed ? 1 : 0.78)
             .opacity(revealed ? 1 : 0.01)
@@ -859,7 +1042,7 @@ struct SavvyPaywallLegalFooter: View {
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(SavvyPaywallEditorialColors.muted)
-                .frame(minHeight: 44)
+                .frame(minHeight: 34)
                 .contentShape(Rectangle())
             }
             .savvyPressFeedback()
@@ -881,7 +1064,7 @@ struct SavvyPaywallLegalFooter: View {
                     ))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(SavvyPaywallEditorialColors.muted)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: 34)
                         .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("savvyPaywall.terms")
@@ -902,7 +1085,7 @@ struct SavvyPaywallLegalFooter: View {
                     ))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(SavvyPaywallEditorialColors.muted)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: 34)
                         .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("savvyPaywall.privacy")

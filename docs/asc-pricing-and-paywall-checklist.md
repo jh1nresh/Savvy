@@ -60,10 +60,14 @@ Create one Auto-Renewable Subscription Group in **App Store Connect → Savvy �
 4. **Type of Introductory Offer:** **Free**.
 5. **Duration:** **1 Week** (7 days; matches `P7D` in `SAVEPro.storekit`).
 6. Confirm **`savvy.pro.monthly`** has **no** introductory offer so the annual plan carries clear trial differentiation (launch-day billing: annual trials started on **Dec 22** convert on **Dec 29**; monthly subscriptions bill immediately on **Dec 22**).
-7. Verify on-device with StoreKit testing that `SavvyPaywallView` dynamically renders:
-   - Primary CTA: `Start 7-day free trial` / `開始 7 天免費試用`
-   - Reassurance copy: `Cancel anytime · We'll remind you before your trial ends` / `隨時可取消 · 試用結束前會提醒你`
-   - Timeline strip: `Today: Full access · Day 5: Reminder · Day 7: Renews`
+7. Verify on-device with StoreKit testing that `SavvyPaywallView` dynamically checks StoreKit 2 intro-offer eligibility (`Product.SubscriptionInfo.isEligibleForIntroOffer`) and renders:
+   - **Eligible annual trial:**
+     - Primary CTA: `Start 7-day free trial` / `開始 7 天免費試用`
+     - Sticky dock reassurance: `No payment due now` / `今日無須付款`
+     - 3-node timeline (`savvyPaywall.trialTimeline`): `Today: Full access ($0 today)` → `Day 5: Trial reminder` (with explicit Day-5 local notification toggle `savvyPaywall.trialReminderToggle`, default ON, backed by `UNUserNotificationCenter` identifier `savvy.trial.day5.reminder` at `5 * 86_400`s; toggling OFF switches icon from `bell.badge.fill` to `calendar.badge.checkmark`, drops reminder copy, and cancels any pending request) → `Day 7: Renews at $39.99/yr · Cancel anytime`
+   - **Ineligible returning subscriber or Monthly (`freeTrialDays == nil`):**
+     - Hides all 7-day free trial badges, 3-node timeline, and Day-5 reminder toggle.
+     - Primary CTA falls back to honest price-anchored copy (`Continue · $39.99/yr` or `Continue · $6.99/mo`) with `Billed today · Cancel anytime in Apple Settings` reassurance.
 
 ---
 
@@ -104,8 +108,10 @@ Complete every item before submitting the 12/22 (`2026-12-22T08:00:00Z` / Dec 22
 - [ ] **Guideline 3.1.2(c) Paywall Compliance:**
   - [ ] No paywall auto-presents on cold launch (`SAVEProAccessPolicy.showsAutomaticLaunchPaywall == false`).
   - [ ] Post-onboarding `SavvyPaywallView(trigger: .onboardingOffer)` waits until the user's **first confirmed saved place** (`savedPlaceCount >= 1`, `previousSavedPlaceCount == 0`, `!isPro`), presents **once**, and is immediately dismissible via both top-right `X` (`savvyPaywall.close`) and `"Continue with Free (15 places)"` (`savvyPaywall.continueFree`).
-  - [ ] Auto-renewal disclosure clearly displays trial length, billed price, billing period, and cancellation instructions (`Settings`).
-  - [ ] Working **Restore** (`savvyPaywall.restore`), **Terms** (Apple Standard EULA), and **Privacy** (`https://savvy.jeezlabs.io/privacy`) links are visible without scrolling traps.
+  - [ ] StoreKit 2 intro offer eligibility (`isEligibleForIntroOffer`) is checked live in `LiveSavvyPaywallStoreClient.loadPlans()`; previously trialed Apple Accounts never see trial badges, timeline, reminder toggle, or `"Start 7-day free trial"` CTA.
+  - [ ] Auto-renewal disclosure clearly displays trial length (when eligible), billed price, billing period, Apple Account charge statement (`"Payment is charged to your Apple Account."` in all 5 locales: `en`, `zh-Hant`, `zh-Hans`, `ja`, `ko`), and 24-hour cancellation instructions (`Settings`).
+  - [ ] Real Day-5 local notification reminder (`savvy.trial.day5.reminder`) requests `.alert, .sound` authorization only when `.notDetermined` after a trial-eligible purchase succeeds with the toggle ON, and cancels cleanly whenever toggled OFF or purchase fails/cancels.
+  - [ ] Sticky bottom action dock keeps the primary CTA, `"Continue with Free (15 places)"`, and working **Restore** (`savvyPaywall.restore`), **Terms** (`https://savvy.jeezlabs.io/terms`), and **Privacy** (`https://savvy.jeezlabs.io/privacy`) links visible without scrolling traps.
 - [ ] **End-to-End Sandbox Verification (TestFlight / Sandbox Apple Account):**
   - [ ] Fresh install → complete onboarding → sign in with 0 saved places (NO cold paywall shown) → save 1st real place → dismissible onboarding paywall appears once after save completes → dismiss → never re-shows on relaunch, replay, or returning accounts that already had saved places.
   - [ ] Purchase `savvy.pro.annual` with Sandbox tester → 7-day trial sheet appears → backend verifies JWS → `SaveEntitlementStore.tier` flips to `.pro` → saving 16th place succeeds.

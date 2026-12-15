@@ -36,7 +36,7 @@ final class SavvyOnboardingTests: XCTestCase {
         )
         XCTAssertEqual(
             OnboardingView.primaryActionOutcome(for: .mapStamp, isReplay: false),
-            .openOwnClueInput
+            .completeFirstRun
         )
 
         XCTAssertEqual(
@@ -60,8 +60,8 @@ final class SavvyOnboardingTests: XCTestCase {
         XCTAssertEqual(OnboardingStep.candidate.primaryTitle(language: .english), "Confirm & build my wall")
         XCTAssertEqual(OnboardingStep.candidate.primaryTitle(language: .traditionalChinese), "確認並生成我的地圖牆")
 
-        XCTAssertEqual(OnboardingStep.mapStamp.primaryTitle(language: .english), "Save my first place")
-        XCTAssertEqual(OnboardingStep.mapStamp.primaryTitle(language: .traditionalChinese), "存我的第一個地點")
+        XCTAssertEqual(OnboardingStep.mapStamp.primaryTitle(language: .english), "Continue to create your map")
+        XCTAssertEqual(OnboardingStep.mapStamp.primaryTitle(language: .traditionalChinese), "繼續建立你的地圖")
 
         XCTAssertEqual(
             OnboardingStep.mapStamp.primaryTitle(language: .english, isReplay: true),
@@ -281,8 +281,11 @@ final class SavvyOnboardingTests: XCTestCase {
             XCTAssertFalse(wallSource.contains(token), "OnboardingInkCollectionWall must not use retired token \(token)")
         }
 
-        // Commercial guardrails: no hardcoded prices, no AI quota/assist, no trip planning
-        let forbiddenCopy = ["$6.99", "$39.99", "AI quota", "AI assist", "次數", "trip planning", "Trip planning"]
+        // Commercial & product guardrails: no hardcoded prices, no AI quota/assist, no trip planning, no retired taxi-card copy
+        let forbiddenCopy = [
+            "$6.99", "$39.99", "AI quota", "AI assist", "次數", "trip planning", "Trip planning",
+            "Taxi", "taxi", "計程車", "打车", "司機", "司机", "タクシー", "택시",
+        ]
         for token in forbiddenCopy {
             XCTAssertFalse(source.contains(token), "OnboardingView must not contain \(token)")
             XCTAssertFalse(wallSource.contains(token), "OnboardingInkCollectionWall must not contain \(token)")
@@ -1027,6 +1030,301 @@ final class SavvyOnboardingTests: XCTestCase {
             object: "unexpected"
         )
         XCTAssertNil(SaveFirstPlaceSavedNotification.payload(from: wrongObjectNotification))
+    }
+
+    // MARK: - Production Wiring, Shared Backlog Contract & Returning-Pro Race Guard
+
+    func testProductionEntryRoutesFreshInstallToOnboardingViewAndRemovesBlockingIntroOverlay() throws {
+        // Fresh unauthenticated launches route to onboarding; completed launches route to SignInView.
+        XCTAssertEqual(
+            SavvyUnauthenticatedEntryRoute.resolve(hasCompletedOneLineWelcome: false, forceOnboardingForUITests: false),
+            .oneLineWelcome
+        )
+        XCTAssertEqual(
+            SavvyUnauthenticatedEntryRoute.resolve(hasCompletedOneLineWelcome: true, forceOnboardingForUITests: false),
+            .signIn(canGoBackToWelcome: true)
+        )
+
+        let saveApp = try String(
+            contentsOf: repoRoot().appendingPathComponent("SAV-E/App/SaveApp.swift"),
+            encoding: .utf8
+        )
+        let onboarding = try onboardingSource()
+        let wall = try onboardingWallSource()
+
+        // Production root wires OnboardingView before SignInView and defers paywall to post-auth.
+        XCTAssertTrue(saveApp.contains("} else if shouldShowOnboarding {"))
+        XCTAssertTrue(saveApp.contains("OnboardingView(\n                isReplay: false,"))
+        XCTAssertTrue(saveApp.contains("onRequestPaywall: {},"))
+        XCTAssertTrue(saveApp.contains("storeUnclaimedOnboardingClue(clue)"))
+        XCTAssertFalse(saveApp.contains("showsGetStartedCTA: true,\n                onGetStarted:"))
+
+        // Step 1 no longer mounts the blocking 3.25s SavvyOneLineOpeningView overlay or legacy TextEditor.
+        XCTAssertFalse(onboarding.contains("if showsOneLineIntro && !reduceMotion"))
+        XCTAssertFalse(onboarding.contains("TextEditor(text:"))
+        XCTAssertTrue(onboarding.contains("axis: .vertical"))
+        XCTAssertFalse(onboarding.contains(".onTapGesture"))
+
+        // OnboardingInkCollectionWall uses modern .scrollIndicators(.hidden) instead of deprecated showsIndicators: false.
+        XCTAssertFalse(wall.contains("showsIndicators: false"))
+        XCTAssertTrue(wall.contains(".scrollIndicators(.hidden)"))
+
+        // SaveApp SignInView & SavvyOneLineOpeningView have no .onTapGesture skip overlays.
+        XCTAssertFalse(saveApp.contains(".onTapGesture"))
+    }
+
+    func testBacklogTierPersistsSharedRawStringsAndFreeLimitValueFraming() throws {
+        let suiteName = "SavvyOnboardingBacklogStoreTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(OnboardingBacklogTier.defaultsKey, "savvy.onboarding.backlogTier")
+        XCTAssertNil(OnboardingBacklogTier.load(from: defaults))
+
+        let expectedRawValues: [(OnboardingBacklogTier, String)] = [
+            (.small, "under20"),
+            (.medium, "twentyToHundred"),
+            (.large, "hundredPlus"),
+        ]
+        for (tier, expectedRaw) in expectedRawValues {
+            XCTAssertEqual(tier.storageRawValue, expectedRaw)
+            tier.persist(to: defaults)
+            XCTAssertEqual(defaults.string(forKey: "savvy.onboarding.backlogTier"), expectedRaw)
+            XCTAssertEqual(OnboardingBacklogTier.load(from: defaults), tier)
+            XCTAssertEqual(OnboardingBacklogTier(storageRawValue: expectedRaw), tier)
+
+            for language in AppLanguage.allCases {
+                let framing = tier.step2FreeLimitFraming(language: language)
+                XCTAssertTrue(
+                    framing.contains("\(SAVEProAccessPolicy.freeSavedPlaceLimit)"),
+                    "Backlog value framing must reference free limit \(SAVEProAccessPolicy.freeSavedPlaceLimit) for \(tier) / \(language)"
+                )
+                XCTAssertFalse(framing.contains("$"), "Onboarding value framing must not hardcode prices")
+            }
+        }
+
+        OnboardingBacklogTier.clear(from: defaults)
+        XCTAssertNil(defaults.string(forKey: "savvy.onboarding.backlogTier"))
+        XCTAssertNil(OnboardingBacklogTier.load(from: defaults))
+    }
+
+    func testOnboardingCompletedAnalyticsAttachesZeroPIIPropertiesAndDropsArbitraryStrings() async throws {
+        let suiteName = "SavvyOnboardingAnalyticsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class RequestRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [URLRequest] = []
+            func append(_ request: URLRequest) {
+                lock.lock()
+                items.append(request)
+                lock.unlock()
+            }
+            func snapshot() -> [URLRequest] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+
+        let recorder = RequestRecorder()
+        let analytics = SaveFunnelAnalytics(
+            userDefaults: defaults,
+            configuration: SaveFunnelAnalyticsConfiguration(
+                postHogAPIKey: "phc_test_key",
+                postHogHost: "https://us.i.posthog.com",
+                backendMirrorURL: URL(string: "https://api.example.com/v0/analytics/events"),
+                appVersion: "1.0.2",
+                buildNumber: "254",
+                localeIdentifier: "en-US"
+            ),
+            transport: { request in recorder.append(request) }
+        )
+
+        // Valid allowlisted zero-PII properties pass through.
+        let trackedValid = await analytics.trackAndFlush(
+            .onboardingCompleted(sourceApp: "instagram", backlogTier: "hundredPlus")
+        )
+        XCTAssertTrue(trackedValid)
+
+        // Arbitrary/PII values are strictly dropped by allowlist sanitization.
+        let trackedInvalid = await analytics.trackAndFlush(
+            .onboardingCompleted(sourceApp: "alice@example.com", backlogTier: "123 Secret Cafe Rd")
+        )
+        XCTAssertTrue(trackedInvalid)
+
+        let requests = recorder.snapshot()
+        XCTAssertEqual(requests.count, 4)
+
+        let validBody = try XCTUnwrap(requests[0].httpBody)
+        let validJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: validBody) as? [String: Any])
+        XCTAssertEqual(validJSON["event"] as? String, "onboarding_completed")
+        let validProps = try XCTUnwrap(validJSON["properties"] as? [String: Any])
+        XCTAssertEqual(validProps["source_app"] as? String, "instagram")
+        XCTAssertEqual(validProps["backlog_tier"] as? String, "hundredPlus")
+
+        let invalidBody = try XCTUnwrap(requests[2].httpBody)
+        let invalidString = String(data: invalidBody, encoding: .utf8) ?? ""
+        XCTAssertFalse(invalidString.contains("alice@example.com"))
+        XCTAssertFalse(invalidString.contains("Secret Cafe"))
+        let invalidJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: invalidBody) as? [String: Any])
+        let invalidProps = try XCTUnwrap(invalidJSON["properties"] as? [String: Any])
+        XCTAssertNil(invalidProps["source_app"])
+        XCTAssertNil(invalidProps["backlog_tier"])
+    }
+
+    func testPostOnboardingPaywallGateBlocksReturningProAndRequiresVerifiedSessionAndRefresh() async {
+        // 1. Unverified session must defer without refreshing or presenting.
+        var unverifiedRefreshCalls = 0
+        let unverifiedDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: false,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: {
+                SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: false,
+                    tier: .free,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: false
+                )
+            },
+            refreshEntitlement: { unverifiedRefreshCalls += 1 }
+        )
+        XCTAssertEqual(unverifiedDecision, .deferUntilReady)
+        XCTAssertEqual(unverifiedRefreshCalls, 0)
+
+        // 2. Returning Pro user starts unrefreshed (.free default) -> awaits refresh -> permanently suppressed.
+        var entitlement = SavvyPostOnboardingEntitlementSnapshot(
+            hasAuthoritativeTier: false,
+            tier: .free,
+            storeKitVerifiedTier: nil,
+            isRefreshing: false
+        )
+        var proRefreshCalls = 0
+        let proDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: { entitlement },
+            refreshEntitlement: {
+                proRefreshCalls += 1
+                entitlement = SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: true,
+                    tier: .pro,
+                    storeKitVerifiedTier: .pro,
+                    isRefreshing: false
+                )
+            }
+        )
+        XCTAssertEqual(proRefreshCalls, 1)
+        XCTAssertEqual(proDecision, .suppressPermanently)
+
+        // 3. In-flight refresh must defer rather than guessing .free.
+        let inFlightDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: {
+                SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: false,
+                    tier: .free,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: true
+                )
+            },
+            refreshEntitlement: { XCTFail("Must not double-refresh while a refresh is already in flight") }
+        )
+        XCTAssertEqual(inFlightDecision, .deferUntilReady)
+
+        // 4. Verified free user resolves authoritative .free -> presents once, then suppresses on hasSeen = true.
+        var freeEntitlement = SavvyPostOnboardingEntitlementSnapshot(
+            hasAuthoritativeTier: false,
+            tier: .free,
+            storeKitVerifiedTier: nil,
+            isRefreshing: false
+        )
+        let freeDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: { freeEntitlement },
+            refreshEntitlement: {
+                freeEntitlement = SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: true,
+                    tier: .free,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: false
+                )
+            }
+        )
+        XCTAssertEqual(freeDecision, .present)
+
+        let secondDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: true,
+            pendingPostOnboardingPaywall: false,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: { freeEntitlement },
+            refreshEntitlement: { XCTFail("Already-seen paywall must not re-refresh") }
+        )
+        XCTAssertEqual(secondDecision, .suppressPermanently)
+
+        // 5. Session change mid-refresh must defer safely instead of leaking into the next account.
+        var sessionCurrent = true
+        let switchedSessionDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            isSessionStillCurrent: { sessionCurrent },
+            readEntitlement: {
+                SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: false,
+                    tier: .free,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: false
+                )
+            },
+            refreshEntitlement: { sessionCurrent = false }
+        )
+        XCTAssertEqual(switchedSessionDecision, .deferUntilReady)
+
+        // 6. Reviewer demo never presents paywall.
+        let demoDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: true,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: { freeEntitlement },
+            refreshEntitlement: {}
+        )
+        XCTAssertEqual(demoDecision, .deferUntilReady)
     }
 
     private func repoRoot() -> URL {

@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import XCTest
 @testable import SAVE
 
@@ -187,8 +188,14 @@ final class SavvyPaywallTests: XCTestCase {
         )
         XCTAssertEqual(limitVM.headline(language: .english), "Save every place you love")
         XCTAssertEqual(limitVM.headline(language: .traditionalChinese), "想去的地方，全部存下")
-        XCTAssertEqual(limitVM.subtitle(language: .english), "You've saved \(limit) places. Keep going.")
-        XCTAssertEqual(limitVM.subtitle(language: .traditionalChinese), "已存 \(limit) 個地點，繼續存下去")
+        XCTAssertEqual(
+            limitVM.subtitle(language: .english),
+            "Your new spot is safely parked in To review. Upgrade to add it to your map."
+        )
+        XCTAssertEqual(
+            limitVM.subtitle(language: .traditionalChinese),
+            "新地點已安全暫存在「待確認」，升級即可加進你的地圖。"
+        )
         XCTAssertEqual(limitVM.limitBadgeText(language: .english), "\(limit) / \(limit) free places")
 
         // Fallback to freeSavedPlaceLimit if currentCount is non-positive
@@ -196,11 +203,20 @@ final class SavvyPaywallTests: XCTestCase {
             trigger: .savedPlaceLimit(currentCount: 0),
             client: MockPaywallStoreClient()
         )
-        XCTAssertEqual(zeroLimitVM.subtitle(language: .english), "You've saved \(limit) places. Keep going.")
+        XCTAssertEqual(zeroLimitVM.limitBadgeText(language: .english), "\(limit) / \(limit) free places")
+        XCTAssertEqual(
+            zeroLimitVM.subtitle(language: .english),
+            "Your new spot is safely parked in To review. Upgrade to add it to your map."
+        )
+
+        let isolatedSuite = "savvy.paywall.default.onboarding.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: isolatedSuite)!
+        defer { isolatedDefaults.removePersistentDomain(forName: isolatedSuite) }
 
         let onboardingVM = SavvyPaywallViewModel(
             trigger: .onboardingOffer,
-            client: MockPaywallStoreClient()
+            client: MockPaywallStoreClient(),
+            userDefaults: isolatedDefaults
         )
         XCTAssertNil(onboardingVM.limitBadgeText(language: .english))
         XCTAssertTrue(onboardingVM.subtitle(language: .english).contains("\(limit)"))
@@ -235,8 +251,11 @@ final class SavvyPaywallTests: XCTestCase {
 
         viewModel.selectPlan(SAVEProAccessPolicy.ProductID.monthly)
         XCTAssertEqual(viewModel.selectedPlanID, SAVEProAccessPolicy.ProductID.monthly)
-        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue")
-        XCTAssertEqual(viewModel.primaryCTATitle(language: .traditionalChinese), "繼續")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue · $6.99/mo")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .traditionalChinese), "繼續 · $6.99/月")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .simplifiedChinese), "继续 · $6.99/月")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .japanese), "続ける · $6.99/月")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .korean), "계속하기 · $6.99/월")
     }
 
     // MARK: - ViewModel State Machine Transitions
@@ -634,13 +653,23 @@ final class SavvyPaywallTests: XCTestCase {
             "savvyPaywall.purchasedDone",
             "savvyPaywall.retry",
             "savvyPaywall.legal",
-            "savvyPaywall.restore"
+            "savvyPaywall.restore",
+            "savvyPaywall.trialTimeline",
+            "savvyPaywall.trialReminderToggle"
         ] {
             XCTAssertTrue(
                 combined.contains(identifier),
                 "Paywall must expose accessibility identifier: \(identifier)"
             )
         }
+
+        // P0/P1 invariants: StoreKit 2 intro eligibility, sticky dock, numericText transition, no dead dark branches
+        XCTAssertTrue(modelsSource.contains("isEligibleForIntroOffer"))
+        XCTAssertTrue(viewSource.contains(".safeAreaInset(edge: .bottom"))
+        XCTAssertTrue(viewSource.contains(".contentTransition(.numericText())"))
+        XCTAssertTrue(componentsSource.contains(".contentTransition(.numericText())"))
+        XCTAssertFalse(viewSource.contains("colorScheme == .dark"))
+        XCTAssertFalse(componentsSource.contains("colorScheme == .dark"))
 
         // v2 Full-Bleed Editorial invariants: real photography hero, zero dark-navy banner or comparison table
         XCTAssertTrue(componentsSource.contains("OnboardingNightCafe"))
@@ -664,28 +693,54 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertTrue(annualEN.contains("7 days"))
         XCTAssertTrue(annualEN.contains(annual.displayPrice))
         XCTAssertTrue(annualEN.contains("Auto-renews"))
+        XCTAssertTrue(annualEN.contains("Payment is charged to your Apple Account."))
 
         let annualZH = SavvyPaywallRenewalCopy.disclosure(for: annual, language: .traditionalChinese)
         XCTAssertTrue(annualZH.contains("7 天"))
         XCTAssertTrue(annualZH.contains(annual.displayPrice))
+        XCTAssertTrue(annualZH.contains("款項將向你的 Apple 帳號收取。"))
 
         let monthlyEN = SavvyPaywallRenewalCopy.disclosure(for: monthly, language: .english)
         XCTAssertFalse(monthlyEN.contains("Free for"))
         XCTAssertTrue(monthlyEN.contains(monthly.displayPrice))
         XCTAssertTrue(monthlyEN.contains("month"))
+        XCTAssertTrue(monthlyEN.contains("Payment is charged to your Apple Account."))
 
-        for language in AppLanguage.allCases where language != .english {
+        let expectedAppleChargeTokens: [AppLanguage: String] = [
+            .english: "Payment is charged to your Apple Account.",
+            .traditionalChinese: "款項將向你的 Apple 帳號收取。",
+            .simplifiedChinese: "款项将向你的 Apple 账号收取。",
+            .japanese: "料金は Apple Account に請求されます。",
+            .korean: "결제는 Apple 계정으로 청구됩니다."
+        ]
+
+        for language in AppLanguage.allCases {
+            let expectedChargeToken = expectedAppleChargeTokens[language]!
             let annualText = SavvyPaywallRenewalCopy.disclosure(for: annual, language: language)
             XCTAssertTrue(annualText.contains(annual.displayPrice), "Annual disclosure missing price for \(language)")
-            XCTAssertNotEqual(annualText, annualEN, "Annual disclosure must be localized for \(language)")
+            XCTAssertTrue(annualText.contains(expectedChargeToken), "Annual disclosure missing Apple Account charge disclosure for \(language): \(annualText)")
 
             let monthlyText = SavvyPaywallRenewalCopy.disclosure(for: monthly, language: language)
             XCTAssertTrue(monthlyText.contains(monthly.displayPrice), "Monthly disclosure missing price for \(language)")
-            XCTAssertNotEqual(monthlyText, monthlyEN, "Monthly disclosure must be localized for \(language)")
+            XCTAssertTrue(monthlyText.contains(expectedChargeToken), "Monthly disclosure missing Apple Account charge disclosure for \(language): \(monthlyText)")
 
-            let timeline = SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: language)
-            XCTAssertNotNil(timeline)
-            XCTAssertNotEqual(timeline, SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english))
+            if language != .english {
+                XCTAssertNotEqual(annualText, annualEN, "Annual disclosure must be localized for \(language)")
+                XCTAssertNotEqual(monthlyText, monthlyEN, "Monthly disclosure must be localized for \(language)")
+
+                let nodes = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: annual,
+                    reminderEnabled: true,
+                    language: language
+                )
+                let enNodes = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: annual,
+                    reminderEnabled: true,
+                    language: .english
+                )
+                XCTAssertEqual(nodes.count, 3)
+                XCTAssertNotEqual(nodes.map(\.detail), enNodes.map(\.detail))
+            }
         }
 
         // Guideline 3.1.2: both trial (across durations) and non-trial disclosures must state
@@ -905,49 +960,373 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
-    func testTrialReassuranceTimelineFormatsTruthfulAppleSettingsCancellationAcrossLocales() {
-        XCTAssertEqual(
-            SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english),
-            "Today: Full access · Anytime: Cancel in Settings · Day 7: Renews"
-        )
-        XCTAssertEqual(
-            SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .traditionalChinese),
-            "今天：完整解鎖 · 隨時：於設定取消 · 第 7 天：續訂"
-        )
-        XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: 0, language: .english))
-        XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: -3, language: .english))
+    func testTrialTimelineNodesReflectReminderToggleAndHideWhenIneligibleAcrossLocales() {
+        let annual = Self.makeAnnualPlan()
+        let ineligibleAnnual = Self.makeAnnualPlan(isEligibleForIntroOffer: false)
+        let monthly = Self.makeMonthlyPlan()
 
-        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+        // Ineligible annual and monthly plans must produce zero timeline nodes.
         for language in AppLanguage.allCases {
-            let timeline = SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: language) ?? ""
-            XCTAssertFalse(timeline.isEmpty)
+            XCTAssertTrue(
+                SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: ineligibleAnnual,
+                    reminderEnabled: true,
+                    language: language
+                ).isEmpty
+            )
+            XCTAssertTrue(
+                SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: monthly,
+                    reminderEnabled: true,
+                    language: language
+                ).isEmpty
+            )
+        }
+
+        // When toggle is ON: 3 nodes with bell.badge.fill on Day 5 and $0 today + $39.99/yr renewal.
+        let nodesOnEN = SavvyPaywallRenewalCopy.trialTimelineNodes(
+            for: annual,
+            reminderEnabled: true,
+            language: .english
+        )
+        XCTAssertEqual(nodesOnEN.count, 3)
+        XCTAssertEqual(nodesOnEN[0].dayLabel, "Today")
+        XCTAssertEqual(nodesOnEN[0].detail, "Full access ($0 today)")
+        XCTAssertEqual(nodesOnEN[1].dayLabel, "Day 5")
+        XCTAssertEqual(nodesOnEN[1].symbol, "bell.badge.fill")
+        XCTAssertEqual(nodesOnEN[1].detail, "Trial reminder")
+        XCTAssertEqual(nodesOnEN[2].dayLabel, "Day 7")
+        XCTAssertEqual(nodesOnEN[2].detail, "Renews at $39.99/yr · Cancel anytime")
+
+        // When toggle is OFF: icon switches to calendar.badge.checkmark and NO reminder promise appears in any locale.
+        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "リマインド", "알림"]
+        for language in AppLanguage.allCases {
+            let nodesOn = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                for: annual,
+                reminderEnabled: true,
+                language: language
+            )
+            let nodesOff = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                for: annual,
+                reminderEnabled: false,
+                language: language
+            )
+            XCTAssertEqual(nodesOn.count, 3)
+            XCTAssertEqual(nodesOff.count, 3)
+            XCTAssertEqual(nodesOn[1].symbol, "bell.badge.fill")
+            XCTAssertEqual(nodesOff[1].symbol, "calendar.badge.checkmark")
+            XCTAssertTrue(nodesOn[2].detail.contains(annual.displayPrice))
             for token in forbiddenReminderTokens {
                 XCTAssertFalse(
-                    timeline.localizedCaseInsensitiveContains(token),
-                    "Paywall trialTimeline must not promise unimplemented reminder (\(token)) in \(language)"
+                    nodesOff[1].detail.localizedCaseInsensitiveContains(token),
+                    "Timeline Day-5 node must not promise a reminder when toggled OFF (\(token)) in \(language): \(nodesOff[1].detail)"
                 )
             }
         }
     }
 
     @MainActor
-    func testTrialCancelReassuranceIsLocalizedAndHonestAcrossAllFiveLanguages() {
-        let english = SavvyPaywallRenewalCopy.trialCancelReassurance(language: .english)
-        XCTAssertTrue(english.localizedCaseInsensitiveContains("cancel anytime"))
-        XCTAssertTrue(english.localizedCaseInsensitiveContains("apple account settings"))
-        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+    func testBillingReassuranceCopyIsLocalizedAndHonestAcrossAllFiveLanguages() {
+        let noPaymentEN = SavvyPaywallRenewalCopy.noPaymentDueCopy(language: .english)
+        let directEN = SavvyPaywallRenewalCopy.directBillingReassurance(language: .english)
+        XCTAssertEqual(noPaymentEN, "No payment due now")
+        XCTAssertTrue(directEN.localizedCaseInsensitiveContains("cancel anytime"))
+        XCTAssertTrue(directEN.localizedCaseInsensitiveContains("apple settings"))
+
         for language in AppLanguage.allCases {
-            let localized = SavvyPaywallRenewalCopy.trialCancelReassurance(language: language)
-            XCTAssertFalse(localized.isEmpty)
+            let noPayment = SavvyPaywallRenewalCopy.noPaymentDueCopy(language: language)
+            let direct = SavvyPaywallRenewalCopy.directBillingReassurance(language: language)
+            XCTAssertFalse(noPayment.isEmpty)
+            XCTAssertFalse(direct.isEmpty)
             if language != .english {
-                XCTAssertNotEqual(localized, english, "Trial cancel reassurance must be localized for \(language)")
+                XCTAssertNotEqual(noPayment, noPaymentEN, "No-payment copy must be localized for \(language)")
+                XCTAssertNotEqual(direct, directEN, "Direct billing reassurance must be localized for \(language)")
             }
-            for token in forbiddenReminderTokens {
-                XCTAssertFalse(
-                    localized.localizedCaseInsensitiveContains(token),
-                    "Paywall trialCancelReassurance must not promise unimplemented reminder (\(token)) in \(language)"
-                )
-            }
+        }
+    }
+
+    // MARK: - P0 Intro Offer Eligibility, Day-5 Local Notification & Backlog Personalization
+
+    @MainActor
+    func testIntroOfferIneligibilityStripsTrialAcrossPlansAndViewModel() async {
+        let format = Decimal.FormatStyle.Currency(code: "USD", locale: Locale(identifier: "en_US"))
+        let annualPrice = Decimal(string: "39.99")!
+        let monthlyPrice = Decimal(string: "6.99")!
+
+        // Property check across multiple trial durations: ineligible always resolves to nil.
+        for rawDays in [1, 3, 7, 14, 30] {
+            XCTAssertEqual(
+                SavvyPaywallPlan.resolvedFreeTrialDays(introOfferDays: rawDays, isEligibleForIntroOffer: true),
+                rawDays
+            )
+            XCTAssertNil(
+                SavvyPaywallPlan.resolvedFreeTrialDays(introOfferDays: rawDays, isEligibleForIntroOffer: false)
+            )
+
+            let ineligiblePlan = SavvyPaywallPlan.make(
+                id: SAVEProAccessPolicy.ProductID.annual,
+                price: annualPrice,
+                displayPrice: annualPrice.formatted(format),
+                formatStyle: format,
+                renewalPeriodCount: 1,
+                renewalPeriodUnit: .year,
+                freeTrialDays: rawDays,
+                isEligibleForIntroOffer: false,
+                monthlyReferencePrice: monthlyPrice
+            )
+            XCTAssertNil(ineligiblePlan.freeTrialDays)
+            XCTAssertEqual(ineligiblePlan.savingsPercent, 52)
+            XCTAssertEqual(ineligiblePlan.monthlyEquivalentPrice, "$3.33")
+        }
+
+        let ineligibleAnnual = Self.makeAnnualPlan(isEligibleForIntroOffer: false)
+        let monthly = Self.makeMonthlyPlan()
+        let client = MockPaywallStoreClient(plans: [monthly, ineligibleAnnual])
+        let viewModel = SavvyPaywallViewModel(trigger: .passport, client: client)
+
+        await viewModel.load()
+        XCTAssertEqual(viewModel.selectedPlanID, ineligibleAnnual.id)
+        XCTAssertFalse(viewModel.isSelectedPlanTrialEligible)
+        XCTAssertNil(viewModel.activeTrialDays)
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue · $39.99/yr")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .traditionalChinese), "繼續 · $39.99/年")
+        XCTAssertFalse(viewModel.primaryCTATitle(language: .english).localizedCaseInsensitiveContains("trial"))
+
+        viewModel.selectPlan(monthly.id)
+        XCTAssertFalse(viewModel.isSelectedPlanTrialEligible)
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue · $6.99/mo")
+    }
+
+    @MainActor
+    func testDay5TrialReminderSchedulesOnEligiblePurchaseAndCancelsOtherwise() async throws {
+        // 1. Pure notification request factory invariants across all 5 locales.
+        XCTAssertEqual(SavvyTrialReminderScheduler.reminderIdentifier, "savvy.trial.day5.reminder")
+        XCTAssertEqual(SavvyTrialReminderScheduler.reminderOffsetSeconds(for: 7), 5 * 86_400)
+        XCTAssertNil(SavvyTrialReminderScheduler.reminderOffsetSeconds(for: 0))
+        XCTAssertNil(SavvyTrialReminderScheduler.reminderOffsetSeconds(for: -7))
+        XCTAssertNil(SavvyTrialReminderScheduler.makeNotificationRequest(trialDays: 0, language: .english))
+
+        for language in AppLanguage.allCases {
+            let request = try XCTUnwrap(
+                SavvyTrialReminderScheduler.makeNotificationRequest(trialDays: 7, language: language)
+            )
+            XCTAssertEqual(request.identifier, "savvy.trial.day5.reminder")
+            let trigger = try XCTUnwrap(request.trigger as? UNTimeIntervalNotificationTrigger)
+            XCTAssertEqual(trigger.timeInterval, 5 * 86_400, accuracy: 0.01)
+            XCTAssertFalse(trigger.repeats)
+            XCTAssertFalse(request.content.title.isEmpty)
+            XCTAssertFalse(request.content.body.isEmpty)
+            XCTAssertTrue(request.content.body.contains("2"), "Body should state 2 days remaining in \(language)")
+        }
+
+        // 2. Toggle ON + trial-eligible Annual + .success -> schedules Day-5 reminder with active language.
+        let annual = Self.makeAnnualPlan()
+        let monthly = Self.makeMonthlyPlan()
+        let schedulerOn = MockTrialReminderScheduler()
+        let vmOn = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual, monthly], purchaseOutcome: .success),
+            reminderScheduler: schedulerOn
+        )
+        await vmOn.load()
+        XCTAssertTrue(vmOn.isTrialReminderEnabled, "Day-5 reminder toggle must default ON")
+        let boughtTrial = await vmOn.purchaseSelected(language: .traditionalChinese)
+        XCTAssertTrue(boughtTrial)
+        XCTAssertEqual(schedulerOn.scheduledCalls.count, 1)
+        XCTAssertEqual(schedulerOn.scheduledCalls.first?.trialDays, 7)
+        XCTAssertEqual(schedulerOn.scheduledCalls.first?.language, .traditionalChinese)
+        XCTAssertEqual(schedulerOn.cancelCalls, 0)
+
+        // 3. Toggle OFF + trial-eligible Annual + .success -> cancels pending, never schedules.
+        let schedulerOff = MockTrialReminderScheduler()
+        let vmOff = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual, monthly], purchaseOutcome: .success),
+            reminderScheduler: schedulerOff
+        )
+        await vmOff.load()
+        await vmOff.handleTrialReminderToggleChanged(false)
+        XCTAssertFalse(vmOff.isTrialReminderEnabled)
+        XCTAssertEqual(schedulerOff.cancelCalls, 1)
+        let boughtNoReminder = await vmOff.purchaseSelected(language: .english)
+        XCTAssertTrue(boughtNoReminder)
+        XCTAssertTrue(schedulerOff.scheduledCalls.isEmpty)
+        XCTAssertEqual(schedulerOff.cancelCalls, 2)
+
+        // 4. Monthly (non-trial) + toggle ON + .success -> cancels pending, never schedules.
+        let schedulerMonthly = MockTrialReminderScheduler()
+        let vmMonthly = SavvyPaywallViewModel(
+            trigger: .passport,
+            client: MockPaywallStoreClient(plans: [annual, monthly], purchaseOutcome: .success),
+            reminderScheduler: schedulerMonthly
+        )
+        await vmMonthly.load()
+        vmMonthly.selectPlan(monthly.id)
+        let boughtMonthly = await vmMonthly.purchaseSelected(language: .english)
+        XCTAssertTrue(boughtMonthly)
+        XCTAssertTrue(schedulerMonthly.scheduledCalls.isEmpty)
+        XCTAssertEqual(schedulerMonthly.cancelCalls, 1)
+
+        // 5. Ineligible Annual (freeTrialDays == nil) + toggle ON + .success -> cancels pending, never schedules.
+        let schedulerIneligible = MockTrialReminderScheduler()
+        let vmIneligible = SavvyPaywallViewModel(
+            trigger: .passport,
+            client: MockPaywallStoreClient(
+                plans: [Self.makeAnnualPlan(isEligibleForIntroOffer: false), monthly],
+                purchaseOutcome: .success
+            ),
+            reminderScheduler: schedulerIneligible
+        )
+        await vmIneligible.load()
+        let boughtIneligible = await vmIneligible.purchaseSelected(language: .english)
+        XCTAssertTrue(boughtIneligible)
+        XCTAssertTrue(schedulerIneligible.scheduledCalls.isEmpty)
+        XCTAssertEqual(schedulerIneligible.cancelCalls, 1)
+
+        // 6. Purchase cancelled / failed / pending / unavailable -> cancels pending, never schedules.
+        let nonSuccessOutcomes: [SaveStoreKitService.PurchaseOutcome] = [
+            .userCancelled,
+            .failed("Card declined"),
+            .pending,
+            .unavailable
+        ]
+        for outcome in nonSuccessOutcomes {
+            let scheduler = MockTrialReminderScheduler()
+            let vm = SavvyPaywallViewModel(
+                trigger: .passport,
+                client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: outcome),
+                reminderScheduler: scheduler
+            )
+            await vm.load()
+            let succeeded = await vm.purchaseSelected(language: .english)
+            XCTAssertFalse(succeeded)
+            XCTAssertTrue(scheduler.scheduledCalls.isEmpty, "Non-success outcome \(outcome) must never schedule a reminder")
+            XCTAssertEqual(scheduler.cancelCalls, 1, "Non-success outcome \(outcome) must cancel pending reminder")
+        }
+
+        // 7. LiveSavvyTrialReminderScheduler authorization state machine (.notDetermined, .authorized, .denied).
+        @MainActor
+        final class LiveRecorder {
+            var requestedOptions: [UNAuthorizationOptions] = []
+            var addedRequests: [UNNotificationRequest] = []
+            var removedIdentifiers: [[String]] = []
+        }
+
+        let grantedRecorder = LiveRecorder()
+        let liveNotDeterminedGranted = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .notDetermined },
+            requestAuthorization: { options in
+                grantedRecorder.requestedOptions.append(options)
+                return true
+            },
+            addRequest: { request in grantedRecorder.addedRequests.append(request) },
+            removePending: { ids in grantedRecorder.removedIdentifiers.append(ids) }
+        )
+        let scheduled = await liveNotDeterminedGranted.scheduleReminder(trialDays: 7, language: .english)
+        XCTAssertTrue(scheduled)
+        XCTAssertEqual(grantedRecorder.requestedOptions, [[.alert, .sound]])
+        XCTAssertEqual(grantedRecorder.removedIdentifiers, [["savvy.trial.day5.reminder"]])
+        XCTAssertEqual(grantedRecorder.addedRequests.count, 1)
+        XCTAssertEqual(grantedRecorder.addedRequests.first?.identifier, "savvy.trial.day5.reminder")
+
+        let deniedRecorder = LiveRecorder()
+        let liveDenied = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .denied },
+            requestAuthorization: { options in
+                deniedRecorder.requestedOptions.append(options)
+                return true
+            },
+            addRequest: { request in deniedRecorder.addedRequests.append(request) },
+            removePending: { ids in deniedRecorder.removedIdentifiers.append(ids) }
+        )
+        let deniedScheduled = await liveDenied.scheduleReminder(trialDays: 7, language: .english)
+        XCTAssertFalse(deniedScheduled)
+        XCTAssertTrue(deniedRecorder.requestedOptions.isEmpty)
+        XCTAssertTrue(deniedRecorder.addedRequests.isEmpty)
+        XCTAssertEqual(deniedRecorder.removedIdentifiers, [["savvy.trial.day5.reminder"]])
+
+        let alreadyAuthRecorder = LiveRecorder()
+        let liveAuthorized = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { options in
+                alreadyAuthRecorder.requestedOptions.append(options)
+                return true
+            },
+            addRequest: { request in alreadyAuthRecorder.addedRequests.append(request) },
+            removePending: { ids in alreadyAuthRecorder.removedIdentifiers.append(ids) }
+        )
+        let authScheduled = await liveAuthorized.scheduleReminder(trialDays: 7, language: .japanese)
+        XCTAssertTrue(authScheduled)
+        XCTAssertTrue(alreadyAuthRecorder.requestedOptions.isEmpty)
+        XCTAssertEqual(alreadyAuthRecorder.addedRequests.count, 1)
+    }
+
+    @MainActor
+    func testOnboardingBacklogTierPersonalizationAndSavedPlaceLimitReassuranceAcrossLocales() throws {
+        let suiteName = "savvy.paywall.backlog.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let limit = SAVEProAccessPolicy.freeSavedPlaceLimit
+
+        // nil / unknown raw value loads as nil
+        XCTAssertNil(SavvyOnboardingBacklogTier.load(from: defaults))
+        defaults.set("unexpectedValue", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertNil(SavvyOnboardingBacklogTier.load(from: defaults))
+        defaults.removeObject(forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+
+        let nilVM = SavvyPaywallViewModel(trigger: .onboardingOffer, client: MockPaywallStoreClient(), userDefaults: defaults)
+
+        defaults.set("under20", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertEqual(SavvyOnboardingBacklogTier.load(from: defaults), .under20)
+        let under20Headlines = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.headline(language: $0)) })
+        let under20Subtitles = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.subtitle(language: $0)) })
+
+        defaults.set("twentyToHundred", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertEqual(SavvyOnboardingBacklogTier.load(from: defaults), .twentyToHundred)
+        let midHeadlines = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.headline(language: $0)) })
+        let midSubtitles = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.subtitle(language: $0)) })
+
+        defaults.set("hundredPlus", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertEqual(SavvyOnboardingBacklogTier.load(from: defaults), .hundredPlus)
+        let highHeadlines = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.headline(language: $0)) })
+        let highSubtitles = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.subtitle(language: $0)) })
+
+        // Verify distinct, concrete backlog framing against the 15-place free cap across all 5 locales.
+        for language in AppLanguage.allCases {
+            XCTAssertTrue(under20Subtitles[language]!.contains("\(limit)"))
+            XCTAssertTrue(midHeadlines[language]!.contains("20") && midHeadlines[language]!.contains("100"))
+            XCTAssertTrue(midSubtitles[language]!.contains("\(limit)"))
+            XCTAssertTrue(highHeadlines[language]!.contains("100"))
+            XCTAssertTrue(highSubtitles[language]!.contains("100") && highSubtitles[language]!.contains("\(limit)"))
+            XCTAssertNotEqual(midHeadlines[language], under20Headlines[language])
+            XCTAssertNotEqual(highHeadlines[language], midHeadlines[language])
+        }
+
+        // Non-onboarding triggers must NOT be altered by backlog tier.
+        let passportVM = SavvyPaywallViewModel(trigger: .passport, client: MockPaywallStoreClient(), userDefaults: defaults)
+        XCTAssertEqual(passportVM.headline(language: .english), "Save every place you love")
+
+        // .savedPlaceLimit explicitly reassures the new spot is safely parked in To review across all 5 locales.
+        let expectedReviewTokens: [AppLanguage: String] = [
+            .english: "To review",
+            .traditionalChinese: "待確認",
+            .simplifiedChinese: "待确认",
+            .japanese: "確認待ち",
+            .korean: "검토 대기"
+        ]
+        let limitVM = SavvyPaywallViewModel(
+            trigger: .savedPlaceLimit(currentCount: limit),
+            client: MockPaywallStoreClient(),
+            userDefaults: defaults
+        )
+        XCTAssertEqual(limitVM.headline(language: .english), "Save every place you love")
+        for (language, token) in expectedReviewTokens {
+            let subtitle = limitVM.subtitle(language: language)
+            XCTAssertTrue(
+                subtitle.contains(token),
+                ".savedPlaceLimit subtitle must reassure parked spot in \(token) for \(language); got: \(subtitle)"
+            )
         }
     }
 
@@ -1151,11 +1530,11 @@ final class SavvyPaywallTests: XCTestCase {
             )
 
             XCTAssertTrue(hero.isFinite, "\(viewport.name): heroHeight must be finite")
-            XCTAssertGreaterThanOrEqual(hero, 240, "\(viewport.name): heroHeight minimum")
-            XCTAssertLessThanOrEqual(hero, 300, "\(viewport.name): heroHeight cap leaves room for legal footer")
+            XCTAssertGreaterThanOrEqual(hero, 176, "\(viewport.name): heroHeight minimum")
+            XCTAssertLessThanOrEqual(hero, 236, "\(viewport.name): heroHeight cap keeps timeline + plans above sticky dock")
             XCTAssertGreaterThanOrEqual(
                 hero,
-                viewport.safeTop + 206,
+                viewport.safeTop + 140,
                 "\(viewport.name): heroHeight must clear status bar / Dynamic Island"
             )
 
@@ -1176,7 +1555,7 @@ final class SavvyPaywallTests: XCTestCase {
         for badValue: CGFloat in [-100, -1, 0, .nan, .infinity, -.infinity] {
             let hero = SavvyPaywallLayoutMetrics.heroHeight(fullHeight: badValue, safeTop: badValue)
             let bottom = SavvyPaywallLayoutMetrics.bottomContentPadding(safeBottom: badValue)
-            XCTAssertTrue(hero.isFinite && hero >= 240 && hero <= 300)
+            XCTAssertTrue(hero.isFinite && hero >= 176 && hero <= 236)
             XCTAssertTrue(bottom.isFinite && bottom >= spaceLG)
         }
     }
@@ -1678,7 +2057,7 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertNil(realService.serverVerifiedTier)
     }
 
-    private static func makeAnnualPlan() -> SavvyPaywallPlan {
+    private static func makeAnnualPlan(isEligibleForIntroOffer: Bool = true) -> SavvyPaywallPlan {
         let format = Decimal.FormatStyle.Currency(code: "USD", locale: Locale(identifier: "en_US"))
         let annual = Decimal(string: "39.99")!
         let monthly = Decimal(string: "6.99")!
@@ -1690,6 +2069,7 @@ final class SavvyPaywallTests: XCTestCase {
             renewalPeriodCount: 1,
             renewalPeriodUnit: .year,
             freeTrialDays: 7,
+            isEligibleForIntroOffer: isEligibleForIntroOffer,
             monthlyReferencePrice: monthly
         )
     }
@@ -1707,6 +2087,30 @@ final class SavvyPaywallTests: XCTestCase {
             freeTrialDays: nil,
             monthlyReferencePrice: monthly
         )
+    }
+}
+
+// MARK: - Deterministic Mock Trial Reminder Scheduler
+
+@MainActor
+private final class MockTrialReminderScheduler: SavvyTrialReminderScheduling {
+    struct ScheduledCall: Equatable {
+        let trialDays: Int
+        let language: AppLanguage
+    }
+
+    var shouldSucceed = true
+    private(set) var scheduledCalls: [ScheduledCall] = []
+    private(set) var cancelCalls = 0
+
+    @discardableResult
+    func scheduleReminder(trialDays: Int, language: AppLanguage) async -> Bool {
+        scheduledCalls.append(ScheduledCall(trialDays: trialDays, language: language))
+        return shouldSucceed
+    }
+
+    func cancelReminder() async {
+        cancelCalls += 1
     }
 }
 

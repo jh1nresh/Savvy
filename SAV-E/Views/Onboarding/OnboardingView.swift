@@ -204,13 +204,80 @@ enum OnboardingBacklogTier: String, CaseIterable, Identifiable, Equatable, Senda
     case medium
     case large
 
+    static let defaultsKey = "savvy.onboarding.backlogTier"
+
     var id: String { rawValue }
+
+    /// Shared `UserDefaults.standard` value contract consumed by `.onboardingOffer` paywall copy.
+    var storageRawValue: String {
+        switch self {
+        case .small: return "under20"
+        case .medium: return "twentyToHundred"
+        case .large: return "hundredPlus"
+        }
+    }
+
+    init?(storageRawValue: String) {
+        switch storageRawValue {
+        case "under20", "small":
+            self = .small
+        case "twentyToHundred", "medium":
+            self = .medium
+        case "hundredPlus", "large":
+            self = .large
+        default:
+            return nil
+        }
+    }
+
+    func persist(to userDefaults: UserDefaults = .standard) {
+        userDefaults.set(storageRawValue, forKey: Self.defaultsKey)
+    }
+
+    static func load(from userDefaults: UserDefaults = .standard) -> OnboardingBacklogTier? {
+        guard let raw = userDefaults.string(forKey: defaultsKey) else { return nil }
+        return OnboardingBacklogTier(storageRawValue: raw)
+    }
+
+    static func clear(from userDefaults: UserDefaults = .standard) {
+        userDefaults.removeObject(forKey: defaultsKey)
+    }
 
     var pillLabel: String {
         switch self {
         case .small: return "< 20"
         case .medium: return "20–100"
         case .large: return "100+"
+        }
+    }
+
+    func step2FreeLimitFraming(language: AppLanguage) -> String {
+        let freeLimit = SAVEProAccessPolicy.freeSavedPlaceLimit
+        switch self {
+        case .small:
+            return language.localized(
+                english: "Free includes your first \(freeLimit) saved places — zero ads, zero sponsored rankings.",
+                traditionalChinese: "免費版即可收藏 \(freeLimit) 間好店，零業配、零贊助排序。",
+                simplifiedChinese: "免费版即可收藏 \(freeLimit) 家好店，零广告、零赞助排序。",
+                japanese: "無料プランで最初の \(freeLimit) 件を保存可能。広告もPR順位も一切なし。",
+                korean: "무료로 처음 \(freeLimit)곳을 저장할 수 있어요. 광고도 협찬 순위도 없습니다."
+            )
+        case .medium:
+            return language.localized(
+                english: "Free starts with \(freeLimit) spots on your map — zero ads, and your extra finds stay parked safely in Review.",
+                traditionalChinese: "免費版先送 \(freeLimit) 間地圖收藏，零業配；多出來的珍藏也會先安全留在待確認清單。",
+                simplifiedChinese: "免费版先含 \(freeLimit) 家地图收藏，零广告；超出的收藏也会安全留在待确认清单。",
+                japanese: "無料版は \(freeLimit) 件まで地図に保存。広告ゼロ、上限以降も確認待ちに安全保管。",
+                korean: "무료로 \(freeLimit)곳을 지도에 저장할 수 있고, 초과된 장소도 검토함에 안전하게 보관돼요."
+            )
+        case .large:
+            return language.localized(
+                english: "Start with \(freeLimit) free map spots — zero ads, zero spam. Upgrade anytime when you're ready to import the rest.",
+                traditionalChinese: "先免費收進 \(freeLimit) 間真店、零業配；準備好把 100+ 珍藏一次搬進來時再升級。",
+                simplifiedChinese: "先免费收进 \(freeLimit) 家真店、零广告；准备好把 100+ 收藏一次搬进来时再升级。",
+                japanese: "まずは広告ゼロで \(freeLimit) 件から無料スタート。100件以上の移行準備ができたらアップグレード。",
+                korean: "광고 없이 \(freeLimit)곳부터 무료로 시작하고, 100곳 이상을 옮길 준비가 되면 언제든 업그레이드하세요."
+            )
         }
     }
 
@@ -395,7 +462,6 @@ struct OnboardingView: View {
     @State private var showsPostOnboardingPaywall = false
     @State private var shouldPresentPaywallAfterInputDismiss = false
     @State private var pendingCompletionClue: String?
-    @State private var showsOneLineIntro: Bool
     @State private var clueText = ""
 
     private let isReplay: Bool
@@ -429,16 +495,11 @@ struct OnboardingView: View {
                 reduceMotion: reduceMotionEnabled
             )
         )
-        _showsOneLineIntro = State(
-            initialValue: Self.shouldShowOneLineIntro(
-                isReplay: isReplay,
-                initialStep: initialStep,
-                reduceMotion: reduceMotionEnabled,
-                arguments: ProcessInfo.processInfo.arguments
-            )
-        )
     }
 
+    /// Legacy compatibility helper retained for unit-test coverage; `OnboardingView` no longer
+    /// mounts a blocking 3.25s `SavvyOneLineOpeningView` overlay so Step 1 real photography is
+    /// interactive immediately (<0.5s).
     static func shouldShowOneLineIntro(
         isReplay: Bool,
         initialStep: OnboardingStep,
@@ -476,7 +537,7 @@ struct OnboardingView: View {
                 topBar
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: compact ? SaveSpace.sm : 14) {
+                    VStack(alignment: .leading, spacing: compact ? 6 : 8) {
                         companionPresenceBar
 
                         VStack(spacing: 0) {
@@ -508,8 +569,8 @@ struct OnboardingView: View {
                         stepPersonalizationControls
                     }
                     .padding(.horizontal, SaveLayout.screenMargin)
-                    .padding(.top, compact ? 4 : 6)
-                    .padding(.bottom, SaveSpace.md)
+                    .padding(.top, compact ? 2 : 4)
+                    .padding(.bottom, SaveSpace.sm)
                     .frame(maxWidth: min(480, proxy.size.width), alignment: .leading)
                     .frame(width: proxy.size.width)
                 }
@@ -531,58 +592,6 @@ struct OnboardingView: View {
             }
             .background(OnboardingV9Palette.canvas.ignoresSafeArea())
             .foregroundStyle(OnboardingV9Palette.ink)
-            .overlay {
-                if showsOneLineIntro && !reduceMotion {
-                    ZStack(alignment: .bottomTrailing) {
-                        SavvyOneLineOpeningView()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        Text(languageSettings.localized(
-                            english: "Tap to skip",
-                            traditionalChinese: "輕點略過",
-                            simplifiedChinese: "轻点跳过",
-                            japanese: "タップしてスキップ",
-                            korean: "탭하여 건너뛰기"
-                        ))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(OnboardingV9Palette.muted)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(OnboardingV9Palette.surface, in: Capsule())
-                        .padding(.trailing, 20)
-                        .padding(.bottom, max(20, proxy.safeAreaInsets.bottom + 8))
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                            showsOneLineIntro = false
-                        }
-                    }
-                    .transition(.opacity)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel(languageSettings.localized(
-                        english: "Skip intro animation",
-                        traditionalChinese: "略過開場動畫",
-                        simplifiedChinese: "跳过开场动画",
-                        japanese: "イントロをスキップ",
-                        korean: "인트로 애니메이션 건너뛰기"
-                    ))
-                    .accessibilityIdentifier("onboarding.oneLineIntro")
-                }
-            }
-            .task(id: showsOneLineIntro) {
-                guard showsOneLineIntro else { return }
-                if reduceMotion {
-                    showsOneLineIntro = false
-                    return
-                }
-                let holdMillis = Int((SavvyOneLineOpeningView.drawDuration + 0.35) * 1000)
-                try? await Task.sleep(for: .milliseconds(holdMillis))
-                guard !Task.isCancelled, showsOneLineIntro else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.42)) {
-                    showsOneLineIntro = false
-                }
-            }
         }
         .task(id: "\(language.rawValue)-\(reduceMotion)") {
             wordSwapIndex = 0
@@ -743,9 +752,9 @@ struct OnboardingView: View {
 
     private var companionPresenceBar: some View {
         let snapshot = companionSnapshot
-        return HStack(spacing: 11) {
+        return HStack(spacing: 10) {
             SavvyMiniCompanionEyes(
-                size: 38,
+                size: 34,
                 mood: snapshot.mood,
                 typingPulse: companionPulse,
                 faceOverride: snapshot.faceOverride,
@@ -769,7 +778,7 @@ struct OnboardingView: View {
             ))
             .accessibilityIdentifier("onboarding.companionAvatar")
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("Savvy")
                     .font(.system(.caption2, design: .rounded, weight: .bold))
                     .foregroundStyle(OnboardingV9Palette.muted)
@@ -784,8 +793,8 @@ struct OnboardingView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(OnboardingV9Palette.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.vertical, 4)
+        .background(OnboardingV9Palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("onboarding.companionBar")
     }
@@ -793,7 +802,7 @@ struct OnboardingView: View {
     // MARK: - Editorial Copy & Personalization
 
     private func editorialCopyBlock(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: compact ? SaveSpace.xs : 8) {
+        VStack(alignment: .leading, spacing: compact ? 3 : 4) {
             if step != .candidate {
                 wordSwapEyebrow
             }
@@ -801,8 +810,8 @@ struct OnboardingView: View {
             Text(resolvedStepHeadline)
                 .font(
                     compact
-                        ? .system(.title2, design: .rounded, weight: .black)
-                        : .system(.title, design: .rounded, weight: .black)
+                        ? .system(.title3, design: .rounded, weight: .black)
+                        : .system(.title2, design: .rounded, weight: .black)
                 )
                 .foregroundStyle(OnboardingV9Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
@@ -834,61 +843,79 @@ struct OnboardingView: View {
     }
 
     private var step1SourceSelectorBlock: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            // Day-0 Share Extension habit cue driven by selected social source
-            HStack(spacing: 5) {
-                Text(selectedSource.shareCueShortLabel(language: language))
-                    .font(.system(.caption2, design: .rounded, weight: .bold))
+        VStack(alignment: .leading, spacing: 6) {
+            // Cosmos-inspired Day-0 Share Sheet visual cue (Before -> Share -> Real-Photo Map Pin)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(selectedSource.shareCueShortLabel(language: language))
+                        .font(.system(.caption2, design: .rounded, weight: .bold))
+                        .foregroundStyle(OnboardingV9Palette.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(OnboardingV9Palette.elevatedSurface, in: Capsule())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Image(systemName: "arrow.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(OnboardingV9Palette.muted)
+                        .accessibilityHidden(true)
+
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.caption2.weight(.bold))
+                        Text(text("Share", "分享", "分享", "シェア", "공유"))
+                            .font(.system(.caption2, design: .rounded, weight: .bold))
+                    }
                     .foregroundStyle(OnboardingV9Palette.ink)
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(OnboardingV9Palette.elevatedSurface, in: Capsule())
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
 
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(OnboardingV9Palette.muted)
-                    .accessibilityHidden(true)
+                    Image(systemName: "arrow.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(OnboardingV9Palette.muted)
+                        .accessibilityHidden(true)
 
-                HStack(spacing: 3) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 9, weight: .bold))
-                    Text(text("Share", "分享", "分享", "シェア", "공유"))
-                        .font(.system(.caption2, design: .rounded, weight: .bold))
-                }
-                .foregroundStyle(OnboardingV9Palette.ink)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(OnboardingV9Palette.elevatedSurface, in: Capsule())
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(OnboardingV9Palette.muted)
-                    .accessibilityHidden(true)
-
-                Text("Savvy")
-                    .font(.system(.caption2, design: .rounded, weight: .black))
+                    HStack(spacing: 4) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.caption2.weight(.bold))
+                        Text(text("Photo Pin", "實拍圖釘", "实拍图钉", "写真ピン", "실사 핀"))
+                            .font(.system(.caption2, design: .rounded, weight: .black))
+                    }
                     .foregroundStyle(OnboardingV9Palette.actionInk)
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(OnboardingV9Palette.action, in: Capsule())
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.85)
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 0)
+                }
+
+                Text(text(
+                    "Share Sheet · \(selectedSource.shareCueShortLabel(language: .english)) → real-photo map pin",
+                    "Share Sheet · \(selectedSource.shareCueShortLabel(language: .traditionalChinese)) → 實拍真店地圖",
+                    "Share Sheet · \(selectedSource.shareCueShortLabel(language: .simplifiedChinese)) → 实拍真店地图",
+                    "共有シート · \(selectedSource.shareCueShortLabel(language: .japanese)) → 実写マップピン",
+                    "공유 시트 · \(selectedSource.shareCueShortLabel(language: .korean)) → 실사 지도 핀"
+                ))
+                .font(.system(.caption2, design: .rounded, weight: .medium))
+                .foregroundStyle(OnboardingV9Palette.muted)
+                .lineLimit(dynamicType.isAccessibilitySize ? 3 : 1)
+                .minimumScaleFactor(0.88)
             }
             .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: selectedSource)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(
                 text(
-                    "Share from \(selectedSource.chipLabel(language: .english)) to Savvy",
-                    "從 \(selectedSource.chipLabel(language: .traditionalChinese)) 按分享就能存進 Savvy",
-                    "从 \(selectedSource.chipLabel(language: .simplifiedChinese)) 点分享就能存进 Savvy",
-                    "\(selectedSource.chipLabel(language: .japanese)) から共有して Savvy に保存",
-                    "\(selectedSource.chipLabel(language: .korean))에서 공유해 Savvy에 저장"
+                    "How Share Sheet works: share from \(selectedSource.chipLabel(language: .english)) to Savvy for a real-photo map pin",
+                    "Share Sheet 用法：從 \(selectedSource.chipLabel(language: .traditionalChinese)) 按分享即可存進 Savvy，變成實拍真店地圖釘選",
+                    "Share Sheet 用法：从 \(selectedSource.chipLabel(language: .simplifiedChinese)) 点分享即可存进 Savvy，变成实拍真店地图标点",
+                    "共有シートの使い方：\(selectedSource.chipLabel(language: .japanese)) から共有して Savvy に実写マップピンを保存",
+                    "공유 시트 사용법: \(selectedSource.chipLabel(language: .korean))에서 Savvy로 공유해 실사 지도 핀으로 저장"
                 )
             )
             .accessibilityIdentifier("onboarding.shareCue")
@@ -908,7 +935,7 @@ struct OnboardingView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(9)
         .background(OnboardingV9Palette.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
@@ -969,6 +996,9 @@ struct OnboardingView: View {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
                             selectedBacklog = tier
                         }
+                        if !isReplay {
+                            tier.persist()
+                        }
                     } label: {
                         Text(tier.pillLabel)
                             .font(.system(.subheadline, design: .rounded, weight: .bold))
@@ -986,8 +1016,21 @@ struct OnboardingView: View {
                     .accessibilityIdentifier("onboarding.backlog.\(tier.rawValue)")
                 }
             }
+
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(OnboardingV9Palette.ink)
+                    .accessibilityHidden(true)
+                Text(selectedBacklog.step2FreeLimitFraming(language: language))
+                    .font(.system(.caption2, design: .rounded, weight: .medium))
+                    .foregroundStyle(OnboardingV9Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selectedBacklog)
+            .accessibilityIdentifier("onboarding.backlog.valueFraming")
         }
-        .padding(12)
+        .padding(10)
         .background(OnboardingV9Palette.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
@@ -1217,13 +1260,27 @@ struct OnboardingView: View {
                 showsInput = true
             }
             .accessibilityIdentifier("onboarding.ownClue")
+        } else if !isReplay && step == .mapStamp {
+            Button(text(
+                "Paste a link I want to save",
+                "貼上我想存的連結",
+                "粘贴我想存的链接",
+                "保存したいリンクを貼り付ける",
+                "저장하고 싶은 링크 붙여넣기"
+            )) {
+                SaveHaptics.tap()
+                showsInput = true
+            }
+            .accessibilityIdentifier("onboarding.ownClue")
         }
 
-        Button(skipActionTitle) {
-            SaveHaptics.tap()
-            finishOnboarding(with: nil)
+        if isReplay || step != .mapStamp {
+            Button(skipActionTitle) {
+                SaveHaptics.tap()
+                finishOnboarding(with: nil)
+            }
+            .accessibilityIdentifier("onboarding.skip")
         }
-        .accessibilityIdentifier("onboarding.skip")
     }
 
     private var skipActionTitle: String {
@@ -1392,41 +1449,32 @@ struct OnboardingView: View {
                     .foregroundStyle(OnboardingV9Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    ZStack(alignment: .topLeading) {
-                        if clueText.isEmpty {
-                            Text(
-                                text(
-                                    "e.g. a link, cafe name, or neighborhood note…",
-                                    "例如：貼文連結、店名，或巷口筆記…",
-                                    "例如：帖子链接、店名，或街角笔记…",
-                                    "例：投稿のリンク、カフェ名、エリアのメモなど…",
-                                    "예: 게시물 링크, 카페 이름, 동네 메모…"
-                                )
+                    TextField(
+                        text(
+                            "Your place clue",
+                            "你的地點線索",
+                            "你的地点线索",
+                            "場所の手がかり",
+                            "장소 단서"
+                        ),
+                        text: $clueText,
+                        prompt: Text(
+                            text(
+                                "e.g. a link, cafe name, or neighborhood note…",
+                                "例如：貼文連結、店名，或巷口筆記…",
+                                "例如：帖子链接、店名，或街角笔记…",
+                                "例：投稿のリンク、カフェ名、エリアのメモなど…",
+                                "예: 게시물 링크, 카페 이름, 동네 메모…"
                             )
-                            .font(.system(.body, design: .rounded))
-                            .foregroundStyle(OnboardingV9Palette.muted.opacity(0.75))
-                            .padding(.horizontal, 17)
-                            .padding(.vertical, 20)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                        }
-
-                        TextEditor(text: $clueText)
-                            .font(.system(.body, design: .rounded))
-                            .foregroundStyle(OnboardingV9Palette.ink)
-                            .scrollContentBackground(.hidden)
-                            .padding(SaveSpace.sm)
-                            .frame(minHeight: 172)
-                            .savvyInputFeedback()
-                            .accessibilityLabel(text(
-                                "Your place clue",
-                                "你的地點線索",
-                                "你的地点线索",
-                                "場所の手がかり",
-                                "장소 단서"
-                            ))
-                            .accessibilityIdentifier("onboarding.clueEditor")
-                    }
+                        )
+                        .foregroundStyle(OnboardingV9Palette.muted.opacity(0.75)),
+                        axis: .vertical
+                    )
+                    .lineLimit(5...10)
+                    .font(.system(.body, design: .rounded))
+                    .foregroundStyle(OnboardingV9Palette.ink)
+                    .padding(SaveSpace.md)
+                    .frame(minHeight: 152, alignment: .topLeading)
                     .background(
                         OnboardingV9Palette.surface,
                         in: RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -1435,6 +1483,15 @@ struct OnboardingView: View {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .stroke(OnboardingV9Palette.hairline, lineWidth: 1.2)
                     )
+                    .savvyInputFeedback()
+                    .accessibilityLabel(text(
+                        "Your place clue",
+                        "你的地點線索",
+                        "你的地点线索",
+                        "場所の手がかり",
+                        "장소 단서"
+                    ))
+                    .accessibilityIdentifier("onboarding.clueEditor")
                 }
                 .padding(.horizontal, SaveLayout.screenMargin)
                 .padding(.vertical, SaveSpace.md)
@@ -1560,12 +1617,16 @@ struct OnboardingView: View {
             if next == .mapStamp {
                 SaveHaptics.stamp()
                 if !isReplay {
+                    selectedBacklog.persist()
                     SavvyOnboardingStarterStore.save(spotIDs: selectedStarterIDs)
                 }
             } else {
                 SaveHaptics.tap()
             }
             move(to: next)
+        case .completeFirstRun:
+            SaveHaptics.stamp()
+            finishOnboarding(with: nil)
         case .openOwnClueInput:
             SaveHaptics.tap()
             if !isReplay {
@@ -1597,8 +1658,14 @@ struct OnboardingView: View {
 
     private func finishOnboarding(with clue: String?) {
         if !isReplay {
+            selectedBacklog.persist()
             SavvyOnboardingStarterStore.save(spotIDs: selectedStarterIDs)
-            SaveFunnelAnalytics.shared.track(.onboardingCompleted)
+            SaveFunnelAnalytics.shared.track(
+                .onboardingCompleted(
+                    sourceApp: selectedSource.rawValue,
+                    backlogTier: selectedBacklog.storageRawValue
+                )
+            )
         }
         if Self.shouldPresentPostOnboardingPaywall(
             isReplay: isReplay,
@@ -1614,6 +1681,9 @@ struct OnboardingView: View {
                 showsPostOnboardingPaywall = true
             }
             return
+        }
+        if showsInput {
+            showsInput = false
         }
         onComplete(clue)
     }
@@ -1692,6 +1762,7 @@ struct OnboardingView: View {
 
     enum PrimaryActionOutcome: Equatable, Sendable {
         case advance(OnboardingStep)
+        case completeFirstRun
         case openOwnClueInput
         case completeReplay
     }
@@ -1706,7 +1777,7 @@ struct OnboardingView: View {
         case .candidate:
             return .advance(.mapStamp)
         case .mapStamp:
-            return isReplay ? .completeReplay : .openOwnClueInput
+            return isReplay ? .completeReplay : .completeFirstRun
         }
     }
 
@@ -1877,11 +1948,11 @@ enum OnboardingStep: Int, CaseIterable, Equatable, Sendable {
                 )
             }
             return language.localized(
-                english: "Save my first place",
-                traditionalChinese: "存我的第一個地點",
-                simplifiedChinese: "存我的第一个地点",
-                japanese: "最初の場所を保存する",
-                korean: "첫 번째 장소 저장하기"
+                english: "Continue to create your map",
+                traditionalChinese: "繼續建立你的地圖",
+                simplifiedChinese: "继续建立你的地图",
+                japanese: "続けて自分の地図を作る",
+                korean: "계속해서 나만의 지도 만들기"
             )
         }
     }

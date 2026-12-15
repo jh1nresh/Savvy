@@ -306,6 +306,109 @@ final class SaveEntitlementWiringTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(count, 12)
     }
 
+    /// P0 returning-Pro race guard: the post-onboarding paywall gate must await
+    /// an authoritative `SaveEntitlementStore.refresh()` before deciding, so a
+    /// returning Pro user (whose local store defaults to `.free` before refresh)
+    /// is permanently suppressed while a verified `.free` user presents once and
+    /// an offline/fail-open session defers safely.
+    @MainActor
+    func testPostOnboardingPaywallGateRespectsRealEntitlementStoreRefresh() async {
+        // Returning Pro user: local store starts `.free` and unverified, then refresh resolves `.pro`.
+        let proStore = Self.makeStore(loadQuota: { Self.quota(tier: "pro", used: 4) })
+        XCTAssertEqual(proStore.tier, .free)
+        XCTAssertFalse(proStore.hasAuthoritativeSavedPlaceTier)
+
+        let proDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: {
+                SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: proStore.hasAuthoritativeSavedPlaceTier,
+                    tier: proStore.tier,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: proStore.isRefreshing
+                )
+            },
+            refreshEntitlement: { await proStore.refresh() }
+        )
+        XCTAssertEqual(proStore.tier, .pro)
+        XCTAssertTrue(proStore.hasAuthoritativeSavedPlaceTier)
+        XCTAssertEqual(proDecision, .suppressPermanently)
+
+        // Fresh Free user: refresh resolves authoritative `.free` -> presents once, then suppresses once seen.
+        let freeStore = Self.makeStore(loadQuota: { Self.quota(tier: "free", used: 1) })
+        let freeFirstDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: {
+                SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: freeStore.hasAuthoritativeSavedPlaceTier,
+                    tier: freeStore.tier,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: freeStore.isRefreshing
+                )
+            },
+            refreshEntitlement: { await freeStore.refresh() }
+        )
+        XCTAssertEqual(freeStore.tier, .free)
+        XCTAssertTrue(freeStore.hasAuthoritativeSavedPlaceTier)
+        XCTAssertEqual(freeFirstDecision, .present)
+
+        let freeRepeatDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: true,
+            pendingPostOnboardingPaywall: false,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: {
+                SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: freeStore.hasAuthoritativeSavedPlaceTier,
+                    tier: freeStore.tier,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: freeStore.isRefreshing
+                )
+            },
+            refreshEntitlement: { await freeStore.refresh() }
+        )
+        XCTAssertEqual(freeRepeatDecision, .suppressPermanently)
+
+        // Offline / fail-open: cannot prove user is `.free`, so defer instead of risking a Pro ambush.
+        let offlineStore = Self.makeStore(loadQuota: { throw URLError(.notConnectedToInternet) })
+        let offlineDecision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: true,
+            isReviewerDemo: false,
+            hasSeenOnboardingPaywall: false,
+            pendingPostOnboardingPaywall: true,
+            savedPlaceCount: 1,
+            previousSavedPlaceCount: 0,
+            readEntitlement: {
+                SavvyPostOnboardingEntitlementSnapshot(
+                    hasAuthoritativeTier: offlineStore.hasAuthoritativeSavedPlaceTier,
+                    tier: offlineStore.tier,
+                    storeKitVerifiedTier: nil,
+                    isRefreshing: offlineStore.isRefreshing
+                )
+            },
+            refreshEntitlement: { await offlineStore.refresh() }
+        )
+        XCTAssertTrue(offlineStore.isFailingOpen)
+        XCTAssertFalse(offlineStore.hasAuthoritativeSavedPlaceTier)
+        XCTAssertEqual(offlineDecision, .deferUntilReady)
+    }
+
     @MainActor
     private static func makeStore(loadQuota: @escaping () async throws -> SaveUsageQuotaPreview) -> SaveEntitlementStore {
         let session = SaveEntitlementSession(generation: 1, owner: "fixture-owner")

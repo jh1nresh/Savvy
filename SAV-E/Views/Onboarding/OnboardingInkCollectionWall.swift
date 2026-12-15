@@ -643,7 +643,7 @@ struct OnboardingInkCollectionWall: View {
     private var language: AppLanguage { languageSettings.language }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 7) {
             quietHeaderRow
             wallViewport
             quietFooterRow
@@ -725,16 +725,24 @@ struct OnboardingInkCollectionWall: View {
     }
 
     private var wallViewport: some View {
-        let viewportHeight: CGFloat = compact ? 198 : (dynamicType.isAccessibilitySize ? 256 : 244)
+        let viewportHeight: CGFloat = {
+            if dynamicType.isAccessibilitySize {
+                return step == .clue ? 236 : 248
+            }
+            if compact {
+                return step == .clue ? 154 : 172
+            }
+            return step == .clue ? 182 : 206
+        }()
         let columns = [
-            GridItem(.flexible(), spacing: 11),
-            GridItem(.flexible(), spacing: 11),
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10),
         ]
 
         return ZStack(alignment: .top) {
             if reduceMotion {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVGrid(columns: columns, spacing: 11) {
+                ScrollView(.vertical) {
+                    LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(spots) { spot in
                             tileButton(spot)
                         }
@@ -742,9 +750,10 @@ struct OnboardingInkCollectionWall: View {
                     .padding(.vertical, 4)
                     .padding(.horizontal, 2)
                 }
+                .scrollIndicators(.hidden)
                 .accessibilityIdentifier("onboarding.wall.2dFallback")
             } else {
-                LazyVGrid(columns: columns, spacing: 11) {
+                LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(spots) { spot in
                         tileButton(spot)
                     }
@@ -822,7 +831,7 @@ struct OnboardingInkCollectionWall: View {
 
     private func tileButton(_ spot: OnboardingExampleSpot) -> some View {
         let visual = wallState.visualState(for: spot)
-        let tileHeight: CGFloat = compact ? 100 : 114
+        let tileHeight: CGFloat = compact ? 86 : 96
 
         return Button {
             let nowStamped = withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78)) {

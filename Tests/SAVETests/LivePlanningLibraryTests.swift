@@ -3350,5 +3350,63 @@ final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
             "Concurrent refreshPhotos: true must not inherit photo-less metadata-only flight"
         )
     }
+
+    func testStaleProviderIDRecoveryPreservesZeroCostPhotoSuppressionForFreeAmapAndSourceCovers() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.searchHandler = { _, _, _ in
+            [
+                GooglePlaceMatch(
+                    id: "ChIJ_fresh_id",
+                    name: "靜安小館",
+                    address: "Taipei",
+                    latitude: 25.041,
+                    longitude: 121.525,
+                    rating: 4.5,
+                    photoReference: "paid-recovery-photo"
+                )
+            ]
+        }
+        stub.detailsHandler = { placeId, _ in
+            guard placeId == "ChIJ_fresh_id" else {
+                throw GooglePlacesError.noResults
+            }
+            return GooglePlaceDetails(
+                placeId: placeId,
+                name: "靜安小館",
+                formattedAddress: "Taipei",
+                latitude: 25.041,
+                longitude: 121.525,
+                rating: 4.5,
+                priceLevel: 2,
+                openingHours: ["Daily: 11:00 AM – 9:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: ["paid-recovery-photo"],
+                types: ["restaurant"]
+            )
+        }
+
+        // Place with a free AMap photo (no sourceImageUrl) and a stale googlePlaceId:
+        // stale ID recovery repairs googlePlaceId + hours while keeping includePhotos == false!
+        var amapPlace = makePlace(name: "靜安小館", address: "Taipei", lat: 25.041, lon: 121.525)
+        amapPlace.googlePlaceId = "ChIJ_stale_id"
+        amapPlace.businessPhotoUrls = ["https://store.is.autonavi.com/showpic/free-amap-cover.jpg"]
+
+        let recoveredRaw = await PlaceBusinessEnricher.enrich(
+            amapPlace,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let recovered = try XCTUnwrap(recoveredRaw)
+        XCTAssertEqual(recovered.googlePlaceId, "ChIJ_fresh_id")
+        XCTAssertEqual(stub.searchIncludePhotosHistory, [false])
+        XCTAssertEqual(stub.detailIncludePhotosHistory, [false, false])
+        XCTAssertEqual(stub.photoURLCalls, 0)
+        XCTAssertEqual(recovered.businessPhotoURLStrings, ["https://store.is.autonavi.com/showpic/free-amap-cover.jpg"])
+    }
 }
 #endif

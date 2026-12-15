@@ -353,16 +353,36 @@ enum PlaceBusinessEnricher {
         return lowerPath == "/v0/places/photo" || lowerPath.hasSuffix("/v0/places/photo")
     }
 
-    /// Returns `true` when `place` already has at least one `$0` photo
-    /// (bundled editorial photo, saved social/user `sourceImageUrl`, or a
-    /// non-Google HTTPS/file URL in `businessPhotoUrls`).
-    static func hasZeroCostPhoto(_ place: Place) -> Bool {
+    /// Returns `true` when `place` has a zero-cost visual that is independent of
+    /// `googlePlaceId` (bundled editorial photo, saved social/user `sourceImageUrl`,
+    /// or non-Google AMap storefront photo) and must therefore keep Google photo
+    /// suppression active even during stale `googlePlaceId` recovery.
+    private static func hasProviderIndependentZeroCostPhoto(_ place: Place) -> Bool {
 #if SAVVY_MAIN_APP
         if LiveBundledBusinessPhoto.resolve(place) != nil {
             return true
         }
 #endif
         if isUsableZeroCostPhotoURLString(place.sourceImageUrl) {
+            return true
+        }
+        if let businessURLs = place.businessPhotoUrls {
+            for raw in businessURLs where isUsableZeroCostPhotoURLString(raw) {
+                if let host = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased(),
+                   host == "autonavi.com" || host.hasSuffix(".autonavi.com")
+                    || host == "amap.com" || host.hasSuffix(".amap.com") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` when `place` already has at least one `$0` photo
+    /// (bundled editorial photo, saved social/user `sourceImageUrl`, or a
+    /// non-Google HTTPS/file URL in `businessPhotoUrls`).
+    static func hasZeroCostPhoto(_ place: Place) -> Bool {
+        if hasProviderIndependentZeroCostPhoto(place) {
             return true
         }
         if let businessURLs = place.businessPhotoUrls,
@@ -794,7 +814,7 @@ enum PlaceBusinessEnricher {
             // Never trigger extra search calls when `getPlaceDetails` succeeded for a valid
             // venue that simply has no photos or when photos were deliberately omitted.
             if details == nil {
-                let recoverPhotos = includePhotos || !isUsableZeroCostPhotoURLString(place.sourceImageUrl)
+                let recoverPhotos = includePhotos || !hasProviderIndependentZeroCostPhoto(place)
                 switch await bestGoogleMatch(
                     name: place.name,
                     alternateName: place.businessLookupName,
@@ -858,7 +878,7 @@ enum PlaceBusinessEnricher {
         } ?? fallbackMatch?.id
         let replacedProviderMatch = place.googlePlaceId != nil
             && resolvedGooglePlaceId != place.googlePlaceId
-        let shouldEmitPhotos = effectiveIncludePhotos || refreshPhotos || (replacedProviderMatch && !isUsableZeroCostPhotoURLString(place.sourceImageUrl))
+        let shouldEmitPhotos = effectiveIncludePhotos || refreshPhotos || (replacedProviderMatch && !hasProviderIndependentZeroCostPhoto(place))
         let mapsURI = GooglePlacesHTMLAttribution.mapsURL(
             placeId: resolvedGooglePlaceId,
             explicit: details?.googleMapsUri

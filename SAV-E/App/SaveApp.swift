@@ -599,6 +599,7 @@ struct SaveApp: App {
             diskCapacity: 200 * 1024 * 1024
         )
         SaveFunnelAnalytics.shared.track(.appFirstOpen)
+        SaveNearbyWakeupNotificationDelegate.shared.install()
 #if DEBUG
         DebugBridgeUIWiring.installAll()
         DebugBridgeManager.shared.start(
@@ -990,6 +991,7 @@ struct SaveApp: App {
         let currentUserId = authService.currentUserId
         lastAccountUserId = currentUserId
         postOnboardingPaywallReadyToPresent = false
+        SaveNearbyWakeupManager.shared.handleAccountChange(currentUserId: currentUserId)
         syncAuthenticatedFunnel()
         verifiedAccountGeneration = nil
         accountScopedURLProcessingID = nil

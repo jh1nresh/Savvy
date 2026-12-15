@@ -102,7 +102,10 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSLocationWhenInUseUsageDescription: "Savvy needs your location to show nearby places on the map."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Optional: if you enable nearby reminders in Settings, Savvy checks your saved places on-device to remind you when an open saved spot is nearby. Background location coordinates are never uploaded to servers."
+        NSLocationWhenInUseUsageDescription: "Savvy uses your location while using the app to show nearby saved places on the map. Optional background proximity reminders are opt-in only, run on-device, and never upload background coordinates to servers."
+        UIBackgroundModes:
+          - location
         ITSAppUsesNonExemptEncryption: false
         LSApplicationQueriesSchemes:
           - comgooglemaps

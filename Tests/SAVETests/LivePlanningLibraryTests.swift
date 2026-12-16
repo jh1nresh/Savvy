@@ -3463,5 +3463,23 @@ final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
         XCTAssertEqual(second.googleRating, 4.8)
         XCTAssertEqual(stub.searchCalls, 2)
     }
+
+    func testGalleryFallbackHydrationTriggersOnceWhenLastFreeBusinessCoverFails() throws {
+        let free1 = try XCTUnwrap(URL(string: "https://store.is.autonavi.com/showpic/expired-free-1.jpg"))
+        let free2 = try XCTUnwrap(URL(string: "https://store.is.autonavi.com/showpic/healthy-free-2.jpg"))
+        let item1 = LivePlaceDetailGallery.PhotoItem(id: free1.absoluteString, kind: .remote(free1), requiresGoogleAttribution: false)
+        let item2 = LivePlaceDetailGallery.PhotoItem(id: free2.absoluteString, kind: .remote(free2), requiresGoogleAttribution: false)
+
+        // Single healthy free photo -> no fallback hydration
+        XCTAssertFalse(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1], failedItemIDs: [], alreadyTriggered: false))
+        // Single free photo fails -> triggers bounded fallback hydration
+        XCTAssertTrue(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1], failedItemIDs: [item1.id], alreadyTriggered: false))
+        // Already triggered -> never loops
+        XCTAssertFalse(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1], failedItemIDs: [item1.id], alreadyTriggered: true))
+        // Multi-photo gallery with one surviving photo -> does not trigger fallback
+        XCTAssertFalse(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1, item2], failedItemIDs: [item1.id], alreadyTriggered: false))
+        // Multi-photo gallery where all fail -> triggers fallback once
+        XCTAssertTrue(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1, item2], failedItemIDs: [item1.id, item2.id], alreadyTriggered: false))
+    }
 }
 #endif

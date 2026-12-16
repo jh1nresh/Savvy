@@ -51,6 +51,8 @@ struct LivePlaceDetail: View {
     @State private var isHydratingCover = false
     @State private var failedPhotoItemIDs: Set<String> = []
     @State private var failedSourceImageURL: URL?
+    @State private var fallbackHydrationGeneration = 0
+    @State private var didTriggerBusinessPhotoFallback = false
     @State private var lookAroundFallbackImage: UIImage?
     @State private var galleryWidth: CGFloat = GooglePlacesPhotoSourceMarkMetrics.typicalContainerWidth
     @State private var resolvedShareURL: URL?
@@ -107,6 +109,9 @@ struct LivePlaceDetail: View {
                 resolvedShareURL = LivePlaceShortLinkCache.shared.cachedURL(for: pin.place.id)
                 failedPhotoItemIDs = []
                 failedSourceImageURL = nil
+                fallbackHydrationGeneration = 0
+                didTriggerBusinessPhotoFallback = false
+                lookAroundFallbackImage = nil
             }
             .onChange(of: pin.place.status) { _, nextStatus in
                 currentStatus = nextStatus
@@ -1332,6 +1337,8 @@ struct LivePlaceDetail: View {
         .task(id: pin.place.id) {
             failedPhotoItemIDs = []
             failedSourceImageURL = nil
+            fallbackHydrationGeneration = 0
+            didTriggerBusinessPhotoFallback = false
             lookAroundFallbackImage = nil
             let initialSet = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: pin.place)
             hydratedExtraPhotos = LivePlaceDetailGallery.extraPhotoInputs(from: initialSet.urls)
@@ -1357,18 +1364,10 @@ struct LivePlaceDetail: View {
             hydratedCover = LiveSavedPlacePhotoHydrator.shared.cachedCover(for: pin.place.id)
             isHydratingCover = false
 
-            let stillNoVisual = galleryItems.isEmpty
-                && displayedPhoto == .missing
-                && hydratedCover?.hasVisual != true
-                && websitePhoto.image == nil
-            if stillNoVisual, LiveMapPinPhotoSource.isLookAroundEligible(pin.place) {
-                let snapshot = await LiveMapLookAroundCache.shared.snapshot(for: pin.place.mapKitCoordinate)
-                guard !Task.isCancelled else { return }
-                lookAroundFallbackImage = snapshot
-            }
+            await loadLookAroundFallbackIfNeeded()
         }
-        .task(id: failedSourceImageURL) {
-            guard failedSourceImageURL != nil else { return }
+        .task(id: "\(failedSourceImageURL?.absoluteString ?? "")#\(fallbackHydrationGeneration)") {
+            guard failedSourceImageURL != nil || fallbackHydrationGeneration > 0 else { return }
             isHydratingCover = galleryItems.filter { !failedPhotoItemIDs.contains($0.id) }.isEmpty
             _ = await LiveSavedPlacePhotoHydrator.shared.hydrateFallbackBusinessPhoto(pin.place)
             guard !Task.isCancelled else { return }
@@ -1385,7 +1384,60 @@ struct LivePlaceDetail: View {
                     generation: sessionGeneration
                 )
             }
+            guard !Task.isCancelled else { return }
+            await loadLookAroundFallbackIfNeeded()
         }
+    }
+
+    private func recordFailedGalleryItem(_ item: LivePlaceDetailGallery.PhotoItem, failedURL: URL? = nil) {
+        let items = galleryItems
+        failedPhotoItemIDs.insert(item.id)
+        if item.isSavedSourceCover, let failedURL, failedSourceImageURL != failedURL {
+            failedSourceImageURL = failedURL
+        }
+        if LivePlaceDetailGallery.shouldTriggerFallbackHydration(
+            items: items,
+            failedItemIDs: failedPhotoItemIDs,
+            alreadyTriggered: didTriggerBusinessPhotoFallback
+        ) {
+            didTriggerBusinessPhotoFallback = true
+            fallbackHydrationGeneration += 1
+        }
+    }
+
+    private func loadLookAroundFallbackIfNeeded() async {
+        let visibleGallery = galleryItems.filter { !failedPhotoItemIDs.contains($0.id) }
+        let hasSavedSourceOrPreviewVisual: Bool = {
+            guard pin.origin != .shared else { return false }
+            switch displayedPhoto {
+            case .savedSource(let url):
+                return failedSourceImageURL != url
+            case .postPreview:
+                return true
+            default:
+                return false
+            }
+        }()
+        let hasHydratedNonGalleryVisual: Bool = {
+            guard pin.origin != .shared else { return false }
+            switch hydratedCover {
+            case .source(.savedSource(let url)):
+                return failedSourceImageURL != url
+            case .socialImage:
+                return true
+            default:
+                return false
+            }
+        }()
+        let stillNoVisual = visibleGallery.isEmpty
+            && !hasSavedSourceOrPreviewVisual
+            && !hasHydratedNonGalleryVisual
+            && websitePhoto.image == nil
+            && lookAroundFallbackImage == nil
+        guard stillNoVisual, LiveMapPinPhotoSource.isLookAroundEligible(pin.place) else { return }
+        let snapshot = await LiveMapLookAroundCache.shared.snapshot(for: pin.place.mapKitCoordinate)
+        guard !Task.isCancelled else { return }
+        lookAroundFallbackImage = snapshot
     }
 
     @ViewBuilder
@@ -1410,15 +1462,12 @@ struct LivePlaceDetail: View {
                                 fallbackCategory: pin.place.category,
                                 accessibilityLabelText: copy("Place photo", "地點照片", "地点照片", "場所の写真", "장소 사진"),
                                 onFailure: {
-                                    failedPhotoItemIDs.insert(item.id)
+                                    recordFailedGalleryItem(item, failedURL: url)
                                 }
                             )
                         } else {
                             galleryPlaceholder.onAppear {
-                                failedPhotoItemIDs.insert(item.id)
-                                if item.isSavedSourceCover, failedSourceImageURL != url {
-                                    failedSourceImageURL = url
-                                }
+                                recordFailedGalleryItem(item, failedURL: url)
                             }
                         }
                     default:
@@ -1431,7 +1480,7 @@ struct LivePlaceDetail: View {
                     fallbackCategory: pin.place.category,
                     accessibilityLabelText: copy("Place photo", "地點照片", "地点照片", "場所の写真", "장소 사진"),
                     onFailure: {
-                        failedPhotoItemIDs.insert(item.id)
+                        recordFailedGalleryItem(item, failedURL: url)
                     }
                 )
             }
@@ -2861,6 +2910,18 @@ enum LivePlaceDetailGallery {
     }
 
     static let maxGalleryPhotos = 6
+
+    /// Returns `true` when all visible gallery items have failed to load and
+    /// fallback hydration (replacement photo / website / Apple Look Around) has
+    /// not yet been attempted in this detail presentation.
+    static func shouldTriggerFallbackHydration(
+        items: [PhotoItem],
+        failedItemIDs: Set<String>,
+        alreadyTriggered: Bool
+    ) -> Bool {
+        guard !alreadyTriggered, !items.isEmpty else { return false }
+        return items.allSatisfy { failedItemIDs.contains($0.id) }
+    }
 
     /// Extracts non-expired, non-Google `$0` cover URLs from a matched public venue.
     static func publicCoverURLs(

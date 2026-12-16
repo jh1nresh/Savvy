@@ -72,6 +72,7 @@ def extract_xcresult_attachments(xcresult: Path, attach_dir: Path) -> tuple[dict
             break
 
     if step is None or not step["passed"]:
+        last_err = (step or {}).get("stderr_tail", [])
         t0 = time.monotonic()
         copied = 0
         for ext_pat in ("*.png", "*.jpg", "*.jpeg"):
@@ -82,11 +83,11 @@ def extract_xcresult_attachments(xcresult: Path, attach_dir: Path) -> tuple[dict
         step = {
             "step": "extract_xcresult_attachments",
             "command": ["fallback-copy", str(xcresult), str(attach_dir)],
-            "exit_code": 0,
-            "passed": True,
+            "exit_code": 0 if copied > 0 else 1,
+            "passed": copied > 0,
             "elapsed_ms": int((time.monotonic() - t0) * 1000),
             "stdout_tail": [f"fallback copied {copied} image attachment(s)"],
-            "stderr_tail": [],
+            "stderr_tail": [] if copied > 0 else (last_err or ["xcresulttool export failed and fallback found 0 images"]),
         }
 
     images = sorted(

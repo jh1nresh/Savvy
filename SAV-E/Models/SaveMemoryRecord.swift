@@ -55,6 +55,7 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
     var bookingUrl: String? = nil
     var bookingProvider: String? = nil
     var hoursRefreshedAt: Date? = nil
+    var enrichedAt: Date? = nil
     var visitedAt: Date? = nil
     var mergedSources: [PlaceSourceRecord]? = nil
 
@@ -96,6 +97,7 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         bookingUrl: String? = nil,
         bookingProvider: String? = nil,
         hoursRefreshedAt: Date? = nil,
+        enrichedAt: Date? = nil,
         visitedAt: Date? = nil,
         mergedSources: [PlaceSourceRecord]? = nil
     ) {
@@ -137,6 +139,7 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         self.bookingUrl = bookingUrl
         self.bookingProvider = bookingProvider
         self.hoursRefreshedAt = hoursRefreshedAt
+        self.enrichedAt = enrichedAt
         self.visitedAt = visitedAt
         self.mergedSources = mergedSources
     }
@@ -186,6 +189,7 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         case bookingUrl
         case bookingProvider
         case hoursRefreshedAt
+        case enrichedAt
         case visitedAt
         case mergedSources
     }
@@ -237,6 +241,7 @@ struct SaveMemoryRecord: Identifiable, Codable, Hashable {
         bookingUrl = try container.decodeIfPresent(String.self, forKey: .bookingUrl)
         bookingProvider = try container.decodeIfPresent(String.self, forKey: .bookingProvider)
         hoursRefreshedAt = try container.decodeIfPresent(Date.self, forKey: .hoursRefreshedAt)
+        enrichedAt = try container.decodeIfPresent(Date.self, forKey: .enrichedAt)
         visitedAt = try container.decodeIfPresent(Date.self, forKey: .visitedAt)
         mergedSources = try container.decodeIfPresent([PlaceSourceRecord].self, forKey: .mergedSources)
     }

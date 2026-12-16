@@ -14,7 +14,7 @@ test("live repo passes default ratchet mode with zero errors", () => {
   const report = checker.runAllContractChecks({ failOnDrift: false });
   assert.equal(report.ok, true, JSON.stringify(report.results.filter((r: { errors: string[] }) => r.errors.length > 0), null, 2));
   assert.equal(report.totalErrors, 0);
-  assert.equal(report.results.length, 7);
+  assert.equal(report.results.length, 8);
 
   // Verify every parser extracted non-empty real symbols from live repo.
   const byId = Object.fromEntries(report.results.map((r: { id: string }) => [r.id, r]));
@@ -32,6 +32,10 @@ test("live repo passes default ratchet mode with zero errors", () => {
   );
   assert.ok(byId.no_lifecycle_pasteboard_read.summary.scannedFiles >= 50);
   assert.ok(byId.no_hardcoded_secret_literals.summary.scannedFiles >= 100);
+  assert.equal(byId.bounded_google_places_enrichment.errors.length, 0);
+  assert.equal(byId.bounded_google_places_enrichment.summary.hasMemoryMetaEnrichedAt, true);
+  assert.equal(byId.bounded_google_places_enrichment.summary.hasNeedsEnrichmentCooldown, true);
+  assert.equal(byId.bounded_google_places_enrichment.summary.hasActorSessionCache, true);
 });
 
 test("checkShareQuickFactsParity catches missing TS/Swift fields and action enum drift", () => {
@@ -341,6 +345,64 @@ test("checkNoHardcodedSecretLiterals catches credential prefixes in Swift/TS and
   assert.equal(res.errors.length, 2);
 });
 
+test("checkBoundedGooglePlacesEnrichment enforces enrichedAt cooldown and blocks unbounded repeat-enrichment regressions", () => {
+  const cleanPlace = `
+    struct PlaceMemoryMeta: Codable {
+      var v: Int = 1
+      var enrichedAt: String? = nil
+    }
+  `;
+  const cleanEnricher = `
+    actor PlaceEnrichmentSessionCache {}
+    enum PlaceBusinessEnricher {
+      static let enrichmentCooldown: TimeInterval = 30 * 86_400
+      static func isWithinEnrichmentCooldown(_ timestamp: Date, now: Date) -> Bool { true }
+      static func needsEnrichment(_ place: Place, now: Date = Date()) -> Bool {
+        if let enrichedAt = place.enrichedAt, isWithinEnrichmentCooldown(enrichedAt, now: now) {
+          return false
+        }
+        return !hasZeroCostPhoto(place) || place.openingHours == nil
+      }
+    }
+  `;
+  assert.deepEqual(
+    checker.checkBoundedGooglePlacesEnrichment({ enricherSwift: cleanEnricher, placeSwift: cleanPlace }).errors,
+    [],
+  );
+
+  // Regression 1: missing enrichedAt in PlaceMemoryMeta
+  const missingMeta = checker.checkBoundedGooglePlacesEnrichment({
+    enricherSwift: cleanEnricher,
+    placeSwift: `struct PlaceMemoryMeta: Codable { var v: Int = 1 }`,
+  });
+  assert.equal(missingMeta.errors.length, 1);
+  assert.match(missingMeta.errors[0], /enrichedAt/);
+
+  // Regression 2: reverting needsEnrichment to unbounded priceRange == nil / googleRating == nil / desiredPhotoDepth
+  const unboundedEnricher = `
+    enum PlaceBusinessEnricher {
+      static let desiredPhotoDepth = 5
+      static func needsEnrichment(_ place: Place, now: Date = Date()) -> Bool {
+        return place.businessPhotoURLStrings.count < desiredPhotoDepth ||
+          place.googleRating == nil ||
+          place.priceRange == nil ||
+          place.openingHours == nil
+      }
+    }
+  `;
+  const regressed = checker.checkBoundedGooglePlacesEnrichment({
+    enricherSwift: unboundedEnricher,
+    placeSwift: cleanPlace,
+  });
+  assert.equal(regressed.errors.length, 6);
+  assert.ok(regressed.errors.some((e: string) => /enrichedAt/.test(e)));
+  assert.ok(regressed.errors.some((e: string) => /enrichmentCooldown/.test(e)));
+  assert.ok(regressed.errors.some((e: string) => /priceRange == nil/.test(e)));
+  assert.ok(regressed.errors.some((e: string) => /googleRating == nil/.test(e)));
+  assert.ok(regressed.errors.some((e: string) => /desiredPhotoDepth/.test(e)));
+  assert.ok(regressed.errors.some((e: string) => /PlaceEnrichmentSessionCache/.test(e)));
+});
+
 test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixture violation", () => {
   const fixtureRoot = mkdtempSync(join(tmpdir(), "savvy-contract-gate-"));
   try {
@@ -368,7 +430,11 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
     );
     writeFileSync(
       join(fixtureRoot, "SAV-E/Models/Place.swift"),
-      `struct PlaceMemoryMeta: Codable { var v: Int = 1\n var evidence: [String]?\n var highlights: [String]?\n var recommended: [String]?\n var vibe: [String]?\n var access: [String]? }\n`,
+      `struct PlaceMemoryMeta: Codable { var v: Int = 1\n var evidence: [String]?\n var highlights: [String]?\n var recommended: [String]?\n var vibe: [String]?\n var access: [String]?\n var enrichedAt: String? = nil }\n`,
+    );
+    writeFileSync(
+      join(fixtureRoot, "SAV-E/Services/PlaceBusinessEnricher.swift"),
+      `actor PlaceEnrichmentSessionCache {}\nenum PlaceBusinessEnricher {\n static let enrichmentCooldown: TimeInterval = 30 * 86_400\n static func needsEnrichment(_ place: Place, now: Date = Date()) -> Bool {\n  if let enrichedAt = place.enrichedAt, isWithinEnrichmentCooldown(enrichedAt, now: now) { return false }\n  return place.openingHours == nil\n }\n}\n`,
     );
     writeFileSync(
       join(fixtureRoot, "backend/src/shareExtensionSessions.ts"),

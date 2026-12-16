@@ -9,6 +9,18 @@ protocol GooglePlacesServiceProtocol {
     func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch]
     func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails
     func photoURL(reference: String, maxWidth: Int) -> URL?
+    func searchPlace(query: String, near: CLLocationCoordinate2D?, includePhotos: Bool) async throws -> [GooglePlaceMatch]
+    func getPlaceDetails(placeId: String, includePhotos: Bool) async throws -> GooglePlaceDetails
+}
+
+extension GooglePlacesServiceProtocol {
+    func searchPlace(query: String, near: CLLocationCoordinate2D?, includePhotos: Bool) async throws -> [GooglePlaceMatch] {
+        try await searchPlace(query: query, near: near)
+    }
+
+    func getPlaceDetails(placeId: String, includePhotos: Bool) async throws -> GooglePlaceDetails {
+        try await getPlaceDetails(placeId: placeId)
+    }
 }
 
 // MARK: - Models
@@ -92,13 +104,13 @@ struct GooglePlacePhoto: Codable, Hashable {
     var googleMapsUri: String? = nil
 }
 
-struct GooglePlacePhotoAuthor: Codable, Hashable {
+struct GooglePlacePhotoAuthor: Codable, Hashable, Sendable {
     var displayName: String
     var uri: URL?
 }
 
 /// Session-only Google photo metadata keyed by the key-stripped photo URL.
-struct GooglePlacePhotoRecord: Hashable {
+struct GooglePlacePhotoRecord: Hashable, Sendable {
     var url: URL
     var authors: [GooglePlacePhotoAuthor]
     var googleMapsURI: URL?
@@ -1119,6 +1131,10 @@ final class GooglePlacesService: GooglePlacesServiceProtocol {
     // MARK: - Text Search
 
     func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] {
+        try await searchPlace(query: query, near: near, includePhotos: true)
+    }
+
+    func searchPlace(query: String, near: CLLocationCoordinate2D?, includePhotos: Bool) async throws -> [GooglePlaceMatch] {
         let data: Data
         if let context = SAVEAnalysisScope.current {
             try await context.checkAllowed()
@@ -1178,8 +1194,13 @@ final class GooglePlacesService: GooglePlacesServiceProtocol {
                 body["locationBias"] = ["circle": ["center": ["latitude": location.latitude,
                     "longitude": location.longitude], "radius": 15000]]
             }
-            var request = newAPIRequest(path: "places:searchText", apiKey: apiKey,
-                fields: GooglePlacesNewPayload.searchFields)
+            var request = newAPIRequest(
+                path: "places:searchText",
+                apiKey: apiKey,
+                fields: includePhotos
+                    ? GooglePlacesNewPayload.searchFields
+                    : GooglePlacesNewPayload.searchFieldsWithoutPhotos
+            )
             request.httpMethod = "POST"
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (responseData, response) = try await territoryCheckedData(for: request)
@@ -1224,6 +1245,10 @@ final class GooglePlacesService: GooglePlacesServiceProtocol {
     // MARK: - Place Details
 
     func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
+        try await getPlaceDetails(placeId: placeId, includePhotos: true)
+    }
+
+    func getPlaceDetails(placeId: String, includePhotos: Bool) async throws -> GooglePlaceDetails {
         guard SAVEAnalysisScope.current == nil else { throw SAVEAnalysisError.denied }
         guard let apiKey, !apiKey.isEmpty else {
             throw GooglePlacesError.apiKeyMissing
@@ -1232,8 +1257,13 @@ final class GooglePlacesService: GooglePlacesServiceProtocol {
         guard placeId.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else {
             throw GooglePlacesError.noResults
         }
-        let request = newAPIRequest(path: "places/\(placeId)", apiKey: apiKey,
-            fields: "id,displayName,formattedAddress,location,rating,priceLevel,regularOpeningHours,nationalPhoneNumber,websiteUri,photos,types,googleMapsUri,reservable")
+        let request = newAPIRequest(
+            path: "places/\(placeId)",
+            apiKey: apiKey,
+            fields: includePhotos
+                ? GooglePlacesNewPayload.detailsFields
+                : GooglePlacesNewPayload.detailsFieldsWithoutPhotos
+        )
         let (data, response) = try await territoryCheckedData(for: request)
         let payload = try GooglePlacesNewPayload.object(data: data, response: response)
         guard payload["id"] as? String == placeId else { throw GooglePlacesError.noResults }
@@ -1330,6 +1360,9 @@ final class GooglePlacesService: GooglePlacesServiceProtocol {
 enum GooglePlacesNewPayload {
     // Preserve fields consumed by GooglePlaceMatch and business enrichment.
     static let searchFields = "places.id,places.displayName,places.formattedAddress,places.location,places.types,places.rating,places.userRatingCount,places.priceLevel,places.photos"
+    static let searchFieldsWithoutPhotos = "places.id,places.displayName,places.formattedAddress,places.location,places.types,places.rating,places.userRatingCount,places.priceLevel"
+    static let detailsFields = "id,displayName,formattedAddress,location,rating,priceLevel,regularOpeningHours,nationalPhoneNumber,websiteUri,photos,types,googleMapsUri,reservable"
+    static let detailsFieldsWithoutPhotos = "id,displayName,formattedAddress,location,rating,priceLevel,regularOpeningHours,nationalPhoneNumber,websiteUri,types,googleMapsUri,reservable"
 
     static func object(data: Data, response: URLResponse) throws -> [String: Any] {
         guard let http = response as? HTTPURLResponse else { throw GooglePlacesError.noResults }

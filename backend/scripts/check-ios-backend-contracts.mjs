@@ -15,6 +15,7 @@
  *     - No UIPasteboard.general string/url reads inside lifecycle hooks       [HARD]
  *     - No silent auto-confirm / direct /places write in Share Extension      [HARD]
  *     - No hardcoded API secret prefixes in shipping Swift or backend src     [HARD]
+ *     - Bounded Google Places enrichment cooldown & enrichedAt persistence    [HARD]
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -778,10 +779,23 @@ const LIFECYCLE_CLOSURE_PATTERNS = [
 const ON_APPEAR_PERFORM_RE = /\.onAppear\s*\(\s*perform\s*:\s*(?:self\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\)/g;
 
 function extractSwiftFunctionBody(cleanCode, fnName) {
-  const fnRe = new RegExp(`\\bfunc\\s+${fnName}\\s*\\([^)]*\\)(?:\\s*(?:async|throws))?\\s*(?:->[^\\{]+)?\\{`);
+  const fnRe = new RegExp(`\\bfunc\\s+${fnName}\\s*\\(`);
   const match = fnRe.exec(cleanCode);
   if (!match) return null;
-  const openIdx = match.index + match[0].length - 1;
+  // Walk balanced parentheses to handle default-argument calls like `now: Date = Date()`.
+  let parenDepth = 0;
+  let i = match.index + match[0].length - 1;
+  for (; i < cleanCode.length; i += 1) {
+    const ch = cleanCode[i];
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") {
+      parenDepth -= 1;
+      if (parenDepth === 0) break;
+    }
+  }
+  if (parenDepth !== 0) return null;
+  const openIdx = cleanCode.indexOf("{", i + 1);
+  if (openIdx === -1) return null;
   const closeIdx = findMatchingBrace(cleanCode, openIdx);
   if (closeIdx === -1) return null;
   return {
@@ -929,6 +943,77 @@ export function checkNoHardcodedSecretLiterals(sourcesByRelPath) {
 }
 
 // ---------------------------------------------------------------------------
+// Check 6: Bounded Google Places Enrichment & Cooldown Guard (HARD)
+// ---------------------------------------------------------------------------
+
+export function checkBoundedGooglePlacesEnrichment({ enricherSwift, placeSwift }) {
+  const errors = [];
+
+  const memoryMetaFields = extractSwiftStructStoredFields(placeSwift, "PlaceMemoryMeta");
+  if (!memoryMetaFields || memoryMetaFields.length === 0) {
+    errors.push("Could not parse `struct PlaceMemoryMeta` from SAV-E/Models/Place.swift");
+  } else if (!memoryMetaFields.includes("enrichedAt")) {
+    errors.push(
+      "iOS PlaceMemoryMeta missing `enrichedAt` persistence key (required for cross-session 30-day Google Places enrichment cooldown)",
+    );
+  }
+
+  const cleanEnricher = shippingSwiftCode(enricherSwift);
+  const needsEnrichmentFn = extractSwiftFunctionBody(cleanEnricher, "needsEnrichment");
+  if (!needsEnrichmentFn) {
+    errors.push("Could not parse `func needsEnrichment` from SAV-E/Services/PlaceBusinessEnricher.swift");
+  } else {
+    const body = needsEnrichmentFn.body;
+    if (!/\benrichedAt\b/.test(body)) {
+      errors.push(
+        "PlaceBusinessEnricher.needsEnrichment must check `enrichedAt` to prevent repeat Google Places calls on every detail open",
+      );
+    }
+    if (!/\b(?:enrichmentCooldown|isWithinEnrichmentCooldown)\b/.test(body)) {
+      errors.push(
+        "PlaceBusinessEnricher.needsEnrichment must enforce enrichment cooldown (`enrichmentCooldown` / `isWithinEnrichmentCooldown`)",
+      );
+    }
+    if (/\bpriceRange\s*==\s*nil\b/.test(body)) {
+      errors.push(
+        "PlaceBusinessEnricher.needsEnrichment must not trigger unbounded re-enrichment on `priceRange == nil` (loops forever on small shops without Google price tier)",
+      );
+    }
+    if (/\bgoogleRating\s*==\s*nil\b/.test(body)) {
+      errors.push(
+        "PlaceBusinessEnricher.needsEnrichment must not trigger unbounded re-enrichment on `googleRating == nil` (loops forever on unrated stalls)",
+      );
+    }
+    if (/\bbusinessPhotoURLStrings\.count\s*<\s*(?:desiredPhotoDepth|[2-9]|\d{2,})\b/.test(body)) {
+      errors.push(
+        "PlaceBusinessEnricher.needsEnrichment must not pad photos with `businessPhotoURLStrings.count < desiredPhotoDepth` (burns paid Google Photo API quota when free photos exist)",
+      );
+    }
+  }
+
+  if (!/\bactor\s+PlaceEnrichmentSessionCache\b/.test(cleanEnricher)) {
+    errors.push(
+      "SAV-E/Services/PlaceBusinessEnricher.swift must define actor-isolated `PlaceEnrichmentSessionCache` for session caching and concurrent request coalescing",
+    );
+  }
+
+  return {
+    id: "bounded_google_places_enrichment",
+    errors,
+    warnings: [],
+    summary: {
+      hasMemoryMetaEnrichedAt: Boolean(memoryMetaFields?.includes("enrichedAt")),
+      hasNeedsEnrichmentCooldown: Boolean(
+        needsEnrichmentFn &&
+          /\benrichedAt\b/.test(needsEnrichmentFn.body) &&
+          /\b(?:enrichmentCooldown|isWithinEnrichmentCooldown)\b/.test(needsEnrichmentFn.body),
+      ),
+      hasActorSessionCache: /\bactor\s+PlaceEnrichmentSessionCache\b/.test(cleanEnricher),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // File Discovery & Runner
 // ---------------------------------------------------------------------------
 
@@ -969,6 +1054,7 @@ export function runAllContractChecks({ repoRoot = DEFAULT_REPO_ROOT, failOnDrift
   const serverTs = read("backend/src/server.ts");
   const supabaseSwift = read("SAV-E/Services/SupabaseService.swift");
   const placeSwift = read("SAV-E/Models/Place.swift");
+  const enricherSwift = read("SAV-E/Services/PlaceBusinessEnricher.swift");
   const shareSessionsTs = read("backend/src/shareExtensionSessions.ts");
   const shareViewControllerSwift = read("SAV-EShareExtension/ShareViewController.swift");
   const sourceSearchWorkerTs = read("backend/src/sourceSearchWorker.ts");
@@ -1016,6 +1102,7 @@ export function runAllContractChecks({ repoRoot = DEFAULT_REPO_ROOT, failOnDrift
     checkNoPasteboardReadInLifecycle(swiftMap),
     checkShareExtensionExplicitConfirmationBoundary(shareExtMap),
     checkNoHardcodedSecretLiterals(secretScanMap),
+    checkBoundedGooglePlacesEnrichment({ enricherSwift, placeSwift }),
   ];
 
   const totalErrors = results.reduce((sum, r) => sum + r.errors.length, 0);

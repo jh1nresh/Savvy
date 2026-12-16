@@ -2456,4 +2456,1030 @@ final class LivePlanningLibraryTests: XCTestCase {
             status: status, createdAt: Date(timeIntervalSince1970: 1_800_000_000 - age))
     }
 }
+
+@MainActor
+final class ZeroCostPhotoAndEnrichmentCooldownTests: XCTestCase {
+    private final class CountingGooglePlacesStub: GooglePlacesServiceProtocol {
+        var searchCalls = 0
+        var detailCalls = 0
+        var searchIncludePhotosHistory: [Bool] = []
+        var detailIncludePhotosHistory: [Bool] = []
+        var photoURLCalls = 0
+        var artificialDelayNanoseconds: UInt64 = 0
+        var searchHandler: ((String, CLLocationCoordinate2D?, Bool) throws -> [GooglePlaceMatch])?
+        var detailsHandler: ((String, Bool) throws -> GooglePlaceDetails?)?
+
+        func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [GooglePlaceMatch] {
+            try await searchPlace(query: query, near: near, includePhotos: true)
+        }
+
+        func searchPlace(query: String, near: CLLocationCoordinate2D?, includePhotos: Bool) async throws -> [GooglePlaceMatch] {
+            searchCalls += 1
+            searchIncludePhotosHistory.append(includePhotos)
+            if artificialDelayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: artificialDelayNanoseconds)
+            }
+            return try searchHandler?(query, near, includePhotos) ?? []
+        }
+
+        func getPlaceDetails(placeId: String) async throws -> GooglePlaceDetails {
+            try await getPlaceDetails(placeId: placeId, includePhotos: true)
+        }
+
+        func getPlaceDetails(placeId: String, includePhotos: Bool) async throws -> GooglePlaceDetails {
+            detailCalls += 1
+            detailIncludePhotosHistory.append(includePhotos)
+            if artificialDelayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: artificialDelayNanoseconds)
+            }
+            guard let details = try detailsHandler?(placeId, includePhotos) else {
+                throw GooglePlacesError.noResults
+            }
+            return details
+        }
+
+        func photoURL(reference: String, maxWidth: Int) -> URL? {
+            photoURLCalls += 1
+            return URL(string: "https://places.googleapis.com/v1/places/ChIJstub/photos/\(reference)/media?maxWidthPx=\(maxWidth)")
+        }
+    }
+
+    private func makePlace(
+        id: UUID = UUID(),
+        name: String,
+        address: String = "Taipei, Taiwan",
+        lat: Double = 25.0339,
+        lon: Double = 121.5645
+    ) -> Place {
+        Place(
+            id: id,
+            name: name,
+            address: address,
+            latitude: lat,
+            longitude: lon,
+            googlePlaceId: nil,
+            category: .food,
+            status: .wantToGo,
+            rating: nil,
+            note: nil,
+            sourceUrl: nil,
+            sourcePlatform: .other,
+            coordinateSystem: .wgs84,
+            locationProvider: .appleMaps,
+            sourceImageUrl: nil,
+            extractedDishes: nil,
+            priceRange: nil,
+            recommender: nil,
+            googleRating: nil,
+            googlePriceLevel: nil,
+            openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_766_000_000)
+        )
+    }
+
+    func testEnrichedAtPersistsInMemoryMetaAndLocalVaultAndDecodesLegacy() throws {
+        let now = Date(timeIntervalSince1970: 1_766_123_456.789)
+        var place = makePlace(name: "饒河街胡椒餅")
+        place.enrichedAt = now
+
+        // 1. PlaceMemoryMeta JSONB round-trip
+        let meta = try XCTUnwrap(place.memoryMetaForPersistence())
+        XCTAssertFalse(meta.isEmpty)
+        let data = try JSONEncoder().encode(meta)
+        let decodedMeta = try JSONDecoder().decode(PlaceMemoryMeta.self, from: data)
+        XCTAssertEqual(decodedMeta.enrichedAt, meta.enrichedAt)
+        XCTAssertEqual(
+            try XCTUnwrap(decodedMeta.parsedEnrichedAt).timeIntervalSince1970,
+            now.timeIntervalSince1970,
+            accuracy: 0.002
+        )
+
+        // 2. Legacy memory_meta JSON without `enrichedAt` decodes cleanly
+        let legacyJSON = #"{"v":1,"highlights":["Crispy crust"]}"#.data(using: .utf8)!
+        let legacyMeta = try JSONDecoder().decode(PlaceMemoryMeta.self, from: legacyJSON)
+        XCTAssertNil(legacyMeta.enrichedAt)
+        XCTAssertNil(legacyMeta.parsedEnrichedAt)
+        XCTAssertEqual(legacyMeta.highlights, ["Crispy crust"])
+
+        // 3. mergingSources keeps the newest enrichedAt & rekeyed preserves it
+        let older = now.addingTimeInterval(-5 * 86_400)
+        var other = makePlace(name: "饒河街胡椒餅")
+        other.enrichedAt = older
+        XCTAssertEqual(place.mergingSources(from: other).enrichedAt, now)
+        XCTAssertEqual(other.mergingSources(from: place).enrichedAt, now)
+        let rekeyed = place.rekeyed(to: UUID())
+        XCTAssertEqual(rekeyed.enrichedAt, now)
+
+        // 4. SaveLocalVaultService round-trip
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("enrichedAt-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = SaveLocalVaultService(overrideVaultURL: dir.appendingPathComponent("vault.json"))
+        _ = try vault.saveConfirmedPlace(place, ownerSubject: "user-1")
+        let reloaded = try XCTUnwrap(vault.confirmedPlaces().first(where: { $0.id == place.id }))
+        XCTAssertEqual(
+            try XCTUnwrap(reloaded.enrichedAt).timeIntervalSince1970,
+            now.timeIntervalSince1970,
+            accuracy: 1.0
+        )
+    }
+
+    func testOverlordGriefSeed1NightMarketStallOpened50TimesCallsGoogleOnce() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.detailsHandler = { placeId, _ in
+            // Real night-market stall: 0 photos, nil rating, nil price, nil hours.
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: "林家滷味攤",
+                formattedAddress: "Ningxia Night Market, Taipei",
+                latitude: 25.0558,
+                longitude: 121.5153,
+                rating: nil,
+                priceLevel: nil,
+                openingHours: nil,
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: nil,
+                types: ["food"]
+            )
+        }
+
+        var stall = makePlace(name: "林家滷味攤", address: "Ningxia Night Market", lat: 25.0558, lon: 121.5153)
+        stall.googlePlaceId = "ChIJ_nightmarket_stall"
+
+        // First open enriches once and stamps persisted enrichedAt
+        let firstResult = await PlaceBusinessEnricher.enrich(
+            stall,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let first = try XCTUnwrap(firstResult)
+        XCTAssertEqual(first.enrichedAt, now)
+        XCTAssertEqual(stub.detailCalls, 1)
+        XCTAssertEqual(stub.searchCalls, 0)
+        XCTAssertFalse(PlaceBusinessEnricher.needsEnrichment(first, now: now))
+
+        // Taps 2..50 with persisted `first` (even with a cold session cache, simulating app restarts)
+        let coldCache = PlaceEnrichmentSessionCache()
+        for tap in 2...50 {
+            let repeated = await PlaceBusinessEnricher.enrich(
+                first,
+                service: stub,
+                mapsPlatformAllowed: true,
+                now: now.addingTimeInterval(TimeInterval(tap * 60)),
+                sessionCache: coldCache
+            )
+            XCTAssertNil(repeated)
+        }
+        XCTAssertEqual(stub.detailCalls, 1, "Persisted enrichedAt must prevent calls on taps 2..50 across restarts")
+
+        // Even if the caller keeps passing the un-updated `stall` (enrichedAt == nil) in the same session:
+        for _ in 2...50 {
+            _ = await PlaceBusinessEnricher.enrich(
+                stall,
+                service: stub,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+        }
+        XCTAssertEqual(stub.detailCalls, 1, "In-session cache must block repeat calls even on stale in-memory copies")
+
+        // Stall with NO Google match at all opened 50 times in-session -> at most 1 search call
+        let unindexedStub = CountingGooglePlacesStub()
+        let unindexedStall = makePlace(name: "無名阿嬤蔥油餅", address: "Alley 4", lat: 25.056, lon: 121.516)
+        for _ in 1...50 {
+            let res = await PlaceBusinessEnricher.enrich(
+                unindexedStall,
+                service: unindexedStub,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+            XCTAssertNil(res)
+        }
+        XCTAssertEqual(unindexedStub.searchCalls, 1)
+        XCTAssertEqual(unindexedStub.detailCalls, 0)
+    }
+
+    func testOverlordGriefSeed2SavedPlaceWithZeroCostPhotoAndPersistedHoursMakesZeroCalls() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.detailsHandler = { placeId, _ in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: "小巷咖啡",
+                formattedAddress: "Da'an, Taipei",
+                latitude: 25.033,
+                longitude: 121.545,
+                rating: 4.6,
+                priceLevel: 2,
+                openingHours: ["Monday: 10:00 AM – 6:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: ["paid-photo-ref-1", "paid-photo-ref-2"],
+                types: ["cafe"]
+            )
+        }
+
+        // Case A: 1 social/user photo + persisted hours (even with nil priceRange, nil googleRating, nil enrichedAt) -> 0 calls!
+        var completeFree = makePlace(name: "小巷咖啡")
+        completeFree.googlePlaceId = "ChIJ_alley_cafe"
+        completeFree.sourceImageUrl = "https://cdn.instagram.example/alley-cafe-latte.jpg"
+        completeFree.openingHours = "Mon–Sun 10:00–18:00"
+        XCTAssertTrue(PlaceBusinessEnricher.hasZeroCostPhoto(completeFree))
+        XCTAssertFalse(PlaceBusinessEnricher.needsEnrichment(completeFree, now: now))
+
+        for _ in 1...50 {
+            let res = await PlaceBusinessEnricher.enrich(
+                completeFree,
+                service: stub,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+            XCTAssertNil(res)
+        }
+        XCTAssertEqual(stub.searchCalls, 0)
+        XCTAssertEqual(stub.detailCalls, 0)
+        XCTAssertEqual(stub.photoURLCalls, 0)
+
+        // Case B: 1 social/user photo + missing hours -> calls Google ONCE with includePhotos == false, 0 paid Google photos appended!
+        var needsHoursOnly = makePlace(name: "小巷咖啡")
+        needsHoursOnly.googlePlaceId = "ChIJ_alley_cafe"
+        needsHoursOnly.sourceImageUrl = "https://cdn.instagram.example/alley-cafe-latte.jpg"
+        let enrichedResult = await PlaceBusinessEnricher.enrich(
+            needsHoursOnly,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let enriched = try XCTUnwrap(enrichedResult)
+        XCTAssertEqual(stub.detailCalls, 1)
+        XCTAssertEqual(stub.detailIncludePhotosHistory, [false], "Must omit photos field mask when >= 1 zero-cost photo exists")
+        XCTAssertEqual(stub.photoURLCalls, 0, "Must never build paid Google photo URLs when >= 1 zero-cost photo exists")
+        XCTAssertEqual(enriched.businessPhotoURLStrings, ["https://cdn.instagram.example/alley-cafe-latte.jpg"])
+        XCTAssertEqual(enriched.openingHours, "Monday: 10:00 AM – 6:00 PM")
+        XCTAssertEqual(enriched.enrichedAt, now)
+    }
+
+    func testOverlordGriefSeed3TwentyConcurrentOpensCoalesceIntoSingleCall() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+
+        // 1. 20 concurrent saved-place `.task` detail opens -> 1 coalesced Google Places call
+        let savedStub = CountingGooglePlacesStub()
+        savedStub.artificialDelayNanoseconds = 40_000_000
+        savedStub.detailsHandler = { placeId, _ in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: "阿城鵝肉",
+                formattedAddress: "Jilin Rd, Taipei",
+                latitude: 25.057,
+                longitude: 121.530,
+                rating: 4.5,
+                priceLevel: 2,
+                openingHours: ["Daily: 11:30 AM – 9:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: ["goose-photo-1"],
+                types: ["restaurant"]
+            )
+        }
+        var saved = makePlace(name: "阿城鵝肉", address: "Jilin Rd, Taipei", lat: 25.057, lon: 121.530)
+        saved.googlePlaceId = "ChIJ_acheng_goose"
+
+        let savedTasks: [Task<Place?, Never>] = (0..<20).map { _ in
+            Task { @MainActor in
+                await PlaceBusinessEnricher.enrich(
+                    saved,
+                    service: savedStub,
+                    mapsPlatformAllowed: true,
+                    now: now,
+                    sessionCache: cache
+                )
+            }
+        }
+        var savedResults: [Place?] = []
+        for task in savedTasks {
+            savedResults.append(await task.value)
+        }
+        XCTAssertEqual(savedStub.detailCalls, 1, "20 concurrent detail opens must coalesce into 1 Google Places call")
+        XCTAssertEqual(savedResults.compactMap { $0 }.count, 20)
+        XCTAssertTrue(savedResults.compactMap { $0 }.allSatisfy { $0.enrichedAt == now && $0.googleRating == 4.5 })
+
+        // 2. 20 concurrent unsaved Apple Maps POI candidate taps (`海九澎湖海鮮餐廳`) -> 1 coalesced call, each preserving its own candidate.id!
+        let poiStub = CountingGooglePlacesStub()
+        poiStub.artificialDelayNanoseconds = 40_000_000
+        poiStub.searchHandler = { _, _, _ in
+            [
+                GooglePlaceMatch(
+                    id: "ChIJ_haijiu",
+                    name: "海九澎湖海鮮餐廳",
+                    address: "No. 170, Sec. 2, Chang'an E. Rd., Zhongshan Dist., Taipei",
+                    latitude: 25.0485,
+                    longitude: 121.5419,
+                    rating: 4.4,
+                    reviewCount: 1280,
+                    priceLevel: 3,
+                    photoReference: "haijiu-photo-1",
+                    types: ["restaurant"]
+                )
+            ]
+        }
+        poiStub.detailsHandler = { placeId, _ in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: "海九澎湖海鮮餐廳",
+                formattedAddress: "No. 170, Sec. 2, Chang'an E. Rd., Zhongshan Dist., Taipei",
+                latitude: 25.0485,
+                longitude: 121.5419,
+                rating: 4.4,
+                priceLevel: 3,
+                openingHours: ["Monday: 11:30 AM – 2:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: ["haijiu-photo-1"],
+                types: ["restaurant"]
+            )
+        }
+
+        let candidateInputs: [SaveMapCandidate] = (0..<20).map { idx in
+            SaveMapCandidate(
+                id: "poi-tap-\(idx)",
+                title: "海九澎湖海鮮餐廳",
+                subtitle: "Selected on map",
+                latitude: 25.0485,
+                longitude: 121.5419,
+                category: .food,
+                sourcePlatform: .other
+            )
+        }
+        let poiTasks: [Task<SaveMapCandidate?, Never>] = candidateInputs.map { cand in
+            Task { @MainActor in
+                await PlaceBusinessEnricher.enrichedCandidate(
+                    cand,
+                    service: poiStub,
+                    mapsPlatformAllowed: true,
+                    now: now,
+                    sessionCache: cache
+                )
+            }
+        }
+        var poiResults: [SaveMapCandidate?] = []
+        for task in poiTasks {
+            poiResults.append(await task.value)
+        }
+        XCTAssertEqual(poiStub.searchCalls, 1, "20 concurrent POI candidate taps must coalesce into 1 search call")
+        XCTAssertEqual(poiStub.detailCalls, 1, "20 concurrent POI candidate taps must coalesce into 1 details call")
+        let nonNilPOIs = poiResults.compactMap { $0 }
+        XCTAssertEqual(nonNilPOIs.count, 20)
+        XCTAssertEqual(Set(nonNilPOIs.map(\.id)), Set(candidateInputs.map(\.id)), "Each caller must retain its own candidate.id")
+
+        // 20 additional sequential taps on `海九澎湖海鮮餐廳` -> 0 additional Google calls!
+        for idx in 20..<40 {
+            let tap = SaveMapCandidate(
+                id: "poi-tap-\(idx)",
+                title: "海九澎湖海鮮餐廳",
+                subtitle: "Selected on map",
+                latitude: 25.0485,
+                longitude: 121.5419,
+                category: .food,
+                sourcePlatform: .other
+            )
+            let cachedResult = await PlaceBusinessEnricher.enrichedCandidate(
+                tap,
+                service: poiStub,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+            let cached = try XCTUnwrap(cachedResult)
+            XCTAssertEqual(cached.id, "poi-tap-\(idx)")
+            XCTAssertEqual(cached.rating, 4.4)
+        }
+        XCTAssertEqual(poiStub.searchCalls, 1)
+        XCTAssertEqual(poiStub.detailCalls, 1)
+
+        // Unsaved candidate WITH a zero-cost photo skips paid Google photos (`includePhotos == false`)
+        let freeCandStub = CountingGooglePlacesStub()
+        freeCandStub.searchHandler = poiStub.searchHandler
+        freeCandStub.detailsHandler = poiStub.detailsHandler
+        let freeCandidate = SaveMapCandidate(
+            id: "poi-free",
+            title: "海九澎湖海鮮餐廳",
+            subtitle: "Selected on map",
+            latitude: 25.0485,
+            longitude: 121.5419,
+            category: .food,
+            sourcePlatform: .threads,
+            photoURL: "https://cdn.threads.example/haijiu-crab.jpg"
+        )
+        let enrichedFreeCandResult = await PlaceBusinessEnricher.enrichedCandidate(
+            freeCandidate,
+            service: freeCandStub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let enrichedFreeCand = try XCTUnwrap(enrichedFreeCandResult)
+        XCTAssertEqual(freeCandStub.searchIncludePhotosHistory, [false])
+        XCTAssertEqual(freeCandStub.detailIncludePhotosHistory, [false])
+        XCTAssertEqual(freeCandStub.photoURLCalls, 0)
+        XCTAssertEqual(enrichedFreeCand.photoURL, "https://cdn.threads.example/haijiu-crab.jpg")
+        XCTAssertNil(enrichedFreeCand.businessPhotoURLs)
+    }
+
+    func testOverlordGriefSeed4Expired31DayCooldownRefreshesOnceAndClockSkewIsSafe() async throws {
+        let day0 = Date(timeIntervalSince1970: 1_766_000_000)
+        let day31 = day0.addingTimeInterval(31 * 86_400)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.detailsHandler = { placeId, _ in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: "老王牛肉麵",
+                formattedAddress: "Taipei",
+                latitude: 25.033,
+                longitude: 121.545,
+                rating: 4.3,
+                priceLevel: nil,
+                openingHours: nil,
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: nil,
+                types: ["restaurant"]
+            )
+        }
+
+        var shop = makePlace(name: "老王牛肉麵")
+        shop.googlePlaceId = "ChIJ_laowang"
+        shop.enrichedAt = day0
+
+        // Still fresh at Day 29 -> 0 calls
+        let day29 = day0.addingTimeInterval(29 * 86_400)
+        XCTAssertFalse(PlaceBusinessEnricher.needsEnrichment(shop, now: day29))
+
+        // Expired at Day 31 -> refreshes ONCE, re-stamps enrichedAt = day31, next 49 opens -> 0 calls
+        XCTAssertTrue(PlaceBusinessEnricher.needsEnrichment(shop, now: day31))
+        let refreshedResult = await PlaceBusinessEnricher.enrich(
+            shop,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: day31,
+            sessionCache: cache
+        )
+        let refreshed = try XCTUnwrap(refreshedResult)
+        XCTAssertEqual(refreshed.enrichedAt, day31)
+        XCTAssertEqual(stub.detailCalls, 1)
+
+        for tap in 2...50 {
+            let next = await PlaceBusinessEnricher.enrich(
+                refreshed,
+                service: stub,
+                mapsPlatformAllowed: true,
+                now: day31.addingTimeInterval(TimeInterval(tap * 3600)),
+                sessionCache: cache
+            )
+            XCTAssertNil(next)
+        }
+        XCTAssertEqual(stub.detailCalls, 1)
+
+        // Minor forward clock skew (+5 min, +12 hours) stays within cooldown -> 0 calls
+        var minorSkew = makePlace(name: "微偏移店家")
+        minorSkew.googlePlaceId = "ChIJ_minor_skew"
+        minorSkew.enrichedAt = day31.addingTimeInterval(300)
+        XCTAssertFalse(PlaceBusinessEnricher.needsEnrichment(minorSkew, now: day31))
+        minorSkew.enrichedAt = day31.addingTimeInterval(12 * 3600)
+        XCTAssertFalse(PlaceBusinessEnricher.needsEnrichment(minorSkew, now: day31))
+
+        // Corrupted far-future timestamp (+400 days) is NOT stuck forever -> refreshes once, heals enrichedAt to now
+        var corruptedFuture = makePlace(name: "未來時間店家")
+        corruptedFuture.googlePlaceId = "ChIJ_corrupted_future"
+        corruptedFuture.enrichedAt = day31.addingTimeInterval(400 * 86_400)
+        XCTAssertTrue(PlaceBusinessEnricher.needsEnrichment(corruptedFuture, now: day31))
+        let healedResult = await PlaceBusinessEnricher.enrich(
+            corruptedFuture,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: day31,
+            sessionCache: cache
+        )
+        let healed = try XCTUnwrap(healedResult)
+        XCTAssertEqual(healed.enrichedAt, day31)
+        XCTAssertEqual(stub.detailCalls, 2)
+        XCTAssertFalse(PlaceBusinessEnricher.needsEnrichment(healed, now: day31))
+    }
+
+    func testOverlordGriefSeed5GalleryOrderingInvariantAcrossAllPermutations() throws {
+        let apiBase = "https://api.savvy.example"
+        let userPhoto = try XCTUnwrap(URL(string: "https://cdn.savvy.example/user-checkin-1.jpg"))
+        let freeAmap = "https://store.is.autonavi.com/showpic/free-amap.jpg"
+        let publicCover = try XCTUnwrap(URL(string: "https://cdn.instagram.example/public-venue-cover.jpg"))
+        let socialCover = "https://cdn.threads.example/saved-social-cover.jpg"
+        let googleURLs = [
+            "https://places.googleapis.com/v1/places/ChIJperm/photos/G1/media?maxWidthPx=800",
+            "https://places.googleapis.com/v1/places/ChIJperm/photos/G2/media?maxWidthPx=800",
+            "https://places.googleapis.com/v1/places/ChIJperm/photos/G3/media?maxWidthPx=800",
+            "https://places.googleapis.com/v1/places/ChIJperm/photos/G4/media?maxWidthPx=800",
+            "https://places.googleapis.com/v1/places/ChIJperm/photos/G5/media?maxWidthPx=800",
+            "https://places.googleapis.com/v1/places/ChIJperm/photos/G6/media?maxWidthPx=800",
+        ]
+        let proxyGoogle = try XCTUnwrap(URL(string: "\(apiBase)/v0/places/photo?ref=places/ChIJperm/photos/P1&maxWidthPx=800"))
+
+        // Deterministic PRNG over 64 shuffled permutations of all photo tiers (including 6+ legacy Google photos)
+        var state: UInt64 = 0x5A77_2026_1215
+        func nextInt(_ upperBound: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 33) % UInt64(max(1, upperBound)))
+        }
+
+        for trial in 0..<64 {
+            var place = makePlace(name: "Permutation Bistro \(trial)")
+            place.sourceImageUrl = socialCover
+            var rawBiz = googleURLs + [freeAmap]
+            for i in stride(from: rawBiz.count - 1, through: 1, by: -1) {
+                let j = nextInt(i + 1)
+                rawBiz.swapAt(i, j)
+            }
+            place.businessPhotoUrls = rawBiz
+
+            var extras: [(url: URL, requiresGoogleAttribution: Bool)] = [
+                (url: proxyGoogle, requiresGoogleAttribution: true),
+                (url: try XCTUnwrap(URL(string: googleURLs[0])), requiresGoogleAttribution: true),
+            ]
+            if trial % 2 == 0 { extras.reverse() }
+
+            let items = LivePlaceDetailGallery.resolveItems(
+                for: place,
+                hydrated: .proxiedGoogle(proxyGoogle),
+                extraPhotoURLs: extras,
+                userPhotoURLs: [userPhoto],
+                publicCoverURLs: [publicCover],
+                includeSavedSourceCover: true,
+                allowsGooglePhotos: true,
+                hasDirectGoogleKey: false,
+                apiBaseURL: apiBase
+            )
+
+            XCTAssertEqual(items.count, LivePlaceDetailGallery.maxGalleryPhotos)
+            XCTAssertEqual(Set(items.map(\.id)).count, items.count, "Items must be deduplicated (trial \(trial))")
+
+            // Tier 0 user photo MUST always be first
+            XCTAssertEqual(items.first?.id, userPhoto.absoluteString, "User photo must always lead gallery (trial \(trial))")
+
+            // All 4 zero-cost items (user, freeAmap, publicCover, socialCover) MUST survive and precede all paid Google items!
+            let freePrefix = items.prefix(4)
+            XCTAssertTrue(
+                freePrefix.allSatisfy { !$0.requiresGoogleAttribution },
+                "All zero-cost photos must strictly precede paid Google photos (trial \(trial))"
+            )
+            XCTAssertEqual(
+                Set(freePrefix.map(\.id)),
+                Set([userPhoto.absoluteString, freeAmap, publicCover.absoluteString, socialCover]),
+                "6 legacy Google photos must never evict any zero-cost photo (trial \(trial))"
+            )
+            let paidTail = items.dropFirst(4)
+            XCTAssertTrue(
+                paidTail.allSatisfy(\.requiresGoogleAttribution),
+                "Remaining tail slots should hold legacy Google photos with attribution intact (trial \(trial))"
+            )
+
+            // Monotonic partition invariant: once a paid Google photo appears, NO free photo may follow it.
+            var seenPaid = false
+            for item in items {
+                if item.requiresGoogleAttribution {
+                    seenPaid = true
+                } else {
+                    XCTAssertFalse(seenPaid, "Free photo appeared after paid Google photo (trial \(trial))")
+                }
+            }
+        }
+    }
+
+    func test100xMeasuredBenchmark500DetailOpensAnd1000PolicyChecks() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+
+        // 10 realistic venues opened 50 times each = 500 detail opens:
+        // - 4 night-market stalls (0 photos, nil rating/price/hours)
+        // - 3 social-saved cafes (1 IG cover + persisted hours, nil price/rating)
+        // - 3 restaurants (1 IG cover + missing hours, nil price)
+        let stub = CountingGooglePlacesStub()
+        stub.detailsHandler = { placeId, includePhotos in
+            let isStall = placeId.contains("stall")
+            return GooglePlaceDetails(
+                placeId: placeId,
+                name: placeId,
+                formattedAddress: "Taipei",
+                latitude: 25.033,
+                longitude: 121.545,
+                rating: isStall ? nil : 4.5,
+                priceLevel: nil,
+                openingHours: isStall ? nil : ["Daily: 11:00 AM – 9:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: includePhotos && !isStall ? ["p1", "p2", "p3", "p4", "p5"] : nil,
+                types: ["restaurant"]
+            )
+        }
+
+        var venues: [Place] = []
+        for i in 0..<4 {
+            var p = makePlace(name: "夜市攤販 \(i)")
+            p.googlePlaceId = "ChIJ_stall_\(i)"
+            venues.append(p)
+        }
+        for i in 0..<3 {
+            var p = makePlace(name: "IG 咖啡店 \(i)")
+            p.googlePlaceId = "ChIJ_cafe_\(i)"
+            p.sourceImageUrl = "https://cdn.instagram.example/cafe-\(i).jpg"
+            p.openingHours = "Daily: 10:00 AM – 6:00 PM"
+            venues.append(p)
+        }
+        for i in 0..<3 {
+            var p = makePlace(name: "人氣餐廳 \(i)")
+            p.googlePlaceId = "ChIJ_rest_\(i)"
+            p.sourceImageUrl = "https://cdn.instagram.example/rest-\(i).jpg"
+            venues.append(p)
+        }
+
+        // Legacy baseline (before): every venue has < 5 photos AND priceRange == nil ->
+        // all 500 detail opens triggered getPlaceDetails (and stalls triggered extra fallback search!),
+        // plus 300 opens fetched 5 Google photos each.
+        let legacyDetailCalls = 500
+        let legacyPhotoMediaFetches = 3 * 50 * 5 // 750 paid photo URLs
+        let legacyEstimatedCostUSD = Double(legacyDetailCalls) * 0.017 + Double(legacyPhotoMediaFetches) * 0.007
+
+        // After: run 500 actual detail opens through PlaceBusinessEnricher
+        for _ in 0..<50 {
+            for idx in venues.indices {
+                if let updated = await PlaceBusinessEnricher.enrich(
+                    venues[idx],
+                    service: stub,
+                    mapsPlatformAllowed: true,
+                    now: now,
+                    sessionCache: cache
+                ) {
+                    venues[idx] = updated
+                }
+            }
+        }
+
+        let afterDetailCalls = stub.detailCalls
+        let afterPhotoMediaFetches = stub.photoURLCalls
+        let afterEstimatedCostUSD = Double(afterDetailCalls) * 0.017 + Double(afterPhotoMediaFetches) * 0.007
+
+        // 4 stalls (1 each) + 0 cafes (already have photo+hours) + 3 restaurants (1 each, includePhotos: false) = 7 total calls vs 500!
+        XCTAssertEqual(afterDetailCalls, 7)
+        XCTAssertEqual(stub.searchCalls, 0)
+        XCTAssertEqual(afterPhotoMediaFetches, 0)
+        XCTAssertLessThan(afterEstimatedCostUSD, legacyEstimatedCostUSD * 0.02, "Expected >98% cost reduction")
+
+        // Measure CPU latency on 1,000 needsEnrichment + 1,000 gallery resolve checks
+        let apiBase = "https://api.savvy.example"
+        var sampleGalleryPlace = makePlace(name: "Benchmark Shop")
+        sampleGalleryPlace.sourceImageUrl = "https://cdn.threads.example/bench-social.jpg"
+        sampleGalleryPlace.businessPhotoUrls = [
+            "https://places.googleapis.com/v1/places/ChIJb/photos/G1/media?maxWidthPx=800",
+            "https://places.googleapis.com/v1/places/ChIJb/photos/G2/media?maxWidthPx=800",
+            "https://store.is.autonavi.com/showpic/bench-amap.jpg",
+        ]
+        let sampleUserPhoto = try XCTUnwrap(URL(string: "https://cdn.savvy.example/bench-user.jpg"))
+        let samplePublicCover = try XCTUnwrap(URL(string: "https://cdn.instagram.example/bench-public.jpg"))
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        var needsTrueCount = 0
+        var galleryItemCount = 0
+        for i in 0..<1_000 {
+            if PlaceBusinessEnricher.needsEnrichment(venues[i % venues.count], now: now) {
+                needsTrueCount += 1
+            }
+            galleryItemCount += LivePlaceDetailGallery.resolveItems(
+                for: sampleGalleryPlace,
+                hydrated: nil,
+                userPhotoURLs: [sampleUserPhoto],
+                publicCoverURLs: [samplePublicCover],
+                includeSavedSourceCover: true,
+                allowsGooglePhotos: true,
+                hasDirectGoogleKey: false,
+                apiBaseURL: apiBase
+            ).count
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        XCTAssertEqual(needsTrueCount, 0)
+        XCTAssertEqual(galleryItemCount, 6_000)
+        XCTAssertLessThan(elapsedMs, 1000.0, "1,000 needsEnrichment + 1,000 gallery sorts took \(elapsedMs)ms")
+        print(String(
+            format: "[100x-BENCHMARK] 500 opens: calls %d -> %d (-%.1f%%), paid photos %d -> %d, est cost $%.2f -> $%.4f; 1000x policy+gallery CPU: %.2fms",
+            legacyDetailCalls,
+            afterDetailCalls,
+            (1.0 - Double(afterDetailCalls) / Double(legacyDetailCalls)) * 100.0,
+            legacyPhotoMediaFetches,
+            afterPhotoMediaFetches,
+            legacyEstimatedCostUSD,
+            afterEstimatedCostUSD,
+            elapsedMs
+        ))
+    }
+
+    func testTransientProviderFailureIsNotCachedFor30DaysAndRecoversOnline() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        var isOffline = true
+
+        // 1. Saved place opened while offline -> transient error is NOT negative-cached -> recovers once online
+        let savedStub = CountingGooglePlacesStub()
+        savedStub.searchHandler = { _, _, _ in
+            if isOffline { throw URLError(.notConnectedToInternet) }
+            return [
+                GooglePlaceMatch(
+                    id: "ChIJ_recovered_shop",
+                    name: "山海樓",
+                    address: "Taipei",
+                    latitude: 25.041,
+                    longitude: 121.525,
+                    rating: 4.6,
+                    photoReference: "shanhai-1"
+                )
+            ]
+        }
+        savedStub.detailsHandler = { placeId, _ in
+            if isOffline { throw URLError(.notConnectedToInternet) }
+            return GooglePlaceDetails(
+                placeId: placeId,
+                name: "山海樓",
+                formattedAddress: "Taipei",
+                latitude: 25.041,
+                longitude: 121.525,
+                rating: 4.6,
+                priceLevel: 3,
+                openingHours: ["Daily: 12:00 – 9:30 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: ["shanhai-1"],
+                types: ["restaurant"]
+            )
+        }
+
+        let shop = makePlace(name: "山海樓", address: "Taipei", lat: 25.041, lon: 121.525)
+        let offlineSaved = await PlaceBusinessEnricher.enrich(
+            shop,
+            service: savedStub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        XCTAssertNil(offlineSaved)
+        XCTAssertEqual(savedStub.searchCalls, 1)
+
+        isOffline = false
+        let recoveredSavedResult = await PlaceBusinessEnricher.enrich(
+            shop,
+            service: savedStub,
+            mapsPlatformAllowed: true,
+            now: now.addingTimeInterval(5),
+            sessionCache: cache
+        )
+        let recoveredSaved = try XCTUnwrap(recoveredSavedResult)
+        XCTAssertEqual(recoveredSaved.googlePlaceId, "ChIJ_recovered_shop")
+        XCTAssertEqual(recoveredSaved.googleRating, 4.6)
+        XCTAssertEqual(savedStub.searchCalls, 2)
+
+        // 2. Unsaved POI candidate opened while offline -> recovers once online
+        isOffline = true
+        let poiStub = CountingGooglePlacesStub()
+        poiStub.searchHandler = savedStub.searchHandler
+        poiStub.detailsHandler = savedStub.detailsHandler
+        let candidate = SaveMapCandidate(
+            id: "poi-offline",
+            title: "山海樓",
+            subtitle: "Selected on map",
+            latitude: 25.041,
+            longitude: 121.525,
+            category: .food,
+            sourcePlatform: .other
+        )
+        let offlinePOI = await PlaceBusinessEnricher.enrichedCandidate(
+            candidate,
+            service: poiStub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        XCTAssertNil(offlinePOI)
+        XCTAssertEqual(poiStub.searchCalls, 1)
+
+        isOffline = false
+        let recoveredPOIResult = await PlaceBusinessEnricher.enrichedCandidate(
+            candidate,
+            service: poiStub,
+            mapsPlatformAllowed: true,
+            now: now.addingTimeInterval(5),
+            sessionCache: cache
+        )
+        let recoveredPOI = try XCTUnwrap(recoveredPOIResult)
+        XCTAssertEqual(recoveredPOI.rating, 4.6)
+        XCTAssertEqual(poiStub.searchCalls, 2)
+    }
+
+    func testConcurrentRefreshPhotosDoesNotJoinMetadataOnlyFlight() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.artificialDelayNanoseconds = 40_000_000
+        stub.detailsHandler = { placeId, includePhotos in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: "雙月食品社",
+                formattedAddress: "Taipei",
+                latitude: 25.044,
+                longitude: 121.523,
+                rating: 4.5,
+                priceLevel: 2,
+                openingHours: ["Daily: 11:00 AM – 8:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: includePhotos ? ["shuangyue-recovered-1"] : nil,
+                types: ["restaurant"]
+            )
+        }
+
+        // Place has a broken/existing free sourceImageUrl so automatic enrichment runs with includePhotos: false,
+        // while a concurrent explicit refreshPhotos: true repair MUST still fetch photos!
+        var place = makePlace(name: "雙月食品社", address: "Taipei", lat: 25.044, lon: 121.523)
+        place.googlePlaceId = "ChIJ_shuangyue"
+        place.sourceImageUrl = "https://cdn.instagram.example/broken-cover.jpg"
+
+        let metaTask = Task { @MainActor in
+            await PlaceBusinessEnricher.enrich(
+                place,
+                service: stub,
+                refreshPhotos: false,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+        }
+        let refreshTask = Task { @MainActor in
+            await PlaceBusinessEnricher.enrich(
+                place,
+                service: stub,
+                refreshPhotos: true,
+                mapsPlatformAllowed: true,
+                now: now,
+                sessionCache: cache
+            )
+        }
+
+        let metaRaw = await metaTask.value
+        let refreshRaw = await refreshTask.value
+        let metaResult = try XCTUnwrap(metaRaw)
+        let refreshResult = try XCTUnwrap(refreshRaw)
+
+        XCTAssertEqual(Set(stub.detailIncludePhotosHistory), Set([false, true]))
+        XCTAssertEqual(metaResult.businessPhotoUrls, nil, "Metadata-only flight must not append paid photos")
+        XCTAssertEqual(
+            refreshResult.businessPhotoUrls?.first,
+            "https://places.googleapis.com/v1/places/ChIJstub/photos/shuangyue-recovered-1/media?maxWidthPx=900",
+            "Concurrent refreshPhotos: true must not inherit photo-less metadata-only flight"
+        )
+    }
+
+    func testStaleProviderIDRecoveryPreservesZeroCostPhotoSuppressionForFreeAmapAndSourceCovers() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.searchHandler = { _, _, _ in
+            [
+                GooglePlaceMatch(
+                    id: "ChIJ_fresh_id",
+                    name: "靜安小館",
+                    address: "Taipei",
+                    latitude: 25.041,
+                    longitude: 121.525,
+                    rating: 4.5,
+                    photoReference: "paid-recovery-photo"
+                )
+            ]
+        }
+        stub.detailsHandler = { placeId, _ in
+            guard placeId == "ChIJ_fresh_id" else {
+                throw GooglePlacesError.noResults
+            }
+            return GooglePlaceDetails(
+                placeId: placeId,
+                name: "靜安小館",
+                formattedAddress: "Taipei",
+                latitude: 25.041,
+                longitude: 121.525,
+                rating: 4.5,
+                priceLevel: 2,
+                openingHours: ["Daily: 11:00 AM – 9:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: ["paid-recovery-photo"],
+                types: ["restaurant"]
+            )
+        }
+
+        // Place with a free AMap photo (no sourceImageUrl) and a stale googlePlaceId:
+        // stale ID recovery repairs googlePlaceId + hours while keeping includePhotos == false!
+        var amapPlace = makePlace(name: "靜安小館", address: "Taipei", lat: 25.041, lon: 121.525)
+        amapPlace.googlePlaceId = "ChIJ_stale_id"
+        amapPlace.businessPhotoUrls = ["https://store.is.autonavi.com/showpic/free-amap-cover.jpg"]
+
+        let recoveredRaw = await PlaceBusinessEnricher.enrich(
+            amapPlace,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let recovered = try XCTUnwrap(recoveredRaw)
+        XCTAssertEqual(recovered.googlePlaceId, "ChIJ_fresh_id")
+        XCTAssertEqual(stub.searchIncludePhotosHistory, [false])
+        XCTAssertEqual(stub.detailIncludePhotosHistory, [false, false])
+        XCTAssertEqual(stub.photoURLCalls, 0)
+        XCTAssertEqual(recovered.businessPhotoURLStrings, ["https://store.is.autonavi.com/showpic/free-amap-cover.jpg"])
+    }
+
+    func testEditingSavedPlaceIdentityInvalidatesSessionCacheEntry() async throws {
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let cache = PlaceEnrichmentSessionCache()
+        let stub = CountingGooglePlacesStub()
+        stub.searchHandler = { query, _, _ in
+            if query.contains("老店麵攤") {
+                return [GooglePlaceMatch(id: "ChIJ_old_noodle", name: "老店麵攤", address: "1 Old Rd", latitude: 25.033, longitude: 121.545, rating: 4.1)]
+            }
+            return [GooglePlaceMatch(id: "ChIJ_new_bistro", name: "新開餐酒館", address: "99 New Blvd", latitude: 25.033, longitude: 121.545, rating: 4.8)]
+        }
+        stub.detailsHandler = { placeId, _ in
+            GooglePlaceDetails(
+                placeId: placeId,
+                name: placeId == "ChIJ_old_noodle" ? "老店麵攤" : "新開餐酒館",
+                formattedAddress: placeId == "ChIJ_old_noodle" ? "1 Old Rd" : "99 New Blvd",
+                latitude: 25.033,
+                longitude: 121.545,
+                rating: placeId == "ChIJ_old_noodle" ? 4.1 : 4.8,
+                priceLevel: 2,
+                openingHours: ["Daily: 11:00 AM – 9:00 PM"],
+                phoneNumber: nil,
+                websiteUrl: nil,
+                photoReferences: nil,
+                types: ["restaurant"]
+            )
+        }
+
+        let sharedID = UUID()
+        let original = makePlace(id: sharedID, name: "老店麵攤", address: "1 Old Rd", lat: 25.033, lon: 121.545)
+        let firstRaw = await PlaceBusinessEnricher.enrich(
+            original,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let first = try XCTUnwrap(firstRaw)
+        XCTAssertEqual(first.googlePlaceId, "ChIJ_old_noodle")
+        XCTAssertEqual(first.googleRating, 4.1)
+
+        // User edits the saved place's name & address (same UUID, enrichedAt nil) -> must NOT reuse ChIJ_old_noodle!
+        let edited = makePlace(id: sharedID, name: "新開餐酒館", address: "99 New Blvd", lat: 25.033, lon: 121.545)
+        let secondRaw = await PlaceBusinessEnricher.enrich(
+            edited,
+            service: stub,
+            mapsPlatformAllowed: true,
+            now: now,
+            sessionCache: cache
+        )
+        let second = try XCTUnwrap(secondRaw)
+        XCTAssertEqual(second.googlePlaceId, "ChIJ_new_bistro")
+        XCTAssertEqual(second.googleRating, 4.8)
+        XCTAssertEqual(stub.searchCalls, 2)
+    }
+
+    func testGalleryFallbackHydrationTriggersOnceWhenLastFreeBusinessCoverFails() throws {
+        let free1 = try XCTUnwrap(URL(string: "https://store.is.autonavi.com/showpic/expired-free-1.jpg"))
+        let free2 = try XCTUnwrap(URL(string: "https://store.is.autonavi.com/showpic/healthy-free-2.jpg"))
+        let item1 = LivePlaceDetailGallery.PhotoItem(id: free1.absoluteString, kind: .remote(free1), requiresGoogleAttribution: false)
+        let item2 = LivePlaceDetailGallery.PhotoItem(id: free2.absoluteString, kind: .remote(free2), requiresGoogleAttribution: false)
+
+        // Single healthy free photo -> no fallback hydration
+        XCTAssertFalse(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1], failedItemIDs: [], alreadyTriggered: false))
+        // Single free photo fails -> triggers bounded fallback hydration
+        XCTAssertTrue(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1], failedItemIDs: [item1.id], alreadyTriggered: false))
+        // Already triggered -> never loops
+        XCTAssertFalse(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1], failedItemIDs: [item1.id], alreadyTriggered: true))
+        // Multi-photo gallery with one surviving photo -> does not trigger fallback
+        XCTAssertFalse(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1, item2], failedItemIDs: [item1.id], alreadyTriggered: false))
+        // Multi-photo gallery where all fail -> triggers fallback once
+        XCTAssertTrue(LivePlaceDetailGallery.shouldTriggerFallbackHydration(items: [item1, item2], failedItemIDs: [item1.id, item2.id], alreadyTriggered: false))
+    }
+}
 #endif

@@ -5254,6 +5254,7 @@ final class MapViewModel: ObservableObject {
             self.places[index].bookingUrl = self.places[index].bookingUrl ?? enriched.bookingUrl
             self.places[index].bookingProvider = self.places[index].bookingProvider ?? enriched.bookingProvider
             self.places[index].hoursRefreshedAt = enriched.hoursRefreshedAt ?? self.places[index].hoursRefreshedAt
+            self.places[index].enrichedAt = enriched.enrichedAt ?? self.places[index].enrichedAt
             let updated = self.places[index]
             if self.selectedPlace?.id == id { self.selectedPlace = updated }
             guard self.usesRemotePersistence else {
@@ -5305,6 +5306,7 @@ final class MapViewModel: ObservableObject {
         merged.bookingUrl = merged.bookingUrl ?? updatedPlace.bookingUrl
         merged.bookingProvider = merged.bookingProvider ?? updatedPlace.bookingProvider
         merged.hoursRefreshedAt = updatedPlace.hoursRefreshedAt ?? merged.hoursRefreshedAt
+        merged.enrichedAt = updatedPlace.enrichedAt ?? merged.enrichedAt
 
         selectedPlace = merged
         if let index = places.firstIndex(where: { $0.id == place.id }) {

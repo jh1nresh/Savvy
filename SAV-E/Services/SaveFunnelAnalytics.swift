@@ -16,8 +16,27 @@ import Foundation
 /// - Dispatches asynchronously with a short timeout; offline/server/config failures are silently ignored.
 nonisolated enum SaveFunnelEvent: Equatable, Sendable {
     case appFirstOpen
-    case onboardingCompleted
+    case onboardingCompleted(sourceApp: String? = nil, backlogTier: String? = nil)
     case firstPlaceSaved(source: String? = nil)
+
+    /// Backwards-compatible shorthand for call sites that omit onboarding metadata.
+    static let onboardingCompleted: SaveFunnelEvent = .onboardingCompleted(
+        sourceApp: nil,
+        backlogTier: nil
+    )
+
+    private static let allowedOnboardingSourceApps: Set<String> = [
+        "instagram",
+        "threads",
+        "xiaohongshu",
+        "maps",
+    ]
+
+    private static let allowedOnboardingBacklogTiers: Set<String> = [
+        "under20",
+        "twentyToHundred",
+        "hundredPlus",
+    ]
     case paywallViewed(
         trigger: String,
         savedPlaceCount: Int? = nil,
@@ -67,8 +86,23 @@ nonisolated enum SaveFunnelEvent: Equatable, Sendable {
 
     var properties: [String: SaveFunnelPropertyValue] {
         switch self {
-        case .appFirstOpen, .onboardingCompleted:
+        case .appFirstOpen:
             return [:]
+        case .onboardingCompleted(let sourceApp, let backlogTier):
+            var props: [String: SaveFunnelPropertyValue] = [:]
+            if let sanitizedSource = Self.sanitizeAllowlisted(
+                sourceApp,
+                allowed: Self.allowedOnboardingSourceApps
+            ) {
+                props["source_app"] = .string(sanitizedSource)
+            }
+            if let sanitizedBacklog = Self.sanitizeAllowlisted(
+                backlogTier,
+                allowed: Self.allowedOnboardingBacklogTiers
+            ) {
+                props["backlog_tier"] = .string(sanitizedBacklog)
+            }
+            return props
         case .firstPlaceSaved(let source):
             if let sanitized = Self.sanitize(source) {
                 return ["source": .string(sanitized)]
@@ -122,6 +156,11 @@ nonisolated enum SaveFunnelEvent: Equatable, Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !collapsed.isEmpty else { return nil }
         return String(collapsed.prefix(128))
+    }
+
+    private static func sanitizeAllowlisted(_ raw: String?, allowed: Set<String>) -> String? {
+        guard let sanitized = sanitize(raw), allowed.contains(sanitized) else { return nil }
+        return sanitized
     }
 }
 

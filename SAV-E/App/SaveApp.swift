@@ -477,9 +477,9 @@ nonisolated enum SavvyOnboardingStarterStore {
     }
 }
 
-/// Pure routing contract for the `03-oneline.mp4` welcome -> sign-in flow.
+/// Pure routing contract for the unauthenticated onboarding -> sign-in flow.
 /// Signed-in accounts bypass this entirely; unauthenticated users land on the
-/// One-Line welcome screen first and advance directly to `SignInView` on "Get started".
+/// 3-step real-photo `OnboardingView` first and advance to `SignInView` upon completion.
 nonisolated enum SavvyUnauthenticatedEntryRoute: Equatable, Sendable {
     case oneLineWelcome
     case signIn(canGoBackToWelcome: Bool)
@@ -520,6 +520,116 @@ nonisolated enum SavvyUnauthenticatedEntryRoute: Equatable, Sendable {
     }
 }
 
+/// Authoritative entitlement snapshot used to gate the one-time post-onboarding
+/// paywall so returning Pro accounts are never ambushed before server verification.
+nonisolated struct SavvyPostOnboardingEntitlementSnapshot: Equatable, Sendable {
+    let hasAuthoritativeTier: Bool
+    let tier: SaveProTier
+    let storeKitVerifiedTier: SaveProTier?
+    let isRefreshing: Bool
+
+    var hasProAccess: Bool {
+        tier.allowsUnlimitedSavedPlaces
+            || (storeKitVerifiedTier?.allowsUnlimitedSavedPlaces ?? false)
+    }
+}
+
+nonisolated enum SavvyPostOnboardingPaywallDecision: Equatable, Sendable {
+    case present
+    case deferUntilReady
+    case suppressPermanently
+}
+
+/// Race-free post-onboarding paywall gate: never presents until BOTH
+/// `AccountSessionGate` has verified the active session AND `SaveEntitlementStore.refresh()`
+/// has resolved an authoritative `.free` verdict for that session.
+@MainActor
+enum SavvyPostOnboardingPaywallGate {
+    static func evaluate(
+        isAuthenticated: Bool,
+        isAccountVerified: Bool,
+        isReviewerDemo: Bool,
+        isReplay: Bool = false,
+        hasSeenOnboardingPaywall: Bool,
+        pendingPostOnboardingPaywall: Bool,
+        savedPlaceCount: Int,
+        previousSavedPlaceCount: Int,
+        entitlement: SavvyPostOnboardingEntitlementSnapshot
+    ) -> SavvyPostOnboardingPaywallDecision {
+        guard isAuthenticated, !isReviewerDemo else {
+            return .deferUntilReady
+        }
+        if isReplay || hasSeenOnboardingPaywall || !pendingPostOnboardingPaywall {
+            return .suppressPermanently
+        }
+        if previousSavedPlaceCount > 0 || entitlement.hasProAccess {
+            return .suppressPermanently
+        }
+        guard isAccountVerified else {
+            return .deferUntilReady
+        }
+        guard entitlement.hasAuthoritativeTier, !entitlement.isRefreshing else {
+            return .deferUntilReady
+        }
+        let isPro = entitlement.hasProAccess
+        guard SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
+            hasSeenOnboardingPaywall: hasSeenOnboardingPaywall,
+            isReplay: isReplay,
+            isAuthenticated: isAuthenticated,
+            savedPlaceCount: savedPlaceCount,
+            previousSavedPlaceCount: previousSavedPlaceCount,
+            isPro: isPro
+        ) else {
+            return .deferUntilReady
+        }
+        return .present
+    }
+
+    static func resolve(
+        isAuthenticated: Bool,
+        isAccountVerified: Bool,
+        isReviewerDemo: Bool,
+        isReplay: Bool = false,
+        hasSeenOnboardingPaywall: Bool,
+        pendingPostOnboardingPaywall: Bool,
+        savedPlaceCount: Int,
+        previousSavedPlaceCount: Int,
+        isSessionStillCurrent: () -> Bool = { true },
+        readEntitlement: () -> SavvyPostOnboardingEntitlementSnapshot,
+        refreshEntitlement: () async -> Void
+    ) async -> SavvyPostOnboardingPaywallDecision {
+        let before = readEntitlement()
+        if isReplay || hasSeenOnboardingPaywall || !pendingPostOnboardingPaywall
+            || previousSavedPlaceCount > 0 || before.hasProAccess {
+            return .suppressPermanently
+        }
+        guard isAuthenticated, !isReviewerDemo, isAccountVerified else {
+            return .deferUntilReady
+        }
+        if !before.hasAuthoritativeTier {
+            if before.isRefreshing {
+                return .deferUntilReady
+            }
+            await refreshEntitlement()
+        }
+        guard isSessionStillCurrent() else {
+            return .deferUntilReady
+        }
+        let after = readEntitlement()
+        return evaluate(
+            isAuthenticated: isAuthenticated,
+            isAccountVerified: isAccountVerified,
+            isReviewerDemo: isReviewerDemo,
+            isReplay: isReplay,
+            hasSeenOnboardingPaywall: hasSeenOnboardingPaywall,
+            pendingPostOnboardingPaywall: pendingPostOnboardingPaywall,
+            savedPlaceCount: savedPlaceCount,
+            previousSavedPlaceCount: previousSavedPlaceCount,
+            entitlement: after
+        )
+    }
+}
+
 /// Cross-surface notification contract for user-confirmed place saves so the
 /// root app shell can defer the one-time onboarding Pro offer until the user's
 /// first real save finishes and active save sheets have dismissed.
@@ -550,6 +660,8 @@ struct SaveApp: App {
     @AppStorage("savvy.hasSeenOnboardingPaywall") private var hasSeenOnboardingPaywall = false
     @AppStorage("savvy.pendingPostOnboardingPaywall") private var pendingPostOnboardingPaywall = false
     @State private var postOnboardingPaywallReadyToPresent = false
+    @State private var pendingPostOnboardingSavedCounts: (saved: Int, previous: Int)?
+    @State private var isEvaluatingPostOnboardingPaywall = false
     @State private var showsPostOnboardingPaywall = false
     @AppStorage(
         "pendingFriendShareURL",
@@ -637,6 +749,7 @@ struct SaveApp: App {
                 UserDefaults.standard.removeObject(forKey: "savvy.pendingPostOnboardingPaywall")
                 UserDefaults.standard.removeObject(forKey: "pendingOnboardingClue")
                 UserDefaults.standard.removeObject(forKey: "pendingOnboardingClueOwnerID")
+                OnboardingBacklogTier.clear()
                 SavvyOnboardingStarterStore.clear()
                 ClipAppleAccountStore.clear()
             }
@@ -654,6 +767,7 @@ struct SaveApp: App {
                 UserDefaults.standard.removeObject(forKey: "savvy.pendingPostOnboardingPaywall")
                 UserDefaults.standard.removeObject(forKey: "pendingOnboardingClue")
                 UserDefaults.standard.removeObject(forKey: "pendingOnboardingClueOwnerID")
+                OnboardingBacklogTier.clear()
                 SavvyOnboardingStarterStore.clear()
                 ClipAppleAccountStore.clear()
             }
@@ -696,6 +810,14 @@ struct SaveApp: App {
             if phase == .active {
                 languageSettings.refreshSystemLanguage()
                 schedulePostOnboardingPaywallPresentationIfReady()
+                if !SavvyPendingTrialReminderIntentStore.hasActiveForegroundPaywallHost {
+                    let activeOwner = SaveEntitlementSession.current.owner
+                    Task {
+                        _ = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded(
+                            owner: activeOwner
+                        )
+                    }
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
@@ -792,6 +914,9 @@ struct SaveApp: App {
             .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.chromeDidClear)) { _ in
                 schedulePostOnboardingPaywallPresentationIfReady()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .saveEntitlementDidRefresh)) { _ in
+                schedulePostOnboardingPaywallPresentationIfReady()
+            }
             .fullScreenCover(isPresented: $showsPostOnboardingPaywall) {
                 SavvyPaywallView(
                     trigger: .onboardingOffer,
@@ -817,12 +942,16 @@ struct SaveApp: App {
                 onVerificationChanged: updateVerifiedAccount
             )
             .environmentObject(authService)
-            .onAppear(perform: syncAuthenticatedFunnel)
-        } else if shouldShowOneLineWelcome {
-            SavvyOneLineOpeningView(
-                showsGetStartedCTA: true,
-                onGetStarted: {
-                    SaveFunnelAnalytics.shared.track(.onboardingCompleted)
+            .onAppear(perform: syncAuthenticatedFunnelAndOnboardingPaywall)
+        } else if shouldShowOnboarding {
+            OnboardingView(
+                isReplay: false,
+                showsProPreviewOption: false,
+                onRequestPaywall: {},
+                onComplete: { clue in
+                    if let clue {
+                        storeUnclaimedOnboardingClue(clue)
+                    }
                     withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.28)) {
                         hasCompletedOnboarding = true
                         hasCompletedOneLineWelcome = true
@@ -861,7 +990,7 @@ struct SaveApp: App {
         }
     }
 
-    private var shouldShowOneLineWelcome: Bool {
+    private var shouldShowOnboarding: Bool {
 #if DEBUG
         let forceOnboarding = forceOnboardingForUITests
 #else
@@ -988,6 +1117,7 @@ struct SaveApp: App {
         verifiedAccountGeneration = verifiedGeneration
         if verifiedGeneration != nil {
             processDeferredAccountURLIfVerified()
+            syncAuthenticatedFunnelAndOnboardingPaywall()
             Task {
                 await SavePushTokenCoordinator.shared.requestAuthorizationAndRegisterIfNeeded()
                 await SavePushTokenCoordinator.shared.syncIfAuthenticated(service: supabaseService)
@@ -1006,9 +1136,11 @@ struct SaveApp: App {
         let currentUserId = authService.currentUserId
         lastAccountUserId = currentUserId
         postOnboardingPaywallReadyToPresent = false
+        pendingPostOnboardingSavedCounts = nil
+        isEvaluatingPostOnboardingPaywall = false
         SaveNearbyWakeupManager.shared.handleAccountChange(currentUserId: currentUserId)
-        syncAuthenticatedFunnel()
         verifiedAccountGeneration = nil
+        syncAuthenticatedFunnelAndOnboardingPaywall()
         accountScopedURLProcessingID = nil
         if let ownerGeneration = deferredAccountScopedLink?.ownerGeneration,
            ownerGeneration != generation {
@@ -1037,7 +1169,8 @@ struct SaveApp: App {
         ClipPlaceHandoff.resetPlaceHandoffOnAccountChange()
     }
 
-    private func syncAuthenticatedFunnel() {
+    @MainActor
+    private func syncAuthenticatedFunnelAndOnboardingPaywall() {
         guard case .authenticated = authService.authState,
               let userId = authService.currentUserId else {
             SaveFunnelAnalytics.shared.setActiveAccountID(nil)
@@ -1048,11 +1181,21 @@ struct SaveApp: App {
         } else {
             SaveFunnelAnalytics.shared.setActiveAccountID(nil)
         }
+        guard isCurrentAccountVerified, !authService.isReviewerDemo else { return }
+        schedulePostOnboardingPaywallPresentationIfReady()
+    }
+
+    private var currentEntitlementSnapshot: SavvyPostOnboardingEntitlementSnapshot {
+        SavvyPostOnboardingEntitlementSnapshot(
+            hasAuthoritativeTier: SaveEntitlementStore.shared.hasAuthoritativeSavedPlaceTier,
+            tier: SaveEntitlementStore.shared.tier,
+            storeKitVerifiedTier: SaveStoreKitService.shared.serverVerifiedTier,
+            isRefreshing: SaveEntitlementStore.shared.isRefreshing
+        )
     }
 
     private var currentUserHasProAccess: Bool {
-        SaveEntitlementStore.shared.tier.allowsUnlimitedSavedPlaces
-            || (SaveStoreKitService.shared.serverVerifiedTier?.allowsUnlimitedSavedPlaces ?? false)
+        currentEntitlementSnapshot.hasProAccess
     }
 
     private var hasActiveWindowModalPresentation: Bool {
@@ -1080,6 +1223,7 @@ struct SaveApp: App {
         let isPro = currentUserHasProAccess
         if isPro || payload.previousSavedPlaceCount > 0 {
             pendingPostOnboardingPaywall = false
+            pendingPostOnboardingSavedCounts = nil
             return
         }
         guard SavvyUnauthenticatedEntryRoute.shouldPresentPostOnboardingPaywall(
@@ -1092,40 +1236,79 @@ struct SaveApp: App {
         ) else {
             return
         }
+        pendingPostOnboardingSavedCounts = (
+            saved: payload.savedPlaceCount,
+            previous: payload.previousSavedPlaceCount
+        )
         postOnboardingPaywallReadyToPresent = true
         schedulePostOnboardingPaywallPresentationIfReady()
     }
 
     @MainActor
     private func schedulePostOnboardingPaywallPresentationIfReady() {
-        guard postOnboardingPaywallReadyToPresent else { return }
+        guard postOnboardingPaywallReadyToPresent, !isEvaluatingPostOnboardingPaywall else { return }
         Task { @MainActor in
             await Task.yield()
-            presentPostOnboardingPaywallIfReady()
+            await presentPostOnboardingPaywallIfReady()
         }
     }
 
     @MainActor
-    private func presentPostOnboardingPaywallIfReady() {
-        guard postOnboardingPaywallReadyToPresent,
+    private func presentPostOnboardingPaywallIfReady() async {
+        guard !isEvaluatingPostOnboardingPaywall,
+              postOnboardingPaywallReadyToPresent,
               pendingPostOnboardingPaywall,
               !hasSeenOnboardingPaywall,
               !showsPostOnboardingPaywall,
               !authService.isReviewerDemo,
               scenePhase == .active,
-              case .authenticated = authService.authState else {
-            return
-        }
-        if currentUserHasProAccess {
-            postOnboardingPaywallReadyToPresent = false
-            pendingPostOnboardingPaywall = false
+              case .authenticated = authService.authState,
+              isCurrentAccountVerified,
+              let counts = pendingPostOnboardingSavedCounts else {
             return
         }
         guard !hasActiveWindowModalPresentation else { return }
-        postOnboardingPaywallReadyToPresent = false
-        pendingPostOnboardingPaywall = false
-        hasSeenOnboardingPaywall = true
-        showsPostOnboardingPaywall = true
+
+        let expectedGeneration = authService.sessionGeneration
+        isEvaluatingPostOnboardingPaywall = true
+        defer { isEvaluatingPostOnboardingPaywall = false }
+
+        let decision = await SavvyPostOnboardingPaywallGate.resolve(
+            isAuthenticated: true,
+            isAccountVerified: isCurrentAccountVerified,
+            isReviewerDemo: authService.isReviewerDemo,
+            isReplay: false,
+            hasSeenOnboardingPaywall: hasSeenOnboardingPaywall,
+            pendingPostOnboardingPaywall: pendingPostOnboardingPaywall,
+            savedPlaceCount: counts.saved,
+            previousSavedPlaceCount: counts.previous,
+            isSessionStillCurrent: {
+                authService.sessionGeneration == expectedGeneration && isCurrentAccountVerified
+            },
+            readEntitlement: { currentEntitlementSnapshot },
+            refreshEntitlement: { await SaveEntitlementStore.shared.refresh() }
+        )
+
+        switch decision {
+        case .present:
+            guard scenePhase == .active,
+                  !hasSeenOnboardingPaywall,
+                  !showsPostOnboardingPaywall,
+                  !hasActiveWindowModalPresentation else {
+                return
+            }
+            postOnboardingPaywallReadyToPresent = false
+            pendingPostOnboardingSavedCounts = nil
+            pendingPostOnboardingPaywall = false
+            hasSeenOnboardingPaywall = true
+            showsPostOnboardingPaywall = true
+        case .suppressPermanently:
+            postOnboardingPaywallReadyToPresent = false
+            pendingPostOnboardingSavedCounts = nil
+            pendingPostOnboardingPaywall = false
+        case .deferUntilReady:
+            break
+        }
     }
 
     private func storeUnclaimedOnboardingClue(_ clue: String) {
@@ -2155,7 +2338,7 @@ private struct AccountAccessView: View {
 
             VStack(spacing: 22) {
                 Image(systemName: icon)
-                    .font(.system(size: 32, weight: .semibold))
+                    .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(AuthEditsPalette.ink)
                     .frame(width: 72, height: 72)
                     .background(AuthEditsPalette.field, in: Circle())
@@ -2163,11 +2346,11 @@ private struct AccountAccessView: View {
 
                 VStack(spacing: 8) {
                     Text(title)
-                        .font(.system(size: 22, weight: .bold))
+                        .font(.title2.weight(.bold))
                         .foregroundStyle(AuthEditsPalette.ink)
                         .multilineTextAlignment(.center)
                     Text(message)
-                        .font(.system(size: 15))
+                        .font(.subheadline)
                         .foregroundStyle(AuthEditsPalette.muted)
                         .multilineTextAlignment(.center)
                         .lineSpacing(3)
@@ -2179,7 +2362,7 @@ private struct AccountAccessView: View {
                         run(primaryAction)
                     } label: {
                         Text(primaryTitle)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.callout.weight(.semibold))
                             .foregroundStyle(Color.white)
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 50)
@@ -2195,7 +2378,7 @@ private struct AccountAccessView: View {
                             run(secondaryAction)
                         } label: {
                             Text(secondaryTitle)
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.callout.weight(.semibold))
                                 .foregroundStyle(AuthEditsPalette.ink)
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 50)
@@ -2216,7 +2399,7 @@ private struct AccountAccessView: View {
                             tertiaryAction()
                         } label: {
                             Text(tertiaryTitle)
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(AuthEditsPalette.muted)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
@@ -2433,6 +2616,7 @@ struct SavvyOneLineOpeningView: View {
 
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title2) private var waypointEmojiFontSize: CGFloat = 22
     @State private var animationStartDate: Date? = nil
     @State private var animationCompleted = false
     @State private var showsLanguageSheet = false
@@ -2552,7 +2736,7 @@ struct SavvyOneLineOpeningView: View {
                                         .scaleEffect(x: wp.flipped ? -1 : 1, y: 1)
                                 } else if let emoji = wp.emoji {
                                     Text(emoji)
-                                        .font(.system(size: 22))
+                                        .font(.system(size: waypointEmojiFontSize))
                                         .frame(width: 44, height: 44)
                                         .background(Color.white, in: Circle())
                                         .overlay(Circle().stroke(AuthEditsPalette.ink, lineWidth: 1.8))
@@ -2586,7 +2770,7 @@ struct SavvyOneLineOpeningView: View {
 
                             if showsGetStartedCTA {
                                 Text(taglineText)
-                                    .font(.system(size: 15, weight: .medium))
+                                    .font(.subheadline.weight(.medium))
                                     .foregroundStyle(AuthEditsPalette.muted)
                                     .multilineTextAlignment(.center)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -2597,11 +2781,26 @@ struct SavvyOneLineOpeningView: View {
                         }
                         .position(x: w * 0.50, y: h * 0.49)
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard showsGetStartedCTA, !animationCompleted else { return }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                            animationCompleted = true
+                    .overlay {
+                        if showsGetStartedCTA && !animationCompleted {
+                            Button {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                                    animationCompleted = true
+                                }
+                            } label: {
+                                Color.clear
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(languageSettings.localized(
+                                english: "Skip intro animation",
+                                traditionalChinese: "略過開場動畫",
+                                simplifiedChinese: "跳过开场动画",
+                                japanese: "イントロアニメーションをスキップ",
+                                korean: "인트로 애니메이션 건너뛰기"
+                            ))
+                            .accessibilityIdentifier("opening.skipIntro")
                         }
                     }
                 }
@@ -2613,9 +2812,9 @@ struct SavvyOneLineOpeningView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Text(getStartedTitle)
-                                .font(.system(size: 16, weight: .bold))
+                                .font(.headline)
                             Image(systemName: "arrow.right")
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.subheadline.weight(.bold))
                                 .accessibilityHidden(true)
                         }
                         .foregroundStyle(Color.white)
@@ -2644,10 +2843,10 @@ struct SavvyOneLineOpeningView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "globe")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.footnote.weight(.semibold))
                                 .accessibilityHidden(true)
                             Text(languageBadgeText)
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.caption.weight(.bold))
                         }
                         .foregroundStyle(AuthEditsPalette.ink)
                         .padding(.horizontal, 12)
@@ -2704,7 +2903,7 @@ struct SavvyOneLineOpeningView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text(languageSettings.text(.chooseLanguage))
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.title3.weight(.bold))
                         .foregroundStyle(AuthEditsPalette.ink)
                     Spacer()
                     Button {
@@ -2712,7 +2911,7 @@ struct SavvyOneLineOpeningView: View {
                         showsLanguageSheet = false
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.footnote.weight(.bold))
                             .foregroundStyle(AuthEditsPalette.ink)
                             .frame(width: 36, height: 36)
                             .background(AuthEditsPalette.field, in: Circle())
@@ -2738,11 +2937,11 @@ struct SavvyOneLineOpeningView: View {
                     } label: {
                         HStack {
                             Text(choice.displayName(language: languageSettings.language))
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.callout.weight(.semibold))
                                 .foregroundStyle(AuthEditsPalette.ink)
                             Spacer()
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 20, weight: .semibold))
+                                .font(.title3.weight(.semibold))
                                 .foregroundStyle(selected ? AuthEditsPalette.ink : AuthEditsPalette.muted.opacity(0.45))
                         }
                         .padding(.horizontal, 16)
@@ -2801,8 +3000,8 @@ private struct SavvyCutoutPhotoCard: View {
     var isFocal: Bool = false
 
     var body: some View {
-        let photoInset: CGFloat = isFocal ? 4 : 3.5
-        let bottomChin: CGFloat = isFocal ? 11 : 9
+        let photoInset: CGFloat = isFocal ? 4.5 : 4
+        let bottomChin: CGFloat = isFocal ? 13 : 10
         let innerRadius: CGFloat = isFocal ? 10 : 9
         let outerRadius: CGFloat = innerRadius + photoInset
         let photoWidth = max(1, width - photoInset * 2)
@@ -2979,6 +3178,8 @@ struct SignInView: View {
     @EnvironmentObject var authService: PrivyAuthService
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title2) private var heroTitleSize: CGFloat = 25
+    @ScaledMetric(relativeTo: .title3) private var compactHeroTitleSize: CGFloat = 22
     @State private var email = ""
     @State private var isEmailExpanded: Bool = ProcessInfo.processInfo.arguments.contains("--uitest-review-demo-offline")
     @State private var showEmailCode = false
@@ -3030,11 +3231,11 @@ struct SignInView: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         if !collapsesHeroStage {
-                            Spacer(minLength: compact ? 58 : 66)
+                            Spacer(minLength: compact ? 50 : 58)
 
                             editorialBrandStage(compact: compact)
-                                .padding(.top, compact ? 4 : 8)
-                                .padding(.bottom, compact ? 18 : 26)
+                                .padding(.top, compact ? 4 : 6)
+                                .padding(.bottom, compact ? 16 : 22)
                                 .transition(
                                     reduceMotion
                                         ? .identity
@@ -3052,7 +3253,7 @@ struct SignInView: View {
                                         japanese: "認証コードを入力",
                                         korean: "인증 코드 입력"
                                     ))
-                                        .font(.system(size: 24, weight: .bold))
+                                        .font(.title2.weight(.bold))
                                         .tracking(-0.3)
                                         .foregroundStyle(SavvyCutoutEditorialPalette.ink)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -3090,7 +3291,7 @@ struct SignInView: View {
                                         japanese: "サインイン方法に戻る",
                                         korean: "로그인 옵션으로 돌아가기"
                                     ))
-                                        .font(.system(size: 14, weight: .medium))
+                                        .font(.subheadline.weight(.medium))
                                         .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                                         .frame(maxWidth: .infinity, minHeight: 44)
                                 }
@@ -3103,7 +3304,7 @@ struct SignInView: View {
                                 HStack(spacing: 10) {
                                     ProgressView().tint(SavvyCutoutEditorialPalette.ink)
                                     Text(signingInLabel)
-                                        .font(.system(size: 14, weight: .medium))
+                                        .font(.subheadline.weight(.medium))
                                 }
                                 .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                                 .frame(maxWidth: .infinity)
@@ -3205,7 +3406,7 @@ struct SignInView: View {
                                 onBack()
                             } label: {
                                 Image(systemName: "chevron.left")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.callout.weight(.semibold))
                                     .foregroundStyle(SavvyCutoutEditorialPalette.ink)
                                     .frame(width: 44, height: 44)
                                     .background(SavvyCutoutEditorialPalette.canvas, in: Circle())
@@ -3262,14 +3463,14 @@ struct SignInView: View {
     }
 
     private func editorialBrandStage(compact: Bool) -> some View {
-        let sideWidth: CGFloat = compact ? 58 : 66
-        let sideHeight: CGFloat = compact ? 70 : 80
-        let centerWidth: CGFloat = compact ? 68 : 78
-        let centerHeight: CGFloat = compact ? 82 : 94
-        let sideOffset: CGFloat = compact ? 54 : 62
+        let sideWidth: CGFloat = compact ? 68 : 78
+        let sideHeight: CGFloat = compact ? 84 : 96
+        let centerWidth: CGFloat = compact ? 82 : 96
+        let centerHeight: CGFloat = compact ? 100 : 116
+        let sideOffset: CGFloat = compact ? 64 : 74
 
         return VStack(spacing: compact ? 16 : 20) {
-            // Fanned Polaroid-style saved place cards echoing Savvy's editorial gallery language.
+            // Elevated fanned real-photo Polaroids echoing Savvy's editorial onboarding wall.
             ZStack {
                 SavvyCutoutPhotoCard(
                     source: .catalog("OnboardingExampleNanxiang"),
@@ -3278,7 +3479,7 @@ struct SignInView: View {
                     height: sideHeight,
                     rotationDegrees: -9
                 )
-                .offset(x: -sideOffset, y: 7)
+                .offset(x: -sideOffset, y: 8)
                 .zIndex(1)
 
                 SavvyCutoutPhotoCard(
@@ -3288,7 +3489,7 @@ struct SignInView: View {
                     height: sideHeight,
                     rotationDegrees: 9
                 )
-                .offset(x: sideOffset, y: 7)
+                .offset(x: sideOffset, y: 8)
                 .zIndex(1)
 
                 SavvyCutoutPhotoCard(
@@ -3302,7 +3503,7 @@ struct SignInView: View {
                 .offset(y: -3)
                 .zIndex(2)
             }
-            .frame(height: compact ? 92 : 106)
+            .frame(height: compact ? 112 : 128)
 
             VStack(spacing: 7) {
                 Text(languageSettings.localized(
@@ -3312,7 +3513,7 @@ struct SignInView: View {
                     japanese: "また行きたい場所を、ぜんぶ残そう",
                     korean: "다시 가고 싶은 모든 장소를 남겨 두세요"
                 ))
-                .font(.system(size: compact ? 22 : 25, weight: .bold))
+                .font(.system(size: compact ? compactHeroTitleSize : heroTitleSize, weight: .bold))
                 .tracking(-0.4)
                 .foregroundStyle(SavvyCutoutEditorialPalette.ink)
                 .multilineTextAlignment(.center)
@@ -3326,7 +3527,7 @@ struct SignInView: View {
                     japanese: "保存した場所・チェックイン・旅を全端末で同期。",
                     korean: "저장한 장소, 체크인, 여행을 기기 간 동기화해요."
                 ))
-                .font(.system(size: compact ? 13.5 : 14, weight: .regular))
+                .font(compact ? .footnote : .subheadline)
                 .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
@@ -3350,7 +3551,7 @@ struct SignInView: View {
                 japanese: "または",
                 korean: "또는"
             ))
-            .font(.system(size: 12, weight: .medium))
+            .font(.caption.weight(.medium))
             .foregroundStyle(SavvyCutoutEditorialPalette.struck)
             Rectangle()
                 .fill(SavvyCutoutEditorialPalette.hairline)
@@ -3362,7 +3563,7 @@ struct SignInView: View {
 
     private var legalFooter: some View {
         Text(legalFooterAttributedText)
-            .font(.system(size: 12, weight: .regular))
+            .font(.caption)
             .foregroundStyle(SavvyCutoutEditorialPalette.struck)
             .tint(SavvyCutoutEditorialPalette.muted)
             .multilineTextAlignment(.center)
@@ -3480,7 +3681,7 @@ struct SignInView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .font(.system(size: 16, weight: .semibold))
+            .font(.callout.weight(.semibold))
             .foregroundStyle(SavvyCutoutEditorialPalette.ink)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -3512,7 +3713,7 @@ struct SignInView: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "envelope")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                         Text(languageSettings.localized(
                             english: "Continue with Email",
@@ -3521,11 +3722,11 @@ struct SignInView: View {
                             japanese: "メールで続ける",
                             korean: "이메일로 계속하기"
                         ))
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(SavvyCutoutEditorialPalette.ink)
                         Spacer(minLength: 8)
                         Image(systemName: isEmailExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                     }
                     .padding(.horizontal, 16)
@@ -3558,7 +3759,7 @@ struct SignInView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(SavvyCutoutEditorialPalette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
@@ -3674,7 +3875,7 @@ private struct SignInInputRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(AuthEditsPalette.muted))
-                .font(.system(size: 16))
+                .font(.body)
                 .keyboardType(keyboardType)
                 .textContentType(keyboardType == .emailAddress ? .emailAddress : .oneTimeCode)
                 .textInputAutocapitalization(.never)
@@ -3714,7 +3915,7 @@ private struct SignInInputRow: View {
                 action()
             } label: {
                 Text(buttonTitle)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(isDisabled ? AuthEditsPalette.muted : Color.white)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, minHeight: 50)

@@ -80,6 +80,8 @@ const ALLOWED_PROPERTY_VALIDATORS: Record<string, PropertyValidator> = {
 
   // iOS funnel properties
   source: boundedString(/^[a-z0-9_]{1,40}$/, 40),
+  source_app: boundedString(/^(?:instagram|threads|xiaohongshu|maps)$/, 24),
+  backlog_tier: boundedString(/^(?:under20|twentyToHundred|hundredPlus)$/, 24),
   trigger: normalizePaywallTrigger,
   saved_place_count: nonNegativeInt,
   free_limit: nonNegativeInt,

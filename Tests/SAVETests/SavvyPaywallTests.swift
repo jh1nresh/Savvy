@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 import XCTest
 @testable import SAVE
 
@@ -187,8 +188,14 @@ final class SavvyPaywallTests: XCTestCase {
         )
         XCTAssertEqual(limitVM.headline(language: .english), "Save every place you love")
         XCTAssertEqual(limitVM.headline(language: .traditionalChinese), "想去的地方，全部存下")
-        XCTAssertEqual(limitVM.subtitle(language: .english), "You've saved \(limit) places. Keep going.")
-        XCTAssertEqual(limitVM.subtitle(language: .traditionalChinese), "已存 \(limit) 個地點，繼續存下去")
+        XCTAssertEqual(
+            limitVM.subtitle(language: .english),
+            "Your new spot is safely parked in To review. Upgrade to add it to your map."
+        )
+        XCTAssertEqual(
+            limitVM.subtitle(language: .traditionalChinese),
+            "新地點已安全暫存在「待確認」，升級即可加進你的地圖。"
+        )
         XCTAssertEqual(limitVM.limitBadgeText(language: .english), "\(limit) / \(limit) free places")
 
         // Fallback to freeSavedPlaceLimit if currentCount is non-positive
@@ -196,11 +203,20 @@ final class SavvyPaywallTests: XCTestCase {
             trigger: .savedPlaceLimit(currentCount: 0),
             client: MockPaywallStoreClient()
         )
-        XCTAssertEqual(zeroLimitVM.subtitle(language: .english), "You've saved \(limit) places. Keep going.")
+        XCTAssertEqual(zeroLimitVM.limitBadgeText(language: .english), "\(limit) / \(limit) free places")
+        XCTAssertEqual(
+            zeroLimitVM.subtitle(language: .english),
+            "Your new spot is safely parked in To review. Upgrade to add it to your map."
+        )
+
+        let isolatedSuite = "savvy.paywall.default.onboarding.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: isolatedSuite)!
+        defer { isolatedDefaults.removePersistentDomain(forName: isolatedSuite) }
 
         let onboardingVM = SavvyPaywallViewModel(
             trigger: .onboardingOffer,
-            client: MockPaywallStoreClient()
+            client: MockPaywallStoreClient(),
+            userDefaults: isolatedDefaults
         )
         XCTAssertNil(onboardingVM.limitBadgeText(language: .english))
         XCTAssertTrue(onboardingVM.subtitle(language: .english).contains("\(limit)"))
@@ -235,8 +251,11 @@ final class SavvyPaywallTests: XCTestCase {
 
         viewModel.selectPlan(SAVEProAccessPolicy.ProductID.monthly)
         XCTAssertEqual(viewModel.selectedPlanID, SAVEProAccessPolicy.ProductID.monthly)
-        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue")
-        XCTAssertEqual(viewModel.primaryCTATitle(language: .traditionalChinese), "繼續")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue · $6.99/mo")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .traditionalChinese), "繼續 · $6.99/月")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .simplifiedChinese), "继续 · $6.99/月")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .japanese), "続ける · $6.99/月")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .korean), "계속하기 · $6.99/월")
     }
 
     // MARK: - ViewModel State Machine Transitions
@@ -634,13 +653,23 @@ final class SavvyPaywallTests: XCTestCase {
             "savvyPaywall.purchasedDone",
             "savvyPaywall.retry",
             "savvyPaywall.legal",
-            "savvyPaywall.restore"
+            "savvyPaywall.restore",
+            "savvyPaywall.trialTimeline",
+            "savvyPaywall.trialReminderToggle"
         ] {
             XCTAssertTrue(
                 combined.contains(identifier),
                 "Paywall must expose accessibility identifier: \(identifier)"
             )
         }
+
+        // P0/P1 invariants: StoreKit 2 intro eligibility, sticky dock, numericText transition, no dead dark branches
+        XCTAssertTrue(modelsSource.contains("isEligibleForIntroOffer"))
+        XCTAssertTrue(viewSource.contains(".safeAreaInset(edge: .bottom"))
+        XCTAssertTrue(viewSource.contains(".contentTransition(.numericText())"))
+        XCTAssertTrue(componentsSource.contains(".contentTransition(.numericText())"))
+        XCTAssertFalse(viewSource.contains("colorScheme == .dark"))
+        XCTAssertFalse(componentsSource.contains("colorScheme == .dark"))
 
         // v2 Full-Bleed Editorial invariants: real photography hero, zero dark-navy banner or comparison table
         XCTAssertTrue(componentsSource.contains("OnboardingNightCafe"))
@@ -664,28 +693,54 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertTrue(annualEN.contains("7 days"))
         XCTAssertTrue(annualEN.contains(annual.displayPrice))
         XCTAssertTrue(annualEN.contains("Auto-renews"))
+        XCTAssertTrue(annualEN.contains("Payment is charged to your Apple Account."))
 
         let annualZH = SavvyPaywallRenewalCopy.disclosure(for: annual, language: .traditionalChinese)
         XCTAssertTrue(annualZH.contains("7 天"))
         XCTAssertTrue(annualZH.contains(annual.displayPrice))
+        XCTAssertTrue(annualZH.contains("款項將向你的 Apple 帳號收取。"))
 
         let monthlyEN = SavvyPaywallRenewalCopy.disclosure(for: monthly, language: .english)
         XCTAssertFalse(monthlyEN.contains("Free for"))
         XCTAssertTrue(monthlyEN.contains(monthly.displayPrice))
         XCTAssertTrue(monthlyEN.contains("month"))
+        XCTAssertTrue(monthlyEN.contains("Payment is charged to your Apple Account."))
 
-        for language in AppLanguage.allCases where language != .english {
+        let expectedAppleChargeTokens: [AppLanguage: String] = [
+            .english: "Payment is charged to your Apple Account.",
+            .traditionalChinese: "款項將向你的 Apple 帳號收取。",
+            .simplifiedChinese: "款项将向你的 Apple 账号收取。",
+            .japanese: "料金は Apple Account に請求されます。",
+            .korean: "결제는 Apple 계정으로 청구됩니다."
+        ]
+
+        for language in AppLanguage.allCases {
+            let expectedChargeToken = expectedAppleChargeTokens[language]!
             let annualText = SavvyPaywallRenewalCopy.disclosure(for: annual, language: language)
             XCTAssertTrue(annualText.contains(annual.displayPrice), "Annual disclosure missing price for \(language)")
-            XCTAssertNotEqual(annualText, annualEN, "Annual disclosure must be localized for \(language)")
+            XCTAssertTrue(annualText.contains(expectedChargeToken), "Annual disclosure missing Apple Account charge disclosure for \(language): \(annualText)")
 
             let monthlyText = SavvyPaywallRenewalCopy.disclosure(for: monthly, language: language)
             XCTAssertTrue(monthlyText.contains(monthly.displayPrice), "Monthly disclosure missing price for \(language)")
-            XCTAssertNotEqual(monthlyText, monthlyEN, "Monthly disclosure must be localized for \(language)")
+            XCTAssertTrue(monthlyText.contains(expectedChargeToken), "Monthly disclosure missing Apple Account charge disclosure for \(language): \(monthlyText)")
 
-            let timeline = SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: language)
-            XCTAssertNotNil(timeline)
-            XCTAssertNotEqual(timeline, SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english))
+            if language != .english {
+                XCTAssertNotEqual(annualText, annualEN, "Annual disclosure must be localized for \(language)")
+                XCTAssertNotEqual(monthlyText, monthlyEN, "Monthly disclosure must be localized for \(language)")
+
+                let nodes = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: annual,
+                    reminderEnabled: true,
+                    language: language
+                )
+                let enNodes = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: annual,
+                    reminderEnabled: true,
+                    language: .english
+                )
+                XCTAssertEqual(nodes.count, 3)
+                XCTAssertNotEqual(nodes.map(\.detail), enNodes.map(\.detail))
+            }
         }
 
         // Guideline 3.1.2: both trial (across durations) and non-trial disclosures must state
@@ -905,49 +960,1311 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
-    func testTrialReassuranceTimelineFormatsTruthfulAppleSettingsCancellationAcrossLocales() {
-        XCTAssertEqual(
-            SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .english),
-            "Today: Full access · Anytime: Cancel in Settings · Day 7: Renews"
-        )
-        XCTAssertEqual(
-            SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: .traditionalChinese),
-            "今天：完整解鎖 · 隨時：於設定取消 · 第 7 天：續訂"
-        )
-        XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: 0, language: .english))
-        XCTAssertNil(SavvyPaywallRenewalCopy.trialTimeline(for: -3, language: .english))
+    func testTrialTimelineNodesReflectReminderToggleAndHideWhenIneligibleAcrossLocales() {
+        let annual = Self.makeAnnualPlan()
+        let ineligibleAnnual = Self.makeAnnualPlan(isEligibleForIntroOffer: false)
+        let monthly = Self.makeMonthlyPlan()
 
-        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+        // Ineligible annual and monthly plans must produce zero timeline nodes.
         for language in AppLanguage.allCases {
-            let timeline = SavvyPaywallRenewalCopy.trialTimeline(for: 7, language: language) ?? ""
-            XCTAssertFalse(timeline.isEmpty)
+            XCTAssertTrue(
+                SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: ineligibleAnnual,
+                    reminderEnabled: true,
+                    language: language
+                ).isEmpty
+            )
+            XCTAssertTrue(
+                SavvyPaywallRenewalCopy.trialTimelineNodes(
+                    for: monthly,
+                    reminderEnabled: true,
+                    language: language
+                ).isEmpty
+            )
+        }
+
+        // When toggle is ON: 3 nodes with bell.badge.fill on Day 5 and $0 today + $39.99/yr renewal.
+        let nodesOnEN = SavvyPaywallRenewalCopy.trialTimelineNodes(
+            for: annual,
+            reminderEnabled: true,
+            language: .english
+        )
+        XCTAssertEqual(nodesOnEN.count, 3)
+        XCTAssertEqual(nodesOnEN[0].dayLabel, "Today")
+        XCTAssertEqual(nodesOnEN[0].detail, "Full access ($0 today)")
+        XCTAssertEqual(nodesOnEN[1].dayLabel, "Day 5")
+        XCTAssertEqual(nodesOnEN[1].symbol, "bell.badge.fill")
+        XCTAssertEqual(nodesOnEN[1].detail, "Trial reminder")
+        XCTAssertEqual(nodesOnEN[2].dayLabel, "Day 7")
+        XCTAssertEqual(nodesOnEN[2].detail, "Renews at $39.99/yr · Cancel anytime")
+
+        // When toggle is OFF: icon switches to calendar.badge.checkmark and NO reminder promise appears in any locale.
+        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "リマインド", "알림"]
+        for language in AppLanguage.allCases {
+            let nodesOn = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                for: annual,
+                reminderEnabled: true,
+                language: language
+            )
+            let nodesOff = SavvyPaywallRenewalCopy.trialTimelineNodes(
+                for: annual,
+                reminderEnabled: false,
+                language: language
+            )
+            XCTAssertEqual(nodesOn.count, 3)
+            XCTAssertEqual(nodesOff.count, 3)
+            XCTAssertEqual(nodesOn[1].symbol, "bell.badge.fill")
+            XCTAssertEqual(nodesOff[1].symbol, "calendar.badge.checkmark")
+            XCTAssertTrue(nodesOn[2].detail.contains(annual.displayPrice))
             for token in forbiddenReminderTokens {
                 XCTAssertFalse(
-                    timeline.localizedCaseInsensitiveContains(token),
-                    "Paywall trialTimeline must not promise unimplemented reminder (\(token)) in \(language)"
+                    nodesOff[1].detail.localizedCaseInsensitiveContains(token),
+                    "Timeline Day-5 node must not promise a reminder when toggled OFF (\(token)) in \(language): \(nodesOff[1].detail)"
                 )
             }
         }
     }
 
     @MainActor
-    func testTrialCancelReassuranceIsLocalizedAndHonestAcrossAllFiveLanguages() {
-        let english = SavvyPaywallRenewalCopy.trialCancelReassurance(language: .english)
-        XCTAssertTrue(english.localizedCaseInsensitiveContains("cancel anytime"))
-        XCTAssertTrue(english.localizedCaseInsensitiveContains("apple account settings"))
-        let forbiddenReminderTokens = ["remind", "提醒", "リマインダー", "お知らせ", "알림", "알려드릴"]
+    func testBillingReassuranceCopyIsLocalizedAndHonestAcrossAllFiveLanguages() {
+        let noPaymentEN = SavvyPaywallRenewalCopy.noPaymentDueCopy(language: .english)
+        let directEN = SavvyPaywallRenewalCopy.directBillingReassurance(language: .english)
+        XCTAssertEqual(noPaymentEN, "No payment due now")
+        XCTAssertTrue(directEN.localizedCaseInsensitiveContains("cancel anytime"))
+        XCTAssertTrue(directEN.localizedCaseInsensitiveContains("apple settings"))
+
         for language in AppLanguage.allCases {
-            let localized = SavvyPaywallRenewalCopy.trialCancelReassurance(language: language)
-            XCTAssertFalse(localized.isEmpty)
+            let noPayment = SavvyPaywallRenewalCopy.noPaymentDueCopy(language: language)
+            let direct = SavvyPaywallRenewalCopy.directBillingReassurance(language: language)
+            XCTAssertFalse(noPayment.isEmpty)
+            XCTAssertFalse(direct.isEmpty)
             if language != .english {
-                XCTAssertNotEqual(localized, english, "Trial cancel reassurance must be localized for \(language)")
+                XCTAssertNotEqual(noPayment, noPaymentEN, "No-payment copy must be localized for \(language)")
+                XCTAssertNotEqual(direct, directEN, "Direct billing reassurance must be localized for \(language)")
             }
-            for token in forbiddenReminderTokens {
-                XCTAssertFalse(
-                    localized.localizedCaseInsensitiveContains(token),
-                    "Paywall trialCancelReassurance must not promise unimplemented reminder (\(token)) in \(language)"
+        }
+    }
+
+    // MARK: - P0 Intro Offer Eligibility, Day-5 Local Notification & Backlog Personalization
+
+    @MainActor
+    func testIntroOfferIneligibilityStripsTrialAcrossPlansAndViewModel() async {
+        let format = Decimal.FormatStyle.Currency(code: "USD", locale: Locale(identifier: "en_US"))
+        let annualPrice = Decimal(string: "39.99")!
+        let monthlyPrice = Decimal(string: "6.99")!
+
+        // Property check across multiple trial durations: ineligible always resolves to nil.
+        for rawDays in [1, 3, 7, 14, 30] {
+            XCTAssertEqual(
+                SavvyPaywallPlan.resolvedFreeTrialDays(introOfferDays: rawDays, isEligibleForIntroOffer: true),
+                rawDays
+            )
+            XCTAssertNil(
+                SavvyPaywallPlan.resolvedFreeTrialDays(introOfferDays: rawDays, isEligibleForIntroOffer: false)
+            )
+
+            let ineligiblePlan = SavvyPaywallPlan.make(
+                id: SAVEProAccessPolicy.ProductID.annual,
+                price: annualPrice,
+                displayPrice: annualPrice.formatted(format),
+                formatStyle: format,
+                renewalPeriodCount: 1,
+                renewalPeriodUnit: .year,
+                freeTrialDays: rawDays,
+                isEligibleForIntroOffer: false,
+                monthlyReferencePrice: monthlyPrice
+            )
+            XCTAssertNil(ineligiblePlan.freeTrialDays)
+            XCTAssertEqual(ineligiblePlan.savingsPercent, 52)
+            XCTAssertEqual(ineligiblePlan.monthlyEquivalentPrice, "$3.33")
+        }
+
+        let ineligibleAnnual = Self.makeAnnualPlan(isEligibleForIntroOffer: false)
+        let monthly = Self.makeMonthlyPlan()
+        let client = MockPaywallStoreClient(plans: [monthly, ineligibleAnnual])
+        let viewModel = SavvyPaywallViewModel(trigger: .passport, client: client)
+
+        await viewModel.load()
+        XCTAssertEqual(viewModel.selectedPlanID, ineligibleAnnual.id)
+        XCTAssertFalse(viewModel.isSelectedPlanTrialEligible)
+        XCTAssertNil(viewModel.activeTrialDays)
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue · $39.99/yr")
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .traditionalChinese), "繼續 · $39.99/年")
+        XCTAssertFalse(viewModel.primaryCTATitle(language: .english).localizedCaseInsensitiveContains("trial"))
+
+        viewModel.selectPlan(monthly.id)
+        XCTAssertFalse(viewModel.isSelectedPlanTrialEligible)
+        XCTAssertEqual(viewModel.primaryCTATitle(language: .english), "Continue · $6.99/mo")
+    }
+
+    @MainActor
+    func testDay5TrialReminderSchedulesOnEligiblePurchaseAndCancelsOtherwise() async throws {
+        // 1. Pure notification request factory invariants across all 5 locales.
+        XCTAssertEqual(SavvyTrialReminderScheduler.reminderIdentifier, "savvy.trial.day5.reminder")
+        XCTAssertEqual(SavvyTrialReminderScheduler.reminderOffsetSeconds(for: 7), 5 * 86_400)
+        XCTAssertNil(SavvyTrialReminderScheduler.reminderOffsetSeconds(for: 0))
+        XCTAssertNil(SavvyTrialReminderScheduler.reminderOffsetSeconds(for: -7))
+        XCTAssertNil(SavvyTrialReminderScheduler.makeNotificationRequest(trialDays: 0, language: .english))
+
+        for language in AppLanguage.allCases {
+            let request = try XCTUnwrap(
+                SavvyTrialReminderScheduler.makeNotificationRequest(trialDays: 7, language: language)
+            )
+            XCTAssertEqual(request.identifier, "savvy.trial.day5.reminder")
+            let trigger = try XCTUnwrap(request.trigger as? UNTimeIntervalNotificationTrigger)
+            XCTAssertEqual(trigger.timeInterval, 5 * 86_400, accuracy: 0.01)
+            XCTAssertFalse(trigger.repeats)
+            XCTAssertFalse(request.content.title.isEmpty)
+            XCTAssertFalse(request.content.body.isEmpty)
+            XCTAssertTrue(request.content.body.contains("2"), "Body should state 2 days remaining in \(language)")
+        }
+
+        // 2. Toggle ON + trial-eligible Annual + .success -> schedules Day-5 reminder with active language.
+        let annual = Self.makeAnnualPlan()
+        let monthly = Self.makeMonthlyPlan()
+        let schedulerOn = MockTrialReminderScheduler()
+        let vmOn = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual, monthly], purchaseOutcome: .success),
+            reminderScheduler: schedulerOn
+        )
+        await vmOn.load()
+        XCTAssertTrue(vmOn.isTrialReminderEnabled, "Day-5 reminder toggle must default ON")
+        let boughtTrial = await vmOn.purchaseSelected(language: .traditionalChinese)
+        XCTAssertTrue(boughtTrial)
+        XCTAssertEqual(schedulerOn.scheduledCalls.count, 1)
+        XCTAssertEqual(schedulerOn.scheduledCalls.first?.trialDays, 7)
+        XCTAssertEqual(schedulerOn.scheduledCalls.first?.language, .traditionalChinese)
+        XCTAssertEqual(schedulerOn.cancelCalls, 0)
+
+        // 3. Toggle OFF + trial-eligible Annual + .success -> cancels pending, never schedules.
+        let schedulerOff = MockTrialReminderScheduler()
+        let vmOff = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual, monthly], purchaseOutcome: .success),
+            reminderScheduler: schedulerOff
+        )
+        await vmOff.load()
+        await vmOff.handleTrialReminderToggleChanged(false)
+        XCTAssertFalse(vmOff.isTrialReminderEnabled)
+        XCTAssertEqual(schedulerOff.cancelCalls, 1)
+        let boughtNoReminder = await vmOff.purchaseSelected(language: .english)
+        XCTAssertTrue(boughtNoReminder)
+        XCTAssertTrue(schedulerOff.scheduledCalls.isEmpty)
+        XCTAssertEqual(schedulerOff.cancelCalls, 2)
+
+        // 4. Monthly (non-trial) + toggle ON + .success -> cancels pending, never schedules.
+        let schedulerMonthly = MockTrialReminderScheduler()
+        let vmMonthly = SavvyPaywallViewModel(
+            trigger: .passport,
+            client: MockPaywallStoreClient(plans: [annual, monthly], purchaseOutcome: .success),
+            reminderScheduler: schedulerMonthly
+        )
+        await vmMonthly.load()
+        vmMonthly.selectPlan(monthly.id)
+        let boughtMonthly = await vmMonthly.purchaseSelected(language: .english)
+        XCTAssertTrue(boughtMonthly)
+        XCTAssertTrue(schedulerMonthly.scheduledCalls.isEmpty)
+        XCTAssertEqual(schedulerMonthly.cancelCalls, 1)
+
+        // 5. Ineligible Annual (freeTrialDays == nil) + toggle ON + .success -> cancels pending, never schedules.
+        let schedulerIneligible = MockTrialReminderScheduler()
+        let vmIneligible = SavvyPaywallViewModel(
+            trigger: .passport,
+            client: MockPaywallStoreClient(
+                plans: [Self.makeAnnualPlan(isEligibleForIntroOffer: false), monthly],
+                purchaseOutcome: .success
+            ),
+            reminderScheduler: schedulerIneligible
+        )
+        await vmIneligible.load()
+        let boughtIneligible = await vmIneligible.purchaseSelected(language: .english)
+        XCTAssertTrue(boughtIneligible)
+        XCTAssertTrue(schedulerIneligible.scheduledCalls.isEmpty)
+        XCTAssertEqual(schedulerIneligible.cancelCalls, 1)
+
+        // 6. Purchase cancelled / failed / pending / unavailable -> cancels pending, never schedules.
+        let nonSuccessOutcomes: [SaveStoreKitService.PurchaseOutcome] = [
+            .userCancelled,
+            .failed("Card declined"),
+            .pending,
+            .unavailable
+        ]
+        for outcome in nonSuccessOutcomes {
+            let scheduler = MockTrialReminderScheduler()
+            let vm = SavvyPaywallViewModel(
+                trigger: .passport,
+                client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: outcome),
+                reminderScheduler: scheduler
+            )
+            await vm.load()
+            let succeeded = await vm.purchaseSelected(language: .english)
+            XCTAssertFalse(succeeded)
+            XCTAssertTrue(scheduler.scheduledCalls.isEmpty, "Non-success outcome \(outcome) must never schedule a reminder")
+            XCTAssertEqual(scheduler.cancelCalls, 1, "Non-success outcome \(outcome) must cancel pending reminder")
+        }
+
+        // 7. LiveSavvyTrialReminderScheduler authorization state machine (.notDetermined, .authorized, .denied).
+        @MainActor
+        final class LiveRecorder {
+            var requestedOptions: [UNAuthorizationOptions] = []
+            var addedRequests: [UNNotificationRequest] = []
+            var removedIdentifiers: [[String]] = []
+        }
+
+        let grantedRecorder = LiveRecorder()
+        let liveNotDeterminedGranted = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .notDetermined },
+            requestAuthorization: { options in
+                grantedRecorder.requestedOptions.append(options)
+                return true
+            },
+            addRequest: { request in grantedRecorder.addedRequests.append(request) },
+            removePending: { ids in grantedRecorder.removedIdentifiers.append(ids) }
+        )
+        let scheduled = await liveNotDeterminedGranted.scheduleReminder(trialDays: 7, language: .english)
+        XCTAssertTrue(scheduled)
+        XCTAssertEqual(grantedRecorder.requestedOptions, [[.alert, .sound]])
+        XCTAssertEqual(grantedRecorder.removedIdentifiers, [["savvy.trial.day5.reminder"]])
+        XCTAssertEqual(grantedRecorder.addedRequests.count, 1)
+        XCTAssertEqual(grantedRecorder.addedRequests.first?.identifier, "savvy.trial.day5.reminder")
+
+        let deniedRecorder = LiveRecorder()
+        let liveDenied = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .denied },
+            requestAuthorization: { options in
+                deniedRecorder.requestedOptions.append(options)
+                return true
+            },
+            addRequest: { request in deniedRecorder.addedRequests.append(request) },
+            removePending: { ids in deniedRecorder.removedIdentifiers.append(ids) }
+        )
+        let deniedScheduled = await liveDenied.scheduleReminder(trialDays: 7, language: .english)
+        XCTAssertFalse(deniedScheduled)
+        XCTAssertTrue(deniedRecorder.requestedOptions.isEmpty)
+        XCTAssertTrue(deniedRecorder.addedRequests.isEmpty)
+        XCTAssertEqual(deniedRecorder.removedIdentifiers, [["savvy.trial.day5.reminder"]])
+
+        let alreadyAuthRecorder = LiveRecorder()
+        let liveAuthorized = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { options in
+                alreadyAuthRecorder.requestedOptions.append(options)
+                return true
+            },
+            addRequest: { request in alreadyAuthRecorder.addedRequests.append(request) },
+            removePending: { ids in alreadyAuthRecorder.removedIdentifiers.append(ids) }
+        )
+        let authScheduled = await liveAuthorized.scheduleReminder(trialDays: 7, language: .japanese)
+        XCTAssertTrue(authScheduled)
+        XCTAssertTrue(alreadyAuthRecorder.requestedOptions.isEmpty)
+        XCTAssertEqual(alreadyAuthRecorder.addedRequests.count, 1)
+    }
+
+    @MainActor
+    func testReminderSchedulingFailurePreservesPurchaseAndPreventsSilentAutoDismiss() async throws {
+        let suiteName = "savvy.paywall.reminder-fail.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let annual = Self.makeAnnualPlan()
+        let deniedScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .denied },
+            requestAuthorization: { _ in false },
+            addRequest: { _ in },
+            removePending: { _ in }
+        )
+        let vmDenied = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: .success),
+            reminderScheduler: deniedScheduler,
+            userDefaults: defaults
+        )
+        await vmDenied.load()
+        let succeededWhenDenied = await vmDenied.purchaseSelected(language: .english)
+        XCTAssertTrue(succeededWhenDenied, "Denied notifications must never roll back a confirmed Pro purchase")
+        XCTAssertEqual(vmDenied.state, .purchased)
+        XCTAssertTrue(vmDenied.reminderScheduleFailed)
+        XCTAssertFalse(vmDenied.shouldAutoDismissAfterPurchase)
+
+        let grantedScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { _ in true },
+            addRequest: { _ in },
+            removePending: { _ in }
+        )
+        let vmGranted = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: .success),
+            reminderScheduler: grantedScheduler,
+            userDefaults: defaults
+        )
+        await vmGranted.load()
+        let succeededWhenGranted = await vmGranted.purchaseSelected(language: .english)
+        XCTAssertTrue(succeededWhenGranted)
+        XCTAssertEqual(vmGranted.state, .purchased)
+        XCTAssertFalse(vmGranted.reminderScheduleFailed)
+        XCTAssertTrue(vmGranted.shouldAutoDismissAfterPurchase)
+    }
+
+    @MainActor
+    func testPendingPurchasePersistsReminderIntentAndSchedulesRelativeToApprovedTrialExpiration() async throws {
+        let suiteName = "savvy.paywall.pending-reminder.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let annual = Self.makeAnnualPlan()
+        let scheduler = MockTrialReminderScheduler()
+        let vm = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: .pending),
+            reminderScheduler: scheduler,
+            userDefaults: defaults,
+            currentOwner: { "owner-ask-to-buy" }
+        )
+        await vm.load()
+        let immediateResult = await vm.purchaseSelected(language: .traditionalChinese)
+        XCTAssertFalse(immediateResult)
+        XCTAssertTrue(scheduler.scheduledCalls.isEmpty)
+
+        // Pending intent is persisted with owner & language for eventual Transaction.updates approval.
+        let persisted = try XCTUnwrap(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-ask-to-buy", userDefaults: defaults)
+        )
+        XCTAssertEqual(persisted.productID, annual.id)
+        XCTAssertEqual(persisted.trialDays, 7)
+        XCTAssertEqual(persisted.language, .traditionalChinese)
+        XCTAssertEqual(persisted.owner, "owner-ask-to-buy")
+
+        // A subsequent cancelled/failed/unavailable retry attempt must NOT erase an outstanding pending intent.
+        for retryOutcome: SaveStoreKitService.PurchaseOutcome in [
+            .userCancelled,
+            .failed("Temporary error"),
+            .unavailable,
+        ] {
+            let retryVM = SavvyPaywallViewModel(
+                trigger: .onboardingOffer,
+                client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: retryOutcome),
+                reminderScheduler: scheduler,
+                userDefaults: defaults,
+                currentOwner: { "owner-ask-to-buy" }
+            )
+            await retryVM.load()
+            _ = await retryVM.purchaseSelected(language: .english)
+            XCTAssertEqual(
+                SavvyPendingTrialReminderIntentStore.load(owner: "owner-ask-to-buy", userDefaults: defaults),
+                persisted,
+                "Subsequent \(retryOutcome) must preserve pending Ask-to-Buy reminder intent"
+            )
+        }
+
+        // Another account must not consume or schedule this user's pending reminder intent.
+        let wrongOwnerFulfilled = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+            productID: annual.id,
+            owner: "owner-other",
+            expirationDate: nil,
+            userDefaults: defaults,
+            scheduler: scheduler
+        )
+        XCTAssertFalse(wrongOwnerFulfilled)
+        XCTAssertNotNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-ask-to-buy", userDefaults: defaults)
+        )
+
+        // Relative expiration math: approved 1 day into a 7-day trial (6 days remaining) -> schedules in 4 days (2 days before renewal).
+        let approvalNow = Date(timeIntervalSince1970: 1_765_400_000)
+        let expirationSixDaysOut = approvalNow.addingTimeInterval(6 * 86_400)
+        XCTAssertEqual(
+            SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                for: 7,
+                expirationDate: expirationSixDaysOut,
+                now: approvalNow
+            ) ?? -1,
+            4 * 86_400,
+            accuracy: 0.5
+        )
+        // If fewer than 2 days remain at approval time, do not schedule an already-past reminder.
+        XCTAssertNil(
+            SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                for: 7,
+                expirationDate: approvalNow.addingTimeInterval(1 * 86_400),
+                now: approvalNow
+            )
+        )
+
+        // End-to-end SaveStoreKitService.handleUpdatedTransaction wires approval -> consumes intent -> schedules relative reminder.
+        var addedRequests: [UNNotificationRequest] = []
+        let liveScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { _ in true },
+            addRequest: { request in addedRequests.append(request) },
+            removePending: { _ in }
+        )
+        let session = SaveEntitlementSession(generation: 1, owner: "owner-ask-to-buy")
+        let pro = SaveEntitlementResponse(
+            tier: "pro",
+            status: "active",
+            productID: annual.id,
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            environment: "Sandbox"
+        )
+        let storeKit = SaveStoreKitService(
+            registerTransaction: { _ in pro },
+            currentSession: { session },
+            readEntitlements: { [] },
+            observeUpdates: false,
+            now: { approvalNow },
+            userDefaults: defaults,
+            onPendingPurchaseApproved: { productID, owner, expirationDate in
+                _ = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+                    productID: productID,
+                    owner: owner,
+                    expirationDate: expirationDate,
+                    now: approvalNow,
+                    userDefaults: defaults,
+                    scheduler: liveScheduler
                 )
             }
+        )
+        storeKit.markPurchasePending(productID: annual.id, owner: "owner-ask-to-buy")
+        let approvedTx = SaveStoreTransaction(
+            productID: annual.id,
+            signedRepresentation: "signed-pending-trial-tx",
+            expirationDate: expirationSixDaysOut,
+            revocationDate: nil,
+            transactionID: 990_002,
+            originalTransactionID: 990_002,
+            finish: {}
+        )
+        await storeKit.handleUpdatedTransaction(approvedTx)
+
+        XCTAssertNil(SavvyPendingTrialReminderIntentStore.load(owner: "owner-ask-to-buy", userDefaults: defaults))
+        XCTAssertEqual(addedRequests.count, 1)
+        let trigger = try XCTUnwrap(addedRequests.first?.trigger as? UNTimeIntervalNotificationTrigger)
+        XCTAssertEqual(trigger.timeInterval, 4 * 86_400, accuracy: 1.0)
+        XCTAssertTrue(addedRequests.first?.content.title.contains("Savvy Pro") == true)
+    }
+
+    @MainActor
+    func testRetryFailedTrialReminderReschedulesRelativeToOriginalTrialDatesAfterPermissionGranted() async throws {
+        let suiteName = "savvy.paywall.retry-reminder.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var currentNow = Date(timeIntervalSince1970: 1_765_500_000)
+        let expectedTrialExpiration = currentNow.addingTimeInterval(7 * 86_400)
+        var authStatus: UNAuthorizationStatus = .denied
+        var addedRequests: [UNNotificationRequest] = []
+
+        let scheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { authStatus },
+            requestAuthorization: { _ in false },
+            addRequest: { request in addedRequests.append(request) },
+            removePending: { _ in }
+        )
+
+        let annual = Self.makeAnnualPlan()
+        let vm = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: .success),
+            reminderScheduler: scheduler,
+            userDefaults: defaults,
+            currentOwner: { "owner-settings-retry" },
+            now: { currentNow }
+        )
+        await vm.load()
+        let purchased = await vm.purchaseSelected(language: .english)
+        XCTAssertTrue(purchased)
+        XCTAssertEqual(vm.state, .purchased)
+        XCTAssertTrue(vm.reminderScheduleFailed)
+        XCTAssertFalse(vm.reminderRescheduledSucceeded)
+        XCTAssertFalse(vm.shouldAutoDismissAfterPurchase)
+        XCTAssertTrue(addedRequests.isEmpty)
+
+        // Persisted intent preserves original trial expiration for app-level foreground retry too.
+        let persisted = try XCTUnwrap(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-settings-retry", userDefaults: defaults)
+        )
+        XCTAssertTrue(persisted.awaitingNotificationPermission)
+        XCTAssertEqual(persisted.trialExpirationDate?.timeIntervalSince1970 ?? 0, expectedTrialExpiration.timeIntervalSince1970, accuracy: 0.5)
+
+        // Returning from Settings while still denied keeps retry state intact without scheduling.
+        let stillDeniedRetry = await vm.retryFailedTrialReminderIfNeeded()
+        XCTAssertFalse(stillDeniedRetry)
+        XCTAssertTrue(vm.reminderScheduleFailed)
+        XCTAssertFalse(vm.reminderRescheduledSucceeded)
+        XCTAssertTrue(addedRequests.isEmpty)
+
+        // User enables notifications in iOS Settings 1 day later and returns to Savvy -> schedules 4d out (2d before original 7d end).
+        currentNow = currentNow.addingTimeInterval(1 * 86_400)
+        authStatus = .authorized
+        let recovered = await vm.retryFailedTrialReminderIfNeeded()
+        XCTAssertTrue(recovered)
+        XCTAssertFalse(vm.reminderScheduleFailed)
+        XCTAssertTrue(vm.reminderRescheduledSucceeded)
+        XCTAssertNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-settings-retry", userDefaults: defaults)
+        )
+        XCTAssertEqual(addedRequests.count, 1)
+        let trigger = try XCTUnwrap(addedRequests.first?.trigger as? UNTimeIntervalNotificationTrigger)
+        XCTAssertEqual(trigger.timeInterval, 4 * 86_400, accuracy: 1.0)
+
+        // Standalone app-level foreground retry after paywall dismissal also respects original trial dates.
+        var appLevelRequests: [UNNotificationRequest] = []
+        let appScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { _ in true },
+            addRequest: { request in appLevelRequests.append(request) },
+            removePending: { _ in }
+        )
+        let dismissedAt = Date(timeIntervalSince1970: 1_765_600_000)
+        let originalExpiry = dismissedAt.addingTimeInterval(7 * 86_400)
+        SavvyPendingTrialReminderIntentStore.save(
+            SavvyPendingTrialReminderIntent(
+                productID: annual.id,
+                trialDays: 7,
+                languageRawValue: AppLanguage.japanese.rawValue,
+                owner: "owner-settings-retry",
+                trialExpirationDate: originalExpiry,
+                awaitingNotificationPermission: true
+            ),
+            userDefaults: defaults
+        )
+        let appRecovered = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded(
+            owner: "owner-settings-retry",
+            now: dismissedAt.addingTimeInterval(2 * 86_400),
+            userDefaults: defaults,
+            scheduler: appScheduler
+        )
+        XCTAssertTrue(appRecovered)
+        XCTAssertNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-settings-retry", userDefaults: defaults)
+        )
+        XCTAssertEqual(appLevelRequests.count, 1)
+        let appTrigger = try XCTUnwrap(appLevelRequests.first?.trigger as? UNTimeIntervalNotificationTrigger)
+        XCTAssertEqual(appTrigger.timeInterval, 3 * 86_400, accuracy: 1.0)
+    }
+
+    @MainActor
+    func testPendingReminderFulfilledDuringEntitlementReconciliationAfterSignOutAndReSignIn() async throws {
+        let suiteName = "savvy.paywall.reconcile-pending.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let annual = Self.makeAnnualPlan()
+        let approvalNow = Date(timeIntervalSince1970: 1_765_700_000)
+        let expirationSixDaysOut = approvalNow.addingTimeInterval(6 * 86_400)
+
+        // 1. User requests Ask-to-Buy trial purchase while signed in as owner-reconcile.
+        var activeSession = SaveEntitlementSession(generation: 1, owner: "owner-reconcile")
+        let vm = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: .pending),
+            reminderScheduler: MockTrialReminderScheduler(),
+            userDefaults: defaults,
+            currentOwner: { activeSession.owner }
+        )
+        await vm.load()
+        _ = await vm.purchaseSelected(language: .traditionalChinese)
+        XCTAssertNotNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-reconcile", userDefaults: defaults)
+        )
+
+        var addedRequests: [UNNotificationRequest] = []
+        let liveScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { _ in true },
+            addRequest: { request in addedRequests.append(request) },
+            removePending: { _ in }
+        )
+        let pro = SaveEntitlementResponse(
+            tier: "pro",
+            status: "active",
+            productID: annual.id,
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            environment: "Sandbox"
+        )
+        let approvedTx = SaveStoreTransaction(
+            productID: annual.id,
+            signedRepresentation: "signed-reconciled-pending-tx",
+            expirationDate: expirationSixDaysOut,
+            revocationDate: nil,
+            transactionID: 991_001,
+            originalTransactionID: 991_001,
+            finish: {}
+        )
+        var trackedCompletions: [(String, Bool, String?)] = []
+        let storeKit = SaveStoreKitService(
+            registerTransaction: { _ in pro },
+            currentSession: { activeSession },
+            readEntitlements: { [approvedTx] },
+            observeUpdates: false,
+            now: { approvalNow },
+            userDefaults: defaults,
+            onPurchaseCompletedAnalytics: { productID, isRestore, accountID in
+                trackedCompletions.append((productID, isRestore, accountID))
+            },
+            onPendingPurchaseApproved: { productID, owner, expirationDate in
+                _ = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+                    productID: productID,
+                    owner: owner,
+                    expirationDate: expirationDate,
+                    now: approvalNow,
+                    userDefaults: defaults,
+                    scheduler: liveScheduler
+                )
+            }
+        )
+        storeKit.markPurchasePending(productID: annual.id, owner: "owner-reconcile")
+
+        // 2. Transaction update arrives while user is signed out -> ignored without dropping intent.
+        activeSession = SaveEntitlementSession(generation: 2, owner: nil)
+        await storeKit.handleUpdatedTransaction(approvedTx)
+        XCTAssertTrue(addedRequests.isEmpty)
+        XCTAssertNotNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-reconcile", userDefaults: defaults)
+        )
+
+        // 3. User signs back in -> refreshEntitlements() runs reconcileEntitlements -> activates Pro & fulfills reminder!
+        activeSession = SaveEntitlementSession(generation: 3, owner: "owner-reconcile")
+        await storeKit.refreshEntitlements()
+
+        XCTAssertEqual(storeKit.serverVerifiedTier, .pro)
+        XCTAssertNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-reconcile", userDefaults: defaults)
+        )
+        XCTAssertEqual(addedRequests.count, 1)
+        let trigger = try XCTUnwrap(addedRequests.first?.trigger as? UNTimeIntervalNotificationTrigger)
+        XCTAssertEqual(trigger.timeInterval, 4 * 86_400, accuracy: 1.0)
+        XCTAssertEqual(trackedCompletions.count, 1)
+
+        // 4. Subsequent refresh does not double-schedule or double-track.
+        await storeKit.refreshEntitlements()
+        XCTAssertEqual(addedRequests.count, 1)
+        XCTAssertEqual(trackedCompletions.count, 1)
+    }
+
+    @MainActor
+    func testExpiredTrialExpirationDateReturnsNilAndClearsStaleRetryIntentWithoutRestartingClock() async throws {
+        let suiteName = "savvy.paywall.expired-trial.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now = Date(timeIntervalSince1970: 1_766_000_000)
+        let expiredDates: [Date] = [
+            now.addingTimeInterval(-3 * 86_400),
+            now.addingTimeInterval(-60),
+            now,
+            now.addingTimeInterval(60),
+        ]
+        for expired in expiredDates {
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                    for: 7,
+                    expirationDate: expired,
+                    now: now
+                ),
+                "Expired or <=60s expirationDate \(expired) must return nil instead of falling back to 5-day defaultOffset"
+            )
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.makeNotificationRequest(
+                    trialDays: 7,
+                    language: .english,
+                    expirationDate: expired,
+                    now: now
+                )
+            )
+        }
+
+        // Persisted awaiting-permission intent whose trial already expired clears without scheduling.
+        var addedRequests: [UNNotificationRequest] = []
+        let authorizedScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { _ in true },
+            addRequest: { request in addedRequests.append(request) },
+            removePending: { _ in }
+        )
+        SavvyPendingTrialReminderIntentStore.save(
+            SavvyPendingTrialReminderIntent(
+                productID: SAVEProAccessPolicy.ProductID.annual,
+                trialDays: 7,
+                languageRawValue: AppLanguage.english.rawValue,
+                owner: "owner-expired",
+                trialExpirationDate: now.addingTimeInterval(-2 * 86_400),
+                awaitingNotificationPermission: true
+            ),
+            userDefaults: defaults
+        )
+        let scheduled = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded(
+            owner: "owner-expired",
+            now: now,
+            userDefaults: defaults,
+            scheduler: authorizedScheduler
+        )
+        XCTAssertFalse(scheduled)
+        XCTAssertTrue(addedRequests.isEmpty, "Expired trial must never restart a fresh 5-day reminder clock")
+        XCTAssertNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-expired", userDefaults: defaults)
+        )
+
+        // Paid renewal expiration dates beyond the trial window (e.g. 365-day annual renewal after delayed restore)
+        // must also return nil and clear stale pending intent instead of scheduling a misleading trial reminder.
+        let paidRenewalDates: [Date] = [
+            now.addingTimeInterval(30 * 86_400),
+            now.addingTimeInterval(365 * 86_400),
+        ]
+        for paidRenewal in paidRenewalDates {
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                    for: 7,
+                    expirationDate: paidRenewal,
+                    now: now
+                ),
+                "Paid renewal expirationDate \(paidRenewal) outside trial window must return nil"
+            )
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.makeNotificationRequest(
+                    trialDays: 7,
+                    language: .english,
+                    expirationDate: paidRenewal,
+                    now: now
+                )
+            )
+        }
+        SavvyPendingTrialReminderIntentStore.save(
+            SavvyPendingTrialReminderIntent(
+                productID: SAVEProAccessPolicy.ProductID.annual,
+                trialDays: 7,
+                languageRawValue: AppLanguage.english.rawValue,
+                owner: "owner-paid-renewal"
+            ),
+            userDefaults: defaults
+        )
+        let paidFulfilled = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            owner: "owner-paid-renewal",
+            expirationDate: now.addingTimeInterval(365 * 86_400),
+            now: now,
+            userDefaults: defaults,
+            scheduler: authorizedScheduler
+        )
+        XCTAssertFalse(paidFulfilled)
+        XCTAssertTrue(addedRequests.isEmpty, "Paid annual renewal must never trigger a stale Day-5 free-trial reminder")
+        XCTAssertNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-paid-renewal", userDefaults: defaults)
+        )
+    }
+
+    @MainActor
+    func testBackendActivationFailurePreservesReminderIntentAndFulfillsOnRestoreRecovery() async throws {
+        let suiteName = "savvy.paywall.backend-fail-recovery.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let annual = Self.makeAnnualPlan()
+        let attemptNow = Date(timeIntervalSince1970: 1_766_100_000)
+        let expirationSixDaysOut = attemptNow.addingTimeInterval(6 * 86_400)
+        let session = SaveEntitlementSession(generation: 1, owner: "owner-backend-fail")
+
+        var backendAvailable = false
+        var addedRequests: [UNNotificationRequest] = []
+        let liveScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { _ in true },
+            addRequest: { request in addedRequests.append(request) },
+            removePending: { _ in }
+        )
+        let pro = SaveEntitlementResponse(
+            tier: "pro",
+            status: "active",
+            productID: annual.id,
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            environment: "Sandbox"
+        )
+        let verifiedAppleTx = SaveStoreTransaction(
+            productID: annual.id,
+            signedRepresentation: "signed-backend-failed-tx",
+            expirationDate: expirationSixDaysOut,
+            revocationDate: nil,
+            transactionID: 992_001,
+            originalTransactionID: 992_001,
+            finish: {}
+        )
+        let storeKit = SaveStoreKitService(
+            registerTransaction: { _ in
+                guard backendAvailable else { throw URLError(.notConnectedToInternet) }
+                return pro
+            },
+            currentSession: { session },
+            readEntitlements: { [verifiedAppleTx] },
+            synchronizePurchases: {},
+            purchasingAvailable: { true },
+            observeUpdates: false,
+            now: { attemptNow },
+            userDefaults: defaults,
+            onPendingPurchaseApproved: { productID, owner, expirationDate in
+                _ = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+                    productID: productID,
+                    owner: owner,
+                    expirationDate: expirationDate,
+                    now: attemptNow,
+                    userDefaults: defaults,
+                    scheduler: liveScheduler
+                )
+            }
+        )
+
+        // 1. Pre-Apple StoreKit failure (no verified transaction -> not marked pending) must NOT persist bogus reminder intent.
+        let preAppleFailVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(
+                plans: [annual],
+                purchaseOutcome: .failed("Purchase could not be completed."),
+                hasPendingPurchaseProvider: { productID, owner in
+                    owner.map { storeKit.hasPendingPurchase(productID: productID, owner: $0) } ?? false
+                }
+            ),
+            reminderScheduler: liveScheduler,
+            userDefaults: defaults,
+            currentOwner: { session.owner }
+        )
+        await preAppleFailVM.load()
+        let preApplePurchased = await preAppleFailVM.purchaseSelected(language: .english)
+        XCTAssertFalse(preApplePurchased)
+        XCTAssertFalse(storeKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
+        XCTAssertNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-backend-fail", userDefaults: defaults)
+        )
+
+        // 2. Apple verifies trial purchase, but backend activation throws -> StoreKit marks pending & VM returns .failed while preserving reminder intent.
+        let initialActivation = await storeKit.activatePurchasedTransaction(verifiedAppleTx, for: session)
+        guard case .failed = initialActivation else {
+            return XCTFail("Expected .failed when backend is unreachable, got \(initialActivation)")
+        }
+        XCTAssertTrue(storeKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
+
+        let vm = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(
+                plans: [annual],
+                purchaseOutcome: initialActivation,
+                hasPendingPurchaseProvider: { productID, owner in
+                    owner.map { storeKit.hasPendingPurchase(productID: productID, owner: $0) } ?? false
+                }
+            ),
+            reminderScheduler: liveScheduler,
+            userDefaults: defaults,
+            currentOwner: { session.owner }
+        )
+        await vm.load()
+        let purchased = await vm.purchaseSelected(language: .english)
+        XCTAssertFalse(purchased)
+        XCTAssertTrue(addedRequests.isEmpty)
+
+        let preserved = try XCTUnwrap(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-backend-fail", userDefaults: defaults)
+        )
+        XCTAssertEqual(preserved.productID, annual.id)
+        XCTAssertEqual(preserved.trialDays, 7)
+        XCTAssertEqual(preserved.owner, session.owner)
+        XCTAssertFalse(preserved.awaitingNotificationPermission)
+
+        // 3. Backend recovers -> user taps Restore Purchases -> activates Pro and fulfills reminder relative to transaction expirationDate!
+        backendAvailable = true
+        let restoreOutcome = await storeKit.restorePurchases()
+        XCTAssertEqual(restoreOutcome, .success)
+        XCTAssertEqual(storeKit.serverVerifiedTier, .pro)
+        XCTAssertFalse(storeKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
+        XCTAssertNil(
+            SavvyPendingTrialReminderIntentStore.load(owner: "owner-backend-fail", userDefaults: defaults)
+        )
+        XCTAssertEqual(addedRequests.count, 1)
+        let trigger = try XCTUnwrap(addedRequests.first?.trigger as? UNTimeIntervalNotificationTrigger)
+        XCTAssertEqual(trigger.timeInterval, 4 * 86_400, accuracy: 1.0)
+
+        // 4. Ownership conflict must NOT mark pending for the non-owning account.
+        let conflictStoreKit = SaveStoreKitService(
+            registerTransaction: { _ in throw SaveSubscriptionRegistrationError.ownershipConflict },
+            currentSession: { session },
+            readEntitlements: { [verifiedAppleTx] },
+            observeUpdates: false,
+            now: { attemptNow },
+            userDefaults: defaults
+        )
+        let conflictOutcome = await conflictStoreKit.activatePurchasedTransaction(verifiedAppleTx, for: session)
+        guard case .failed = conflictOutcome else {
+            return XCTFail("Expected .failed on ownership conflict, got \(conflictOutcome)")
+        }
+        XCTAssertFalse(conflictStoreKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
+    }
+
+    @MainActor
+    func testTrialReminderStateMachineExhaustiveCrossAccountRestoreAndConcurrentRetryMatrix() async throws {
+        let suiteName = "savvy.paywall.state-machine-matrix.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let ownerA = "owner-account-alpha"
+        let ownerB = "owner-account-beta"
+        let annual = Self.makeAnnualPlan()
+        let monthly = Self.makeMonthlyPlan()
+        let baseNow = Date(timeIntervalSince1970: 1_766_200_000)
+
+        // Key scoping invariant: distinct owners hash to distinct UserDefaults keys; signed-out fails closed.
+        let keyA = try XCTUnwrap(SavvyPendingTrialReminderIntentStore.defaultsKey(for: ownerA))
+        let keyB = try XCTUnwrap(SavvyPendingTrialReminderIntentStore.defaultsKey(for: ownerB))
+        XCTAssertNotEqual(keyA, keyB)
+        XCTAssertNil(SavvyPendingTrialReminderIntentStore.defaultsKey(for: nil))
+        XCTAssertNil(SavvyPendingTrialReminderIntentStore.defaultsKey(for: "   "))
+
+        final class RecordingScheduler: SavvyTrialReminderScheduling {
+            var calls: [(Int, AppLanguage, Date?)] = []
+            var shouldSucceed = true
+            func scheduleReminder(trialDays: Int, language: AppLanguage) async -> Bool {
+                calls.append((trialDays, language, nil))
+                return shouldSucceed
+            }
+            func scheduleReminder(trialDays: Int, language: AppLanguage, expirationDate: Date?, now: Date) async -> Bool {
+                calls.append((trialDays, language, expirationDate))
+                return shouldSucceed
+            }
+            func cancelReminder() async {}
+        }
+
+        // --- Matrix 1: Leak #1 (Foreground retry on wrong account / signed out) & Leak #2 (Restore on wrong account) ---
+        let leakScheduler = RecordingScheduler()
+        let ownerAExpiry = baseNow.addingTimeInterval(6 * 86_400)
+        SavvyPendingTrialReminderIntentStore.save(
+            SavvyPendingTrialReminderIntent(
+                productID: annual.id,
+                trialDays: 7,
+                languageRawValue: AppLanguage.japanese.rawValue,
+                owner: ownerA,
+                trialExpirationDate: ownerAExpiry,
+                awaitingNotificationPermission: true
+            ),
+            userDefaults: defaults
+        )
+
+        // Account B and signed-out foreground retries must NEVER schedule or clear Account A's intent.
+        for foreignOwner: String? in [ownerB, nil, ""] {
+            let retried = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded(
+                owner: foreignOwner,
+                now: baseNow,
+                userDefaults: defaults,
+                scheduler: leakScheduler
+            )
+            XCTAssertFalse(retried, "Foreign owner \(String(describing: foreignOwner)) must not retry Account A's reminder")
+            XCTAssertTrue(leakScheduler.calls.isEmpty)
+            XCTAssertNotNil(SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults))
+        }
+
+        // Leak #2: Account B restoring Pro must NEVER inherit Account A's failedTrialReminderRetry UI banner.
+        let accountBRestoreVM = SavvyPaywallViewModel(
+            trigger: .passport,
+            client: MockPaywallStoreClient(plans: [annual, monthly], restoreOutcome: .success),
+            reminderScheduler: leakScheduler,
+            userDefaults: defaults,
+            currentOwner: { ownerB }
+        )
+        await accountBRestoreVM.load()
+        let restoredB = await accountBRestoreVM.restorePurchases()
+        XCTAssertTrue(restoredB)
+        XCTAssertNil(accountBRestoreVM.failedTrialReminderRetry)
+        XCTAssertTrue(accountBRestoreVM.shouldAutoDismissAfterPurchase)
+        XCTAssertNotNil(SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults))
+
+        // Account A returning to foreground DOES recover its own reminder once and clears only Account A's key.
+        let retriedA = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded(
+            owner: ownerA,
+            now: baseNow,
+            userDefaults: defaults,
+            scheduler: leakScheduler
+        )
+        XCTAssertTrue(retriedA)
+        XCTAssertEqual(leakScheduler.calls.count, 1)
+        XCTAssertEqual(leakScheduler.calls.first?.1, .japanese)
+        XCTAssertNil(SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults))
+
+        // --- Matrix 2: Clobber #3 (Toggle-OFF / Monthly purchase / Pending-OFF by Account B) & Block #4 (Backend fail for Account B) ---
+        let pendingIntentA = SavvyPendingTrialReminderIntent(
+            productID: annual.id,
+            trialDays: 7,
+            languageRawValue: AppLanguage.traditionalChinese.rawValue,
+            owner: ownerA
+        )
+        SavvyPendingTrialReminderIntentStore.save(pendingIntentA, userDefaults: defaults)
+
+        // Account B flips toggle OFF -> Account A's Ask-to-Buy intent stays intact.
+        let accountBToggleVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual, monthly]),
+            reminderScheduler: leakScheduler,
+            userDefaults: defaults,
+            currentOwner: { ownerB }
+        )
+        await accountBToggleVM.load()
+        await accountBToggleVM.handleTrialReminderToggleChanged(false)
+        XCTAssertEqual(
+            SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults),
+            pendingIntentA
+        )
+
+        // Account B buys Monthly (no trial) -> Account A's Ask-to-Buy intent stays intact.
+        let accountBMonthlyVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual, monthly], purchaseOutcome: .success),
+            reminderScheduler: leakScheduler,
+            userDefaults: defaults,
+            currentOwner: { ownerB }
+        )
+        await accountBMonthlyVM.load()
+        accountBMonthlyVM.selectPlan(monthly.id)
+        _ = await accountBMonthlyVM.purchaseSelected(language: .english)
+        XCTAssertEqual(
+            SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults),
+            pendingIntentA
+        )
+
+        // Account B hits .pending with toggle OFF -> Account A's Ask-to-Buy intent stays intact.
+        let accountBPendingOffVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: .pending),
+            reminderScheduler: leakScheduler,
+            userDefaults: defaults,
+            currentOwner: { ownerB }
+        )
+        await accountBPendingOffVM.load()
+        accountBPendingOffVM.isTrialReminderEnabled = false
+        _ = await accountBPendingOffVM.purchaseSelected(language: .english)
+        XCTAssertEqual(
+            SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults),
+            pendingIntentA
+        )
+
+        // Block #4: Account B hits backend activation failure while Account A has Ask-to-Buy pending -> BOTH owners preserve independent intents!
+        let accountBBackendFailVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(
+                plans: [annual],
+                purchaseOutcome: .failed("Activation temporarily failed"),
+                hasPendingPurchaseProvider: { productID, owner in
+                    productID == annual.id && owner == ownerB
+                }
+            ),
+            reminderScheduler: leakScheduler,
+            userDefaults: defaults,
+            currentOwner: { ownerB }
+        )
+        await accountBBackendFailVM.load()
+        _ = await accountBBackendFailVM.purchaseSelected(language: .korean)
+        XCTAssertEqual(
+            SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults),
+            pendingIntentA,
+            "Account B backend failure must not overwrite Account A's Ask-to-Buy intent"
+        )
+        let savedB = try XCTUnwrap(SavvyPendingTrialReminderIntentStore.load(owner: ownerB, userDefaults: defaults))
+        XCTAssertEqual(savedB.owner, ownerB)
+        XCTAssertEqual(savedB.language, .korean)
+        XCTAssertFalse(savedB.awaitingNotificationPermission)
+
+        // --- Matrix 3: Restore with denied notifications sets shouldAutoDismissAfterPurchase == false ---
+        let deniedScheduler = LiveSavvyTrialReminderScheduler(
+            authorizationStatus: { .denied },
+            requestAuthorization: { _ in false },
+            addRequest: { _ in XCTFail("Denied permission must not add notification") },
+            removePending: { _ in }
+        )
+        let fulfilledWhileDenied = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+            productID: annual.id,
+            owner: ownerB,
+            expirationDate: baseNow.addingTimeInterval(6 * 86_400),
+            now: baseNow,
+            userDefaults: defaults,
+            scheduler: deniedScheduler
+        )
+        XCTAssertFalse(fulfilledWhileDenied)
+        let awaitingB = try XCTUnwrap(SavvyPendingTrialReminderIntentStore.load(owner: ownerB, userDefaults: defaults))
+        XCTAssertTrue(awaitingB.awaitingNotificationPermission)
+
+        let restoreDeniedVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], restoreOutcome: .success),
+            reminderScheduler: deniedScheduler,
+            userDefaults: defaults,
+            currentOwner: { ownerB },
+            now: { baseNow }
+        )
+        await restoreDeniedVM.load()
+        let restoredWithDeniedPerm = await restoreDeniedVM.restorePurchases()
+        XCTAssertTrue(restoredWithDeniedPerm)
+        XCTAssertEqual(restoreDeniedVM.state, .purchased)
+        XCTAssertTrue(restoreDeniedVM.reminderScheduleFailed)
+        XCTAssertFalse(
+            restoreDeniedVM.shouldAutoDismissAfterPurchase,
+            "Restore recovering a trial with denied notifications must NOT auto-dismiss before showing Settings banner"
+        )
+
+        // Verify SavvyPaywallView.handleRestore() guards onPurchaseSuccess with shouldAutoDismissAfterPurchase.
+        let paywallViewURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("SAV-E/Views/Paywall/SavvyPaywallView.swift")
+        let paywallViewSource = try String(contentsOf: paywallViewURL, encoding: .utf8)
+        let handleRestoreRange = try XCTUnwrap(paywallViewSource.range(of: "private func handleRestore()"))
+        let handleRestoreBody = String(paywallViewSource[handleRestoreRange.lowerBound...])
+        XCTAssertTrue(
+            handleRestoreBody.contains("if viewModel.shouldAutoDismissAfterPurchase"),
+            "SavvyPaywallView.handleRestore() must check viewModel.shouldAutoDismissAfterPurchase before calling onPurchaseSuccess"
+        )
+        XCTAssertFalse(
+            paywallViewSource.contains("willEnterForegroundNotification"),
+            "SavvyPaywallView must not attach duplicate willEnterForegroundNotification alongside scenePhase"
+        )
+
+        // --- Matrix 4: Concurrent foreground retries deduplicate to strictly 1 scheduleReminder() call ---
+        final class SuspendedRetryScheduler: SavvyTrialReminderScheduling {
+            var scheduleCount = 0
+            private var continuation: CheckedContinuation<Bool, Never>?
+            func scheduleReminder(trialDays: Int, language: AppLanguage) async -> Bool {
+                await scheduleReminder(trialDays: trialDays, language: language, expirationDate: nil, now: Date())
+            }
+            func scheduleReminder(trialDays: Int, language: AppLanguage, expirationDate: Date?, now: Date) async -> Bool {
+                scheduleCount += 1
+                return await withCheckedContinuation { cont in
+                    continuation = cont
+                }
+            }
+            func resumeAll(with value: Bool) {
+                continuation?.resume(returning: value)
+                continuation = nil
+            }
+            func cancelReminder() async {}
+        }
+
+        let suspendedScheduler = SuspendedRetryScheduler()
+        let concurrentVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(plans: [annual], restoreOutcome: .success),
+            reminderScheduler: suspendedScheduler,
+            userDefaults: defaults,
+            currentOwner: { ownerB },
+            now: { baseNow }
+        )
+        await concurrentVM.load()
+        _ = await concurrentVM.restorePurchases()
+        XCTAssertTrue(concurrentVM.reminderScheduleFailed)
+
+        let firstRetryTask = Task { await concurrentVM.retryFailedTrialReminderIfNeeded() }
+        await Task.yield()
+        let secondRetryResult = await concurrentVM.retryFailedTrialReminderIfNeeded()
+        XCTAssertFalse(secondRetryResult, "Second concurrent foreground retry must be rejected by in-flight guard")
+        XCTAssertEqual(suspendedScheduler.scheduleCount, 1)
+        suspendedScheduler.resumeAll(with: true)
+        let firstRetryResult = await firstRetryTask.value
+        XCTAssertTrue(firstRetryResult)
+        XCTAssertEqual(suspendedScheduler.scheduleCount, 1)
+        XCTAssertTrue(concurrentVM.reminderRescheduledSucceeded)
+        XCTAssertNil(SavvyPendingTrialReminderIntentStore.load(owner: ownerB, userDefaults: defaults))
+
+        // --- Matrix 5: Expired & paid-renewal dates across trialDays {1,2,3,7,14,30} never schedule ---
+        for trialDays in [1, 2, 3, 7, 14, 30] {
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                    for: trialDays,
+                    expirationDate: baseNow.addingTimeInterval(-60),
+                    now: baseNow
+                )
+            )
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                    for: trialDays,
+                    expirationDate: baseNow.addingTimeInterval(60),
+                    now: baseNow
+                )
+            )
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                    for: trialDays,
+                    expirationDate: baseNow.addingTimeInterval(365 * 86_400),
+                    now: baseNow
+                )
+            )
+        }
+        // Account A's original Ask-to-Buy intent survived the entire Account B lifecycle untouched!
+        XCTAssertEqual(
+            SavvyPendingTrialReminderIntentStore.load(owner: ownerA, userDefaults: defaults),
+            pendingIntentA
+        )
+    }
+
+    @MainActor
+    func testOnboardingBacklogTierPersonalizationAndSavedPlaceLimitReassuranceAcrossLocales() throws {
+        let suiteName = "savvy.paywall.backlog.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let limit = SAVEProAccessPolicy.freeSavedPlaceLimit
+
+        // nil / unknown raw value loads as nil
+        XCTAssertNil(SavvyOnboardingBacklogTier.load(from: defaults))
+        defaults.set("unexpectedValue", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertNil(SavvyOnboardingBacklogTier.load(from: defaults))
+        defaults.removeObject(forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+
+        let nilVM = SavvyPaywallViewModel(trigger: .onboardingOffer, client: MockPaywallStoreClient(), userDefaults: defaults)
+
+        defaults.set("under20", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertEqual(SavvyOnboardingBacklogTier.load(from: defaults), .under20)
+        let under20Headlines = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.headline(language: $0)) })
+        let under20Subtitles = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.subtitle(language: $0)) })
+
+        defaults.set("twentyToHundred", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertEqual(SavvyOnboardingBacklogTier.load(from: defaults), .twentyToHundred)
+        let midHeadlines = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.headline(language: $0)) })
+        let midSubtitles = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.subtitle(language: $0)) })
+
+        defaults.set("hundredPlus", forKey: SavvyOnboardingBacklogTier.userDefaultsKey)
+        XCTAssertEqual(SavvyOnboardingBacklogTier.load(from: defaults), .hundredPlus)
+        let highHeadlines = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.headline(language: $0)) })
+        let highSubtitles = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.subtitle(language: $0)) })
+
+        // Verify distinct, concrete backlog framing against the 15-place free cap across all 5 locales.
+        for language in AppLanguage.allCases {
+            XCTAssertTrue(under20Subtitles[language]!.contains("\(limit)"))
+            XCTAssertTrue(midHeadlines[language]!.contains("20") && midHeadlines[language]!.contains("100"))
+            XCTAssertTrue(midSubtitles[language]!.contains("\(limit)"))
+            XCTAssertTrue(highHeadlines[language]!.contains("100"))
+            XCTAssertTrue(highSubtitles[language]!.contains("100") && highSubtitles[language]!.contains("\(limit)"))
+            XCTAssertNotEqual(midHeadlines[language], under20Headlines[language])
+            XCTAssertNotEqual(highHeadlines[language], midHeadlines[language])
+        }
+
+        // Non-onboarding triggers must NOT be altered by backlog tier.
+        let passportVM = SavvyPaywallViewModel(trigger: .passport, client: MockPaywallStoreClient(), userDefaults: defaults)
+        XCTAssertEqual(passportVM.headline(language: .english), "Save every place you love")
+
+        // .savedPlaceLimit explicitly reassures the new spot is safely parked in To review across all 5 locales.
+        let expectedReviewTokens: [AppLanguage: String] = [
+            .english: "To review",
+            .traditionalChinese: "待確認",
+            .simplifiedChinese: "待确认",
+            .japanese: "確認待ち",
+            .korean: "검토 대기"
+        ]
+        let limitVM = SavvyPaywallViewModel(
+            trigger: .savedPlaceLimit(currentCount: limit),
+            client: MockPaywallStoreClient(),
+            userDefaults: defaults
+        )
+        XCTAssertEqual(limitVM.headline(language: .english), "Save every place you love")
+        for (language, token) in expectedReviewTokens {
+            let subtitle = limitVM.subtitle(language: language)
+            XCTAssertTrue(
+                subtitle.contains(token),
+                ".savedPlaceLimit subtitle must reassure parked spot in \(token) for \(language); got: \(subtitle)"
+            )
         }
     }
 
@@ -1151,11 +2468,11 @@ final class SavvyPaywallTests: XCTestCase {
             )
 
             XCTAssertTrue(hero.isFinite, "\(viewport.name): heroHeight must be finite")
-            XCTAssertGreaterThanOrEqual(hero, 240, "\(viewport.name): heroHeight minimum")
-            XCTAssertLessThanOrEqual(hero, 300, "\(viewport.name): heroHeight cap leaves room for legal footer")
+            XCTAssertGreaterThanOrEqual(hero, 176, "\(viewport.name): heroHeight minimum")
+            XCTAssertLessThanOrEqual(hero, 236, "\(viewport.name): heroHeight cap keeps timeline + plans above sticky dock")
             XCTAssertGreaterThanOrEqual(
                 hero,
-                viewport.safeTop + 206,
+                viewport.safeTop + 140,
                 "\(viewport.name): heroHeight must clear status bar / Dynamic Island"
             )
 
@@ -1176,7 +2493,7 @@ final class SavvyPaywallTests: XCTestCase {
         for badValue: CGFloat in [-100, -1, 0, .nan, .infinity, -.infinity] {
             let hero = SavvyPaywallLayoutMetrics.heroHeight(fullHeight: badValue, safeTop: badValue)
             let bottom = SavvyPaywallLayoutMetrics.bottomContentPadding(safeBottom: badValue)
-            XCTAssertTrue(hero.isFinite && hero >= 240 && hero <= 300)
+            XCTAssertTrue(hero.isFinite && hero >= 176 && hero <= 236)
             XCTAssertTrue(bottom.isFinite && bottom >= spaceLG)
         }
     }
@@ -1678,7 +2995,7 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertNil(realService.serverVerifiedTier)
     }
 
-    private static func makeAnnualPlan() -> SavvyPaywallPlan {
+    private static func makeAnnualPlan(isEligibleForIntroOffer: Bool = true) -> SavvyPaywallPlan {
         let format = Decimal.FormatStyle.Currency(code: "USD", locale: Locale(identifier: "en_US"))
         let annual = Decimal(string: "39.99")!
         let monthly = Decimal(string: "6.99")!
@@ -1690,6 +3007,7 @@ final class SavvyPaywallTests: XCTestCase {
             renewalPeriodCount: 1,
             renewalPeriodUnit: .year,
             freeTrialDays: 7,
+            isEligibleForIntroOffer: isEligibleForIntroOffer,
             monthlyReferencePrice: monthly
         )
     }
@@ -1710,6 +3028,30 @@ final class SavvyPaywallTests: XCTestCase {
     }
 }
 
+// MARK: - Deterministic Mock Trial Reminder Scheduler
+
+@MainActor
+private final class MockTrialReminderScheduler: SavvyTrialReminderScheduling {
+    struct ScheduledCall: Equatable {
+        let trialDays: Int
+        let language: AppLanguage
+    }
+
+    var shouldSucceed = true
+    private(set) var scheduledCalls: [ScheduledCall] = []
+    private(set) var cancelCalls = 0
+
+    @discardableResult
+    func scheduleReminder(trialDays: Int, language: AppLanguage) async -> Bool {
+        scheduledCalls.append(ScheduledCall(trialDays: trialDays, language: language))
+        return shouldSucceed
+    }
+
+    func cancelReminder() async {
+        cancelCalls += 1
+    }
+}
+
 // MARK: - Deterministic Mock Store Client
 
 @MainActor
@@ -1720,6 +3062,7 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
     var loadError: Error?
     var purchaseOutcome: SaveStoreKitService.PurchaseOutcome
     var restoreOutcome: SaveStoreKitService.PurchaseOutcome
+    var hasPendingPurchaseProvider: ((String, String?) -> Bool)?
     var onPurchaseStarted: ((String) -> Void)?
 
     private(set) var loadCalls = 0
@@ -1732,7 +3075,8 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
         plans: [SavvyPaywallPlan] = [],
         loadError: Error? = nil,
         purchaseOutcome: SaveStoreKitService.PurchaseOutcome = .success,
-        restoreOutcome: SaveStoreKitService.PurchaseOutcome = .success
+        restoreOutcome: SaveStoreKitService.PurchaseOutcome = .success,
+        hasPendingPurchaseProvider: ((String, String?) -> Bool)? = nil
     ) {
         self.currentTier = currentTier
         self.isPurchasingAvailable = isPurchasingAvailable
@@ -1740,6 +3084,7 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
         self.loadError = loadError
         self.purchaseOutcome = purchaseOutcome
         self.restoreOutcome = restoreOutcome
+        self.hasPendingPurchaseProvider = hasPendingPurchaseProvider
     }
 
     func loadPlans() async throws -> [SavvyPaywallPlan] {
@@ -1759,6 +3104,10 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
     func restorePurchases() async -> SaveStoreKitService.PurchaseOutcome {
         restoreCalls += 1
         return restoreOutcome
+    }
+
+    func hasPendingPurchase(productID: String, owner: String?) -> Bool {
+        hasPendingPurchaseProvider?(productID, owner) ?? false
     }
 }
 

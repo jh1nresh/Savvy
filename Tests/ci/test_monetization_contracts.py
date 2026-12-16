@@ -319,6 +319,147 @@ def check_design_docs_no_stale_500_cap(doc_text: str, doc_name: str = "DESIGN.md
     return violations
 
 
+def _extract_brace_block(text: str, anchor_pattern: str) -> str | None:
+    """Return the substring inside the balanced `{ ... }` immediately following `anchor_pattern`."""
+    match = re.search(anchor_pattern, text)
+    if not match:
+        return None
+    start = text.find("{", match.end() - 1)
+    if start == -1:
+        return None
+    depth = 0
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : idx]
+    return None
+
+
+def check_ios_backend_funnel_property_parity(
+    swift_analytics_text: str,
+    backend_analytics_text: str,
+) -> list[str]:
+    """Enforce cross-stack parity between Swift `SaveFunnelAnalytics.swift` and
+    backend `backend/src/funnelAnalytics.ts` for all emitted event names,
+    property keys, and allowlisted enum values (onboarding source_app/backlog_tier,
+    paywall triggers). Runs in Ubuntu `CI/contracts` (<0.2s) even on iOS-only PRs.
+    """
+    violations: list[str] = []
+
+    # 1. Extract backend ALLOWED_FUNNEL_EVENTS & ALLOWED_PROPERTY_VALIDATORS
+    allow_events_match = re.search(
+        r"ALLOWED_FUNNEL_EVENTS\s*=\s*new\s+Set(?:<string>)?\(\s*\[([\s\S]*?)\]\s*\)",
+        backend_analytics_text,
+    )
+    if not allow_events_match:
+        return ["backend/src/funnelAnalytics.ts missing ALLOWED_FUNNEL_EVENTS set"]
+    backend_events = set(re.findall(r'"([a-z0-9_]+)"', allow_events_match.group(1)))
+
+    allow_props_block = _extract_brace_block(
+        backend_analytics_text,
+        r"ALLOWED_PROPERTY_VALIDATORS\s*(?::[^=]+)?=\s*\{",
+    )
+    if allow_props_block is None:
+        return ["backend/src/funnelAnalytics.ts missing ALLOWED_PROPERTY_VALIDATORS map"]
+    backend_prop_keys = set(
+        re.findall(r"^\s*([a-zA-Z0-9_]+)\s*:", allow_props_block, re.MULTILINE)
+    )
+
+    # 2. Every event emitted by SaveFunnelEvent.name (+ backend mirror `session_identified`) must be allowed
+    name_block = _extract_brace_block(swift_analytics_text, r"var\s+name\s*:\s*String\s*\{")
+    if name_block is None:
+        violations.append("SaveFunnelAnalytics.swift missing `var name: String` block")
+    else:
+        swift_events = set(re.findall(r'return\s+"([a-z0-9_]+)"', name_block))
+        if '"event": "session_identified"' in swift_analytics_text:
+            swift_events.add("session_identified")
+        if not swift_events:
+            violations.append("SaveFunnelAnalytics.swift emitted zero funnel event names")
+        missing_events = sorted(swift_events - backend_events)
+        if missing_events:
+            violations.append(
+                f"SaveFunnelAnalytics.swift emits event(s) missing from backend ALLOWED_FUNNEL_EVENTS: {missing_events}"
+            )
+
+    # 3. Every property key emitted by SaveFunnelEvent.properties or baseProperties must be in ALLOWED_PROPERTY_VALIDATORS
+    props_block = _extract_brace_block(
+        swift_analytics_text,
+        r"var\s+properties\s*:\s*\[String\s*:\s*SaveFunnelPropertyValue\]\s*\{",
+    )
+    if props_block is None:
+        violations.append("SaveFunnelAnalytics.swift missing `var properties: [String: SaveFunnelPropertyValue]` block")
+    else:
+        swift_event_prop_keys = set(re.findall(r'props\["([a-zA-Z0-9_$]+)"\]\s*=', props_block))
+        swift_event_prop_keys.update(re.findall(r'"([a-zA-Z0-9_$]+)"\s*:\s*\.', props_block))
+        if not swift_event_prop_keys:
+            violations.append("SaveFunnelAnalytics.swift extracted zero event property keys")
+
+        base_prop_keys: set[str] = set()
+        for base_match in re.finditer(
+            r"let\s+baseProperties\s*:\s*\[String\s*:\s*Any\]\s*=\s*\[([\s\S]*?)\]",
+            swift_analytics_text,
+        ):
+            base_prop_keys.update(re.findall(r'"([a-zA-Z0-9_$]+)"\s*:', base_match.group(1)))
+
+        emitted_keys = swift_event_prop_keys | base_prop_keys
+        missing_prop_keys = sorted(emitted_keys - backend_prop_keys)
+        if missing_prop_keys:
+            violations.append(
+                f"SaveFunnelAnalytics.swift emits property key(s) missing from backend ALLOWED_PROPERTY_VALIDATORS: {missing_prop_keys}"
+            )
+
+    # 4. Allowlisted enum values parity: source_app, backlog_tier, paywall trigger
+    def _extract_swift_string_set(name: str) -> set[str]:
+        m = re.search(rf"{re.escape(name)}\s*:\s*Set<String>\s*=\s*\[([\s\S]*?)\]", swift_analytics_text)
+        return set(re.findall(r'"([^"]+)"', m.group(1))) if m else set()
+
+    for swift_set_name, backend_key in (
+        ("allowedOnboardingSourceApps", "source_app"),
+        ("allowedOnboardingBacklogTiers", "backlog_tier"),
+    ):
+        swift_values = _extract_swift_string_set(swift_set_name)
+        if not swift_values:
+            violations.append(f"SaveFunnelAnalytics.swift missing non-empty `{swift_set_name}` set")
+            continue
+        regex_match = re.search(
+            rf"{re.escape(backend_key)}\s*:\s*boundedString\(/\^([^/]+)\$/",
+            allow_props_block,
+        )
+        if not regex_match:
+            violations.append(
+                f"backend/src/funnelAnalytics.ts missing boundedString regex for `{backend_key}`"
+            )
+            continue
+        pattern = re.compile(rf"^{regex_match.group(1)}$")
+        rejected = sorted(v for v in swift_values if not pattern.match(v))
+        if rejected:
+            violations.append(
+                f"SaveFunnelAnalytics.swift `{swift_set_name}` values rejected by backend `{backend_key}` validator: {rejected}"
+            )
+
+    trigger_block = _extract_brace_block(swift_analytics_text, r"var\s+analyticsKey\s*:\s*String\s*\{")
+    backend_triggers_match = re.search(
+        r"PAYWALL_TRIGGERS\s*=\s*new\s+Set(?:<string>)?\(\s*\[([\s\S]*?)\]\s*\)",
+        backend_analytics_text,
+    )
+    if trigger_block is None or not backend_triggers_match:
+        violations.append("Unable to verify SavvyPaywallTrigger.analyticsKey vs backend PAYWALL_TRIGGERS parity")
+    else:
+        swift_triggers = set(re.findall(r'return\s+"([a-z0-9_]+)"', trigger_block))
+        backend_triggers = set(re.findall(r'"([a-z0-9_]+)"', backend_triggers_match.group(1)))
+        missing_triggers = sorted(swift_triggers - backend_triggers)
+        if missing_triggers:
+            violations.append(
+                f"SavvyPaywallTrigger.analyticsKey values missing from backend PAYWALL_TRIGGERS: {missing_triggers}"
+            )
+
+    return violations
+
+
 def check_backend_agents_service_name(backend_agents_text: str) -> list[str]:
     """Ensure backend/AGENTS.md uses the live Railway service `save-backend`, not retired `wanderly-api`."""
     violations: list[str] = []
@@ -359,6 +500,13 @@ class MonetizationContractLiveTests(unittest.TestCase):
             server_ts_text=(ROOT / "backend/src/server.ts").read_text(encoding="utf-8"),
         )
         self.assertEqual(violations, [], f"Funnel telemetry wiring violations: {violations}")
+
+    def test_live_ios_backend_funnel_property_and_allowlist_parity(self):
+        violations = check_ios_backend_funnel_property_parity(
+            swift_analytics_text=(ROOT / "SAV-E/Services/SaveFunnelAnalytics.swift").read_text(encoding="utf-8"),
+            backend_analytics_text=(ROOT / "backend/src/funnelAnalytics.ts").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(violations, [], f"Cross-stack iOS<->Backend funnel parity violations: {violations}")
 
     def test_live_design_docs_have_no_stale_500_cap(self):
         violations: list[str] = []
@@ -479,6 +627,24 @@ class MonetizationContractNegativeProofTests(unittest.TestCase):
         self.assertTrue(any("purchase_completed" in v for v in violations), violations)
         self.assertTrue(any("SHA-256" in v for v in violations), violations)
         self.assertTrue(any("ALLOWED_PROPERTY_VALIDATORS" in v for v in violations), violations)
+
+    def test_negative_catches_ios_backend_funnel_property_or_allowlist_drift(self):
+        swift_analytics = (ROOT / "SAV-E/Services/SaveFunnelAnalytics.swift").read_text(encoding="utf-8")
+        backend_analytics = (ROOT / "backend/src/funnelAnalytics.ts").read_text(encoding="utf-8")
+
+        drifted_swift = (
+            swift_analytics
+            .replace('props["backlog_tier"] = .string(sanitizedBacklog)', 'props["backlog_tier"] = .string(sanitizedBacklog)\n                props["unregistered_drift_key"] = .string("oops")')
+            .replace('"hundredPlus",', '"hundredPlus",\n        "thousandPlus",')
+            .replace('return "onboarding_offer"', 'return "onboarding_offer_v2"')
+        )
+        violations = check_ios_backend_funnel_property_parity(
+            swift_analytics_text=drifted_swift,
+            backend_analytics_text=backend_analytics,
+        )
+        self.assertTrue(any("unregistered_drift_key" in v for v in violations), violations)
+        self.assertTrue(any("thousandPlus" in v for v in violations), violations)
+        self.assertTrue(any("onboarding_offer_v2" in v for v in violations), violations)
 
     def test_negative_catches_stale_500_cap_and_retired_wanderly_service(self):
         doc_violations = check_design_docs_no_stale_500_cap("- **Free Limit**: **500** confirmed places.", "DESIGN.md")

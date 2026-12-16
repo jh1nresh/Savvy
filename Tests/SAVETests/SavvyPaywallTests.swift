@@ -1686,6 +1686,51 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertFalse(scheduled)
         XCTAssertTrue(addedRequests.isEmpty, "Expired trial must never restart a fresh 5-day reminder clock")
         XCTAssertNil(SavvyPendingTrialReminderIntentStore.load(userDefaults: defaults))
+
+        // Paid renewal expiration dates beyond the trial window (e.g. 365-day annual renewal after delayed restore)
+        // must also return nil and clear stale pending intent instead of scheduling a misleading trial reminder.
+        let paidRenewalDates: [Date] = [
+            now.addingTimeInterval(30 * 86_400),
+            now.addingTimeInterval(365 * 86_400),
+        ]
+        for paidRenewal in paidRenewalDates {
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.reminderOffsetSeconds(
+                    for: 7,
+                    expirationDate: paidRenewal,
+                    now: now
+                ),
+                "Paid renewal expirationDate \(paidRenewal) outside trial window must return nil"
+            )
+            XCTAssertNil(
+                SavvyTrialReminderScheduler.makeNotificationRequest(
+                    trialDays: 7,
+                    language: .english,
+                    expirationDate: paidRenewal,
+                    now: now
+                )
+            )
+        }
+        SavvyPendingTrialReminderIntentStore.save(
+            SavvyPendingTrialReminderIntent(
+                productID: SAVEProAccessPolicy.ProductID.annual,
+                trialDays: 7,
+                languageRawValue: AppLanguage.english.rawValue,
+                owner: "owner-paid-renewal"
+            ),
+            userDefaults: defaults
+        )
+        let paidFulfilled = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+            productID: SAVEProAccessPolicy.ProductID.annual,
+            owner: "owner-paid-renewal",
+            expirationDate: now.addingTimeInterval(365 * 86_400),
+            now: now,
+            userDefaults: defaults,
+            scheduler: authorizedScheduler
+        )
+        XCTAssertFalse(paidFulfilled)
+        XCTAssertTrue(addedRequests.isEmpty, "Paid annual renewal must never trigger a stale Day-5 free-trial reminder")
+        XCTAssertNil(SavvyPendingTrialReminderIntentStore.load(userDefaults: defaults))
     }
 
     @MainActor

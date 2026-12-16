@@ -79,8 +79,11 @@ nonisolated enum SavvyTrialReminderScheduler {
         if let expirationDate {
             let leadTime = TimeInterval(max(1, trialDays - reminderDay)) * secondsPerDay
             let remainingUntilExpiration = expirationDate.timeIntervalSince(now)
+            guard remainingUntilExpiration > 60 else {
+                return nil
+            }
             let maxExpectedTrialWindow = TimeInterval(trialDays + 1) * secondsPerDay
-            if remainingUntilExpiration > 60 && remainingUntilExpiration <= maxExpectedTrialWindow {
+            if remainingUntilExpiration <= maxExpectedTrialWindow {
                 let relativeOffset = remainingUntilExpiration - leadTime
                 return relativeOffset > 60 ? relativeOffset : nil
             }
@@ -1380,6 +1383,20 @@ final class SavvyPaywallViewModel {
             return false
         case .failed(let message):
             await reminderScheduler.cancelReminder()
+            if isTrialReminderEnabled,
+               let trialDays,
+               trialDays > 0,
+               SavvyPendingTrialReminderIntentStore.load(userDefaults: userDefaults) == nil {
+                SavvyPendingTrialReminderIntentStore.save(
+                    SavvyPendingTrialReminderIntent(
+                        productID: selectedPlanID,
+                        trialDays: trialDays,
+                        languageRawValue: language.rawValue,
+                        owner: currentOwner()
+                    ),
+                    userDefaults: userDefaults
+                )
+            }
             statusBanner = Self.localizedFailureBanner(
                 rawMessage: message,
                 isRestore: false

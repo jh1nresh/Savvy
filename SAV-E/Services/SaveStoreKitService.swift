@@ -341,7 +341,7 @@ final class SaveStoreKitService {
                     Self.recordFunnelPurchaseFailed(productID: product.id, reason: "unverified_transaction", accountID: session.owner)
                     return .failed("Apple could not verify this purchase. Please try Restore Purchases.")
                 }
-                return await activate(transaction, for: session, isRestore: false, reportAnalytics: true)
+                return await activatePurchasedTransaction(transaction, for: session)
             case .userCancelled:
                 return .userCancelled
             case .pending:
@@ -646,6 +646,29 @@ final class SaveStoreKitService {
     /// Production callers construct it only after StoreKit verifies the result.
     func activate(_ transaction: SaveStoreTransaction, for session: SaveEntitlementSession) async -> PurchaseOutcome {
         await activate(transaction, for: session, isRestore: false, reportAnalytics: true)
+    }
+
+    /// Post-Apple-verification activation seam used by `purchase(_:)`: if Apple verified
+    /// the trial/purchase but backend registration fails, marks the product pending so
+    /// subsequent Restore Purchases or entitlement reconciliation can still fulfill
+    /// the persisted reminder intent relative to the transaction's expiration date.
+    func activatePurchasedTransaction(
+        _ transaction: SaveStoreTransaction,
+        for session: SaveEntitlementSession
+    ) async -> PurchaseOutcome {
+        let outcome = await activate(
+            transaction,
+            for: session,
+            isRestore: false,
+            reportAnalytics: true
+        )
+        if outcome != .success,
+           isCurrent(session),
+           transaction.revocationDate == nil,
+           let owner = session.owner {
+            markPurchasePending(productID: transaction.productID, owner: owner)
+        }
+        return outcome
     }
 
     private func activate(

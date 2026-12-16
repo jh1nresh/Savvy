@@ -592,7 +592,7 @@ final class SaveStoreKitService {
         userDefaults.set(Array(pending), forKey: key)
     }
 
-    private func hasPendingPurchase(productID: String, owner: String) -> Bool {
+    func hasPendingPurchase(productID: String, owner: String) -> Bool {
         let key = Self.pendingProductsKey(for: owner)
         let pending = userDefaults.stringArray(forKey: key) ?? []
         return pending.contains(productID)
@@ -649,33 +649,29 @@ final class SaveStoreKitService {
     }
 
     /// Post-Apple-verification activation seam used by `purchase(_:)`: if Apple verified
-    /// the trial/purchase but backend registration fails, marks the product pending so
-    /// subsequent Restore Purchases or entitlement reconciliation can still fulfill
-    /// the persisted reminder intent relative to the transaction's expiration date.
+    /// the trial/purchase but backend registration fails while leaving the transaction
+    /// unfinished, marks the product pending so subsequent Restore Purchases or entitlement
+    /// reconciliation can still fulfill the persisted reminder intent relative to the
+    /// transaction's expiration date.
     func activatePurchasedTransaction(
         _ transaction: SaveStoreTransaction,
         for session: SaveEntitlementSession
     ) async -> PurchaseOutcome {
-        let outcome = await activate(
+        await activate(
             transaction,
             for: session,
             isRestore: false,
-            reportAnalytics: true
+            reportAnalytics: true,
+            preservePendingOnActivationFailure: true
         )
-        if outcome != .success,
-           isCurrent(session),
-           transaction.revocationDate == nil,
-           let owner = session.owner {
-            markPurchasePending(productID: transaction.productID, owner: owner)
-        }
-        return outcome
     }
 
     private func activate(
         _ transaction: SaveStoreTransaction,
         for session: SaveEntitlementSession,
         isRestore: Bool,
-        reportAnalytics: Bool
+        reportAnalytics: Bool,
+        preservePendingOnActivationFailure: Bool = false
     ) async -> PurchaseOutcome {
         _ = prepareSession()
         guard session.owner != nil, isCurrent(session) else {
@@ -701,6 +697,11 @@ final class SaveStoreKitService {
         do {
             let response = try await registerTransaction(transaction.signedRepresentation)
             guard isCurrent(session) else {
+                if preservePendingOnActivationFailure,
+                   transaction.revocationDate == nil,
+                   let owner = session.owner {
+                    markPurchasePending(productID: transaction.productID, owner: owner)
+                }
                 if reportAnalytics && !isRestore {
                     Self.recordFunnelPurchaseFailed(productID: transaction.productID, reason: "session_changed", accountID: session.owner)
                 }
@@ -748,6 +749,11 @@ final class SaveStoreKitService {
             return .failed("This subscription is not active. Please check your Apple subscriptions.")
         } catch {
             guard isCurrent(session) else {
+                if preservePendingOnActivationFailure,
+                   transaction.revocationDate == nil,
+                   let owner = session.owner {
+                    markPurchasePending(productID: transaction.productID, owner: owner)
+                }
                 if reportAnalytics && !isRestore {
                     Self.recordFunnelPurchaseFailed(productID: transaction.productID, reason: "session_changed", accountID: session.owner)
                 }
@@ -765,6 +771,11 @@ final class SaveStoreKitService {
                 message = "This purchase is not linked to a Savvy account. Contact support to recover it; do not purchase again."
                 reason = "account_binding_required"
             default:
+                if preservePendingOnActivationFailure,
+                   transaction.revocationDate == nil,
+                   let owner = session.owner {
+                    markPurchasePending(productID: transaction.productID, owner: owner)
+                }
                 message = "Your Apple purchase is saved, but Savvy could not activate it. Please try Restore Purchases."
                 reason = "activation_failed"
             }

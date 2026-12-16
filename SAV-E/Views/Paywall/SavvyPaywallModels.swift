@@ -727,6 +727,13 @@ protocol SavvyPaywallStoreClient {
     func loadPlans() async throws -> [SavvyPaywallPlan]
     func purchase(productID: String) async -> SaveStoreKitService.PurchaseOutcome
     func restorePurchases() async -> SaveStoreKitService.PurchaseOutcome
+    func hasPendingPurchase(productID: String, owner: String?) -> Bool
+}
+
+extension SavvyPaywallStoreClient {
+    func hasPendingPurchase(productID: String, owner: String?) -> Bool {
+        false
+    }
 }
 
 /// Production bridge over `SaveStoreKitService.shared`, `SaveEntitlementStore.shared`,
@@ -792,6 +799,11 @@ final class LiveSavvyPaywallStoreClient: SavvyPaywallStoreClient {
             await entitlements.refresh()
         }
         return outcome
+    }
+
+    func hasPendingPurchase(productID: String, owner: String?) -> Bool {
+        guard let owner else { return false }
+        return storeKit.hasPendingPurchase(productID: productID, owner: owner)
     }
 }
 
@@ -1307,6 +1319,7 @@ final class SavvyPaywallViewModel {
             hasFreeTrial: hasFreeTrial
         )
 
+        let purchasingOwner = currentOwner()
         let outcome = await client.purchase(productID: selectedPlanID)
         switch outcome {
         case .success:
@@ -1336,7 +1349,7 @@ final class SavvyPaywallViewModel {
                             productID: selectedPlanID,
                             trialDays: trialDays,
                             languageRawValue: language.rawValue,
-                            owner: currentOwner(),
+                            owner: purchasingOwner,
                             trialExpirationDate: trialExpirationDate,
                             awaitingNotificationPermission: true
                         ),
@@ -1364,7 +1377,7 @@ final class SavvyPaywallViewModel {
                         productID: selectedPlanID,
                         trialDays: trialDays,
                         languageRawValue: language.rawValue,
-                        owner: currentOwner()
+                        owner: purchasingOwner
                     ),
                     userDefaults: userDefaults
                 )
@@ -1383,19 +1396,22 @@ final class SavvyPaywallViewModel {
             return false
         case .failed(let message):
             await reminderScheduler.cancelReminder()
-            if isTrialReminderEnabled,
+            if client.hasPendingPurchase(productID: selectedPlanID, owner: purchasingOwner),
+               isTrialReminderEnabled,
                let trialDays,
-               trialDays > 0,
-               SavvyPendingTrialReminderIntentStore.load(userDefaults: userDefaults) == nil {
-                SavvyPendingTrialReminderIntentStore.save(
-                    SavvyPendingTrialReminderIntent(
-                        productID: selectedPlanID,
-                        trialDays: trialDays,
-                        languageRawValue: language.rawValue,
-                        owner: currentOwner()
-                    ),
-                    userDefaults: userDefaults
-                )
+               trialDays > 0 {
+                let existing = SavvyPendingTrialReminderIntentStore.load(userDefaults: userDefaults)
+                if existing == nil || existing?.awaitingNotificationPermission == true {
+                    SavvyPendingTrialReminderIntentStore.save(
+                        SavvyPendingTrialReminderIntent(
+                            productID: selectedPlanID,
+                            trialDays: trialDays,
+                            languageRawValue: language.rawValue,
+                            owner: purchasingOwner
+                        ),
+                        userDefaults: userDefaults
+                    )
+                }
             }
             statusBanner = Self.localizedFailureBanner(
                 rawMessage: message,
@@ -1462,6 +1478,16 @@ final class SavvyPaywallViewModel {
         let outcome = await client.restorePurchases()
         switch outcome {
         case .success:
+            if let awaitingIntent = SavvyPendingTrialReminderIntentStore.load(userDefaults: userDefaults),
+               awaitingIntent.awaitingNotificationPermission,
+               let expirationDate = awaitingIntent.trialExpirationDate {
+                failedTrialReminderRetry = FailedTrialReminderRetry(
+                    productID: awaitingIntent.productID,
+                    trialDays: awaitingIntent.trialDays,
+                    language: awaitingIntent.language,
+                    trialExpirationDate: expirationDate
+                )
+            }
             statusBanner = nil
             state = .purchased
             return true

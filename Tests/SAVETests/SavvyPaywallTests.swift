@@ -1747,15 +1747,42 @@ final class SavvyPaywallTests: XCTestCase {
             }
         )
 
-        // 1. Apple verifies trial purchase, but backend activation throws -> StoreKit marks pending & VM returns .failed while preserving reminder intent.
+        // 1. Pre-Apple StoreKit failure (no verified transaction -> not marked pending) must NOT persist bogus reminder intent.
+        let preAppleFailVM = SavvyPaywallViewModel(
+            trigger: .onboardingOffer,
+            client: MockPaywallStoreClient(
+                plans: [annual],
+                purchaseOutcome: .failed("Purchase could not be completed."),
+                hasPendingPurchaseProvider: { productID, owner in
+                    owner.map { storeKit.hasPendingPurchase(productID: productID, owner: $0) } ?? false
+                }
+            ),
+            reminderScheduler: liveScheduler,
+            userDefaults: defaults,
+            currentOwner: { session.owner }
+        )
+        await preAppleFailVM.load()
+        let preApplePurchased = await preAppleFailVM.purchaseSelected(language: .english)
+        XCTAssertFalse(preApplePurchased)
+        XCTAssertFalse(storeKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
+        XCTAssertNil(SavvyPendingTrialReminderIntentStore.load(userDefaults: defaults))
+
+        // 2. Apple verifies trial purchase, but backend activation throws -> StoreKit marks pending & VM returns .failed while preserving reminder intent.
         let initialActivation = await storeKit.activatePurchasedTransaction(verifiedAppleTx, for: session)
         guard case .failed = initialActivation else {
             return XCTFail("Expected .failed when backend is unreachable, got \(initialActivation)")
         }
+        XCTAssertTrue(storeKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
 
         let vm = SavvyPaywallViewModel(
             trigger: .onboardingOffer,
-            client: MockPaywallStoreClient(plans: [annual], purchaseOutcome: initialActivation),
+            client: MockPaywallStoreClient(
+                plans: [annual],
+                purchaseOutcome: initialActivation,
+                hasPendingPurchaseProvider: { productID, owner in
+                    owner.map { storeKit.hasPendingPurchase(productID: productID, owner: $0) } ?? false
+                }
+            ),
             reminderScheduler: liveScheduler,
             userDefaults: defaults,
             currentOwner: { session.owner }
@@ -1771,15 +1798,31 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertEqual(preserved.owner, session.owner)
         XCTAssertFalse(preserved.awaitingNotificationPermission)
 
-        // 2. Backend recovers -> user taps Restore Purchases -> activates Pro and fulfills reminder relative to transaction expirationDate!
+        // 3. Backend recovers -> user taps Restore Purchases -> activates Pro and fulfills reminder relative to transaction expirationDate!
         backendAvailable = true
         let restoreOutcome = await storeKit.restorePurchases()
         XCTAssertEqual(restoreOutcome, .success)
         XCTAssertEqual(storeKit.serverVerifiedTier, .pro)
+        XCTAssertFalse(storeKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
         XCTAssertNil(SavvyPendingTrialReminderIntentStore.load(userDefaults: defaults))
         XCTAssertEqual(addedRequests.count, 1)
         let trigger = try XCTUnwrap(addedRequests.first?.trigger as? UNTimeIntervalNotificationTrigger)
         XCTAssertEqual(trigger.timeInterval, 4 * 86_400, accuracy: 1.0)
+
+        // 4. Ownership conflict must NOT mark pending for the non-owning account.
+        let conflictStoreKit = SaveStoreKitService(
+            registerTransaction: { _ in throw SaveSubscriptionRegistrationError.ownershipConflict },
+            currentSession: { session },
+            readEntitlements: { [verifiedAppleTx] },
+            observeUpdates: false,
+            now: { attemptNow },
+            userDefaults: defaults
+        )
+        let conflictOutcome = await conflictStoreKit.activatePurchasedTransaction(verifiedAppleTx, for: session)
+        guard case .failed = conflictOutcome else {
+            return XCTFail("Expected .failed on ownership conflict, got \(conflictOutcome)")
+        }
+        XCTAssertFalse(conflictStoreKit.hasPendingPurchase(productID: annual.id, owner: "owner-backend-fail"))
     }
 
     @MainActor
@@ -2645,6 +2688,7 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
     var loadError: Error?
     var purchaseOutcome: SaveStoreKitService.PurchaseOutcome
     var restoreOutcome: SaveStoreKitService.PurchaseOutcome
+    var hasPendingPurchaseProvider: ((String, String?) -> Bool)?
     var onPurchaseStarted: ((String) -> Void)?
 
     private(set) var loadCalls = 0
@@ -2657,7 +2701,8 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
         plans: [SavvyPaywallPlan] = [],
         loadError: Error? = nil,
         purchaseOutcome: SaveStoreKitService.PurchaseOutcome = .success,
-        restoreOutcome: SaveStoreKitService.PurchaseOutcome = .success
+        restoreOutcome: SaveStoreKitService.PurchaseOutcome = .success,
+        hasPendingPurchaseProvider: ((String, String?) -> Bool)? = nil
     ) {
         self.currentTier = currentTier
         self.isPurchasingAvailable = isPurchasingAvailable
@@ -2665,6 +2710,7 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
         self.loadError = loadError
         self.purchaseOutcome = purchaseOutcome
         self.restoreOutcome = restoreOutcome
+        self.hasPendingPurchaseProvider = hasPendingPurchaseProvider
     }
 
     func loadPlans() async throws -> [SavvyPaywallPlan] {
@@ -2684,6 +2730,10 @@ private final class MockPaywallStoreClient: SavvyPaywallStoreClient {
     func restorePurchases() async -> SaveStoreKitService.PurchaseOutcome {
         restoreCalls += 1
         return restoreOutcome
+    }
+
+    func hasPendingPurchase(productID: String, owner: String?) -> Bool {
+        hasPendingPurchaseProvider?(productID, owner) ?? false
     }
 }
 

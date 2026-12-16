@@ -5499,25 +5499,61 @@ final class HistoricalBugPropertyTests: XCTestCase {
             .oneLineWelcome
         )
 
-        // 2. Returning signed-in users must never flash welcome before auth restores; fresh installs open straight into welcome
-        XCTAssertTrue(
-            SavvyUnauthenticatedEntryRoute.shouldShowWelcomeBeforeAuthResolves(
-                hasCompletedOnboarding: false,
-                forceOnboardingForUITests: false
+        // 2. Never flash onboarding/welcome before auth resolves (even if UserDefaults was cleared
+        // while a Keychain session persisted); only explicit UI-test override bypasses auth wait.
+        // Exhaustively verify all 24 (authState × hasCompletedOnboarding × hasCompletedOneLineWelcome × forceUITest) states.
+        for hasCompleted in [false, true] {
+            XCTAssertFalse(
+                SavvyUnauthenticatedEntryRoute.shouldShowWelcomeBeforeAuthResolves(
+                    hasCompletedOnboarding: hasCompleted,
+                    forceOnboardingForUITests: false
+                ),
+                "Must hold on AuthLoadingView while authState == .unknown (hasCompletedOnboarding=\(hasCompleted))"
             )
-        )
-        XCTAssertFalse(
-            SavvyUnauthenticatedEntryRoute.shouldShowWelcomeBeforeAuthResolves(
-                hasCompletedOnboarding: true,
-                forceOnboardingForUITests: false
+            XCTAssertTrue(
+                SavvyUnauthenticatedEntryRoute.shouldShowWelcomeBeforeAuthResolves(
+                    hasCompletedOnboarding: hasCompleted,
+                    forceOnboardingForUITests: true
+                ),
+                "Explicit UI-test override must still enter onboarding immediately (hasCompletedOnboarding=\(hasCompleted))"
             )
-        )
-        XCTAssertTrue(
-            SavvyUnauthenticatedEntryRoute.shouldShowWelcomeBeforeAuthResolves(
-                hasCompletedOnboarding: true,
-                forceOnboardingForUITests: true
-            )
-        )
+            for hasOneLine in [false, true] {
+                for forceUITest in [false, true] {
+                    // Authenticated: NEVER show onboarding
+                    XCTAssertFalse(
+                        SavvyUnauthenticatedEntryRoute.shouldShowOnboarding(
+                            isAuthenticated: true,
+                            isAuthUnknown: false,
+                            hasCompletedOnboarding: hasCompleted,
+                            hasCompletedOneLineWelcome: hasOneLine,
+                            forceOnboardingForUITests: forceUITest
+                        )
+                    )
+                    // Auth unknown: NEVER flash onboarding unless explicit UI-test override
+                    XCTAssertEqual(
+                        SavvyUnauthenticatedEntryRoute.shouldShowOnboarding(
+                            isAuthenticated: false,
+                            isAuthUnknown: true,
+                            hasCompletedOnboarding: hasCompleted,
+                            hasCompletedOneLineWelcome: hasOneLine,
+                            forceOnboardingForUITests: forceUITest
+                        ),
+                        forceUITest
+                    )
+                    // Unauthenticated: show onboarding iff !hasCompletedOneLineWelcome || forceUITest
+                    XCTAssertEqual(
+                        SavvyUnauthenticatedEntryRoute.shouldShowOnboarding(
+                            isAuthenticated: false,
+                            isAuthUnknown: false,
+                            hasCompletedOnboarding: hasCompleted,
+                            hasCompletedOneLineWelcome: hasOneLine,
+                            forceOnboardingForUITests: forceUITest
+                        ),
+                        forceUITest || !hasOneLine
+                    )
+                }
+            }
+        }
 
         // 3. One-Line welcome ink opacity stays 1.0 in loading mode, softens monotonically to 0.18 at end in welcome mode
         for step in 0...20 {

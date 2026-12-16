@@ -238,6 +238,43 @@ def check_onboarding_paywall_gate(save_app_swift: str, onboarding_view_swift: st
     return violations
 
 
+def check_cold_launch_onboarding_no_flash(save_app_swift: str) -> list[str]:
+    """Verify cold launch never flashes OnboardingView while authState == .unknown and heals flags on auth."""
+    violations: list[str] = []
+    fn_match = re.search(
+        r"static\s+func\s+shouldShowWelcomeBeforeAuthResolves\b[\s\S]*?->\s*Bool\s*\{([\s\S]*?)\n    \}",
+        save_app_swift,
+    )
+    if not fn_match:
+        violations.append("SaveApp.swift missing shouldShowWelcomeBeforeAuthResolves")
+    else:
+        body = fn_match.group(1)
+        if "!hasCompletedOnboarding" in body or "!hasCompletedOneLineWelcome" in body:
+            violations.append(
+                "shouldShowWelcomeBeforeAuthResolves must not gate on !hasCompletedOnboarding (flashes OnboardingView before Keychain auth restores)"
+            )
+        if "forceOnboardingForUITests" not in body:
+            violations.append("shouldShowWelcomeBeforeAuthResolves must return forceOnboardingForUITests")
+
+    sync_match = re.search(
+        r"private\s+func\s+syncAuthenticatedFunnelAndOnboardingPaywall\s*\(\)\s*\{([\s\S]*?)\n    \}",
+        save_app_swift,
+    )
+    if not sync_match:
+        violations.append("SaveApp.swift missing syncAuthenticatedFunnelAndOnboardingPaywall")
+    else:
+        sync_body = sync_match.group(1)
+        if "hasCompletedOnboarding = true" not in sync_body:
+            violations.append(
+                "syncAuthenticatedFunnelAndOnboardingPaywall must heal hasCompletedOnboarding = true for authenticated users"
+            )
+        if "hasCompletedOneLineWelcome = true" not in sync_body:
+            violations.append(
+                "syncAuthenticatedFunnelAndOnboardingPaywall must heal hasCompletedOneLineWelcome = true for authenticated users"
+            )
+    return violations
+
+
 def check_funnel_telemetry_wiring(
     *,
     pbxproj_text: str,
@@ -654,6 +691,21 @@ class MonetizationContractNegativeProofTests(unittest.TestCase):
             "- **Deploy:** `railway up --service wanderly-api --detach`, project `wanderly`."
         )
         self.assertTrue(any("wanderly-api" in v for v in agents_violations), agents_violations)
+
+    def test_cold_launch_onboarding_never_flashes_before_auth_resolves(self):
+        save_app = (ROOT / "SAV-E/App/SaveApp.swift").read_text(encoding="utf-8")
+        self.assertEqual(check_cold_launch_onboarding_no_flash(save_app), [])
+
+    def test_negative_catches_cold_launch_onboarding_flash_regression(self):
+        save_app = (ROOT / "SAV-E/App/SaveApp.swift").read_text(encoding="utf-8")
+        regressed = (
+            save_app
+            .replace("        forceOnboardingForUITests\n    }", "        forceOnboardingForUITests || !hasCompletedOnboarding\n    }", 1)
+            .replace("hasCompletedOnboarding = true", "// removed")
+        )
+        violations = check_cold_launch_onboarding_no_flash(regressed)
+        self.assertTrue(any("!hasCompletedOnboarding" in v for v in violations), violations)
+        self.assertTrue(any("syncAuthenticatedFunnelAndOnboardingPaywall" in v for v in violations), violations)
 
 
 if __name__ == "__main__":

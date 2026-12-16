@@ -937,6 +937,8 @@ struct SavvyPaywallPurchasedSection: View {
     @State private var revealed = false
 
     var reminderScheduleFailed: Bool = false
+    var reminderRescheduledSucceeded: Bool = false
+    var onRetryReminder: (() -> Void)? = nil
     let onDone: () -> Void
 
     var body: some View {
@@ -1031,6 +1033,26 @@ struct SavvyPaywallPurchasedSection: View {
                         .savvyPressFeedback()
                         .accessibilityIdentifier("savvyPaywall.openNotificationSettings")
                     }
+
+                    if let onRetryReminder {
+                        Button {
+                            SaveHaptics.tap()
+                            onRetryReminder()
+                        } label: {
+                            Text(languageSettings.localized(
+                                english: "I enabled notifications — schedule reminder",
+                                traditionalChinese: "我已開啟通知，重新排程提醒",
+                                simplifiedChinese: "我已开启通知，重新排程提醒",
+                                japanese: "通知をオンにしました・リマインダーを再設定",
+                                korean: "알림을 켰어요 — 리마인더 다시 예약"
+                            ))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SavvyPaywallEditorialColors.muted)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                        }
+                        .savvyPressFeedback()
+                        .accessibilityIdentifier("savvyPaywall.retryReminder")
+                    }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1043,6 +1065,31 @@ struct SavvyPaywallPurchasedSection: View {
                         .stroke(SavvyPaywallEditorialColors.hairline, lineWidth: 0.75)
                 )
                 .accessibilityIdentifier("savvyPaywall.reminderFailedNotice")
+            } else if reminderRescheduledSucceeded {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.badge.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(SavvyPaywallEditorialColors.consensusForeground)
+                        .accessibilityHidden(true)
+
+                    Text(languageSettings.localized(
+                        english: "Renewal reminder scheduled for 2 days before your trial ends.",
+                        traditionalChinese: "已為你排程免費試用結束前 2 天的續訂提醒。",
+                        simplifiedChinese: "已为你排程免费试用结束前 2 天的续订提醒。",
+                        japanese: "トライアル終了2日前の更新リマインダーを設定しました。",
+                        korean: "무료 체험 종료 2일 전 갱신 알림이 예약되었어요."
+                    ))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(SavvyPaywallEditorialColors.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    SavvyPaywallEditorialColors.consensusBackground,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .accessibilityIdentifier("savvyPaywall.reminderScheduledNotice")
             }
 
             Button(action: onDone) {

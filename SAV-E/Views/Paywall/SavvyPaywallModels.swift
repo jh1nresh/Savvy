@@ -126,13 +126,35 @@ nonisolated enum SavvyTrialReminderScheduler {
     }
 }
 
-/// Persisted Day-5 trial reminder intent for `.pending` purchases (e.g. Ask to Buy)
-/// so approval via `Transaction.updates` can schedule the reminder relative to actual trial dates.
+/// Persisted Day-5 trial reminder intent for:
+/// 1. `.pending` purchases (e.g. Ask to Buy) awaiting approval via `Transaction.updates`
+///    or entitlement reconciliation (`awaitingNotificationPermission == false`).
+/// 2. Confirmed trial purchases where local notification permission was denied at purchase time,
+///    preserving `trialExpirationDate` so returning from iOS Settings retries scheduling relative
+///    to the original trial dates (`awaitingNotificationPermission == true`).
 nonisolated struct SavvyPendingTrialReminderIntent: Codable, Equatable, Sendable {
     let productID: String
     let trialDays: Int
     let languageRawValue: String
     let owner: String?
+    let trialExpirationDate: Date?
+    let awaitingNotificationPermission: Bool
+
+    init(
+        productID: String,
+        trialDays: Int,
+        languageRawValue: String,
+        owner: String?,
+        trialExpirationDate: Date? = nil,
+        awaitingNotificationPermission: Bool = false
+    ) {
+        self.productID = productID
+        self.trialDays = trialDays
+        self.languageRawValue = languageRawValue
+        self.owner = owner
+        self.trialExpirationDate = trialExpirationDate
+        self.awaitingNotificationPermission = awaitingNotificationPermission
+    }
 
     var language: AppLanguage {
         AppLanguage(rawValue: languageRawValue) ?? .english
@@ -166,6 +188,7 @@ nonisolated enum SavvyPendingTrialReminderIntentStore {
         userDefaults: UserDefaults = .standard
     ) -> SavvyPendingTrialReminderIntent? {
         guard let intent = load(userDefaults: userDefaults),
+              !intent.awaitingNotificationPermission,
               intent.productID == productID,
               intent.owner == nil || intent.owner == owner else {
             return nil
@@ -191,12 +214,67 @@ nonisolated enum SavvyPendingTrialReminderIntentStore {
         ) else {
             return false
         }
-        return await scheduler.scheduleReminder(
+        let effectiveExpiration = expirationDate
+            ?? now.addingTimeInterval(TimeInterval(intent.trialDays) * SavvyTrialReminderScheduler.secondsPerDay)
+        let scheduled = await scheduler.scheduleReminder(
             trialDays: intent.trialDays,
             language: intent.language,
-            expirationDate: expirationDate,
+            expirationDate: effectiveExpiration,
             now: now
         )
+        if !scheduled,
+           SavvyTrialReminderScheduler.reminderOffsetSeconds(
+               for: intent.trialDays,
+               expirationDate: effectiveExpiration,
+               now: now
+           ) != nil {
+            // Preserve the approved trial's expiration so enabling notifications later still schedules it.
+            save(
+                SavvyPendingTrialReminderIntent(
+                    productID: intent.productID,
+                    trialDays: intent.trialDays,
+                    languageRawValue: intent.languageRawValue,
+                    owner: owner,
+                    trialExpirationDate: effectiveExpiration,
+                    awaitingNotificationPermission: true
+                ),
+                userDefaults: userDefaults
+            )
+        }
+        return scheduled
+    }
+
+    /// Retries scheduling a confirmed trial's reminder when returning to the foreground
+    /// after enabling notifications in iOS Settings, using the original trial expiration date.
+    @MainActor
+    @discardableResult
+    static func retryAwaitingPermissionIfNeeded(
+        now: Date = Date(),
+        userDefaults: UserDefaults = .standard,
+        scheduler: any SavvyTrialReminderScheduling = LiveSavvyTrialReminderScheduler()
+    ) async -> Bool {
+        guard let intent = load(userDefaults: userDefaults),
+              intent.awaitingNotificationPermission else {
+            return false
+        }
+        guard SavvyTrialReminderScheduler.reminderOffsetSeconds(
+            for: intent.trialDays,
+            expirationDate: intent.trialExpirationDate,
+            now: now
+        ) != nil else {
+            clear(userDefaults: userDefaults)
+            return false
+        }
+        let scheduled = await scheduler.scheduleReminder(
+            trialDays: intent.trialDays,
+            language: intent.language,
+            expirationDate: intent.trialExpirationDate,
+            now: now
+        )
+        if scheduled {
+            clear(userDefaults: userDefaults)
+        }
+        return scheduled
     }
 }
 
@@ -841,12 +919,20 @@ final class SavvyPaywallViewModel {
         }
     }
 
+    struct FailedTrialReminderRetry: Equatable, Sendable {
+        let productID: String
+        let trialDays: Int
+        let language: AppLanguage
+        let trialExpirationDate: Date
+    }
+
     let trigger: SavvyPaywallTrigger
     private let client: any SavvyPaywallStoreClient
     private let analytics: SaveFunnelAnalytics
     private let reminderScheduler: any SavvyTrialReminderScheduling
     private let userDefaults: UserDefaults
     private let currentOwner: () -> String?
+    private let now: () -> Date
     private let hasPresetPreviewState: Bool
     private var hasTrackedViewed = false
     private var hasTrackedDismissed = false
@@ -854,12 +940,17 @@ final class SavvyPaywallViewModel {
     private(set) var state: State
     private(set) var statusBanner: StatusBanner?
     private(set) var isRestoring = false
-    /// Set true when a trial purchase succeeded but scheduling the requested Day-5
-    /// local notification failed (e.g. notification permission denied), so the
-    /// confirmation view surfaces an actionable Settings prompt instead of silently dismissing.
-    private(set) var reminderScheduleFailed = false
+    /// Preserved trial dates when scheduling the enabled Day-5 local notification failed
+    /// (e.g. notification permission denied), enabling automatic foreground retry after
+    /// returning from iOS Settings relative to the original trial dates.
+    private(set) var failedTrialReminderRetry: FailedTrialReminderRetry?
+    private(set) var reminderRescheduledSucceeded = false
     /// Day-5 trial reminder toggle state. Defaults ON for trial-eligible plans; ignored & hidden when ineligible or on Monthly.
     var isTrialReminderEnabled: Bool = true
+
+    var reminderScheduleFailed: Bool {
+        failedTrialReminderRetry != nil
+    }
 
     init(
         trigger: SavvyPaywallTrigger,
@@ -868,6 +959,7 @@ final class SavvyPaywallViewModel {
         reminderScheduler: (any SavvyTrialReminderScheduling)? = nil,
         userDefaults: UserDefaults = .standard,
         currentOwner: @escaping () -> String? = { SaveEntitlementSession.current.owner },
+        now: @escaping () -> Date = Date.init,
         previewState: State? = nil
     ) {
         self.trigger = trigger
@@ -876,6 +968,7 @@ final class SavvyPaywallViewModel {
         self.reminderScheduler = reminderScheduler ?? LiveSavvyTrialReminderScheduler()
         self.userDefaults = userDefaults
         self.currentOwner = currentOwner
+        self.now = now
         if let previewState {
             self.state = previewState
             self.hasPresetPreviewState = true
@@ -1198,7 +1291,8 @@ final class SavvyPaywallViewModel {
         }
 
         statusBanner = nil
-        reminderScheduleFailed = false
+        failedTrialReminderRetry = nil
+        reminderRescheduledSucceeded = false
         state = .purchasing(plans: plans, selectedPlanID: selectedPlanID)
 
         let selectedPlan = plans.first(where: { $0.id == selectedPlanID })
@@ -1213,16 +1307,43 @@ final class SavvyPaywallViewModel {
         let outcome = await client.purchase(productID: selectedPlanID)
         switch outcome {
         case .success:
-            SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
             if isTrialReminderEnabled, let trialDays, trialDays > 0 {
+                let purchasedAt = now()
+                let trialExpirationDate = purchasedAt.addingTimeInterval(
+                    TimeInterval(trialDays) * SavvyTrialReminderScheduler.secondsPerDay
+                )
                 let scheduled = await reminderScheduler.scheduleReminder(
                     trialDays: trialDays,
-                    language: language
+                    language: language,
+                    expirationDate: trialExpirationDate,
+                    now: purchasedAt
                 )
-                reminderScheduleFailed = !scheduled
+                if scheduled {
+                    failedTrialReminderRetry = nil
+                    SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
+                } else {
+                    failedTrialReminderRetry = FailedTrialReminderRetry(
+                        productID: selectedPlanID,
+                        trialDays: trialDays,
+                        language: language,
+                        trialExpirationDate: trialExpirationDate
+                    )
+                    SavvyPendingTrialReminderIntentStore.save(
+                        SavvyPendingTrialReminderIntent(
+                            productID: selectedPlanID,
+                            trialDays: trialDays,
+                            languageRawValue: language.rawValue,
+                            owner: currentOwner(),
+                            trialExpirationDate: trialExpirationDate,
+                            awaitingNotificationPermission: true
+                        ),
+                        userDefaults: userDefaults
+                    )
+                }
             } else {
+                SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
                 await reminderScheduler.cancelReminder()
-                reminderScheduleFailed = false
+                failedTrialReminderRetry = nil
             }
             statusBanner = nil
             state = .purchased
@@ -1271,6 +1392,35 @@ final class SavvyPaywallViewModel {
             state = .loaded(plans: plans, selectedPlanID: selectedPlanID)
             return false
         }
+    }
+
+    /// Retries scheduling the enabled trial reminder after the user enables notifications
+    /// in iOS Settings and returns to the app, preserving the original trial expiration date.
+    @discardableResult
+    func retryFailedTrialReminderIfNeeded() async -> Bool {
+        guard let retry = failedTrialReminderRetry else { return false }
+        let currentDate = now()
+        guard SavvyTrialReminderScheduler.reminderOffsetSeconds(
+            for: retry.trialDays,
+            expirationDate: retry.trialExpirationDate,
+            now: currentDate
+        ) != nil else {
+            failedTrialReminderRetry = nil
+            SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
+            return false
+        }
+        let scheduled = await reminderScheduler.scheduleReminder(
+            trialDays: retry.trialDays,
+            language: retry.language,
+            expirationDate: retry.trialExpirationDate,
+            now: currentDate
+        )
+        if scheduled {
+            failedTrialReminderRetry = nil
+            reminderRescheduledSucceeded = true
+            SavvyPendingTrialReminderIntentStore.clear(userDefaults: userDefaults)
+        }
+        return scheduled
     }
 
     @discardableResult

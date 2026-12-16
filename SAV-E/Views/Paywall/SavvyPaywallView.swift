@@ -8,6 +8,7 @@ import SwiftUI
 /// and never hardcodes storefront pricing.
 struct SavvyPaywallView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -67,6 +68,14 @@ struct SavvyPaywallView: View {
                             if isPurchased {
                                 SavvyPaywallPurchasedSection(
                                     reminderScheduleFailed: viewModel.reminderScheduleFailed,
+                                    reminderRescheduledSucceeded: viewModel.reminderRescheduledSucceeded,
+                                    onRetryReminder: {
+                                        Task {
+                                            if await viewModel.retryFailedTrialReminderIfNeeded() {
+                                                SaveHaptics.stamp()
+                                            }
+                                        }
+                                    },
                                     onDone: completePurchasedDismissal
                                 )
                                 .padding(.top, SaveSpace.xs)
@@ -123,6 +132,22 @@ struct SavvyPaywallView: View {
         .onChange(of: viewModel.isTrialReminderEnabled) { _, enabled in
             Task {
                 await viewModel.handleTrialReminderToggleChanged(enabled)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, viewModel.reminderScheduleFailed else { return }
+            Task {
+                if await viewModel.retryFailedTrialReminderIfNeeded() {
+                    SaveHaptics.stamp()
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            guard viewModel.reminderScheduleFailed else { return }
+            Task {
+                if await viewModel.retryFailedTrialReminderIfNeeded() {
+                    SaveHaptics.stamp()
+                }
             }
         }
         .onDisappear {

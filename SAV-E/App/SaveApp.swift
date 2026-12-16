@@ -810,6 +810,9 @@ struct SaveApp: App {
             if phase == .active {
                 languageSettings.refreshSystemLanguage()
                 schedulePostOnboardingPaywallPresentationIfReady()
+                Task {
+                    _ = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded()
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in

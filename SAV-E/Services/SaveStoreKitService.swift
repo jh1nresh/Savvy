@@ -486,16 +486,26 @@ final class SaveStoreKitService {
                 }
                 return sessionChangedOutcome
             }
+            let resolvesPending = transaction.revocationDate == nil
+                && session.owner.map { hasPendingPurchase(productID: transaction.productID, owner: $0) } ?? false
+            let reportPendingAnalytics = resolvesPending && !hasTrackedPurchaseCompletion(for: transaction)
             let outcome = await activate(
                 transaction,
                 for: session,
                 isRestore: isUserRestore,
-                reportAnalytics: isUserRestore
+                reportAnalytics: isUserRestore || reportPendingAnalytics
             )
             if outcome == .success {
                 activated = true
                 if restoredProductID == nil {
                     restoredProductID = transaction.productID
+                }
+                if resolvesPending, let owner = session.owner {
+                    await fulfillPendingPurchaseApproved(
+                        productID: transaction.productID,
+                        owner: owner,
+                        expirationDate: transaction.expirationDate
+                    )
                 }
             } else {
                 failure = outcome
@@ -542,24 +552,36 @@ final class SaveStoreKitService {
             reportAnalytics: resolvesPending
         )
         if outcome == .success && resolvesPending {
-            clearPendingPurchase(productID: transaction.productID, owner: owner)
-            if let onPendingPurchaseApproved {
-                await onPendingPurchaseApproved(
-                    transaction.productID,
-                    owner,
-                    transaction.expirationDate
-                )
-            } else {
-                #if !SAVE_ENTITLEMENT_HOST_CHECK
-                _ = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
-                    productID: transaction.productID,
-                    owner: owner,
-                    expirationDate: transaction.expirationDate,
-                    now: now(),
-                    userDefaults: userDefaults
-                )
-                #endif
-            }
+            await fulfillPendingPurchaseApproved(
+                productID: transaction.productID,
+                owner: owner,
+                expirationDate: transaction.expirationDate
+            )
+        }
+    }
+
+    private func fulfillPendingPurchaseApproved(
+        productID: String,
+        owner: String,
+        expirationDate: Date?
+    ) async {
+        clearPendingPurchase(productID: productID, owner: owner)
+        if let onPendingPurchaseApproved {
+            await onPendingPurchaseApproved(
+                productID,
+                owner,
+                expirationDate
+            )
+        } else {
+            #if !SAVE_ENTITLEMENT_HOST_CHECK
+            _ = await SavvyPendingTrialReminderIntentStore.fulfillIfMatching(
+                productID: productID,
+                owner: owner,
+                expirationDate: expirationDate,
+                now: now(),
+                userDefaults: userDefaults
+            )
+            #endif
         }
     }
 

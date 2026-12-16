@@ -54,6 +54,8 @@ struct Place: Identifiable, Codable, Hashable {
     var bookingProvider: String? = nil
     /// Timestamp when structured hours/booking metadata was last refreshed.
     var hoursRefreshedAt: Date? = nil
+    /// Timestamp when Google Places enrichment last ran (30-day cooldown persisted in `places.memory_meta`).
+    var enrichedAt: Date? = nil
     /// Authoritative user check-in timestamp persisted in `places.memory_meta` (synced across devices).
     var visitedAt: Date? = nil
     /// Structured merged source endorsements beyond the primary `sourceUrl` / `sourceHandle`.
@@ -256,6 +258,12 @@ struct Place: Identifiable, Codable, Hashable {
                 merged.visitedAt = visitedAt ?? other.visitedAt
             }
         }
+        switch (enrichedAt, other.enrichedAt) {
+        case (.some(let lhs), .some(let rhs)):
+            merged.enrichedAt = max(lhs, rhs)
+        default:
+            merged.enrichedAt = enrichedAt ?? other.enrichedAt
+        }
         merged.mergedSources = Self.mergingPlaceSources(primary: self, incoming: other)
         return merged
     }
@@ -309,6 +317,7 @@ struct Place: Identifiable, Codable, Hashable {
             bookingUrl: bookingUrl,
             bookingProvider: bookingProvider,
             hoursRefreshedAt: hoursRefreshedAt,
+            enrichedAt: enrichedAt,
             visitedAt: visitedAt,
             mergedSources: mergedSources
         )
@@ -414,6 +423,7 @@ struct Place: Identifiable, Codable, Hashable {
             || bookingUrl != nil
             || bookingProvider != nil
             || hoursRefreshedAt != nil
+            || enrichedAt != nil
             || visitedAt != nil
             || mergedSources != nil
         guard hasExplicitFields else { return nil }
@@ -431,6 +441,7 @@ struct Place: Identifiable, Codable, Hashable {
             bookingUrl: bookingUrl,
             bookingProvider: bookingProvider,
             hoursRefreshedAt: hoursRefreshedAt.map(PlaceMetaDateCoder.encode),
+            enrichedAt: enrichedAt.map(PlaceMetaDateCoder.encode),
             visitedAt: visitedAt.map(PlaceMetaDateCoder.encode),
             sources: mergedSources
         )
@@ -1509,6 +1520,7 @@ struct PlaceMemoryMeta: Codable, Equatable, Hashable {
     var bookingUrl: String? = nil
     var bookingProvider: String? = nil
     var hoursRefreshedAt: String? = nil
+    var enrichedAt: String? = nil
     var visitedAt: String? = nil
     var sources: [PlaceSourceRecord]? = nil
 
@@ -1523,6 +1535,10 @@ struct PlaceMemoryMeta: Codable, Equatable, Hashable {
 
     var parsedHoursRefreshedAt: Date? {
         PlaceMetaDateCoder.decode(hoursRefreshedAt)
+    }
+
+    var parsedEnrichedAt: Date? {
+        PlaceMetaDateCoder.decode(enrichedAt)
     }
 
     var parsedVisitedAt: Date? {
@@ -1541,6 +1557,7 @@ struct PlaceMemoryMeta: Codable, Equatable, Hashable {
             && (bookingUrl?.isEmpty ?? true)
             && (bookingProvider?.isEmpty ?? true)
             && (hoursRefreshedAt?.isEmpty ?? true)
+            && (enrichedAt?.isEmpty ?? true)
             && (visitedAt?.isEmpty ?? true)
             && (sources ?? []).isEmpty
     }

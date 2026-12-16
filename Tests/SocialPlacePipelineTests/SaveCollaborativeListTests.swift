@@ -620,10 +620,29 @@ final class SaveCollaborativeListTests: XCTestCase {
         )
         let enriched = try XCTUnwrap(result)
 
+        // Zero-cost photos already exist -> do not fetch/append paid Google photos,
+        // keep existing business cover ahead of sourceImageUrl, and stamp enrichedAt.
         XCTAssertEqual(enriched.businessPhotoURLStrings, [
             "https://example.com/stable-cover.jpg",
-            "https://example.com/new-first.jpg",
             "https://example.com/social-post.jpg",
+        ])
+        XCTAssertEqual(enriched.googleRating, 4.6)
+        XCTAssertNotNil(enriched.enrichedAt)
+
+        // When no zero-cost photo exists (only a legacy Google photo), newly enriched
+        // photos append behind the existing business photo without reordering it.
+        var googleOnly = place(name: "Memory Cafe", category: .cafe)
+        let legacyGoogle = "https://places.googleapis.com/v1/places/ChIJmem/photos/existing/media?maxWidthPx=900"
+        googleOnly.businessPhotoUrls = [legacyGoogle]
+        let googleOnlyResult = await PlaceBusinessEnricher.enrich(
+            googleOnly,
+            service: ReorderedPhotoGooglePlacesService(),
+            mapsPlatformAllowed: true
+        )
+        let googleOnlyEnriched = try XCTUnwrap(googleOnlyResult)
+        XCTAssertEqual(googleOnlyEnriched.businessPhotoURLStrings, [
+            legacyGoogle,
+            "https://example.com/new-first.jpg",
         ])
     }
 

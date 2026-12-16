@@ -810,8 +810,13 @@ struct SaveApp: App {
             if phase == .active {
                 languageSettings.refreshSystemLanguage()
                 schedulePostOnboardingPaywallPresentationIfReady()
-                Task {
-                    _ = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded()
+                if !SavvyPendingTrialReminderIntentStore.hasActiveForegroundPaywallHost {
+                    let activeOwner = SaveEntitlementSession.current.owner
+                    Task {
+                        _ = await SavvyPendingTrialReminderIntentStore.retryAwaitingPermissionIfNeeded(
+                            owner: activeOwner
+                        )
+                    }
                 }
             }
         }

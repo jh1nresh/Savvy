@@ -129,6 +129,9 @@ struct SavvyPaywallView: View {
             viewModel.trackViewedIfNeeded()
             await viewModel.loadIfNeeded()
         }
+        .onAppear {
+            SavvyPendingTrialReminderIntentStore.registerForegroundPaywallHost()
+        }
         .onChange(of: viewModel.isTrialReminderEnabled) { _, enabled in
             Task {
                 await viewModel.handleTrialReminderToggleChanged(enabled)
@@ -142,15 +145,8 @@ struct SavvyPaywallView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            guard viewModel.reminderScheduleFailed else { return }
-            Task {
-                if await viewModel.retryFailedTrialReminderIfNeeded() {
-                    SaveHaptics.stamp()
-                }
-            }
-        }
         .onDisappear {
+            SavvyPendingTrialReminderIntentStore.unregisterForegroundPaywallHost()
             viewModel.trackDismissedIfNeeded()
         }
     }
@@ -541,7 +537,9 @@ struct SavvyPaywallView: View {
             let restored = await viewModel.restorePurchases()
             if restored {
                 SaveHaptics.stamp()
-                onPurchaseSuccess?()
+                if viewModel.shouldAutoDismissAfterPurchase {
+                    onPurchaseSuccess?()
+                }
             } else if viewModel.statusBanner?.kind == .error {
                 SaveHaptics.warning()
             }

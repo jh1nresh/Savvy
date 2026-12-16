@@ -450,6 +450,7 @@ struct OnboardingView: View {
     @State private var step: OnboardingStep
     @State private var selectedSource: OnboardingSocialSource = .instagram
     @State private var selectedBacklog: OnboardingBacklogTier = .medium
+    @State private var hasConfirmedBacklogSelection: Bool
     @State private var wallState: OnboardingCollectionWallState
     @State private var wordSwapIndex = 0
     @State private var isDraggingWall = false
@@ -489,6 +490,7 @@ struct OnboardingView: View {
 #endif
         let reduceMotionEnabled = UIAccessibility.isReduceMotionEnabled
         _step = State(initialValue: initialStep)
+        _hasConfirmedBacklogSelection = State(initialValue: initialStep == .mapStamp)
         _wallState = State(
             initialValue: OnboardingCollectionWallState(
                 step: initialStep,
@@ -996,6 +998,7 @@ struct OnboardingView: View {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
                             selectedBacklog = tier
                         }
+                        hasConfirmedBacklogSelection = true
                         if !isReplay {
                             tier.persist()
                         }
@@ -1616,6 +1619,7 @@ struct OnboardingView: View {
             companionPulse += 1
             if next == .mapStamp {
                 SaveHaptics.stamp()
+                hasConfirmedBacklogSelection = true
                 if !isReplay {
                     selectedBacklog.persist()
                     SavvyOnboardingStarterStore.save(spotIDs: selectedStarterIDs)
@@ -1656,17 +1660,56 @@ struct OnboardingView: View {
         }
     }
 
-    private func finishOnboarding(with clue: String?) {
-        if !isReplay {
-            selectedBacklog.persist()
-            SavvyOnboardingStarterStore.save(spotIDs: selectedStarterIDs)
-            SaveFunnelAnalytics.shared.track(
-                .onboardingCompleted(
-                    sourceApp: selectedSource.rawValue,
-                    backlogTier: selectedBacklog.storageRawValue
-                )
-            )
+    /// Resolves onboarding completion metadata so skipping before confirming Step 2
+    /// never persists a fake default backlog tier or emits a fabricated `backlog_tier`.
+    nonisolated static func resolvedCompletionMetadata(
+        selectedSource: OnboardingSocialSource,
+        selectedBacklog: OnboardingBacklogTier,
+        hasConfirmedBacklogSelection: Bool
+    ) -> (sourceApp: String, backlogTier: OnboardingBacklogTier?) {
+        (
+            sourceApp: selectedSource.rawValue,
+            backlogTier: hasConfirmedBacklogSelection ? selectedBacklog : nil
+        )
+    }
+
+    static func persistCompletionState(
+        isReplay: Bool,
+        selectedSource: OnboardingSocialSource,
+        selectedBacklog: OnboardingBacklogTier,
+        hasConfirmedBacklogSelection: Bool,
+        selectedStarterIDs: [String],
+        userDefaults: UserDefaults = .standard,
+        analytics: SaveFunnelAnalytics = .shared
+    ) {
+        guard !isReplay else { return }
+        let metadata = resolvedCompletionMetadata(
+            selectedSource: selectedSource,
+            selectedBacklog: selectedBacklog,
+            hasConfirmedBacklogSelection: hasConfirmedBacklogSelection
+        )
+        if let backlogTier = metadata.backlogTier {
+            backlogTier.persist(to: userDefaults)
+        } else {
+            OnboardingBacklogTier.clear(from: userDefaults)
         }
+        SavvyOnboardingStarterStore.save(spotIDs: selectedStarterIDs, userDefaults: userDefaults)
+        analytics.track(
+            .onboardingCompleted(
+                sourceApp: metadata.sourceApp,
+                backlogTier: metadata.backlogTier?.storageRawValue
+            )
+        )
+    }
+
+    private func finishOnboarding(with clue: String?) {
+        Self.persistCompletionState(
+            isReplay: isReplay,
+            selectedSource: selectedSource,
+            selectedBacklog: selectedBacklog,
+            hasConfirmedBacklogSelection: hasConfirmedBacklogSelection,
+            selectedStarterIDs: selectedStarterIDs
+        )
         if Self.shouldPresentPostOnboardingPaywall(
             isReplay: isReplay,
             hasSeenOnboardingPaywall: hasSeenOnboardingPaywall,

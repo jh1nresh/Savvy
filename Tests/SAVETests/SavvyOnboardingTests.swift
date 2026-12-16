@@ -1327,6 +1327,130 @@ final class SavvyOnboardingTests: XCTestCase {
         XCTAssertEqual(demoDecision, .deferUntilReady)
     }
 
+    @MainActor
+    func testStep1SkipDoesNotPersistOrEmitFakeBacklogTierWhileConfirmedStep2Does() async throws {
+        let suiteName = "SavvyOnboardingSkipBacklogTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class RequestRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [URLRequest] = []
+            private var onAppend: (@Sendable () -> Void)?
+            func setHook(_ hook: (@Sendable () -> Void)?) {
+                lock.lock()
+                onAppend = hook
+                lock.unlock()
+            }
+            func append(_ request: URLRequest) {
+                lock.lock()
+                items.append(request)
+                let hook = onAppend
+                lock.unlock()
+                hook?()
+            }
+            func snapshot() -> [URLRequest] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+
+        let recorder = RequestRecorder()
+        let analytics = SaveFunnelAnalytics(
+            userDefaults: defaults,
+            configuration: SaveFunnelAnalyticsConfiguration(
+                postHogAPIKey: nil,
+                backendMirrorURL: URL(string: "https://api.example.com/v0/analytics/events"),
+                appVersion: "1.0.2",
+                buildNumber: "254",
+                localeIdentifier: "en-US"
+            ),
+            transport: { request in recorder.append(request) }
+        )
+
+        // Pre-seed a stale backlog tier to verify Step-1 skip clears it instead of persisting default `.medium`.
+        OnboardingBacklogTier.medium.persist(to: defaults)
+        XCTAssertEqual(OnboardingBacklogTier.load(from: defaults), .medium)
+
+        let skipEventExpectation = expectation(description: "Step-1 skip emits onboarding_completed without backlog_tier")
+        recorder.setHook { skipEventExpectation.fulfill() }
+
+        OnboardingView.persistCompletionState(
+            isReplay: false,
+            selectedSource: .instagram,
+            selectedBacklog: .medium,
+            hasConfirmedBacklogSelection: false,
+            selectedStarterIDs: [],
+            userDefaults: defaults,
+            analytics: analytics
+        )
+        await fulfillment(of: [skipEventExpectation], timeout: 2.0)
+        recorder.setHook(nil)
+
+        XCTAssertNil(
+            OnboardingBacklogTier.load(from: defaults),
+            "Step-1 skip must NOT persist default .medium ('twentyToHundred') to UserDefaults"
+        )
+        XCTAssertNil(
+            SavvyOnboardingBacklogTier.load(from: defaults),
+            "Paywall must see nil backlog tier after Step-1 skip rather than fake 'twentyToHundred'"
+        )
+        let skipRequest = try XCTUnwrap(recorder.snapshot().last)
+        let skipJSON = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: try XCTUnwrap(skipRequest.httpBody)) as? [String: Any]
+        )
+        XCTAssertEqual(skipJSON["event"] as? String, "onboarding_completed")
+        let skipProps = try XCTUnwrap(skipJSON["properties"] as? [String: Any])
+        XCTAssertEqual(skipProps["source_app"] as? String, "instagram")
+        XCTAssertNil(skipProps["backlog_tier"], "Step-1 skip must NOT emit fake backlog_tier")
+
+        // Confirmed Step-2 selections persist exact raw values and emit matching backlog_tier across all 3 tiers.
+        for (tier, expectedRaw) in [
+            (OnboardingBacklogTier.small, "under20"),
+            (OnboardingBacklogTier.medium, "twentyToHundred"),
+            (OnboardingBacklogTier.large, "hundredPlus"),
+        ] {
+            let exp = expectation(description: "Confirmed Step-2 tier \(expectedRaw)")
+            recorder.setHook { exp.fulfill() }
+            OnboardingView.persistCompletionState(
+                isReplay: false,
+                selectedSource: .threads,
+                selectedBacklog: tier,
+                hasConfirmedBacklogSelection: true,
+                selectedStarterIDs: ["taipei-starter-1"],
+                userDefaults: defaults,
+                analytics: analytics
+            )
+            await fulfillment(of: [exp], timeout: 2.0)
+            recorder.setHook(nil)
+
+            XCTAssertEqual(defaults.string(forKey: OnboardingBacklogTier.defaultsKey), expectedRaw)
+            XCTAssertEqual(SavvyOnboardingBacklogTier.load(from: defaults)?.rawValue, expectedRaw)
+            let req = try XCTUnwrap(recorder.snapshot().last)
+            let json = try XCTUnwrap(
+                try JSONSerialization.jsonObject(with: try XCTUnwrap(req.httpBody)) as? [String: Any]
+            )
+            let props = try XCTUnwrap(json["properties"] as? [String: Any])
+            XCTAssertEqual(props["source_app"] as? String, "threads")
+            XCTAssertEqual(props["backlog_tier"] as? String, expectedRaw)
+        }
+
+        // Replay mode must neither overwrite persisted tier nor emit analytics.
+        let countBeforeReplay = recorder.snapshot().count
+        OnboardingView.persistCompletionState(
+            isReplay: true,
+            selectedSource: .maps,
+            selectedBacklog: .small,
+            hasConfirmedBacklogSelection: false,
+            selectedStarterIDs: [],
+            userDefaults: defaults,
+            analytics: analytics
+        )
+        XCTAssertEqual(defaults.string(forKey: OnboardingBacklogTier.defaultsKey), "hundredPlus")
+        XCTAssertEqual(recorder.snapshot().count, countBeforeReplay)
+    }
+
     private func repoRoot() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

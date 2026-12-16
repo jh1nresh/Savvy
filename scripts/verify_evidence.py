@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Single-command evidence-producing verification CLI for Savvy iOS (SAV-E).
+
+Usage:
+  python3 scripts/verify_evidence.py --contracts
+  python3 scripts/verify_evidence.py --contracts --sim-screenshot map-home
+  python3 scripts/verify_evidence.py --contracts --ui-test SAV-EUITests/SomeSuite/testFlow
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+CI_TESTS_DIR = ROOT / "Tests" / "ci"
+
+
+def run_step(name: str, cmd: list[str], cwd: Path = ROOT) -> dict[str, Any]:
+    t0 = time.monotonic()
+    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    return {
+        "step": name,
+        "command": cmd,
+        "exit_code": proc.returncode,
+        "passed": proc.returncode == 0,
+        "elapsed_ms": elapsed_ms,
+        "stdout_tail": proc.stdout.strip().splitlines()[-20:],
+        "stderr_tail": proc.stderr.strip().splitlines()[-20:],
+    }
+
+
+def discover_contract_tests() -> list[Path]:
+    if not CI_TESTS_DIR.is_dir():
+        return []
+    return sorted(CI_TESTS_DIR.glob("test_*_contracts.py"))
+
+
+def capture_sim_screenshot(out_dir: Path, label: str) -> tuple[dict[str, Any], str | None]:
+    safe = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in label)
+    shot_path = out_dir / f"sim-{safe}.png"
+    step = run_step(
+        f"sim_screenshot:{safe}",
+        ["xcrun", "simctl", "io", "booted", "screenshot", str(shot_path)],
+    )
+    if step["passed"] and shot_path.exists():
+        return step, str(shot_path)
+    step["passed"] = False
+    return step, None
+
+
+def extract_xcresult_attachments(xcresult: Path, attach_dir: Path) -> tuple[dict[str, Any], list[str]]:
+    """Export XCTAttachment images from an xcresult without any hardcoded screenshot minimum."""
+    attach_dir.mkdir(parents=True, exist_ok=True)
+    candidates = [
+        ["xcrun", "xcresulttool", "export", "attachments", "--path", str(xcresult), "--output-path", str(attach_dir)],
+        ["xcrun", "xcresulttool", "export", "--type", "attachments", "--path", str(xcresult), "--output-path", str(attach_dir)],
+    ]
+    step: dict[str, Any] | None = None
+    for cmd in candidates:
+        attempt = run_step("extract_xcresult_attachments", cmd)
+        step = attempt
+        if attempt["passed"]:
+            break
+
+    if step is None or not step["passed"]:
+        last_err = (step or {}).get("stderr_tail", [])
+        t0 = time.monotonic()
+        copied = 0
+        for ext_pat in ("*.png", "*.jpg", "*.jpeg"):
+            for src in xcresult.rglob(ext_pat):
+                if src.is_file():
+                    shutil.copy2(src, attach_dir / src.name)
+                    copied += 1
+        step = {
+            "step": "extract_xcresult_attachments",
+            "command": ["fallback-copy", str(xcresult), str(attach_dir)],
+            "exit_code": 0 if copied > 0 else 1,
+            "passed": copied > 0,
+            "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            "stdout_tail": [f"fallback copied {copied} image attachment(s)"],
+            "stderr_tail": [] if copied > 0 else (last_err or ["xcresulttool export failed and fallback found 0 images"]),
+        }
+
+    images = sorted(
+        str(p)
+        for p in attach_dir.rglob("*")
+        if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg"}
+    )
+    return step, images
+
+
+def run_ui_test(
+    out_dir: Path,
+    only_testing: str,
+    scheme: str,
+    destination: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    xcresult = out_dir / "ui-test.xcresult"
+    cmd = [
+        "xcodebuild",
+        "test",
+        "-project",
+        str(ROOT / "SAV-E.xcodeproj"),
+        "-scheme",
+        scheme,
+        "-destination",
+        destination,
+        f"-only-testing:{only_testing}",
+        "-resultBundlePath",
+        str(xcresult),
+    ]
+    steps = [run_step(f"xcodebuild:{only_testing}", cmd)]
+    screenshots: list[str] = []
+
+    if xcresult.exists():
+        ext_step, screenshots = extract_xcresult_attachments(
+            xcresult, out_dir / "attachments"
+        )
+        steps.append(ext_step)
+
+    return steps, screenshots
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Run Savvy iOS contract gates and optional Simulator/UI visual evidence."
+    )
+    parser.add_argument(
+        "--contracts",
+        action="store_true",
+        help="Run all Tests/ci/test_*_contracts.py deterministic contract gates",
+    )
+    parser.add_argument(
+        "--sim-screenshot",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="Capture a screenshot from the currently booted iOS Simulator",
+    )
+    parser.add_argument(
+        "--ui-test",
+        default=None,
+        metavar="TARGET/CLASS[/METHOD]",
+        help="Run targeted xcodebuild -only-testing suite and extract PNG attachments",
+    )
+    parser.add_argument(
+        "--scheme",
+        default="SAV-E",
+        help="Xcode scheme for --ui-test (default: SAV-E)",
+    )
+    parser.add_argument(
+        "--destination",
+        default="platform=iOS Simulator,name=iPhone 16",
+        help="xcodebuild destination for --ui-test",
+    )
+    args = parser.parse_args()
+
+    run_contracts = args.contracts or (not args.sim_screenshot and not args.ui_test)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+    out_dir = ROOT / ".verify-evidence" / stamp
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    steps: list[dict[str, Any]] = []
+    screenshots: list[str] = []
+
+    if run_contracts:
+        contract_files = discover_contract_tests()
+        if not contract_files:
+            print(f"ERROR: no contract tests found in {CI_TESTS_DIR}", file=sys.stderr)
+            return 2
+        for tf in contract_files:
+            steps.append(
+                run_step(
+                    tf.stem,
+                    [sys.executable, "-m", "unittest", str(tf)],
+                )
+            )
+
+    for label in args.sim_screenshot:
+        step, shot = capture_sim_screenshot(out_dir, label)
+        steps.append(step)
+        if shot:
+            screenshots.append(shot)
+
+    if args.ui_test:
+        ui_steps, ui_shots = run_ui_test(
+            out_dir, args.ui_test, args.scheme, args.destination
+        )
+        steps.extend(ui_steps)
+        screenshots.extend(ui_shots)
+
+    all_passed = bool(steps) and all(s["passed"] for s in steps)
+
+    evidence = {
+        "surface": "savvy-ios",
+        "repo_root": str(ROOT),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "passed": all_passed,
+        "steps": steps,
+        "screenshots": screenshots,
+    }
+
+    evidence_path = out_dir / "evidence.json"
+    evidence_path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")
+
+    print(f"[{'PASS' if all_passed else 'FAIL'}] Savvy iOS evidence -> {evidence_path}")
+    for s in steps:
+        print(f"  - {s['step']}: {'OK' if s['passed'] else 'FAIL'} ({s['elapsed_ms']}ms)")
+        if not s["passed"]:
+            for line in (s["stderr_tail"] or s["stdout_tail"])[-8:]:
+                print(f"      {line}")
+    if screenshots:
+        print("  Screenshots:")
+        for shot in screenshots:
+            print(f"    - {shot}")
+
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

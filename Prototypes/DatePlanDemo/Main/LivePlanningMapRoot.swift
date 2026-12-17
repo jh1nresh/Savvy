@@ -279,15 +279,20 @@ struct LivePlanningMapRoot: View {
         SaveCollaborativeList.sortedByOverlapAndVotes(outing.items)
     }
 
+    private var activeSearchPin: LiveMapPlace? {
+        LiveMapPlace.activeSearchPin(searchPin, reviewCandidates: mapVM.reviewCandidates)
+    }
+
     private var pins: [LiveMapPlace] {
         let activeList = hasActiveCollaborativeList
+        let liveSearchPin = activeSearchPin
         let scoped = LiveMapPinScope.resolve(
             saved: saved,
             discovery: mergedDiscoveryPins,
             friendEntries: [],
             groupPlaces: activeList ? groupPlaces : [],
             savedPlaces: mapVM.places,
-            searchPin: searchPin,
+            searchPin: liveSearchPin,
             savedOnly: exploreState.savedOnly,
             showsFriends: activeList,
             hasActiveCollaborativeList: activeList,
@@ -311,7 +316,7 @@ struct LivePlanningMapRoot: View {
            liveSavedIDs.contains(activeOpenPin.place.id) {
             requiredPins.append(activeOpenPin)
         }
-        if let reviewSearchPin = searchPin, reviewSearchPin.id.hasPrefix("review:") {
+        if let reviewSearchPin = liveSearchPin, reviewSearchPin.id.hasPrefix("review:") {
             requiredPins.append(reviewSearchPin)
         }
         return LiveMapFieldFilterEngine.mergingRequiredPins(filtered, requiredPins: requiredPins)
@@ -418,6 +423,13 @@ struct LivePlanningMapRoot: View {
             .onChange(of: selected?.id) { _, _ in saveError = nil }
             .onChange(of: mapVM.focusedReviewCandidateNonce) { _, _ in
                 focusLiveMapOnReviewCandidateIfNeeded()
+            }
+            .onChange(of: mapVM.reviewCandidates) { _, updated in
+                if let current = searchPin,
+                   current.id.hasPrefix("review:"),
+                   LiveMapPlace.activeSearchPin(current, reviewCandidates: updated) == nil {
+                    searchPin = nil
+                }
             }
             .sheet(isPresented: $teamPresented, onDismiss: {
                 reconcilePlan()
@@ -2050,12 +2062,15 @@ struct LivePlanningMapRoot: View {
     @discardableResult
     private func selectMapPin(_ pin: LiveMapPlace, fromMapFeature: Bool = false) -> String? {
         guard sessionIsCurrent, mapCanSelect else { return nil }
-        if pin.id.hasPrefix("review:"),
-           let reviewID = UUID(uuidString: String(pin.id.dropFirst("review:".count))),
-           let candidate = mapVM.reviewCandidates.first(where: { $0.id == reviewID }) {
+        if pin.id.hasPrefix("review:") {
             selected = nil
-            mapVM.selectReviewCandidate(candidate)
-            return pin.id
+            if let reviewID = UUID(uuidString: String(pin.id.dropFirst("review:".count))),
+               let candidate = mapVM.reviewCandidates.first(where: { $0.id == reviewID && $0.status != "source_only" }) {
+                mapVM.selectReviewCandidate(candidate)
+                return pin.id
+            }
+            if searchPin?.id == pin.id { searchPin = nil }
+            return nil
         }
         // Preserve the public post or the friend's sharing context when its
         // branch is also in the owner's collection.

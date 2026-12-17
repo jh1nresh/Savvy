@@ -1008,6 +1008,7 @@ struct ContentView: View {
 #if SAVVY_MAIN_APP
                     if case .reviewCandidate = item { liveCaptureSession = nil }
 #endif
+                    if case .reviewCandidate = item { mapVM.selectedReviewCandidate = nil }
                     fullScreenRoute = nil
                 },
                 onOpenSavedPlace: { place, reviewCandidate in
@@ -2409,6 +2410,9 @@ struct ContentView: View {
     }
 
     private func handleFullScreenDismiss() {
+        if fullScreenRoute == nil {
+            mapVM.selectedReviewCandidate = nil
+        }
         if suppressChromeDismissSideEffects {
             handleExclusiveChromeDismiss()
             return

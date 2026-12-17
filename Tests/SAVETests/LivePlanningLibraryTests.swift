@@ -153,6 +153,11 @@ final class LivePlanningLibraryTests: XCTestCase {
         let reviewPin = try XCTUnwrap(LiveMapPlace.reviewPreview(first))
         let merged = LiveMapFieldFilterEngine.mergingRequiredPins([], requiredPins: [reviewPin])
         XCTAssertEqual(merged.map(\.id), [reviewPin.id], "Focused review preview pin must survive active map field filters")
+        XCTAssertEqual(LiveMapPlace.activeSearchPin(reviewPin, reviewCandidates: [first])?.id, reviewPin.id)
+        XCTAssertNil(
+            LiveMapPlace.activeSearchPin(reviewPin, reviewCandidates: []),
+            "Review preview pin must retire immediately once its underlying candidate is confirmed or rejected"
+        )
     }
 
     func testCityFilterDetectsTaipeiShanghaiBeijingFromAddressesAndCoordinates() {

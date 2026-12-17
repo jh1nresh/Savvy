@@ -5435,7 +5435,7 @@ final class MapViewModel: ObservableObject {
     var hasActiveExactSearchResolution: Bool { liveExactSearchResolution != nil }
     var activeExactSearchClueID: UUID? { liveExactSearchResolution?.clue.id }
 
-    private func dropExactSearchResolutionUnlessLocked() {
+    func dropExactSearchResolutionUnlessLocked() {
         exactSearchIntentActive = false
         guard exactSearchRollbackLockPlaceID == nil else { return }
         exactSearchResolution = nil

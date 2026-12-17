@@ -1993,6 +1993,7 @@ struct ContentView: View {
                fullScreenActionSession == actionSession,
                exactSearchPresentationID == actionPresentationID,
                mapVM.exactSearchRollbackLockPlaceID == nil {
+                mapVM.dropExactSearchResolutionUnlessLocked()
                 clearResolvedExactSearchSession()
             }
             throw error

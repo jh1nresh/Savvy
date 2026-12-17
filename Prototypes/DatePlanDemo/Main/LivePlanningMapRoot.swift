@@ -311,6 +311,9 @@ struct LivePlanningMapRoot: View {
            liveSavedIDs.contains(activeOpenPin.place.id) {
             requiredPins.append(activeOpenPin)
         }
+        if let reviewSearchPin = searchPin, reviewSearchPin.id.hasPrefix("review:") {
+            requiredPins.append(reviewSearchPin)
+        }
         return LiveMapFieldFilterEngine.mergingRequiredPins(filtered, requiredPins: requiredPins)
     }
     private var sessionIsCurrent: Bool {

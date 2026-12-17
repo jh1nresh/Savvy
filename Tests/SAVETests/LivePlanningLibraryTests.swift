@@ -125,7 +125,7 @@ final class LivePlanningLibraryTests: XCTestCase {
     }
 
     @MainActor
-    func testFocusReviewCandidateOnMapRotatesNonceAndSuppressesOnlyWhenSelectionChanges() {
+    func testFocusReviewCandidateOnMapRotatesNonceAndSuppressesOnlyWhenSelectionChanges() throws {
         let mapVM = MapViewModel()
         var first = candidate(status: "review")
         first.latitude = 25.033
@@ -144,6 +144,15 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertTrue(mapVM.focusReviewCandidateOnMap(first))
         XCTAssertNotEqual(secondNonce, mapVM.focusedReviewCandidateNonce)
         XCTAssertFalse(mapVM.consumeReviewFocusOnlySelection(), "Re-focusing an already-selected candidate must not leave a stale suppression flag")
+
+        mapVM.beginExactSearchResolution(for: first)
+        XCTAssertTrue(mapVM.hasActiveExactSearchResolution)
+        mapVM.dropExactSearchResolutionUnlessLocked()
+        XCTAssertFalse(mapVM.hasActiveExactSearchResolution, "Abandoning an unlocked auto-bound resolution must clear view-model resolution state")
+
+        let reviewPin = try XCTUnwrap(LiveMapPlace.reviewPreview(first))
+        let merged = LiveMapFieldFilterEngine.mergingRequiredPins([], requiredPins: [reviewPin])
+        XCTAssertEqual(merged.map(\.id), [reviewPin.id], "Focused review preview pin must survive active map field filters")
     }
 
     func testCityFilterDetectsTaipeiShanghaiBeijingFromAddressesAndCoordinates() {

@@ -2631,8 +2631,61 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertTrue(shareVCSource.contains("SaveSharedAIConsent.setGranted(true)"))
         XCTAssertTrue(shareVCSource.contains("share.aiConsent.agree"))
         XCTAssertTrue(shareVCSource.contains("share.aiConsent.privacyLink"))
+    }
 
-        // All 5 locales explicitly disclose Google Gemini and provide distinct copy.
+    func testReferralSummaryDecodingAndFreeLimitHandoffResetsOnOwnerChange() throws {
+        let json = """
+        {
+          "code": "SAVVY-AB23CD",
+          "invited_count": 3,
+          "credited_invites": 3,
+          "max_invites": 5,
+          "has_redeemed": true,
+          "bonus_places": 40,
+          "bonus_daily_ai": 8,
+          "effective_free_place_limit": 55,
+          "effective_free_daily_ai_limit": 18,
+          "per_invite_places": 10,
+          "per_invite_daily_ai": 2
+        }
+        """
+        let decoded = try JSONDecoder().decode(
+            SupabaseService.SaveReferralSummary.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertEqual(decoded.code, "SAVVY-AB23CD")
+        XCTAssertEqual(decoded.creditedInvites, 3)
+        XCTAssertEqual(decoded.maxInvites, 5)
+        XCTAssertEqual(decoded.effectiveFreePlaceLimit, 55)
+        XCTAssertEqual(decoded.effectiveFreeDailyAILimit, 18)
+
+        let suite = "savvy.referral.handoff.test.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
+        SavePlaceLimitHandoff.syncActiveOwner("did:privy:owner-a", defaults: defaults)
+        SavePlaceLimitHandoff.syncFreePlaceLimit(
+            decoded.effectiveFreePlaceLimit,
+            expectedOwner: "did:privy:owner-a",
+            defaults: defaults
+        )
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 55)
+
+        // Switching accounts must reset cached bonus limit back to the base 15,
+        // and stale in-flight syncs for owner-a must not overwrite owner-b's limit.
+        SavePlaceLimitHandoff.syncActiveOwner("did:privy:owner-b", defaults: defaults)
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
+        SavePlaceLimitHandoff.syncFreePlaceLimit(
+            decoded.effectiveFreePlaceLimit,
+            expectedOwner: "did:privy:owner-a",
+            defaults: defaults
+        )
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
+    }
+
+    @MainActor
+    func testAllLocalesDiscloseGoogleGeminiInConsentCopy() {
         for language in AppLanguage.allCases {
             XCTAssertTrue(
                 SaveAIConsentCopy.title(language: language).contains("Google Gemini"),

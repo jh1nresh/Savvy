@@ -731,6 +731,7 @@ struct LivePlanningLibraryView: View {
     @State private var activeBulkOperation: LiveReviewBulkOperationKind?
     @State private var bulkOperationTask: Task<Void, Never>?
     @State private var bulkStatusNotice: String?
+    @State private var deletingReviewIDs: Set<UUID> = []
     @FocusState private var searchFocused: Bool
 
     init(places: [Place], isLoading: Bool, onOpen: @escaping (Place) -> Void,
@@ -1228,15 +1229,63 @@ struct LivePlanningLibraryView: View {
                 }
                 ForEach(projection.matches) { candidate in
                     let id = candidate.id
-                    Button { onOpenReview(id) } label: { LiveLibraryReviewRow(candidate: candidate) }
-                        .savvyPressFeedback()
-                        .disabled(activeBulkOperation != nil)
-                        .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才会收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
-                        .accessibilityIdentifier(
-                            candidate.isUnplacedInbox
-                                ? "saves.unplaced.row.\(id.uuidString)"
-                                : "live.library.review.\(id.uuidString)"
-                        )
+                    let isDeleting = deletingReviewIDs.contains(id)
+                    let rowDisabled = activeBulkOperation != nil || isDeleting
+                    let rowIdentifier = candidate.isUnplacedInbox
+                        ? "saves.unplaced.row.\(id.uuidString)"
+                        : "live.library.review.\(id.uuidString)"
+                    if resolvedBulkActions != nil {
+                        HStack(spacing: 4) {
+                            Button { onOpenReview(id) } label: {
+                                LiveLibraryReviewRow(candidate: candidate, embedsCardChrome: false)
+                            }
+                            .savvyPressFeedback()
+                            .disabled(rowDisabled)
+                            .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才会收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
+                            .accessibilityIdentifier(rowIdentifier)
+
+                            Button {
+                                deleteSingleReviewCandidate(candidate)
+                            } label: {
+                                Group {
+                                    if isDeleting {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(EditsPalette.muted)
+                                    } else {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(EditsPalette.muted)
+                                    }
+                                }
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(rowDisabled)
+                            .padding(.trailing, 8)
+                            .accessibilityLabel(copy("Remove from To review", "從待確認移除", "从待确认移除", "確認待ちから削除", "확인 대기에서 삭제"))
+                            .accessibilityIdentifier("live.review.delete.\(id.uuidString)")
+                        }
+                        .modifier(LiveLibraryCard())
+                        .opacity(isDeleting ? 0.55 : 1)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                deleteSingleReviewCandidate(candidate)
+                            } label: {
+                                Label(
+                                    copy("Remove from To review", "從待確認移除", "从待确认移除", "確認待ちから削除", "확인 대기에서 삭제"),
+                                    systemImage: "trash"
+                                )
+                            }
+                        }
+                    } else {
+                        Button { onOpenReview(id) } label: { LiveLibraryReviewRow(candidate: candidate) }
+                            .savvyPressFeedback()
+                            .disabled(rowDisabled)
+                            .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才會收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
+                            .accessibilityIdentifier(rowIdentifier)
+                    }
                 }
             }
         }
@@ -1249,7 +1298,7 @@ struct LivePlanningLibraryView: View {
     private func reviewBulkActionBar(matches: [PlaceReviewCandidate]) -> some View {
         let ready = LiveReviewBulkActionPolicy.readyToSave(in: matches)
         let clearable = LiveReviewBulkActionPolicy.clearable(in: matches)
-        let isBusy = activeBulkOperation != nil
+        let isBusy = activeBulkOperation != nil || !deletingReviewIDs.isEmpty
         if !clearable.isEmpty {
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -1366,7 +1415,7 @@ struct LivePlanningLibraryView: View {
     }
 
     private func runBulkSaveReady(_ candidates: [PlaceReviewCandidate]) {
-        guard activeBulkOperation == nil, let actions = resolvedBulkActions, !candidates.isEmpty else { return }
+        guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, let actions = resolvedBulkActions, !candidates.isEmpty else { return }
         activeBulkOperation = .saveReady
         bulkStatusNotice = nil
         bulkOperationTask = Task { @MainActor in
@@ -1421,8 +1470,35 @@ struct LivePlanningLibraryView: View {
         }
     }
 
+    private func deleteSingleReviewCandidate(_ candidate: PlaceReviewCandidate) {
+        guard activeBulkOperation == nil,
+              !deletingReviewIDs.contains(candidate.id),
+              let actions = resolvedBulkActions,
+              actions.sessionIsCurrent() else { return }
+        SaveHaptics.warning()
+        bulkStatusNotice = nil
+        deletingReviewIDs.insert(candidate.id)
+        Task { @MainActor in
+            defer { deletingReviewIDs.remove(candidate.id) }
+            guard actions.sessionIsCurrent() else { return }
+            do {
+                try await actions.rejectCandidate(candidate)
+            } catch is CancellationError {
+                return
+            } catch {
+                bulkStatusNotice = copy(
+                    "Couldn't remove this clue. Please try again.",
+                    "暫時無法移除這筆線索，請稍後再試。",
+                    "暂时无法移除这条线索，请稍后再试。",
+                    "この手がかりを削除できませんでした。もう一度お試しください。",
+                    "이 단서를 삭제하지 못했어요. 다시 시도해 주세요."
+                )
+            }
+        }
+    }
+
     private func runBulkClearAll(_ candidates: [PlaceReviewCandidate]) {
-        guard activeBulkOperation == nil, let actions = resolvedBulkActions, !candidates.isEmpty else { return }
+        guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, let actions = resolvedBulkActions, !candidates.isEmpty else { return }
         activeBulkOperation = .clearAll
         bulkStatusNotice = nil
         bulkOperationTask = Task { @MainActor in
@@ -1877,11 +1953,12 @@ enum LiveLibraryReviewState: Equatable {
 @MainActor
 private struct LiveLibraryReviewRow: View {
     let candidate: PlaceReviewCandidate
+    var embedsCardChrome: Bool = true
     @Environment(\.appLanguageSettings) private var language
     private var state: LiveLibraryReviewState { LiveLibraryReviewState(candidate) }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        let row = HStack(alignment: .top, spacing: 14) {
             Image(systemName: state.symbol).font(.title3)
                 .foregroundStyle(EditsPalette.ink).frame(width: 44, height: 44)
                 .background(EditsPalette.activePill, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).accessibilityHidden(true)
@@ -1907,8 +1984,17 @@ private struct LiveLibraryReviewRow: View {
                 .foregroundStyle(EditsPalette.muted).padding(.top, 4).accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-        .padding(16).modifier(LiveLibraryCard()).contentShape(Rectangle())
+        .padding(.vertical, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, embedsCardChrome ? 16 : 4)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+
+        if embedsCardChrome {
+            row.modifier(LiveLibraryCard())
+        } else {
+            row
+        }
     }
 }
 

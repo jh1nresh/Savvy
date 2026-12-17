@@ -101,6 +101,65 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertEqual(located.status, "review")
     }
 
+    @MainActor
+    func testReviewPreviewPinBuildsOnlyForMappableNonSourceOnlyCandidates() {
+        var mappable = candidate(status: "review")
+        mappable.name = "VOYAGE COFFEE Espresso"
+        mappable.address = "地安門東大街 97 號"
+        mappable.latitude = 39.9355
+        mappable.longitude = 116.4034
+        let pin = LiveMapPlace.reviewPreview(mappable)
+        XCTAssertNotNil(pin)
+        XCTAssertEqual(pin?.id, "review:\(mappable.id.uuidString)")
+        XCTAssertEqual(pin?.origin, .search)
+
+        var sourceOnly = candidate(status: "source_only")
+        sourceOnly.latitude = 39.9355
+        sourceOnly.longitude = 116.4034
+        XCTAssertNil(LiveMapPlace.reviewPreview(sourceOnly))
+
+        var unmapped = candidate(status: "review")
+        unmapped.latitude = nil
+        unmapped.longitude = nil
+        XCTAssertNil(LiveMapPlace.reviewPreview(unmapped))
+    }
+
+    @MainActor
+    func testFocusReviewCandidateOnMapRotatesNonceAndSuppressesOnlyWhenSelectionChanges() throws {
+        let mapVM = MapViewModel()
+        var first = candidate(status: "review")
+        first.latitude = 25.033
+        first.longitude = 121.565
+        mapVM.reviewCandidates = [first]
+
+        let initialNonce = mapVM.focusedReviewCandidateNonce
+        XCTAssertTrue(mapVM.focusReviewCandidateOnMap(first))
+        let secondNonce = mapVM.focusedReviewCandidateNonce
+        XCTAssertNotEqual(initialNonce, secondNonce)
+        XCTAssertTrue(mapVM.consumeReviewFocusOnlySelection(), "First focus changed selectedReviewCandidate from nil so suppression should consume once")
+        XCTAssertFalse(mapVM.consumeReviewFocusOnlySelection())
+
+        // Focusing the same already-selected candidate must still rotate nonce (so LivePlanningMapRoot flies again)
+        // without arming a stale suppression flag.
+        XCTAssertTrue(mapVM.focusReviewCandidateOnMap(first))
+        XCTAssertNotEqual(secondNonce, mapVM.focusedReviewCandidateNonce)
+        XCTAssertFalse(mapVM.consumeReviewFocusOnlySelection(), "Re-focusing an already-selected candidate must not leave a stale suppression flag")
+
+        mapVM.beginExactSearchResolution(for: first)
+        XCTAssertTrue(mapVM.hasActiveExactSearchResolution)
+        mapVM.dropExactSearchResolutionUnlessLocked()
+        XCTAssertFalse(mapVM.hasActiveExactSearchResolution, "Abandoning an unlocked auto-bound resolution must clear view-model resolution state")
+
+        let reviewPin = try XCTUnwrap(LiveMapPlace.reviewPreview(first))
+        let merged = LiveMapFieldFilterEngine.mergingRequiredPins([], requiredPins: [reviewPin])
+        XCTAssertEqual(merged.map(\.id), [reviewPin.id], "Focused review preview pin must survive active map field filters")
+        XCTAssertEqual(LiveMapPlace.activeSearchPin(reviewPin, reviewCandidates: [first])?.id, reviewPin.id)
+        XCTAssertNil(
+            LiveMapPlace.activeSearchPin(reviewPin, reviewCandidates: []),
+            "Review preview pin must retire immediately once its underlying candidate is confirmed or rejected"
+        )
+    }
+
     func testCityFilterDetectsTaipeiShanghaiBeijingFromAddressesAndCoordinates() {
         XCTAssertEqual(LiveCityFilter.detect(address: "臺北市大安區永康街15號", coordinate: nil), .taipei)
         XCTAssertEqual(LiveCityFilter.detect(address: "上海市静安区南京西路1601号", coordinate: nil), .shanghai)

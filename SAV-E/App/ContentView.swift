@@ -624,6 +624,7 @@ struct ContentView: View {
         }
         .onChange(of: mapVM.selectedReviewCandidate) { _, candidate in
             guard let candidate else { return }
+            guard !mapVM.consumeReviewFocusOnlySelection() else { return }
             openMapDetail(.reviewCandidate(candidate))
         }
         .onChange(of: mapVM.selectedMapCandidate) { _, candidate in
@@ -1007,6 +1008,7 @@ struct ContentView: View {
 #if SAVVY_MAIN_APP
                     if case .reviewCandidate = item { liveCaptureSession = nil }
 #endif
+                    if case .reviewCandidate = item { mapVM.selectedReviewCandidate = nil }
                     fullScreenRoute = nil
                 },
                 onOpenSavedPlace: { place, reviewCandidate in
@@ -1840,6 +1842,7 @@ struct ContentView: View {
     private func focusReviewCandidateOnMap(_ candidate: PlaceReviewCandidate) {
         if mapVM.focusReviewCandidateOnMap(candidate) {
             fullScreenRoute = nil
+            mapVM.selectedReviewCandidate = nil
             rootPath.removeAll()
             showMapCandidatesOnMap()
             return
@@ -1962,11 +1965,40 @@ struct ContentView: View {
         _ candidate: SaveMapCandidate
     ) async throws -> Place {
         restoreExactSearchResolutionIfNeeded()
+        var autoBoundInlineClue = false
+        if !mapVM.hasActiveExactSearchResolution {
+            let activeReviewClue: PlaceReviewCandidate? = {
+                if case .placeDetail(.reviewCandidate(let clue)) = fullScreenRoute {
+                    return mapVM.reviewCandidates.first(where: { $0.id == clue.id }) ?? clue
+                }
+                if case .reviewCandidate(let clue) = mapDetailDrawerItem {
+                    return mapVM.reviewCandidates.first(where: { $0.id == clue.id }) ?? clue
+                }
+                return nil
+            }()
+            if let activeReviewClue {
+                activateExactSearchSession(for: activeReviewClue)
+                mapVM.attachExactSearchResults([candidate])
+                autoBoundInlineClue = true
+            }
+        }
         let actionSession = fullScreenActionSession
         let actionPresentationID = exactSearchPresentationID
         let endsExactSearch = isExactSearchSessionActive
             && exactSearchClueID.map { mapVM.mapCandidate(candidate, resolvesReviewCandidateID: $0) } == true
-        let place = try await mapVM.saveMapCandidateAsPlace(candidate)
+        let place: Place
+        do {
+            place = try await mapVM.saveMapCandidateAsPlace(candidate)
+        } catch {
+            if autoBoundInlineClue,
+               fullScreenActionSession == actionSession,
+               exactSearchPresentationID == actionPresentationID,
+               mapVM.exactSearchRollbackLockPlaceID == nil {
+                mapVM.dropExactSearchResolutionUnlessLocked()
+                clearResolvedExactSearchSession()
+            }
+            throw error
+        }
         guard fullScreenActionSession == actionSession,
               exactSearchPresentationID == actionPresentationID else { return place }
         if endsExactSearch {
@@ -2378,6 +2410,9 @@ struct ContentView: View {
     }
 
     private func handleFullScreenDismiss() {
+        if fullScreenRoute == nil {
+            mapVM.selectedReviewCandidate = nil
+        }
         if suppressChromeDismissSideEffects {
             handleExclusiveChromeDismiss()
             return

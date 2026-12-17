@@ -876,6 +876,8 @@ final class MapViewModel: ObservableObject {
     @Published var reviewCandidates: [PlaceReviewCandidate] = []
     @Published var selectedReviewCandidate: PlaceReviewCandidate?
     @Published private var focusedReviewCandidateID: UUID?
+    @Published private(set) var focusedReviewCandidateNonce = UUID()
+    private var suppressNextReviewDetailPresentation = false
     @Published var mapCandidates: [SaveMapCandidate] = []
     @Published var selectedMapCandidate: SaveMapCandidate?
     @Published var selectedMapFeature: MapFeature?
@@ -915,7 +917,7 @@ final class MapViewModel: ObservableObject {
     }
     /// After a failed rollback the correction stays claimed on this stamp so
     /// the same clue cannot attach to a second place.
-    private var exactSearchRollbackLockPlaceID: UUID?
+    private(set) var exactSearchRollbackLockPlaceID: UUID?
     // A previous account's suspended operation neither blocks a new session
     // nor releases its in-flight claim when the old continuation finishes.
     private var exactSearchOperation: (id: UUID, resolution: ExactSearchResolution)?
@@ -5060,6 +5062,12 @@ final class MapViewModel: ObservableObject {
         )
     }
 
+    func consumeReviewFocusOnlySelection() -> Bool {
+        guard suppressNextReviewDetailPresentation else { return false }
+        suppressNextReviewDetailPresentation = false
+        return true
+    }
+
     /// Focus a Review candidate that already has trustworthy coordinates.
     /// Does not start a provider search or save.
     @discardableResult
@@ -5071,8 +5079,11 @@ final class MapViewModel: ObservableObject {
         else { return false }
         let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
         guard MapSearchGeography.isTrustworthyCoordinate(coordinate) else { return false }
+        let willChangeSelection = selectedReviewCandidate != candidate
         selectReviewCandidate(candidate)
+        suppressNextReviewDetailPresentation = willChangeSelection
         focusedReviewCandidateID = candidate.id
+        focusedReviewCandidateNonce = UUID()
         let region = MKCoordinateRegion(
             center: coordinate,
             span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)
@@ -5333,6 +5344,7 @@ final class MapViewModel: ObservableObject {
     }
 
     func selectReviewCandidate(_ candidate: PlaceReviewCandidate) {
+        suppressNextReviewDetailPresentation = false
         selectedReviewCandidate = candidate
         selectedPlace = nil
         selectedMapCandidate = nil
@@ -5425,7 +5437,7 @@ final class MapViewModel: ObservableObject {
     var hasActiveExactSearchResolution: Bool { liveExactSearchResolution != nil }
     var activeExactSearchClueID: UUID? { liveExactSearchResolution?.clue.id }
 
-    private func dropExactSearchResolutionUnlessLocked() {
+    func dropExactSearchResolutionUnlessLocked() {
         exactSearchIntentActive = false
         guard exactSearchRollbackLockPlaceID == nil else { return }
         exactSearchResolution = nil

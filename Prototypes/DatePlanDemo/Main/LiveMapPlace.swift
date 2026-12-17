@@ -591,6 +591,50 @@ struct LiveMapPlace: Identifiable {
         return makeSavedProjection(place)
     }
 
+    static func reviewPreview(_ candidate: PlaceReviewCandidate) -> LiveMapPlace? {
+        guard candidate.status != "source_only",
+              candidate.hasReliableCoordinates,
+              let latitude = candidate.latitude,
+              let longitude = candidate.longitude else { return nil }
+        let place = Place.from(candidate)
+        guard place.isMapKitMappable else { return nil }
+        let id = "review:\(candidate.id.uuidString)"
+        let payload = venuePayload(
+            id: id,
+            source: .savedPlace,
+            sourceID: candidate.id.uuidString,
+            name: place.name,
+            address: place.address,
+            latitude: latitude,
+            longitude: longitude,
+            category: place.category,
+            coordinateSystem: place.coordinateSystem,
+            provider: place.locationProvider,
+            googleID: place.googlePlaceId,
+            addedAt: candidate.createdAt
+        )
+        return LiveMapPlace(
+            id: id,
+            place: place,
+            origin: .search,
+            sourceLabel: "待確認",
+            payload: payload
+        )
+    }
+
+    static func activeSearchPin(
+        _ searchPin: LiveMapPlace?,
+        reviewCandidates: [PlaceReviewCandidate]
+    ) -> LiveMapPlace? {
+        guard let searchPin else { return nil }
+        guard searchPin.id.hasPrefix("review:") else { return searchPin }
+        guard let reviewID = UUID(uuidString: String(searchPin.id.dropFirst("review:".count))),
+              reviewCandidates.contains(where: { $0.id == reviewID && $0.status != "source_only" }) else {
+            return nil
+        }
+        return searchPin
+    }
+
     /// Detail-sheet projection for any confirmed saved place, including
     /// source-only entries without map coordinates. Map pins continue to use
     /// `saved(_:)` so unmapped entries never appear on the map.

@@ -222,12 +222,41 @@ export async function applyAppleNotification(
   });
 }
 
-export async function entitlementTier(db: QueryDatabase, userId: string): Promise<"free" | "pro"> {
+export async function entitlementTier(
+  db: QueryDatabase,
+  userId: string,
+  allowlist: Set<string> = parseProAllowlist(),
+): Promise<"free" | "pro"> {
+  if (isAllowlistedProUser(userId, allowlist)) {
+    return "pro";
+  }
   const { rows } = await db.query<StoredEntitlement>(
     `select status, expires_at from subscription_entitlements
      where user_id = $1 and status = 'active' and expires_at > now()`, [userId],
   );
   return rows.some((row) => resolveTier(row) === "pro") ? "pro" : "free";
+}
+
+/// Parse comma- or whitespace-separated user IDs granted comped Pro access via
+/// `SAVVY_PRO_ALLOWLIST_USER_IDS` (e.g. founder, VIP, or internal QA accounts).
+export function parseProAllowlist(
+  raw: string | undefined = process.env.SAVVY_PRO_ALLOWLIST_USER_IDS,
+): Set<string> {
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(/[\s,]+/)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+  );
+}
+
+export function isAllowlistedProUser(
+  userId: string,
+  allowlist: Set<string> = parseProAllowlist(),
+): boolean {
+  const normalized = userId.trim();
+  return normalized.length > 0 && allowlist.has(normalized);
 }
 
 export function isEntitlementSchemaUnavailable(error: unknown): boolean {

@@ -2,14 +2,14 @@
 -- Backend service-role only: browser roles (anon/authenticated/public) have zero access.
 
 create table if not exists public.referral_codes (
-  user_id text primary key,
+  user_id text primary key references public.profiles(id) on delete cascade,
   code text not null unique,
   created_at timestamptz not null default now()
 );
 
 create table if not exists public.referral_redemptions (
-  redeemer_user_id text primary key,
-  inviter_user_id text not null,
+  redeemer_user_id text primary key references public.profiles(id) on delete cascade,
+  inviter_user_id text not null references public.profiles(id) on delete cascade,
   code text not null,
   created_at timestamptz not null default now(),
   constraint referral_no_self_redeem check (redeemer_user_id <> inviter_user_id)

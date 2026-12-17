@@ -258,6 +258,7 @@ import {
   appAccountTokenFor, isEntitlementSchemaUnavailable,
 } from "./entitlementPersistence.js";
 import {
+  deleteReferralDataForUser,
   getReferralSummaryForUser,
   redeemReferralCode,
   referralBonusForUser,
@@ -269,6 +270,7 @@ import { deleteAccount } from "./accountDeletion.js";
 import {
   SavedPlaceLimitError,
   assertNewSavedPlaceAllowed,
+  effectiveFreeSavedPlaceLimitForTransaction,
   updateSavedPlaceWithinLimit,
   deleteSavedPlace,
   savedPlaceDeleteScope,
@@ -918,7 +920,7 @@ createServer(async (request, response) => {
     const segments = isV0 ? rawSegments.slice(1) : rawSegments;
     const [resource, id] = segments;
 
-    if (request.method === "GET" && resource === "referrals") {
+    if (request.method === "GET" && resource === "referrals" && !(isV0 && (id === "me" || id === "redeem"))) {
       return await handleReferrals(request, response, id, url);
     }
     if (
@@ -1072,6 +1074,7 @@ createServer(async (request, response) => {
       const privyUserId = await verifiedPrivyAccessSubject(token);
       await deleteAccount({
         deleteProfile: async () => {
+          await deleteReferralDataForUser(pool, userId);
           await pool.query(
             "delete from profiles where id = $1 returning id",
             [userId],
@@ -1719,6 +1722,9 @@ async function saveClipListPlaces(
     await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [userId]);
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`clip-list-save:${userId}`]);
     const savedPlaceCountBefore = await savedPlaceGrowthSnapshot(client, userId);
+    const effectiveFreeLimit = savedPlaceCountBefore === undefined
+      ? undefined
+      : await effectiveFreeSavedPlaceLimitForTransaction(client, userId);
     const existing = await client.query(
       "select id, name, latitude, longitude, google_place_id, provider_place_id from places where user_id = $1",
       [userId],
@@ -1729,6 +1735,7 @@ async function saveClipListPlaces(
       existingIdentities,
       existingPlaces: existing.rows,
       savedPlaceCount: savedPlaceCountBefore,
+      limit: effectiveFreeLimit,
     });
 
     const inserted: Record<string, unknown>[] = [];

@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   REFERRAL_MAX_INVITES,
   computeReferralBonus,
+  deleteReferralDataForUser,
   deriveReferralCode,
   getReferralSummaryForUser,
   normalizeReferralCode,
   redeemReferralCode,
   ReferralRedeemError,
 } from "./referralRewards.js";
+import { planClipListSave } from "./clipListSave.js";
 
 test("deriveReferralCode is deterministic, uppercase, and avoids ambiguous characters", () => {
   const a1 = deriveReferralCode("did:privy:user-alpha");
@@ -128,4 +131,52 @@ test("redeemReferralCode enforces valid code, no self-referral, one redemption p
   assert.equal(afterSix.creditedInvites, 5);
   assert.equal(afterSix.effectiveFreePlaceLimit, 65);
   assert.equal(afterSix.effectiveFreeDailyAILimit, 20);
+});
+
+test("deleteReferralDataForUser deletes both codes and redemptions and ignores missing schema", async () => {
+  const executed: Array<{ sql: string; params: unknown[] }> = [];
+  const db = {
+    async query(sql: string, params: unknown[] = []) {
+      executed.push({ sql, params });
+      return { rows: [] };
+    },
+  };
+  await deleteReferralDataForUser(db as never, "did:privy:leaving");
+  assert.equal(executed.length, 2);
+  assert.match(executed[0]!.sql, /delete from referral_redemptions/i);
+  assert.match(executed[1]!.sql, /delete from referral_codes/i);
+
+  const missingTableDb = {
+    async query() {
+      throw Object.assign(new Error("missing"), { code: "42P01" });
+    },
+  };
+  await deleteReferralDataForUser(missingTableDb as never, "did:privy:leaving");
+});
+
+test("server.ts excludes /v0/referrals/me from public referral route, passes referral limit to planClipListSave, and cleans referral data on account deletion", () => {
+  const serverSource = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
+  assert.match(
+    serverSource,
+    /request\.method === "GET" && resource === "referrals" && !\(isV0 && \(id === "me" \|\| id === "redeem"\)\)/,
+  );
+  assert.match(
+    serverSource,
+    /effectiveFreeSavedPlaceLimitForTransaction\(client, userId\)[\s\S]*planClipListSave\(\{[\s\S]*limit:\s*effectiveFreeLimit/,
+  );
+  assert.match(
+    serverSource,
+    /deleteProfile: async \(\) => \{\s*await deleteReferralDataForUser\(pool, userId\);/,
+  );
+
+  // Batch save honors referral-adjusted limit > 15
+  const plan = planClipListSave({
+    items: [{ name: "Cafe 16", latitude: 25.03, longitude: 121.56 }],
+    existingIdentities: [],
+    savedPlaceCount: 15,
+    limit: 25,
+  });
+  assert.equal(plan.newlySaved, 1);
+  assert.equal(plan.overCap, 0);
+  assert.equal(plan.limit, 25);
 });

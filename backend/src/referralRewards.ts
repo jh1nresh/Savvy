@@ -189,3 +189,18 @@ export async function redeemReferralCode(
 
   return getReferralSummaryForUser(db, redeemerUserId);
 }
+
+export async function deleteReferralDataForUser(db: Queryable, userId: string): Promise<void> {
+  try {
+    await db.query(
+      "delete from referral_redemptions where redeemer_user_id = $1 or inviter_user_id = $1",
+      [userId],
+    );
+    await db.query("delete from referral_codes where user_id = $1", [userId]);
+  } catch (error) {
+    if (isReferralSchemaUnavailable(error)) {
+      return;
+    }
+    throw error;
+  }
+}

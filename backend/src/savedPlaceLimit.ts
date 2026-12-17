@@ -74,7 +74,7 @@ export async function assertNewSavedPlaceAllowed(
   }
 }
 
-async function effectiveFreeSavedPlaceLimitForTransaction(
+export async function effectiveFreeSavedPlaceLimitForTransaction(
   client: Queryable,
   userId: string,
 ): Promise<number> {

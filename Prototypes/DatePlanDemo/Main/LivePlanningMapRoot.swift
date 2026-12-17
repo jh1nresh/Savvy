@@ -413,6 +413,9 @@ struct LivePlanningMapRoot: View {
                     .modifier(LivePlaceSheetMaterial())
             }
             .onChange(of: selected?.id) { _, _ in saveError = nil }
+            .onChange(of: mapVM.focusedReviewCandidateNonce) { _, _ in
+                focusLiveMapOnReviewCandidateIfNeeded()
+            }
             .sheet(isPresented: $teamPresented, onDismiss: {
                 reconcilePlan()
                 finishSiblingSheetDismissal()
@@ -2024,9 +2027,33 @@ struct LivePlanningMapRoot: View {
         return currentSearchPin
     }
 
+    private func focusLiveMapOnReviewCandidateIfNeeded() {
+        guard sessionIsCurrent,
+              let candidate = mapVM.reviewCandidatesOnMap.first,
+              let previewPin = LiveMapPlace.reviewPreview(candidate) else { return }
+        destination = .map
+        bottomDockMode = .collapsed
+        reviewInboxPresented = false
+        selected = nil
+        searchPin = previewPin
+        let region = MKCoordinateRegion(
+            center: previewPin.coordinate,
+            span: .init(latitudeDelta: 0.009, longitudeDelta: 0.00405)
+        )
+        camera = .region(region)
+        searchRegion = region
+    }
+
     @discardableResult
     private func selectMapPin(_ pin: LiveMapPlace, fromMapFeature: Bool = false) -> String? {
         guard sessionIsCurrent, mapCanSelect else { return nil }
+        if pin.id.hasPrefix("review:"),
+           let reviewID = UUID(uuidString: String(pin.id.dropFirst("review:".count))),
+           let candidate = mapVM.reviewCandidates.first(where: { $0.id == reviewID }) {
+            selected = nil
+            mapVM.selectReviewCandidate(candidate)
+            return pin.id
+        }
         // Preserve the public post or the friend's sharing context when its
         // branch is also in the owner's collection.
         let resolved = pin.origin == .search ? (pin.existingSavedProjection(in: mapVM.places) ?? pin) : pin

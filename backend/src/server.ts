@@ -257,10 +257,20 @@ import {
   EntitlementOwnershipError, EntitlementBindingRequiredError,
   appAccountTokenFor, isEntitlementSchemaUnavailable,
 } from "./entitlementPersistence.js";
+import {
+  deleteReferralDataForUser,
+  getReferralSummaryForUser,
+  redeemReferralCode,
+  referralBonusForUser,
+  ReferralRedeemError,
+  ZERO_REFERRAL_BONUS,
+  type ReferralSummary,
+} from "./referralRewards.js";
 import { deleteAccount } from "./accountDeletion.js";
 import {
   SavedPlaceLimitError,
   assertNewSavedPlaceAllowed,
+  effectiveFreeSavedPlaceLimitForTransaction,
   updateSavedPlaceWithinLimit,
   deleteSavedPlace,
   savedPlaceDeleteScope,
@@ -910,7 +920,7 @@ createServer(async (request, response) => {
     const segments = isV0 ? rawSegments.slice(1) : rawSegments;
     const [resource, id] = segments;
 
-    if (request.method === "GET" && resource === "referrals") {
+    if (request.method === "GET" && resource === "referrals" && !(isV0 && (id === "me" || id === "redeem"))) {
       return await handleReferrals(request, response, id, url);
     }
     if (
@@ -1064,6 +1074,7 @@ createServer(async (request, response) => {
       const privyUserId = await verifiedPrivyAccessSubject(token);
       await deleteAccount({
         deleteProfile: async () => {
+          await deleteReferralDataForUser(pool, userId);
           await pool.query(
             "delete from profiles where id = $1 returning id",
             [userId],
@@ -1112,6 +1123,12 @@ createServer(async (request, response) => {
     }
     if (isV0 && resource === "usage" && id === "quota" && segments.length === 2) {
       return await handleUsageQuotaPreview(request, response, userId);
+    }
+    if (isV0 && resource === "referrals" && segments.length === 2 && (id === "me" || id === "redeem")) {
+      if (!hasAccountBearerAuthorization(request.headers.authorization)) {
+        return sendJson(response, { error: "Sign in to a Savvy account to manage referrals" }, 401);
+      }
+      return await handleReferralRewards(request, response, id, userId);
     }
     if (isV0 && resource === "entitlements" && id === "apple") {
       if (!hasAccountBearerAuthorization(request.headers.authorization)) {
@@ -1705,6 +1722,9 @@ async function saveClipListPlaces(
     await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [userId]);
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`clip-list-save:${userId}`]);
     const savedPlaceCountBefore = await savedPlaceGrowthSnapshot(client, userId);
+    const effectiveFreeLimit = savedPlaceCountBefore === undefined
+      ? undefined
+      : await effectiveFreeSavedPlaceLimitForTransaction(client, userId);
     const existing = await client.query(
       "select id, name, latitude, longitude, google_place_id, provider_place_id from places where user_id = $1",
       [userId],
@@ -1715,6 +1735,7 @@ async function saveClipListPlaces(
       existingIdentities,
       existingPlaces: existing.rows,
       savedPlaceCount: savedPlaceCountBefore,
+      limit: effectiveFreeLimit,
     });
 
     const inserted: Record<string, unknown>[] = [];
@@ -2990,7 +3011,8 @@ async function handleAssistantQuery(
     return sendJson(response, { error: error instanceof Error ? error.message : "Invalid assistant query" }, 400);
   }
   const tier = await currentEntitlementTier(userId);
-  const dailyQuota = await dailyAIQuotaStore.consume(userId, tier);
+  const referralBonus = tier === "free" ? await currentReferralBonus(userId) : ZERO_REFERRAL_BONUS;
+  const dailyQuota = await dailyAIQuotaStore.consume(userId, tier, referralBonus.bonusDailyAI);
   if (!dailyQuota.allowed) {
     applyDailyAIQuotaHeaders(response, dailyQuota);
     response.setHeader("Retry-After", String(dailyQuota.retryAfterSeconds));
@@ -3070,7 +3092,8 @@ async function handleScreenshotCapture(
   const validationError = validateScreenshotCaptureBody(body);
   if (validationError) return sendJson(response, { error: validationError.error }, validationError.statusCode);
   const tier = await currentEntitlementTier(userId);
-  const dailyQuota = await dailyAIQuotaStore.consume(userId, tier);
+  const referralBonus = tier === "free" ? await currentReferralBonus(userId) : ZERO_REFERRAL_BONUS;
+  const dailyQuota = await dailyAIQuotaStore.consume(userId, tier, referralBonus.bonusDailyAI);
   if (!dailyQuota.allowed) {
     applyDailyAIQuotaHeaders(response, dailyQuota);
     response.setHeader("Retry-After", String(dailyQuota.retryAfterSeconds));
@@ -3279,6 +3302,69 @@ async function handleUsageQuotaPreview(
 /// Fails to `free` on any storage error. That is the safe direction: a database
 /// hiccup must not silently hand out Pro, and because enforcement is off it
 /// cannot lock anyone out either.
+async function currentReferralBonus(userId: string) {
+  try {
+    return await referralBonusForUser(pool, userId);
+  } catch {
+    return ZERO_REFERRAL_BONUS;
+  }
+}
+
+function serializeReferralSummary(summary: ReferralSummary) {
+  return {
+    code: summary.code,
+    invited_count: summary.invitedCount,
+    credited_invites: summary.creditedInvites,
+    max_invites: summary.maxInvites,
+    has_redeemed: summary.hasRedeemed,
+    bonus_places: summary.bonusPlaces,
+    bonus_daily_ai: summary.bonusDailyAI,
+    effective_free_place_limit: summary.effectiveFreePlaceLimit,
+    effective_free_daily_ai_limit: summary.effectiveFreeDailyAILimit,
+    per_invite_places: summary.perInvitePlaces,
+    per_invite_daily_ai: summary.perInviteDailyAI,
+  };
+}
+
+async function handleReferralRewards(
+  request: IncomingMessage,
+  response: ServerResponse,
+  action: "me" | "redeem",
+  userId: string,
+): Promise<void> {
+  response.setHeader("Cache-Control", "private, no-store");
+  if (action === "me") {
+    if (request.method !== "GET") {
+      return sendJson(response, { error: "Method not allowed" }, 405);
+    }
+    try {
+      const summary = await getReferralSummaryForUser(pool, userId);
+      return sendJson(response, serializeReferralSummary(summary), 200);
+    } catch (error) {
+      if (error instanceof ReferralRedeemError) {
+        return sendJson(response, { error: error.message, code: error.code }, error.status);
+      }
+      console.warn("Referral lookup failed:", error);
+      return sendJson(response, { error: "Referral service temporarily unavailable", code: "referral_unavailable" }, 503);
+    }
+  }
+  if (request.method !== "POST") {
+    return sendJson(response, { error: "Method not allowed" }, 405);
+  }
+  const body = await readJson(request);
+  const code = typeof body.code === "string" ? body.code : "";
+  try {
+    const summary = await redeemReferralCode(pool, userId, code);
+    return sendJson(response, serializeReferralSummary(summary), 200);
+  } catch (error) {
+    if (error instanceof ReferralRedeemError) {
+      return sendJson(response, { error: error.message, code: error.code }, error.status);
+    }
+    console.warn("Referral redemption failed:", error);
+    return sendJson(response, { error: "Referral service temporarily unavailable", code: "referral_unavailable" }, 503);
+  }
+}
+
 async function currentEntitlementTier(userId: string): Promise<"free" | "pro"> {
   try {
     return await entitlementTier(pool, userId);

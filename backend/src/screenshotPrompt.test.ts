@@ -473,7 +473,7 @@ test("server.ts registers POST /v0/capture/screenshot with dual route-scoped aut
 
   const handlerStart = source.indexOf("async function handleScreenshotCapture");
   assert.ok(handlerStart > 0);
-  const handler = source.slice(handlerStart, handlerStart + 1800);
+  const handler = source.slice(handlerStart, handlerStart + 2400);
   assert.match(handler, /request\.method !== "POST"/);
   assert.match(handler, /Cache-Control", "private, no-store"/);
   assert.match(handler, /Referrer-Policy", "no-referrer"/);

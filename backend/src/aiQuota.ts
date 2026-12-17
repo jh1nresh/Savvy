@@ -100,9 +100,10 @@ export class DailyAIQuotaStore {
     this.now = options.now ?? Date.now;
   }
 
-  async consume(userId: string, tier: AIQuotaTier): Promise<DailyAIQuotaDecision> {
+  async consume(userId: string, tier: AIQuotaTier, bonusLimit = 0): Promise<DailyAIQuotaDecision> {
     const nowMs = this.now();
     const { dayKey, resetAtMs, resetAt } = utcDayWindow(nowMs);
+    const effectiveLimit = this.freeLimit + Math.max(0, Math.trunc(bonusLimit));
 
     if (tier === "pro") {
       return {
@@ -126,16 +127,16 @@ export class DailyAIQuotaStore {
                  updated_at = now()
              where daily_ai_quota_usage.used_count < $3
            returning used_count`,
-          [userId, dayKey, this.freeLimit],
+          [userId, dayKey, effectiveLimit],
         );
         if (rows.length > 0) {
           const used = Math.max(1, Number(rows[0]?.used_count ?? 1));
           return {
             allowed: true,
             tier: "free",
-            limit: this.freeLimit,
+            limit: effectiveLimit,
             used,
-            remaining: Math.max(0, this.freeLimit - used),
+            remaining: Math.max(0, effectiveLimit - used),
             resetAt,
             dayKey,
             storage: "db",
@@ -145,8 +146,8 @@ export class DailyAIQuotaStore {
         return {
           allowed: false,
           tier: "free",
-          limit: this.freeLimit,
-          used: this.freeLimit,
+          limit: effectiveLimit,
+          used: effectiveLimit,
           remaining: 0,
           resetAt,
           retryAfterSeconds,
@@ -163,7 +164,7 @@ export class DailyAIQuotaStore {
       }
     }
 
-    return this.consumeInMemory(userId, nowMs, dayKey, resetAtMs, resetAt);
+    return this.consumeInMemory(userId, nowMs, dayKey, resetAtMs, resetAt, effectiveLimit);
   }
 
   /// Refund a consumed slot on the exact storage backend that reserved it
@@ -248,16 +249,17 @@ export class DailyAIQuotaStore {
     dayKey: string,
     resetAtMs: number,
     resetAt: string,
+    effectiveLimit: number = this.freeLimit,
   ): DailyAIQuotaDecision {
     const existing = this.counters.get(userId);
     const currentUsed = existing && existing.dayKey === dayKey ? existing.used : 0;
 
-    if (currentUsed >= this.freeLimit) {
+    if (currentUsed >= effectiveLimit) {
       const retryAfterSeconds = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1_000));
       return {
         allowed: false,
         tier: "free",
-        limit: this.freeLimit,
+        limit: effectiveLimit,
         used: currentUsed,
         remaining: 0,
         resetAt,
@@ -279,9 +281,9 @@ export class DailyAIQuotaStore {
     return {
       allowed: true,
       tier: "free",
-      limit: this.freeLimit,
+      limit: effectiveLimit,
       used: nextUsed,
-      remaining: Math.max(0, this.freeLimit - nextUsed),
+      remaining: Math.max(0, effectiveLimit - nextUsed),
       resetAt,
       dayKey,
       storage: "memory",

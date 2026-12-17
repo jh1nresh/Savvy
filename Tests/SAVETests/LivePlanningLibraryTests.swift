@@ -1450,6 +1450,19 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertEqual(rejectedIDs, [first.id, second.id])
     }
 
+    func testReviewInboxRowsExposeSingleItemDeleteButtonWithBulkActionsContract() throws {
+        let libraryURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift")
+        let source = try String(contentsOf: libraryURL, encoding: .utf8)
+        XCTAssertTrue(source.contains("live.review.delete.\\(id.uuidString)"))
+        XCTAssertTrue(source.contains("deleteSingleReviewCandidate(candidate)"))
+        XCTAssertTrue(source.contains("deletingReviewIDs.isEmpty"))
+        XCTAssertTrue(source.contains("actions.rejectCandidate(candidate)"))
+    }
+
     // MARK: - Taiwan Apple Maps Locality, Postal Code & Subtitle Regression Tests
 
     func testTaiwanAppleMapsAddressResolvesToCityAndDistrictInsteadOfPostalCode() {

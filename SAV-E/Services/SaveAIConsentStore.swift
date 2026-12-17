@@ -38,14 +38,10 @@ final class SaveAIConsentStore {
         self.allowUITestPregrant = allowUITestPregrant
         let initial = Self.resolveInitialConsent(
             userDefaults: userDefaults,
+            sharedDefaults: sharedDefaults,
             allowUITestPregrant: allowUITestPregrant
         )
         self.hasConsented = initial
-        // Keep the App Group mirror in sync so the Share Extension enforces
-        // both initial opt-in and revocation without reading app-local defaults.
-        if userDefaults.object(forKey: Self.consentDefaultsKey) != nil {
-            SaveSharedAIConsent.setGranted(userDefaults.bool(forKey: Self.consentDefaultsKey), in: sharedDefaults)
-        }
     }
 
     func grantConsent() {
@@ -71,6 +67,7 @@ final class SaveAIConsentStore {
     func reloadFromStorage() {
         hasConsented = Self.resolveInitialConsent(
             userDefaults: userDefaults,
+            sharedDefaults: sharedDefaults,
             allowUITestPregrant: allowUITestPregrant
         )
     }
@@ -91,10 +88,26 @@ final class SaveAIConsentStore {
 
     private static func resolveInitialConsent(
         userDefaults: UserDefaults,
+        sharedDefaults: UserDefaults?,
         allowUITestPregrant: Bool
     ) -> Bool {
-        if userDefaults.bool(forKey: Self.consentDefaultsKey) {
-            return true
+        // App Group defaults are shared with the Share Extension, so when present
+        // they are the canonical source of truth (consent granted in the extension
+        // must carry over into the main app and never be overwritten by a stale
+        // app-local `false`).
+        if let sharedDefaults, sharedDefaults.object(forKey: Self.consentDefaultsKey) != nil {
+            let sharedValue = sharedDefaults.bool(forKey: Self.consentDefaultsKey)
+            if userDefaults.object(forKey: Self.consentDefaultsKey) == nil
+                || userDefaults.bool(forKey: Self.consentDefaultsKey) != sharedValue
+            {
+                userDefaults.set(sharedValue, forKey: Self.consentDefaultsKey)
+            }
+            return sharedValue
+        }
+        if userDefaults.object(forKey: Self.consentDefaultsKey) != nil {
+            let localValue = userDefaults.bool(forKey: Self.consentDefaultsKey)
+            SaveSharedAIConsent.setGranted(localValue, in: sharedDefaults)
+            return localValue
         }
         if allowUITestPregrant && Self.isUITestConsentPregranted {
             return true

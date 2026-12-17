@@ -2602,7 +2602,24 @@ final class SavvyPaywallTests: XCTestCase {
         }
         XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, 1, "Revoked consent must prevent any further HTTP requests")
 
-        // Verify ShareViewController enforces SaveSharedAIConsent on all Gemini paths.
+        // Granting consent in the Share Extension (writing only to App Group defaults)
+        // must carry over into the main app even when app-local defaults previously held `false`.
+        SaveSharedAIConsent.setGranted(true, in: sharedDefaults)
+        store.reloadFromStorage()
+        XCTAssertTrue(store.hasConsented, "Main app must pick up consent granted in the Share Extension")
+        XCTAssertTrue(
+            defaults.bool(forKey: SaveAIConsentStore.consentDefaultsKey),
+            "App-local defaults must mirror App Group consent instead of overwriting it"
+        )
+        let coldLaunchAfterExtensionGrant = SaveAIConsentStore(
+            userDefaults: defaults,
+            sharedDefaults: sharedDefaults,
+            allowUITestPregrant: false
+        )
+        XCTAssertTrue(coldLaunchAfterExtensionGrant.hasConsented)
+        XCTAssertTrue(SaveSharedAIConsent.isGranted(in: sharedDefaults))
+
+        // Verify ShareViewController enforces SaveSharedAIConsent and offers inline consent.
         let shareVCURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2611,6 +2628,9 @@ final class SavvyPaywallTests: XCTestCase {
         let shareVCSource = try String(contentsOf: shareVCURL, encoding: .utf8)
         XCTAssertTrue(shareVCSource.contains("SaveSharedAIConsent.isGranted()"))
         XCTAssertTrue(shareVCSource.contains("ShareAnalysisError.aiConsentRequired"))
+        XCTAssertTrue(shareVCSource.contains("SaveSharedAIConsent.setGranted(true)"))
+        XCTAssertTrue(shareVCSource.contains("share.aiConsent.agree"))
+        XCTAssertTrue(shareVCSource.contains("share.aiConsent.privacyLink"))
 
         // All 5 locales explicitly disclose Google Gemini and provide distinct copy.
         for language in AppLanguage.allCases {

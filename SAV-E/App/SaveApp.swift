@@ -833,6 +833,7 @@ struct SaveApp: App {
         .preferredColorScheme(.light)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                SaveAIConsentStore.shared.reloadFromStorage()
                 languageSettings.refreshSystemLanguage()
                 schedulePostOnboardingPaywallPresentationIfReady()
                 if !SavvyPendingTrialReminderIntentStore.hasActiveForegroundPaywallHost {

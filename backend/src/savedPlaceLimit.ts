@@ -3,6 +3,7 @@ import { entitlementTier, isEntitlementSchemaUnavailable } from "./entitlementPe
 import { DuplicateGooglePlaceError, resolveExistingUserGooglePlace } from "./placeGoogleDedup.js";
 import { isInsideMainlandChinaCoords } from "./placePhotoProxy.js";
 import { gcj02ToWgs84 } from "./publicDiscovery.js";
+import { isReferralSchemaUnavailable, referralBonusForUser } from "./referralRewards.js";
 
 export const freeSavedPlaceLimit = 15;
 
@@ -67,8 +68,31 @@ export async function assertNewSavedPlaceAllowed(
     : canonicalCount + 1;
   const isNewPlace = projectedCount > canonicalCount;
   const savedPlaceCount = Math.max(canonicalCount, projectedCount - 1);
-  if (decideSavedPlaceInsert({ tier, savedPlaceCount, isNewPlace }) === "over_free_limit") {
-    throw new SavedPlaceLimitError();
+  const effectiveLimit = await effectiveFreeSavedPlaceLimitForTransaction(client, userId);
+  if (decideSavedPlaceInsert({ tier, savedPlaceCount, isNewPlace, limit: effectiveLimit }) === "over_free_limit") {
+    throw new SavedPlaceLimitError(effectiveLimit);
+  }
+}
+
+async function effectiveFreeSavedPlaceLimitForTransaction(
+  client: Queryable,
+  userId: string,
+): Promise<number> {
+  try {
+    await client.query("savepoint saved_place_referral");
+    const bonus = await referralBonusForUser(client, userId);
+    await client.query("release savepoint saved_place_referral");
+    return freeSavedPlaceLimit + bonus.bonusPlaces;
+  } catch (error) {
+    try {
+      await client.query("rollback to savepoint saved_place_referral");
+    } catch {
+      // Ignore savepoint rollback errors in non-transactional unit stubs.
+    }
+    if (isReferralSchemaUnavailable(error)) {
+      return freeSavedPlaceLimit;
+    }
+    return freeSavedPlaceLimit;
   }
 }
 
@@ -117,7 +141,10 @@ export async function assertSavedPlaceGrowthAllowed(
        coordinate_system, location_provider, provider_place_id, created_at
      from places where user_id = $1 order by created_at, id`, [userId],
   )).rows).length;
-  if (projectedCount > previousCount && projectedCount > freeSavedPlaceLimit) throw new SavedPlaceLimitError();
+  const effectiveLimit = await effectiveFreeSavedPlaceLimitForTransaction(client, userId);
+  if (projectedCount > previousCount && projectedCount > effectiveLimit) {
+    throw new SavedPlaceLimitError(effectiveLimit);
+  }
 }
 
 /** Update under the same owner lock as inserts. Project from the database's

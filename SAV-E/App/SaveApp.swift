@@ -494,11 +494,36 @@ nonisolated enum SavvyUnauthenticatedEntryRoute: Equatable, Sendable {
         return .signIn(canGoBackToWelcome: true)
     }
 
+    /// Never flash onboarding before `PrivyAuthService.restoreSession()` resolves:
+    /// Keychain sessions survive reinstalls and UserDefaults resets, so checking
+    /// `hasCompletedOnboarding` while `authState == .unknown` flashes `OnboardingView`
+    /// for already-signed-in accounts. Hold on `AuthLoadingView` until auth resolves,
+    /// except when a UI test explicitly passes `--uitest-reset-onboarding`.
     static func shouldShowWelcomeBeforeAuthResolves(
         hasCompletedOnboarding: Bool,
         forceOnboardingForUITests: Bool = false
     ) -> Bool {
-        forceOnboardingForUITests || !hasCompletedOnboarding
+        forceOnboardingForUITests
+    }
+
+    static func shouldShowOnboarding(
+        isAuthenticated: Bool,
+        isAuthUnknown: Bool,
+        hasCompletedOnboarding: Bool,
+        hasCompletedOneLineWelcome: Bool,
+        forceOnboardingForUITests: Bool = false
+    ) -> Bool {
+        guard !isAuthenticated else { return false }
+        if isAuthUnknown {
+            return shouldShowWelcomeBeforeAuthResolves(
+                hasCompletedOnboarding: hasCompletedOnboarding,
+                forceOnboardingForUITests: forceOnboardingForUITests
+            )
+        }
+        return resolve(
+            hasCompletedOneLineWelcome: hasCompletedOneLineWelcome,
+            forceOnboardingForUITests: forceOnboardingForUITests
+        ) == .oneLineWelcome
     }
 
     /// Presents the dismissible onboarding Pro offer once right after a newly
@@ -996,16 +1021,13 @@ struct SaveApp: App {
 #else
         let forceOnboarding = false
 #endif
-        if authService.authState == .unknown {
-            return SavvyUnauthenticatedEntryRoute.shouldShowWelcomeBeforeAuthResolves(
-                hasCompletedOnboarding: hasCompletedOnboarding,
-                forceOnboardingForUITests: forceOnboarding
-            )
-        }
-        return SavvyUnauthenticatedEntryRoute.resolve(
+        return SavvyUnauthenticatedEntryRoute.shouldShowOnboarding(
+            isAuthenticated: authService.isAuthenticated,
+            isAuthUnknown: authService.authState == .unknown,
+            hasCompletedOnboarding: hasCompletedOnboarding,
             hasCompletedOneLineWelcome: hasCompletedOneLineWelcome,
             forceOnboardingForUITests: forceOnboarding
-        ) == .oneLineWelcome
+        )
     }
 
     private var isForcedOpeningUITest: Bool {
@@ -1177,6 +1199,12 @@ struct SaveApp: App {
             return
         }
         if !authService.isReviewerDemo {
+            if !hasCompletedOnboarding {
+                hasCompletedOnboarding = true
+            }
+            if !hasCompletedOneLineWelcome {
+                hasCompletedOneLineWelcome = true
+            }
             SaveFunnelAnalytics.shared.identify(accountID: userId)
         } else {
             SaveFunnelAnalytics.shared.setActiveAccountID(nil)

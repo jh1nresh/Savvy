@@ -219,7 +219,7 @@ test("server.ts backs DailyAIQuotaStore with pool, refunds on error/non-200, and
     ["handleScreenshotCapture", screenshotHandler],
   ] as const) {
     assert.match(handler, /currentEntitlementTier\(userId\)/, `${label} must check entitlement tier`);
-    assert.match(handler, /await dailyAIQuotaStore\.consume\(userId, tier\)/, `${label} must await durable daily quota`);
+    assert.match(handler, /await dailyAIQuotaStore\.consume\(userId, tier(?:, [^)]+)?\)/, `${label} must await durable daily quota`);
     assert.match(handler, /catch \(error\)[\s\S]*await dailyAIQuotaStore\.refund\(userId, dailyQuota\.dayKey, dailyQuota\.storage\)/, `${label} must refund matching storage on thrown error`);
     assert.match(handler, /const refundedQuota = await dailyAIQuotaStore\.refund\(userId, dailyQuota\.dayKey, dailyQuota\.storage\);\s*applyDailyAIQuotaHeaders\(response, refundedQuota\)/, `${label} must emit post-refund headers`);
     assert.match(handler, /dailyAILimitExceededBody\(dailyQuota\)/, `${label} must return daily_ai_limit_reached 429`);

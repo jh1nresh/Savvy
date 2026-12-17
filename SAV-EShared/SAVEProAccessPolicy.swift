@@ -243,8 +243,15 @@ enum SavePlaceLimitHandoff {
 
     nonisolated static func syncFreePlaceLimit(
         _ limit: Int,
+        expectedOwner: String? = nil,
         defaults: UserDefaults = makeDefaults()
     ) {
+        if let expectedOwner {
+            let normalized = expectedOwner.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !normalized.isEmpty, cachedActiveOwner(defaults: defaults) == normalized else {
+                return
+            }
+        }
         let clamped = max(SAVEProAccessPolicy.freeSavedPlaceLimit, limit)
         defaults.set(clamped, forKey: cachedFreePlaceLimitKey)
     }

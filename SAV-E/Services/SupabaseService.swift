@@ -352,19 +352,43 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
 
     func fetchReferralSummary() async throws -> SaveReferralSummary {
         guard isConfigured else { throw SupabaseError.notConfigured }
+        let startedSession = await MainActor.run {
+            (PrivyAuthService.shared.sessionGeneration, PrivyAuthService.shared.currentUserId)
+        }
         let data = try await request(path: "/v0/referrals/me")
         let summary = try JSONDecoder().decode(SaveReferralSummary.self, from: data)
-        SavePlaceLimitHandoff.syncFreePlaceLimit(summary.effectiveFreePlaceLimit)
+        try await MainActor.run {
+            guard PrivyAuthService.shared.sessionGeneration == startedSession.0,
+                  PrivyAuthService.shared.currentUserId == startedSession.1 else {
+                throw CancellationError()
+            }
+            SavePlaceLimitHandoff.syncFreePlaceLimit(
+                summary.effectiveFreePlaceLimit,
+                expectedOwner: startedSession.1
+            )
+        }
         return summary
     }
 
     func redeemReferralCode(_ rawCode: String) async throws -> SaveReferralSummary {
         guard isConfigured else { throw SupabaseError.notConfigured }
+        let startedSession = await MainActor.run {
+            (PrivyAuthService.shared.sessionGeneration, PrivyAuthService.shared.currentUserId)
+        }
         let body = try Self.jsonBody(["code": rawCode.trimmingCharacters(in: .whitespacesAndNewlines)])
         do {
             let data = try await request(path: "/v0/referrals/redeem", method: "POST", body: body)
             let summary = try JSONDecoder().decode(SaveReferralSummary.self, from: data)
-            SavePlaceLimitHandoff.syncFreePlaceLimit(summary.effectiveFreePlaceLimit)
+            try await MainActor.run {
+                guard PrivyAuthService.shared.sessionGeneration == startedSession.0,
+                      PrivyAuthService.shared.currentUserId == startedSession.1 else {
+                    throw CancellationError()
+                }
+                SavePlaceLimitHandoff.syncFreePlaceLimit(
+                    summary.effectiveFreePlaceLimit,
+                    expectedOwner: startedSession.1
+                )
+            }
             return summary
         } catch SupabaseError.apiError(let status, let bodyText) {
             if let mapped = SaveReferralError.from(status: status, body: Data(bodyText.utf8)) {
@@ -1605,7 +1629,7 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
         let isAssistantRequest = path == "/v0/assistant/query"
         let isGoogleMapsListImport = path == "/v0/import/google-maps-list"
         let sessionBound = isSocialRequest || isAssistantRequest || isGoogleMapsListImport || path.hasPrefix("/v0/analysis")
-            || path.hasPrefix("/v0/entitlements/") || path == "/v0/usage/quota"
+            || path.hasPrefix("/v0/entitlements/") || path == "/v0/usage/quota" || path.hasPrefix("/v0/referrals/")
         let friendSession: (Int, String?)?
         if accountDeletionSession != nil {
             // A successful deletion must still reach owner-scoped local cleanup

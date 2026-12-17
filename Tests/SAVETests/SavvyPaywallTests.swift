@@ -2665,11 +2665,22 @@ final class SavvyPaywallTests: XCTestCase {
 
         XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
         SavePlaceLimitHandoff.syncActiveOwner("did:privy:owner-a", defaults: defaults)
-        SavePlaceLimitHandoff.syncFreePlaceLimit(decoded.effectiveFreePlaceLimit, defaults: defaults)
+        SavePlaceLimitHandoff.syncFreePlaceLimit(
+            decoded.effectiveFreePlaceLimit,
+            expectedOwner: "did:privy:owner-a",
+            defaults: defaults
+        )
         XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 55)
 
-        // Switching accounts must reset cached bonus limit back to the base 15.
+        // Switching accounts must reset cached bonus limit back to the base 15,
+        // and stale in-flight syncs for owner-a must not overwrite owner-b's limit.
         SavePlaceLimitHandoff.syncActiveOwner("did:privy:owner-b", defaults: defaults)
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
+        SavePlaceLimitHandoff.syncFreePlaceLimit(
+            decoded.effectiveFreePlaceLimit,
+            expectedOwner: "did:privy:owner-a",
+            defaults: defaults
+        )
         XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
     }
 

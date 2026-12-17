@@ -1203,7 +1203,8 @@ final class MapViewModel: ObservableObject {
         guard !usesRemotePersistence else { return false }
         return SavePlaceLimitGate.decide(
             tier: currentSavedPlaceTier,
-            savedPlaceCount: savedPlaceCountForLimit
+            savedPlaceCount: savedPlaceCountForLimit,
+            limit: SavePlaceLimitHandoff.effectiveFreePlaceLimit()
         ) == .overFreeLimit
     }
 
@@ -1214,7 +1215,8 @@ final class MapViewModel: ObservableObject {
         guard projectedCount > currentCount else { return false }
         return SavePlaceLimitGate.decide(
             tier: currentSavedPlaceTier,
-            savedPlaceCount: projectedCount - 1
+            savedPlaceCount: projectedCount - 1,
+            limit: SavePlaceLimitHandoff.effectiveFreePlaceLimit()
         ) == .overFreeLimit
     }
 

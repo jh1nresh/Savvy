@@ -316,6 +316,11 @@ struct ProfileView: View {
     @State private var offlineVaultState: OfflineVaultLoadState = .loaded([])
     @State private var isRestoringPurchases = false
     @State private var restoreStatusMessage: String?
+    @State private var referralSummary: SupabaseService.SaveReferralSummary?
+    @State private var referralCodeInput = ""
+    @State private var isRedeemingReferral = false
+    @State private var referralFeedbackMessage: String?
+    @State private var referralCopied = false
     @State private var aiConsentStore = SaveAIConsentStore.shared
     @ObservedObject private var nearbyWakeupManager = SaveNearbyWakeupManager.shared
     @ObservedObject private var locationService = LocationService.shared
@@ -799,6 +804,8 @@ struct ProfileView: View {
             .padding(.vertical, 8)
             Divider().overlay(ProfileEditsPalette.hairline)
             if !PrivyAuthService.shared.isReviewerDemo {
+                referralRewardsSection
+                Divider().overlay(ProfileEditsPalette.hairline)
                 nearbyWakeupToggleRow
                 Divider().overlay(ProfileEditsPalette.hairline)
                 compactButton(
@@ -864,6 +871,237 @@ struct ProfileView: View {
         .compactProfileCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.controlPocket")
+    }
+
+    private var referralRewardsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "gift")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(ProfileEditsPalette.ink)
+                    .frame(width: 22)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(languageSettings.localized(
+                        english: "Invite Friends for Bonus Slots",
+                        traditionalChinese: "邀請好友領額外額度",
+                        simplifiedChinese: "邀请好友领额外额度",
+                        japanese: "友達を招待して無料枠を増やす",
+                        korean: "친구 초대하고 무료 한도 늘리기"
+                    ))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ProfileEditsPalette.ink)
+
+                    Text(languageSettings.localized(
+                        english: "Both get +10 saved places & +2 daily AI assists per friend (up to 5 friends).",
+                        traditionalChinese: "每成功邀請 1 位好友，雙方各得 +10 個收藏地點與 +2 次每日 AI（最多 5 位）。",
+                        simplifiedChinese: "每成功邀请 1 位好友，双方各得 +10 个收藏地点与 +2 次每日 AI（最多 5 位）。",
+                        japanese: "1人招待するごとに、お互いに保存場所+10件・毎日のAI+2回（最大5人まで）。",
+                        korean: "친구 1명 초대할 때마다 서로 저장 장소 +10곳, 일일 AI +2회(최대 5명)."
+                    ))
+                    .font(.system(size: 12))
+                    .foregroundStyle(ProfileEditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if let summary = referralSummary {
+                HStack(spacing: 8) {
+                    Text(summary.code)
+                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                        .foregroundStyle(ProfileEditsPalette.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(ProfileEditsPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .accessibilityIdentifier("profile.referral.code")
+
+                    Button {
+                        UIPasteboard.general.string = summary.code
+                        SaveHaptics.tap()
+                        referralCopied = true
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            referralCopied = false
+                        }
+                    } label: {
+                        Text(referralCopied
+                             ? languageSettings.localized(english: "Copied", traditionalChinese: "已複製", simplifiedChinese: "已复制", japanese: "コピー済み", korean: "복사됨")
+                             : languageSettings.localized(english: "Copy", traditionalChinese: "複製", simplifiedChinese: "复制", japanese: "コピー", korean: "복사"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ProfileEditsPalette.ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(ProfileEditsPalette.surface, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("profile.referral.copy")
+
+                    ShareLink(
+                        item: languageSettings.localized(
+                            english: "Save spots from IG & Threads on Savvy! Use my code \(summary.code) to get +10 bonus places & +2 daily AI: https://savvy.jeezlabs.io",
+                            traditionalChinese: "用 Savvy 一鍵把 IG / Threads 探店存成地圖！下載後輸入我的邀請碼 \(summary.code)，雙方各拿 +10 個收藏地點與 +2 次每日 AI：https://savvy.jeezlabs.io",
+                            simplifiedChinese: "用 Savvy 一键把 IG / 小红书探店存成地图！下载后输入我的邀请码 \(summary.code)，双方各得 +10 个收藏地点与 +2 次每日 AI：https://savvy.jeezlabs.io",
+                            japanese: "Savvy で IG や投稿のお店を地図に保存しよう！招待コード \(summary.code) を入力するとお互いに保存+10件・AI+2回：https://savvy.jeezlabs.io",
+                            korean: "Savvy로 IG·Threads 맛집을 지도에 저장해 보세요! 초대 코드 \(summary.code) 입력 시 서로 +10장소 & 일일 AI +2회: https://savvy.jeezlabs.io"
+                        )
+                    ) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(languageSettings.localized(english: "Share", traditionalChinese: "分享", simplifiedChinese: "分享", japanese: "共有", korean: "공유"))
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ProfileEditsPalette.ink, in: Capsule())
+                    }
+                    .accessibilityIdentifier("profile.referral.share")
+                }
+
+                Text(languageSettings.localized(
+                    english: "Invited \(summary.creditedInvites)/\(summary.maxInvites) · Free cap: \(summary.effectiveFreePlaceLimit) places, \(summary.effectiveFreeDailyAILimit) AI/day",
+                    traditionalChinese: "已邀請 \(summary.creditedInvites)/\(summary.maxInvites) 位 · 目前免費上限：\(summary.effectiveFreePlaceLimit) 個地點、\(summary.effectiveFreeDailyAILimit) 次 AI/天",
+                    simplifiedChinese: "已邀请 \(summary.creditedInvites)/\(summary.maxInvites) 位 · 当前免费上限：\(summary.effectiveFreePlaceLimit) 个地点、\(summary.effectiveFreeDailyAILimit) 次 AI/天",
+                    japanese: "招待済み \(summary.creditedInvites)/\(summary.maxInvites) 人・現在の無料枠：\(summary.effectiveFreePlaceLimit) 件、AI \(summary.effectiveFreeDailyAILimit) 回/日",
+                    korean: "초대 완료 \(summary.creditedInvites)/\(summary.maxInvites)명 · 현재 무료 한도: \(summary.effectiveFreePlaceLimit)곳, AI \(summary.effectiveFreeDailyAILimit)회/일"
+                ))
+                .font(.system(size: 12))
+                .foregroundStyle(ProfileEditsPalette.muted)
+
+                if !summary.hasRedeemed {
+                    HStack(spacing: 8) {
+                        TextField(
+                            languageSettings.localized(
+                                english: "Friend’s code (SAVVY-XXXXXX)",
+                                traditionalChinese: "輸入好友邀請碼（SAVVY-XXXXXX）",
+                                simplifiedChinese: "输入好友邀请码（SAVVY-XXXXXX）",
+                                japanese: "友達のコードを入力",
+                                korean: "친구 초대 코드 입력"
+                            ),
+                            text: $referralCodeInput
+                        )
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled(true)
+                        .font(.system(size: 13, design: .monospaced))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(ProfileEditsPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .accessibilityIdentifier("profile.referral.input")
+
+                        Button {
+                            redeemReferral()
+                        } label: {
+                            if isRedeemingReferral {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .frame(minWidth: 52, minHeight: 32)
+                            } else {
+                                Text(languageSettings.localized(
+                                    english: "Redeem",
+                                    traditionalChinese: "兌換",
+                                    simplifiedChinese: "兑换",
+                                    japanese: "適用",
+                                    korean: "등록"
+                                ))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(ProfileEditsPalette.ink, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRedeemingReferral || referralCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("profile.referral.redeem")
+                    }
+                }
+            }
+
+            if let feedback = referralFeedbackMessage {
+                Text(feedback)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ProfileEditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 8)
+        .task {
+            await loadReferralSummary()
+        }
+    }
+
+    private func loadReferralSummary() async {
+        guard referralSummary == nil else { return }
+        if let summary = try? await SupabaseService.shared.fetchReferralSummary() {
+            referralSummary = summary
+        }
+    }
+
+    private func redeemReferral() {
+        let trimmed = referralCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isRedeemingReferral else { return }
+        isRedeemingReferral = true
+        referralFeedbackMessage = nil
+        Task {
+            defer { isRedeemingReferral = false }
+            do {
+                let updated = try await SupabaseService.shared.redeemReferralCode(trimmed)
+                referralSummary = updated
+                referralCodeInput = ""
+                referralFeedbackMessage = languageSettings.localized(
+                    english: "Redeemed! You now have \(updated.effectiveFreePlaceLimit) free places and \(updated.effectiveFreeDailyAILimit) daily AI assists.",
+                    traditionalChinese: "兌換成功！你現在共有 \(updated.effectiveFreePlaceLimit) 個免費收藏地點、每日 \(updated.effectiveFreeDailyAILimit) 次 AI 詢問。",
+                    simplifiedChinese: "兑换成功！你现在共有 \(updated.effectiveFreePlaceLimit) 个免费收藏地点、每日 \(updated.effectiveFreeDailyAILimit) 次 AI 询问。",
+                    japanese: "適用しました！現在の無料枠は \(updated.effectiveFreePlaceLimit) 件・AI \(updated.effectiveFreeDailyAILimit) 回/日です。",
+                    korean: "등록 완료! 현재 무료 한도는 \(updated.effectiveFreePlaceLimit)곳, 일일 AI \(updated.effectiveFreeDailyAILimit)회입니다."
+                )
+            } catch let error as SupabaseService.SaveReferralError {
+                switch error {
+                case .invalidCode:
+                    referralFeedbackMessage = languageSettings.localized(
+                        english: "Code not found. Double-check and try again.",
+                        traditionalChinese: "找不到這組邀請碼，請確認後再試。",
+                        simplifiedChinese: "找不到这组邀请码，请确认后再试。",
+                        japanese: "招待コードが見つかりませんでした。",
+                        korean: "초대 코드를 찾을 수 없어요."
+                    )
+                case .selfReferral:
+                    referralFeedbackMessage = languageSettings.localized(
+                        english: "You can’t redeem your own referral code.",
+                        traditionalChinese: "不能兌換自己的邀請碼喔。",
+                        simplifiedChinese: "不能兑换自己的邀请码哦。",
+                        japanese: "自分の招待コードは使用できません。",
+                        korean: "본인의 초대 코드는 등록할 수 없어요."
+                    )
+                case .alreadyRedeemed:
+                    referralFeedbackMessage = languageSettings.localized(
+                        english: "You’ve already redeemed a referral code on this account.",
+                        traditionalChinese: "此帳號已經兌換過好友邀請碼了。",
+                        simplifiedChinese: "此账号已经兑换过好友邀请码了。",
+                        japanese: "このアカウントではすでに招待コードを適用済みです。",
+                        korean: "이 계정은 이미 초대 코드를 등록했어요."
+                    )
+                case .unavailable:
+                    referralFeedbackMessage = languageSettings.localized(
+                        english: "Referral service is temporarily unavailable. Try again shortly.",
+                        traditionalChinese: "邀請服務暫時忙碌中，請稍後再試。",
+                        simplifiedChinese: "邀请服务暂时忙碌中，请稍后再试。",
+                        japanese: "招待サービスが一時的に利用できません。",
+                        korean: "초대 서비스를 잠시 이용할 수 없어요."
+                    )
+                }
+            } catch {
+                referralFeedbackMessage = languageSettings.localized(
+                    english: "Could not redeem code right now. Please try again.",
+                    traditionalChinese: "暫時無法兌換，請檢查網路後再試。",
+                    simplifiedChinese: "暂时无法兑换，请检查网络后再试。",
+                    japanese: "現在適用できませんでした。もう一度お試しください。",
+                    korean: "지금은 등록할 수 없어요. 다시 시도해 주세요."
+                )
+            }
+        }
     }
 
     private var nearbyWakeupToggleRow: some View {

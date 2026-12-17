@@ -215,6 +215,7 @@ enum SavePlaceLimitHandoff {
     nonisolated static let pendingPaywallKey = "save.pendingSavedPlaceLimitPaywall"
     nonisolated static let cachedTierKey = "save.cachedProTier"
     nonisolated static let cachedCountKey = "save.cachedSavedPlaceCount"
+    nonisolated static let cachedFreePlaceLimitKey = "save.cachedFreePlaceLimit"
     /// Active Privy subject for extension vault reads. Missing means signed out.
     nonisolated static let cachedOwnerKey = "save.cachedActiveOwnerSubject"
 
@@ -240,6 +241,21 @@ enum SavePlaceLimitHandoff {
         defaults.set(savedPlaceCount, forKey: cachedCountKey)
     }
 
+    nonisolated static func syncFreePlaceLimit(
+        _ limit: Int,
+        defaults: UserDefaults = makeDefaults()
+    ) {
+        let clamped = max(SAVEProAccessPolicy.freeSavedPlaceLimit, limit)
+        defaults.set(clamped, forKey: cachedFreePlaceLimitKey)
+    }
+
+    nonisolated static func effectiveFreePlaceLimit(
+        defaults: UserDefaults = makeDefaults()
+    ) -> Int {
+        let cached = defaults.integer(forKey: cachedFreePlaceLimitKey)
+        return max(SAVEProAccessPolicy.freeSavedPlaceLimit, cached)
+    }
+
     /// Drop a stale remainder so Share fail-opens instead of parking on a
     /// pre-delete snapshot when the post-delete refetch cannot run.
     nonisolated static func clearSavedPlaceCount(
@@ -260,6 +276,7 @@ enum SavePlaceLimitHandoff {
             // A new owner starts unresolved until its own entitlement/count sync.
             defaults.removeObject(forKey: cachedTierKey)
             defaults.removeObject(forKey: cachedCountKey)
+            defaults.removeObject(forKey: cachedFreePlaceLimitKey)
             defaults.removeObject(forKey: pendingPaywallKey)
         }
         if let owner {

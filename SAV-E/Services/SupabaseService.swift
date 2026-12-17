@@ -301,6 +301,79 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
             accountDeletionSession: (generation, userId))
     }
 
+    // MARK: - Referral Rewards
+
+    nonisolated struct SaveReferralSummary: Codable, Equatable, Sendable {
+        let code: String
+        let invitedCount: Int
+        let creditedInvites: Int
+        let maxInvites: Int
+        let hasRedeemed: Bool
+        let bonusPlaces: Int
+        let bonusDailyAI: Int
+        let effectiveFreePlaceLimit: Int
+        let effectiveFreeDailyAILimit: Int
+        let perInvitePlaces: Int
+        let perInviteDailyAI: Int
+
+        enum CodingKeys: String, CodingKey {
+            case code
+            case invitedCount = "invited_count"
+            case creditedInvites = "credited_invites"
+            case maxInvites = "max_invites"
+            case hasRedeemed = "has_redeemed"
+            case bonusPlaces = "bonus_places"
+            case bonusDailyAI = "bonus_daily_ai"
+            case effectiveFreePlaceLimit = "effective_free_place_limit"
+            case effectiveFreeDailyAILimit = "effective_free_daily_ai_limit"
+            case perInvitePlaces = "per_invite_places"
+            case perInviteDailyAI = "per_invite_daily_ai"
+        }
+    }
+
+    nonisolated enum SaveReferralError: LocalizedError, Equatable, Sendable {
+        case invalidCode
+        case selfReferral
+        case alreadyRedeemed
+        case unavailable
+
+        static func from(status: Int, body: Data) -> SaveReferralError? {
+            struct Payload: Decodable { let code: String? }
+            let code = (try? JSONDecoder().decode(Payload.self, from: body))?.code
+            switch code {
+            case "invalid_code": return .invalidCode
+            case "self_referral": return .selfReferral
+            case "already_redeemed": return .alreadyRedeemed
+            case "referral_unavailable": return .unavailable
+            default: return status == 404 ? .invalidCode : nil
+            }
+        }
+    }
+
+    func fetchReferralSummary() async throws -> SaveReferralSummary {
+        guard isConfigured else { throw SupabaseError.notConfigured }
+        let data = try await request(path: "/v0/referrals/me")
+        let summary = try JSONDecoder().decode(SaveReferralSummary.self, from: data)
+        SavePlaceLimitHandoff.syncFreePlaceLimit(summary.effectiveFreePlaceLimit)
+        return summary
+    }
+
+    func redeemReferralCode(_ rawCode: String) async throws -> SaveReferralSummary {
+        guard isConfigured else { throw SupabaseError.notConfigured }
+        let body = try Self.jsonBody(["code": rawCode.trimmingCharacters(in: .whitespacesAndNewlines)])
+        do {
+            let data = try await request(path: "/v0/referrals/redeem", method: "POST", body: body)
+            let summary = try JSONDecoder().decode(SaveReferralSummary.self, from: data)
+            SavePlaceLimitHandoff.syncFreePlaceLimit(summary.effectiveFreePlaceLimit)
+            return summary
+        } catch SupabaseError.apiError(let status, let bodyText) {
+            if let mapped = SaveReferralError.from(status: status, body: Data(bodyText.utf8)) {
+                throw mapped
+            }
+            throw SupabaseError.apiError(status, bodyText)
+        }
+    }
+
     // MARK: - Places
 
     func fetchPlaces(for userId: String) async throws -> [Place] {

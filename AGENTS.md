@@ -9,7 +9,7 @@
 
 ## Monetization & Privacy Boundaries
 
-- Server-authoritative StoreKit 2 JWS owns Pro entitlements (never grant Pro client-side); over-cap free saves park in Review / Unplaced inbox (never dropped); never auto-show a cold-launch paywall.
+- Server-authoritative StoreKit 2 JWS owns Pro entitlements (never grant Pro client-side), with the sole server-side exception of operator-configured comped accounts via `SAVVY_PRO_ALLOWLIST_USER_IDS`; over-cap free saves park in Review / Unplaced inbox (never dropped); never auto-show a cold-launch paywall.
 - Funnel telemetry (`SaveFunnelAnalytics` + `POST /v0/analytics/events`) must emit zero PII, locally SHA-256 hash account IDs, and fail-open offline or without `POSTHOG_API_KEY`.
 - Automated contract gates: `Tests/ci/test_agent_contracts.py` and `Tests/ci/test_monetization_contracts.py`. Launch runbooks: `docs/asc-pricing-and-paywall-checklist.md`, `docs/funnel-attribution-setup.md`.
 

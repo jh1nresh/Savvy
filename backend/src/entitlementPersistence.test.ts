@@ -7,6 +7,7 @@ import {
   applyAppleNotification, entitlementTier, EntitlementOwnershipError,
   isEntitlementSchemaUnavailable, storeAppleEntitlement, readEntitlementReadiness,
   appAccountTokenFor, EntitlementBindingRequiredError,
+  parseProAllowlist, isAllowlistedProUser,
 } from "./entitlementPersistence.js";
 import { proEntitlementPolicy, type VerifiedAppleTransaction } from "./proEntitlement.js";
 
@@ -500,4 +501,27 @@ test("ordering migration removes legacy/browser grants without rewriting owners 
     await assertBrowserRolesDenied(db);
     await assertOwnerPaymentFlow(db);
   }, true);
+});
+
+test("SAVVY_PRO_ALLOWLIST_USER_IDS grants Pro tier without hitting subscription table", async () => {
+  const allowlist = parseProAllowlist(" did:privy:founder-1, did:privy:vip-2 \n did:privy:qa-3 ");
+  assert.equal(allowlist.size, 3);
+  assert.equal(isAllowlistedProUser("did:privy:founder-1", allowlist), true);
+  assert.equal(isAllowlistedProUser(" did:privy:vip-2 ", allowlist), true);
+  assert.equal(isAllowlistedProUser("did:privy:other", allowlist), false);
+  assert.equal(isAllowlistedProUser("", allowlist), false);
+  assert.equal(parseProAllowlist(undefined).size, 0);
+  assert.equal(parseProAllowlist(" ,  \n ").size, 0);
+
+  let queryCount = 0;
+  const stubDb = {
+    async query() {
+      queryCount += 1;
+      return { rows: [] } as never;
+    },
+  };
+  assert.equal(await entitlementTier(stubDb, "did:privy:founder-1", allowlist), "pro");
+  assert.equal(queryCount, 0, "Allowlisted user must short-circuit before DB lookup");
+  assert.equal(await entitlementTier(stubDb, "did:privy:other", allowlist), "free");
+  assert.equal(queryCount, 1, "Non-allowlisted user must still check subscription_entitlements");
 });

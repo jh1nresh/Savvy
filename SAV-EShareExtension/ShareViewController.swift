@@ -868,6 +868,7 @@ struct ShareExtensionView: View {
     @State private var isSaved = false
     @State private var savedReviewCandidateCount: Int?
     @State private var parseError: String?
+    @State private var requiresAIConsent = false
     @State private var offersAnalysisRetry = true
     @State private var selectedCategory: String = "food"
     @State private var analysisCredential: ShareAnalysisCredential?
@@ -908,6 +909,8 @@ struct ShareExtensionView: View {
                     asyncJobEnqueuedConfirmationView
                 } else if isSaved {
                     savedConfirmationView
+                } else if requiresAIConsent {
+                    aiConsentPromptView
                 } else if let error = parseError {
                     VStack(spacing: 16) {
                         Image(systemName: "link.badge.plus")
@@ -1129,6 +1132,7 @@ struct ShareExtensionView: View {
             guard !isSaved, !asyncJobEnqueued else { return }
             isParsing = true
             asyncJobNotice = nil
+            requiresAIConsent = false
             parseError = nil
             parsedPlace = nil
             socialSelection = nil
@@ -1150,6 +1154,138 @@ struct ShareExtensionView: View {
             showQuickNoteField = false
             await extractAndParse()
         }
+    }
+
+    private var aiConsentPromptView: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(SaveTheme.ink)
+                .frame(width: 52, height: 52)
+                .background(SaveTheme.canvas, in: Circle())
+                .overlay(Circle().stroke(SaveTheme.hairline, lineWidth: 0.5))
+                .accessibilityHidden(true)
+
+            Text(shareText(
+                english: "AI Analysis by Google Gemini",
+                traditionalChinese: "使用 Google Gemini 分析地點",
+                simplifiedChinese: "使用 Google Gemini 分析地点",
+                japanese: "Google Gemini による場所解析",
+                korean: "Google Gemini 장소 분석"
+            ))
+                .font(ShareAtlasType.display(20, relativeTo: .title3))
+                .foregroundStyle(SaveTheme.ink)
+                .multilineTextAlignment(.center)
+
+            if let host = ShareDisplayHost.compactHost(from: sharedURL) {
+                ShareHostBadge(host: host)
+            }
+
+            Text(shareText(
+                english: "To extract places from this link, Savvy sends the shared URL, caption, or screenshot text to third-party AI provider Google Gemini. You only need to agree once, and you can turn this off anytime in Profile.",
+                traditionalChinese: "為了從這則分享辨識地點，Savvy 會將分享連結、貼文文字或截圖內容傳送給第三方 AI 服務 Google Gemini。只需同意一次，之後皆可直接使用；隨時可在「個人檔案」關閉。",
+                simplifiedChinese: "为了从这条分享识别地点，Savvy 会将分享链接、帖子文字或截图内容发送给第三方 AI 服务 Google Gemini。只需同意一次，之后均可直接使用；随时可在“个人资料”中关闭。",
+                japanese: "この共有から場所を抽出するため、Savvy は共有リンク・本文・スクリーンショットの文字情報を第三者 AI プロバイダーの Google Gemini に送信します。一度同意すれば次回以降はそのまま利用でき、プロフィール設定からいつでもオフにできます。",
+                korean: "이 공유에서 장소를 추출하기 위해 Savvy는 공유 링크, 게시물 텍스트 또는 스크린샷 내용을 제3자 AI 제공업체인 Google Gemini로 전송합니다. 한 번만 동의하면 이후 바로 사용할 수 있으며, 프로필 설정에서 언제든 끌 수 있습니다."
+            ))
+                .font(ShareAtlasType.body(14))
+                .foregroundStyle(SaveTheme.muted)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+
+            if let privacyURL = SAVEProAccessPolicy.Legal.privacyURL(languageCode: ShareExtensionLanguage.current().rawValue) {
+                Link(destination: privacyURL) {
+                    HStack(spacing: 5) {
+                        Text(shareText(
+                            english: "Read Privacy Policy",
+                            traditionalChinese: "閱讀隱私政策",
+                            simplifiedChinese: "阅读隐私政策",
+                            japanese: "プライバシーポリシーを読む",
+                            korean: "개인정보 처리방침 보기"
+                        ))
+                        .font(.system(size: 13, weight: .semibold))
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(SaveTheme.ink)
+                }
+                .accessibilityIdentifier("share.aiConsent.privacyLink")
+            }
+
+            ShareScrapbookButton(
+                title: shareText(
+                    english: "Agree & Analyze",
+                    traditionalChinese: "同意並開始分析",
+                    simplifiedChinese: "同意并开始分析",
+                    japanese: "同意して解析する",
+                    korean: "동의하고 분석 시작"
+                ),
+                systemImage: "sparkles",
+                isPrimary: true
+            ) {
+                SaveSharedAIConsent.setGranted(true)
+                requiresAIConsent = false
+                parseError = nil
+                analysisAttempt += 1
+            }
+            .accessibilityIdentifier("share.aiConsent.agree")
+
+            if isSocialAnalysis {
+                ShareScrapbookButton(
+                    title: shareText(
+                        english: "Keep source without AI",
+                        traditionalChinese: "先保存來源（不使用 AI）",
+                        simplifiedChinese: "先保存来源（不使用 AI）",
+                        japanese: "AI を使わず元情報を保存",
+                        korean: "AI 없이 출처만 보관"
+                    ),
+                    systemImage: "bookmark",
+                    isPrimary: false,
+                    action: keepSocialSource
+                )
+                .accessibilityIdentifier("share.aiConsent.keepSource")
+            } else if canKeepSharedWebSource {
+                ShareScrapbookButton(
+                    title: shareText(
+                        english: "Keep source without AI",
+                        traditionalChinese: "先保存來源（不使用 AI）",
+                        simplifiedChinese: "先保存来源（不使用 AI）",
+                        japanese: "AI を使わず元情報を保存",
+                        korean: "AI 없이 출처만 보관"
+                    ),
+                    systemImage: "bookmark",
+                    isPrimary: false,
+                    action: keepSharedWebSource
+                )
+                .accessibilityIdentifier("share.aiConsent.keepSource")
+            } else {
+                ShareScrapbookButton(
+                    title: shareText(
+                        english: "Not Now",
+                        traditionalChinese: "暫時不要",
+                        simplifiedChinese: "暂不开启",
+                        japanese: "今はしない",
+                        korean: "나중에"
+                    ),
+                    systemImage: "xmark",
+                    isPrimary: false
+                ) {
+                    extensionContext?.completeRequest(returningItems: nil)
+                }
+                .accessibilityIdentifier("share.aiConsent.decline")
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(SaveTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(SaveTheme.hairline, lineWidth: 0.5)
+        )
+        .padding(.horizontal, 18)
+        .frame(maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("share.aiConsent.card")
     }
 
     private var checkingPlaceCluesView: some View {
@@ -3201,7 +3337,11 @@ struct ShareExtensionView: View {
                 )])
             }
         } catch {
-            if let linkedName = SavePlaceLinkGate.linkedPlaceName(
+            if case ShareAnalysisError.aiConsentRequired = error {
+                requiresAIConsent = true
+                offersAnalysisRetry = false
+                parseError = error.localizedDescription
+            } else if let linkedName = SavePlaceLinkGate.linkedPlaceName(
                 in: aiContent,
                 knownPlaceNames: knownPlaceNames
             ) {
@@ -3346,6 +3486,12 @@ struct ShareExtensionView: View {
         } catch {
             guard !Task.isCancelled else { return }
             let failure = (error as? ShareAnalysisError) ?? .serviceUnavailable
+            if case .aiConsentRequired = failure {
+                requiresAIConsent = true
+                offersAnalysisRetry = false
+                parseError = failure.errorDescription
+                return
+            }
             offersAnalysisRetry = failure.offersImmediateRetry
             parseError = failure.errorDescription
         }
@@ -3577,6 +3723,13 @@ struct ShareExtensionView: View {
             return
         } catch {
             let failure = (error as? ShareAnalysisError) ?? .serviceUnavailable
+            if case .aiConsentRequired = failure {
+                requiresAIConsent = true
+                isParsing = false
+                offersAnalysisRetry = false
+                parseError = failure.errorDescription
+                return
+            }
             asyncJobNotice = failure.errorDescription
         }
     }

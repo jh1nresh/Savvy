@@ -354,14 +354,14 @@ struct ContentView: View {
                     }
                 }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SaveAtlasPalette.ink)
+                .foregroundStyle(Color(hex: "111111"))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .frame(maxWidth: 320)
-                .background(SaveAtlasPalette.paper, in: Capsule())
+                .background(Color.white, in: Capsule())
                 .overlay {
-                    Capsule().stroke(SaveAtlasPalette.line, lineWidth: 1)
+                    Capsule().stroke(Color(hex: "E5E5EA"), lineWidth: 0.75)
                 }
                 .padding(.bottom, 88)
                 .accessibilityIdentifier("app.handoff.saved")

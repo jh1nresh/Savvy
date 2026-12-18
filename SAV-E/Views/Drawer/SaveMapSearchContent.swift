@@ -17,22 +17,93 @@ private enum SearchEditsPalette {
     static let hairline = Color(hex: "E5E5EA")
 }
 
+enum SaveMapSearchQueryPolicy {
+    struct State: Equatable, Sendable {
+        var query: String
+        var submittedQuery: String
+
+        init(initialQuery: String) {
+            let normalized = SaveMapSearchQueryPolicy.normalizedQuery(initialQuery)
+            self.query = normalized
+            self.submittedQuery = normalized
+        }
+
+        var trimmedQuery: String {
+            SaveMapSearchQueryPolicy.normalizedQuery(query)
+        }
+
+        var canSubmit: Bool {
+            !trimmedQuery.isEmpty
+        }
+
+        var shouldShowMapResults: Bool {
+            SaveMapSearchQueryPolicy.shouldShowMapResults(
+                query: query,
+                submittedQuery: submittedQuery
+            )
+        }
+
+        @discardableResult
+        mutating func submit() -> String? {
+            let text = trimmedQuery
+            guard !text.isEmpty else { return nil }
+            submittedQuery = text
+            return text
+        }
+
+        mutating func clear() {
+            query = ""
+            submittedQuery = ""
+        }
+    }
+
+    static func normalizedQuery(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func shouldShowMapResults(query: String, submittedQuery: String) -> Bool {
+        let normalizedSubmitted = normalizedQuery(submittedQuery)
+        guard !normalizedSubmitted.isEmpty else { return false }
+        return normalizedSubmitted == normalizedQuery(query)
+    }
+}
+
 struct SaveMapSearchContent: View {
     @ObservedObject var mapViewModel: MapViewModel
-    let initialQuery: String
     let focusesSearch: Bool
     let preservesExactSearchClue: Bool
     let onClose: () -> Void
     let onOpenPlace: (Place) -> Void
     let onOpenCandidate: (SaveMapCandidate) -> Void
     @Environment(\.appLanguageSettings) private var languageSettings
-    @State private var query = ""
-    @State private var submittedQuery = ""
+    @State private var query: String
+    @State private var submittedQuery: String
     @State private var searchRequestID = UUID()
+    @State private var hasAppliedInitialFocus = false
     @FocusState private var isFocused: Bool
 
+    init(
+        mapViewModel: MapViewModel,
+        initialQuery: String,
+        focusesSearch: Bool,
+        preservesExactSearchClue: Bool,
+        onClose: @escaping () -> Void,
+        onOpenPlace: @escaping (Place) -> Void,
+        onOpenCandidate: @escaping (SaveMapCandidate) -> Void
+    ) {
+        _mapViewModel = ObservedObject(wrappedValue: mapViewModel)
+        self.focusesSearch = focusesSearch
+        self.preservesExactSearchClue = preservesExactSearchClue
+        self.onClose = onClose
+        self.onOpenPlace = onOpenPlace
+        self.onOpenCandidate = onOpenCandidate
+        let normalizedInitial = SaveMapSearchQueryPolicy.normalizedQuery(initialQuery)
+        _query = State(initialValue: normalizedInitial)
+        _submittedQuery = State(initialValue: normalizedInitial)
+    }
+
     private var trimmedQuery: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
+        SaveMapSearchQueryPolicy.normalizedQuery(query)
     }
 
     private var hasActiveFilters: Bool {
@@ -156,7 +227,10 @@ struct SaveMapSearchContent: View {
                         .padding(.vertical, 4)
                     }
 
-                    if !submittedQuery.isEmpty && submittedQuery == trimmedQuery {
+                    if SaveMapSearchQueryPolicy.shouldShowMapResults(
+                        query: query,
+                        submittedQuery: submittedQuery
+                    ) {
                         Rectangle()
                             .fill(SearchEditsPalette.hairline)
                             .frame(height: 0.5)
@@ -218,6 +292,7 @@ struct SaveMapSearchContent: View {
                             let savedIndex = mapViewModel.savedPlaceLookupIndex
                             ForEach(mapViewModel.mapCandidates) { candidate in
                                 let existingPlace = savedIndex.firstMatch(for: candidate.asMatchingPlace())
+                                let isSaved = existingPlace != nil
                                 Button {
                                     SaveHaptics.tap()
                                     isFocused = false
@@ -227,33 +302,14 @@ struct SaveMapSearchContent: View {
                                         onOpenCandidate(candidate)
                                     }
                                 } label: {
-                                    if existingPlace != nil {
-                                        resultRow(
-                                            candidate.title,
-                                            detail: candidate.subtitle,
-                                            state: localized(
-                                                "Saved",
-                                                "已收藏",
-                                                "已收藏",
-                                                "保存済み",
-                                                "저장됨"
-                                            ),
-                                            isSaved: true
-                                        )
-                                    } else {
-                                        resultRow(
-                                            candidate.title,
-                                            detail: candidate.subtitle,
-                                            state: localized(
-                                                "Not saved",
-                                                "未儲存",
-                                                "未保存",
-                                                "未保存",
-                                                "미저장"
-                                            ),
-                                            isSaved: false
-                                        )
-                                    }
+                                    resultRow(
+                                        candidate.title,
+                                        detail: candidate.subtitle,
+                                        state: isSaved
+                                            ? localized("Saved", "已收藏", "已收藏", "保存済み", "저장됨")
+                                            : localized("Not saved", "未儲存", "未保存", "未保存", "미저장"),
+                                        isSaved: isSaved
+                                    )
                                 }
                                 .savvyPressFeedback()
                                 .accessibilityIdentifier("map.search.candidate.\(candidate.id)")
@@ -275,14 +331,15 @@ struct SaveMapSearchContent: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.search.root")
         .onAppear {
-            query = initialQuery
-            submittedQuery = initialQuery
+            guard !hasAppliedInitialFocus else { return }
+            hasAppliedInitialFocus = true
             isFocused = focusesSearch
         }
         .task(id: searchRequestID) {
-            guard !submittedQuery.isEmpty else { return }
+            let activeQuery = SaveMapSearchQueryPolicy.normalizedQuery(submittedQuery)
+            guard !activeQuery.isEmpty else { return }
             await mapViewModel.searchMapPlaces(
-                submittedQuery,
+                activeQuery,
                 preservesExactSearchClue: preservesExactSearchClue
             )
         }
@@ -547,7 +604,6 @@ enum SaveDoodleMapPeekOpen {
             || mapViewModel.hasActiveExactSearchResolution
             || exactSearchClueID != nil
         guard shouldResolve else { return .openStamp(place.id) }
-        restoreResolution()
         if let exactSearchClueID,
            let activeID = mapViewModel.activeExactSearchClueID,
            activeID != exactSearchClueID {

@@ -1,0 +1,506 @@
+{
+  "$schema_version": "1.0.0",
+  "app": {
+    "name": "Savvy",
+    "bundle_id": "com.wanderly.app",
+    "subscription_group": "Savvy Pro",
+    "base_territory": "USA",
+    "base_currency": "USD",
+    "free_tier": {
+      "saved_place_limit": 15,
+      "daily_ai_limit": 10
+    }
+  },
+  "products": {
+    "annual": {
+      "product_id": "savvy.pro.annual",
+      "reference_name": "Savvy Pro Annual",
+      "duration": "P1Y",
+      "billing_months": 12,
+      "base_usd": 39.99,
+      "intro_offer": {
+        "type": "FREE_TRIAL",
+        "duration": "P7D"
+      }
+    },
+    "monthly": {
+      "product_id": "savvy.pro.monthly",
+      "reference_name": "Savvy Pro Monthly",
+      "duration": "P1M",
+      "billing_months": 1,
+      "base_usd": 6.99,
+      "intro_offer": null
+    }
+  },
+  "guardrails": {
+    "description": "Arbitrage prevention, Gemini AI unit-cost protection (>= 42% US base / $16.99/yr), and paywall savings consistency guards.",
+    "min_usd_ratio": 0.42,
+    "max_usd_ratio": 1.25,
+    "min_annual_usd": 16.99,
+    "min_monthly_usd": 2.99,
+    "min_annual_savings_pct": 40,
+    "max_annual_savings_pct": 65,
+    "high_fx_volatility_territories": [
+      "TUR",
+      "ARG",
+      "EGY",
+      "NGA",
+      "PAK",
+      "LBN",
+      "VEN"
+    ],
+    "fx_volatility_buffer_multiplier": 1.15,
+    "estimated_ai_cogs_per_active_pro_month_usd": 0.45
+  },
+  "revenue_assumptions": {
+    "note": "Tunable planning assumptions for offline --plan / --simulate projections (not historical actuals).",
+    "default_commission_rate": 0.15,
+    "annual_plan_mix_share": 0.72,
+    "baseline_monthly_paywall_impressions_total": 50000,
+    "baseline_us_conversion_rate": 0.045,
+    "tier_traffic_share": {
+      "tier_1_anchor": 0.34,
+      "tier_2_developed_asia_eu": 0.22,
+      "tier_3_growth_core": 0.20,
+      "tier_4_emerging_upper": 0.14,
+      "tier_5_emerging_value": 0.10
+    },
+    "equalized_us_price_conversion_multiplier": {
+      "tier_1_anchor": 1.00,
+      "tier_2_developed_asia_eu": 0.78,
+      "tier_3_growth_core": 0.42,
+      "tier_4_emerging_upper": 0.24,
+      "tier_5_emerging_value": 0.14
+    },
+    "ppp_localized_conversion_multiplier": {
+      "tier_1_anchor": 1.00,
+      "tier_2_developed_asia_eu": 1.18,
+      "tier_3_growth_core": 1.35,
+      "tier_4_emerging_upper": 0.85,
+      "tier_5_emerging_value": 0.62
+    }
+  },
+  "default_tier": "tier_4_emerging_upper",
+  "tiers": {
+    "tier_1_anchor": {
+      "label": "Tier 1 - High-Income Anchor",
+      "gdp_per_capita_band_usd": ">= $45,000",
+      "multiplier": 1.00,
+      "description": "US base & peer high-GDP markets (North America, UK, Core EU, Nordics, ANZ, Switzerland, Gulf anchors)."
+    },
+    "tier_2_developed_asia_eu": {
+      "label": "Tier 2 - Developed Asia & Southern/Central EU",
+      "gdp_per_capita_band_usd": "$25,000 - $55,000 (WTP/PPP tuned)",
+      "multiplier": 0.75,
+      "description": "High-engagement Asia hubs (SG, HK, JP, KR) and Southern/Central EU markets where 20-30% localized tuning maximizes annual trial conversion."
+    },
+    "tier_3_growth_core": {
+      "label": "Tier 3 - Core Growth & Launch Markets",
+      "gdp_per_capita_band_usd": "$15,000 - $35,000",
+      "multiplier": 0.55,
+      "description": "Strategic launch & high-volume growth markets including Taiwan (primary launch market), Central/Eastern EU, Chile, Uruguay, China."
+    },
+    "tier_4_emerging_upper": {
+      "label": "Tier 4 - Upper-Emerging PPP",
+      "gdp_per_capita_band_usd": "$7,500 - $15,000",
+      "multiplier": 0.50,
+      "description": "Upper-middle-income SEA & LatAm markets (MX, BR, MY, TH, ZA, CO, PE) targeting ~$19.99-$20.99/yr eq."
+    },
+    "tier_5_emerging_value": {
+      "label": "Tier 5 - Value-Emerging PPP (Floor-Protected)",
+      "gdp_per_capita_band_usd": "< $7,500 / High-FX",
+      "multiplier": 0.44,
+      "description": "High-volume emerging markets (IN, ID, VN, PH, TR, EG, NG, PK) targeting ~$17.20-$20.30/yr eq while enforcing >=42% ($16.99/yr) arbitrage & AI-COGS floor."
+    }
+  },
+  "rounding_rules": {
+    "charm_99": {
+      "strategy": "decimal_suffix",
+      "suffix": 0.99,
+      "decimals": 2
+    },
+    "charm_98": {
+      "strategy": "decimal_suffix",
+      "suffix": 0.98,
+      "decimals": 2
+    },
+    "charm_90": {
+      "strategy": "decimal_suffix",
+      "suffix": 0.90,
+      "decimals": 2
+    },
+    "int_ending_8": {
+      "strategy": "integer_ending",
+      "ending": 8,
+      "step": 10,
+      "decimals": 0
+    },
+    "int_ending_9": {
+      "strategy": "integer_ending",
+      "ending": 9,
+      "step": 10,
+      "large_threshold": 200,
+      "large_ending": 99,
+      "large_step": 100,
+      "decimals": 0
+    },
+    "int_step_10": {
+      "strategy": "integer_step",
+      "step": 10,
+      "decimals": 0
+    },
+    "int_step_100": {
+      "strategy": "integer_step",
+      "step": 100,
+      "decimals": 0
+    },
+    "int_step_1000_charm": {
+      "strategy": "integer_thousand_charm",
+      "small_threshold": 10000,
+      "small_step": 100,
+      "small_ending": 900,
+      "large_step": 1000,
+      "decimals": 0
+    }
+  },
+  "currencies": {
+    "USD": { "symbol": "$", "fx_per_usd": 1.0, "rounding": "charm_99", "decimals": 2 },
+    "EUR": { "symbol": "€", "fx_per_usd": 0.92, "rounding": "charm_99", "decimals": 2 },
+    "GBP": { "symbol": "£", "fx_per_usd": 0.78, "rounding": "charm_99", "decimals": 2 },
+    "CAD": { "symbol": "CA$", "fx_per_usd": 1.38, "rounding": "charm_99", "decimals": 2 },
+    "AUD": { "symbol": "A$", "fx_per_usd": 1.52, "rounding": "charm_99", "decimals": 2 },
+    "NZD": { "symbol": "NZ$", "fx_per_usd": 1.66, "rounding": "charm_99", "decimals": 2 },
+    "CHF": { "symbol": "CHF ", "fx_per_usd": 0.88, "rounding": "charm_90", "decimals": 2 },
+    "SGD": { "symbol": "S$", "fx_per_usd": 1.34, "rounding": "charm_98", "decimals": 2 },
+    "HKD": { "symbol": "HK$", "fx_per_usd": 7.80, "rounding": "int_ending_8", "decimals": 0 },
+    "CNY": { "symbol": "¥", "fx_per_usd": 7.25, "rounding": "int_ending_8", "decimals": 0 },
+    "TWD": { "symbol": "NT$", "fx_per_usd": 32.50, "rounding": "int_step_10", "decimals": 0 },
+    "JPY": { "symbol": "¥", "fx_per_usd": 153.00, "rounding": "int_step_100", "decimals": 0 },
+    "KRW": { "symbol": "₩", "fx_per_usd": 1390.00, "rounding": "int_step_1000_charm", "decimals": 0 },
+    "MYR": { "symbol": "RM", "fx_per_usd": 4.45, "rounding": "charm_90", "decimals": 2 },
+    "THB": { "symbol": "฿", "fx_per_usd": 34.50, "rounding": "int_ending_9", "decimals": 0 },
+    "INR": { "symbol": "₹", "fx_per_usd": 84.50, "rounding": "int_ending_9", "decimals": 0 },
+    "PHP": { "symbol": "₱", "fx_per_usd": 58.00, "rounding": "int_ending_9", "decimals": 0 },
+    "IDR": { "symbol": "Rp", "fx_per_usd": 15800.00, "rounding": "int_step_1000_charm", "decimals": 0 },
+    "VND": { "symbol": "₫", "fx_per_usd": 25300.00, "rounding": "int_step_1000_charm", "decimals": 0 },
+    "MXN": { "symbol": "MX$", "fx_per_usd": 19.80, "rounding": "int_ending_9", "decimals": 0 },
+    "BRL": { "symbol": "R$", "fx_per_usd": 5.75, "rounding": "charm_90", "decimals": 2 },
+    "TRY": { "symbol": "₺", "fx_per_usd": 34.50, "rounding": "charm_99", "decimals": 2 },
+    "PLN": { "symbol": "zł", "fx_per_usd": 4.02, "rounding": "charm_99", "decimals": 2 },
+    "CZK": { "symbol": "Kč", "fx_per_usd": 23.60, "rounding": "int_ending_9", "decimals": 0 },
+    "HUF": { "symbol": "Ft", "fx_per_usd": 375.00, "rounding": "int_step_100", "decimals": 0 },
+    "RON": { "symbol": "RON ", "fx_per_usd": 4.58, "rounding": "charm_99", "decimals": 2 },
+    "BGN": { "symbol": "BGN ", "fx_per_usd": 1.80, "rounding": "charm_99", "decimals": 2 },
+    "DKK": { "symbol": "kr ", "fx_per_usd": 6.86, "rounding": "int_ending_9", "decimals": 0 },
+    "NOK": { "symbol": "kr ", "fx_per_usd": 10.90, "rounding": "int_ending_9", "decimals": 0 },
+    "SEK": { "symbol": "kr ", "fx_per_usd": 10.70, "rounding": "int_ending_9", "decimals": 0 },
+    "ILS": { "symbol": "₪", "fx_per_usd": 3.72, "rounding": "charm_90", "decimals": 2 },
+    "AED": { "symbol": "AED ", "fx_per_usd": 3.67, "rounding": "charm_99", "decimals": 2 },
+    "SAR": { "symbol": "SAR ", "fx_per_usd": 3.75, "rounding": "charm_99", "decimals": 2 },
+    "QAR": { "symbol": "QAR ", "fx_per_usd": 3.64, "rounding": "charm_99", "decimals": 2 },
+    "ZAR": { "symbol": "R", "fx_per_usd": 18.10, "rounding": "charm_99", "decimals": 2 },
+    "EGP": { "symbol": "EGP ", "fx_per_usd": 49.00, "rounding": "charm_99", "decimals": 2 },
+    "NGN": { "symbol": "₦", "fx_per_usd": 1650.00, "rounding": "int_step_100", "decimals": 0 },
+    "PKR": { "symbol": "Rs ", "fx_per_usd": 278.00, "rounding": "int_step_100", "decimals": 0 },
+    "KZT": { "symbol": "₸", "fx_per_usd": 490.00, "rounding": "int_step_100", "decimals": 0 },
+    "CLP": { "symbol": "CLP$", "fx_per_usd": 960.00, "rounding": "int_step_100", "decimals": 0 },
+    "COP": { "symbol": "COP$", "fx_per_usd": 4350.00, "rounding": "int_step_1000_charm", "decimals": 0 },
+    "PEN": { "symbol": "S/", "fx_per_usd": 3.76, "rounding": "charm_90", "decimals": 2 },
+    "RUB": { "symbol": "₽", "fx_per_usd": 96.00, "rounding": "int_ending_9", "decimals": 0 },
+    "TZS": { "symbol": "TZS ", "fx_per_usd": 2680.00, "rounding": "int_step_1000_charm", "decimals": 0 }
+  },
+  "key_market_overrides": {
+    "USA": {
+      "annual_local": 39.99,
+      "monthly_local": 6.99,
+      "note": "Base storefront matching SAVEPro.storekit"
+    },
+    "TWN": {
+      "annual_local": 690,
+      "monthly_local": 120,
+      "note": "Primary launch market (AI-COGS-optimized upgrade from NT$490/90 -> NT$690/120, ~$21.23/yr, 53% US, 52% savings; protects 70% post-AI margin)"
+    },
+    "HKG": {
+      "annual_local": 228,
+      "monthly_local": 38,
+      "note": "High-income Asia hub; Apple HKD 8-ending tiers (~$29.23/yr, 50% annual savings)"
+    },
+    "JPN": {
+      "annual_local": 3800,
+      "monthly_local": 700,
+      "note": "Matches asc-pricing-and-paywall-checklist.md; calibrated for JPY FX and domestic WTP"
+    },
+    "KOR": {
+      "annual_local": 39000,
+      "monthly_local": 6900,
+      "note": "Matches asc-pricing-and-paywall-checklist.md; aligned with KR subscription norms"
+    },
+    "SGP": {
+      "annual_local": 39.98,
+      "monthly_local": 6.98,
+      "note": "Matches asc-pricing-and-paywall-checklist.md; authentic Apple SGD .98 pricing"
+    },
+    "GBR": {
+      "annual_local": 34.99,
+      "monthly_local": 5.99,
+      "note": "VAT-inclusive GBP anchor without sticker shock (~$37.38 ex-VAT)"
+    },
+    "DEU": {
+      "annual_local": 39.99,
+      "monthly_local": 6.99,
+      "note": "Core EU VAT-inclusive EUR anchor"
+    },
+    "FRA": {
+      "annual_local": 39.99,
+      "monthly_local": 6.99,
+      "note": "Core EU VAT-inclusive EUR anchor"
+    },
+    "NLD": {
+      "annual_local": 39.99,
+      "monthly_local": 6.99,
+      "note": "Core EU VAT-inclusive EUR anchor"
+    },
+    "ESP": {
+      "annual_local": 29.99,
+      "monthly_local": 5.49,
+      "note": "Southern EU GDP-per-capita tuned EUR tier"
+    },
+    "ITA": {
+      "annual_local": 29.99,
+      "monthly_local": 5.49,
+      "note": "Southern EU GDP-per-capita tuned EUR tier"
+    },
+    "CAN": {
+      "annual_local": 49.99,
+      "monthly_local": 8.99,
+      "note": "North America peer CAD pricing"
+    },
+    "AUS": {
+      "annual_local": 59.99,
+      "monthly_local": 9.99,
+      "note": "ANZ peer AUD pricing (GST-inclusive)"
+    },
+    "MEX": {
+      "annual_local": 399,
+      "monthly_local": 69,
+      "note": "Upper-emerging LatAm (~$20.15/yr, 50% US, Apple MXN 9-ending)"
+    },
+    "BRA": {
+      "annual_local": 119.90,
+      "monthly_local": 19.90,
+      "note": "Upper-emerging LatAm (~$20.85/yr, 52% US, Apple BRL .90)"
+    },
+    "IND": {
+      "annual_local": 1499,
+      "monthly_local": 269,
+      "note": "Value-emerging PPP above $16.99 AI-COGS/arbitrage floor (~$17.74/yr, 44% US)"
+    },
+    "THA": {
+      "annual_local": 699,
+      "monthly_local": 119,
+      "note": "Upper-emerging SEA (~$20.26/yr, 51% US, Apple THB 99-ending)"
+    },
+    "MYS": {
+      "annual_local": 89.90,
+      "monthly_local": 15.90,
+      "note": "Upper-emerging SEA (~$20.20/yr, 51% US, Apple MYR .90)"
+    },
+    "IDN": {
+      "annual_local": 279000,
+      "monthly_local": 49000,
+      "note": "Value-emerging SEA (~$17.66/yr, 44% US, Apple IDR thousand-charm)"
+    },
+    "VNM": {
+      "annual_local": 449000,
+      "monthly_local": 79000,
+      "note": "Value-emerging SEA (~$17.75/yr, 44% US, Apple VND thousand-charm)"
+    },
+    "PHL": {
+      "annual_local": 999,
+      "monthly_local": 179,
+      "note": "Value-emerging SEA (~$17.22/yr, 43% US, Apple PHP 99-ending)"
+    },
+    "TUR": {
+      "annual_local": 699.99,
+      "monthly_local": 124.99,
+      "note": "High-FX arbitrage-guarded tier (~$20.29/yr, 51% US, safely above 1.15x FX volatility buffer)"
+    }
+  },
+  "territories": {
+    "AFG": { "alpha2": "AF", "name": "Afghanistan", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "AGO": { "alpha2": "AO", "name": "Angola", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "AIA": { "alpha2": "AI", "name": "Anguilla", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "ALB": { "alpha2": "AL", "name": "Albania", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "ARE": { "alpha2": "AE", "name": "United Arab Emirates", "currency": "AED", "tier": "tier_1_anchor", "key_market": false },
+    "ARG": { "alpha2": "AR", "name": "Argentina", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "ARM": { "alpha2": "AM", "name": "Armenia", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "ATG": { "alpha2": "AG", "name": "Antigua and Barbuda", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "AUS": { "alpha2": "AU", "name": "Australia", "currency": "AUD", "tier": "tier_1_anchor", "key_market": true },
+    "AUT": { "alpha2": "AT", "name": "Austria", "currency": "EUR", "tier": "tier_1_anchor", "key_market": false },
+    "AZE": { "alpha2": "AZ", "name": "Azerbaijan", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "BEL": { "alpha2": "BE", "name": "Belgium", "currency": "EUR", "tier": "tier_1_anchor", "key_market": false },
+    "BEN": { "alpha2": "BJ", "name": "Benin", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "BFA": { "alpha2": "BF", "name": "Burkina Faso", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "BGR": { "alpha2": "BG", "name": "Bulgaria", "currency": "EUR", "tier": "tier_3_growth_core", "key_market": false },
+    "BHR": { "alpha2": "BH", "name": "Bahrain", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "BHS": { "alpha2": "BS", "name": "Bahamas", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "BIH": { "alpha2": "BA", "name": "Bosnia and Herzegovina", "currency": "EUR", "tier": "tier_4_emerging_upper", "key_market": false },
+    "BLR": { "alpha2": "BY", "name": "Belarus", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "BLZ": { "alpha2": "BZ", "name": "Belize", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "BMU": { "alpha2": "BM", "name": "Bermuda", "currency": "USD", "tier": "tier_1_anchor", "key_market": false },
+    "BOL": { "alpha2": "BO", "name": "Bolivia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "BRA": { "alpha2": "BR", "name": "Brazil", "currency": "BRL", "tier": "tier_4_emerging_upper", "key_market": true },
+    "BRB": { "alpha2": "BB", "name": "Barbados", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "BRN": { "alpha2": "BN", "name": "Brunei Darussalam", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "BTN": { "alpha2": "BT", "name": "Bhutan", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "BWA": { "alpha2": "BW", "name": "Botswana", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "CAN": { "alpha2": "CA", "name": "Canada", "currency": "CAD", "tier": "tier_1_anchor", "key_market": true },
+    "CHE": { "alpha2": "CH", "name": "Switzerland", "currency": "CHF", "tier": "tier_1_anchor", "key_market": false },
+    "CHL": { "alpha2": "CL", "name": "Chile", "currency": "CLP", "tier": "tier_3_growth_core", "key_market": false },
+    "CHN": { "alpha2": "CN", "name": "China Mainland", "currency": "CNY", "tier": "tier_3_growth_core", "key_market": false },
+    "CIV": { "alpha2": "CI", "name": "Côte d'Ivoire", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "CMR": { "alpha2": "CM", "name": "Cameroon", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "COD": { "alpha2": "CD", "name": "Congo, Democratic Republic of the", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "COG": { "alpha2": "CG", "name": "Congo, Republic of the", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "COL": { "alpha2": "CO", "name": "Colombia", "currency": "COP", "tier": "tier_4_emerging_upper", "key_market": false },
+    "CPV": { "alpha2": "CV", "name": "Cabo Verde", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "CRI": { "alpha2": "CR", "name": "Costa Rica", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "CYM": { "alpha2": "KY", "name": "Cayman Islands", "currency": "USD", "tier": "tier_1_anchor", "key_market": false },
+    "CYP": { "alpha2": "CY", "name": "Cyprus", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "CZE": { "alpha2": "CZ", "name": "Czechia", "currency": "CZK", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "DEU": { "alpha2": "DE", "name": "Germany", "currency": "EUR", "tier": "tier_1_anchor", "key_market": true },
+    "DMA": { "alpha2": "DM", "name": "Dominica", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "DNK": { "alpha2": "DK", "name": "Denmark", "currency": "DKK", "tier": "tier_1_anchor", "key_market": false },
+    "DOM": { "alpha2": "DO", "name": "Dominican Republic", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "DZA": { "alpha2": "DZ", "name": "Algeria", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "ECU": { "alpha2": "EC", "name": "Ecuador", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "EGY": { "alpha2": "EG", "name": "Egypt", "currency": "EGP", "tier": "tier_5_emerging_value", "key_market": false },
+    "ESP": { "alpha2": "ES", "name": "Spain", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": true },
+    "EST": { "alpha2": "EE", "name": "Estonia", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "FIN": { "alpha2": "FI", "name": "Finland", "currency": "EUR", "tier": "tier_1_anchor", "key_market": false },
+    "FJI": { "alpha2": "FJ", "name": "Fiji", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "FRA": { "alpha2": "FR", "name": "France", "currency": "EUR", "tier": "tier_1_anchor", "key_market": true },
+    "FSM": { "alpha2": "FM", "name": "Micronesia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "GAB": { "alpha2": "GA", "name": "Gabon", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "GBR": { "alpha2": "GB", "name": "United Kingdom", "currency": "GBP", "tier": "tier_1_anchor", "key_market": true },
+    "GEO": { "alpha2": "GE", "name": "Georgia", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "GHA": { "alpha2": "GH", "name": "Ghana", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "GMB": { "alpha2": "GM", "name": "Gambia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "GNB": { "alpha2": "GW", "name": "Guinea-Bissau", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "GRC": { "alpha2": "GR", "name": "Greece", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "GRD": { "alpha2": "GD", "name": "Grenada", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "GTM": { "alpha2": "GT", "name": "Guatemala", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "GUY": { "alpha2": "GY", "name": "Guyana", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "HKG": { "alpha2": "HK", "name": "Hong Kong", "currency": "HKD", "tier": "tier_2_developed_asia_eu", "key_market": true },
+    "HND": { "alpha2": "HN", "name": "Honduras", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "HRV": { "alpha2": "HR", "name": "Croatia", "currency": "EUR", "tier": "tier_3_growth_core", "key_market": false },
+    "HUN": { "alpha2": "HU", "name": "Hungary", "currency": "HUF", "tier": "tier_3_growth_core", "key_market": false },
+    "IDN": { "alpha2": "ID", "name": "Indonesia", "currency": "IDR", "tier": "tier_5_emerging_value", "key_market": true },
+    "IND": { "alpha2": "IN", "name": "India", "currency": "INR", "tier": "tier_5_emerging_value", "key_market": true },
+    "IRL": { "alpha2": "IE", "name": "Ireland", "currency": "EUR", "tier": "tier_1_anchor", "key_market": false },
+    "IRQ": { "alpha2": "IQ", "name": "Iraq", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "ISL": { "alpha2": "IS", "name": "Iceland", "currency": "USD", "tier": "tier_1_anchor", "key_market": false },
+    "ISR": { "alpha2": "IL", "name": "Israel", "currency": "ILS", "tier": "tier_1_anchor", "key_market": false },
+    "ITA": { "alpha2": "IT", "name": "Italy", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": true },
+    "JAM": { "alpha2": "JM", "name": "Jamaica", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "JOR": { "alpha2": "JO", "name": "Jordan", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "JPN": { "alpha2": "JP", "name": "Japan", "currency": "JPY", "tier": "tier_2_developed_asia_eu", "key_market": true },
+    "KAZ": { "alpha2": "KZ", "name": "Kazakhstan", "currency": "KZT", "tier": "tier_4_emerging_upper", "key_market": false },
+    "KEN": { "alpha2": "KE", "name": "Kenya", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "KGZ": { "alpha2": "KG", "name": "Kyrgyzstan", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "KHM": { "alpha2": "KH", "name": "Cambodia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "KNA": { "alpha2": "KN", "name": "St. Kitts and Nevis", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "KOR": { "alpha2": "KR", "name": "South Korea", "currency": "KRW", "tier": "tier_2_developed_asia_eu", "key_market": true },
+    "KWT": { "alpha2": "KW", "name": "Kuwait", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "LAO": { "alpha2": "LA", "name": "Laos", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "LBN": { "alpha2": "LB", "name": "Lebanon", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "LBR": { "alpha2": "LR", "name": "Liberia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "LBY": { "alpha2": "LY", "name": "Libya", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "LCA": { "alpha2": "LC", "name": "St. Lucia", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "LKA": { "alpha2": "LK", "name": "Sri Lanka", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "LTU": { "alpha2": "LT", "name": "Lithuania", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "LUX": { "alpha2": "LU", "name": "Luxembourg", "currency": "EUR", "tier": "tier_1_anchor", "key_market": false },
+    "LVA": { "alpha2": "LV", "name": "Latvia", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "MAC": { "alpha2": "MO", "name": "Macau", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "MAR": { "alpha2": "MA", "name": "Morocco", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MDA": { "alpha2": "MD", "name": "Moldova", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MDG": { "alpha2": "MG", "name": "Madagascar", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MDV": { "alpha2": "MV", "name": "Maldives", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "MEX": { "alpha2": "MX", "name": "Mexico", "currency": "MXN", "tier": "tier_4_emerging_upper", "key_market": true },
+    "MKD": { "alpha2": "MK", "name": "North Macedonia", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "MLI": { "alpha2": "ML", "name": "Mali", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MLT": { "alpha2": "MT", "name": "Malta", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "MMR": { "alpha2": "MM", "name": "Myanmar", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MNE": { "alpha2": "ME", "name": "Montenegro", "currency": "EUR", "tier": "tier_4_emerging_upper", "key_market": false },
+    "MNG": { "alpha2": "MN", "name": "Mongolia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MOZ": { "alpha2": "MZ", "name": "Mozambique", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MRT": { "alpha2": "MR", "name": "Mauritania", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MSR": { "alpha2": "MS", "name": "Montserrat", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "MUS": { "alpha2": "MU", "name": "Mauritius", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "MWI": { "alpha2": "MW", "name": "Malawi", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "MYS": { "alpha2": "MY", "name": "Malaysia", "currency": "MYR", "tier": "tier_4_emerging_upper", "key_market": true },
+    "NAM": { "alpha2": "NA", "name": "Namibia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "NER": { "alpha2": "NE", "name": "Niger", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "NGA": { "alpha2": "NG", "name": "Nigeria", "currency": "NGN", "tier": "tier_5_emerging_value", "key_market": false },
+    "NIC": { "alpha2": "NI", "name": "Nicaragua", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "NLD": { "alpha2": "NL", "name": "Netherlands", "currency": "EUR", "tier": "tier_1_anchor", "key_market": true },
+    "NOR": { "alpha2": "NO", "name": "Norway", "currency": "NOK", "tier": "tier_1_anchor", "key_market": false },
+    "NPL": { "alpha2": "NP", "name": "Nepal", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "NRU": { "alpha2": "NR", "name": "Nauru", "currency": "AUD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "NZL": { "alpha2": "NZ", "name": "New Zealand", "currency": "NZD", "tier": "tier_1_anchor", "key_market": false },
+    "OMN": { "alpha2": "OM", "name": "Oman", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "PAK": { "alpha2": "PK", "name": "Pakistan", "currency": "PKR", "tier": "tier_5_emerging_value", "key_market": false },
+    "PAN": { "alpha2": "PA", "name": "Panama", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "PER": { "alpha2": "PE", "name": "Peru", "currency": "PEN", "tier": "tier_4_emerging_upper", "key_market": false },
+    "PHL": { "alpha2": "PH", "name": "Philippines", "currency": "PHP", "tier": "tier_5_emerging_value", "key_market": true },
+    "PLW": { "alpha2": "PW", "name": "Palau", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "PNG": { "alpha2": "PG", "name": "Papua New Guinea", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "POL": { "alpha2": "PL", "name": "Poland", "currency": "PLN", "tier": "tier_3_growth_core", "key_market": false },
+    "PRT": { "alpha2": "PT", "name": "Portugal", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "PRY": { "alpha2": "PY", "name": "Paraguay", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "QAT": { "alpha2": "QA", "name": "Qatar", "currency": "QAR", "tier": "tier_1_anchor", "key_market": false },
+    "ROU": { "alpha2": "RO", "name": "Romania", "currency": "RON", "tier": "tier_3_growth_core", "key_market": false },
+    "RUS": { "alpha2": "RU", "name": "Russia", "currency": "RUB", "tier": "tier_4_emerging_upper", "key_market": false },
+    "RWA": { "alpha2": "RW", "name": "Rwanda", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SAU": { "alpha2": "SA", "name": "Saudi Arabia", "currency": "SAR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "SEN": { "alpha2": "SN", "name": "Senegal", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SGP": { "alpha2": "SG", "name": "Singapore", "currency": "SGD", "tier": "tier_2_developed_asia_eu", "key_market": true },
+    "SLB": { "alpha2": "SB", "name": "Solomon Islands", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SLE": { "alpha2": "SL", "name": "Sierra Leone", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SLV": { "alpha2": "SV", "name": "El Salvador", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SRB": { "alpha2": "RS", "name": "Serbia", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "STP": { "alpha2": "ST", "name": "São Tomé and Príncipe", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SUR": { "alpha2": "SR", "name": "Suriname", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SVK": { "alpha2": "SK", "name": "Slovakia", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "SVN": { "alpha2": "SI", "name": "Slovenia", "currency": "EUR", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "SWE": { "alpha2": "SE", "name": "Sweden", "currency": "SEK", "tier": "tier_1_anchor", "key_market": false },
+    "SWZ": { "alpha2": "SZ", "name": "Eswatini", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "SYC": { "alpha2": "SC", "name": "Seychelles", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "TCA": { "alpha2": "TC", "name": "Turks and Caicos Islands", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "TCD": { "alpha2": "TD", "name": "Chad", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "THA": { "alpha2": "TH", "name": "Thailand", "currency": "THB", "tier": "tier_4_emerging_upper", "key_market": true },
+    "TJK": { "alpha2": "TJ", "name": "Tajikistan", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "TKM": { "alpha2": "TM", "name": "Turkmenistan", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "TON": { "alpha2": "TO", "name": "Tonga", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "TTO": { "alpha2": "TT", "name": "Trinidad and Tobago", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "TUN": { "alpha2": "TN", "name": "Tunisia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "TUR": { "alpha2": "TR", "name": "Türkiye", "currency": "TRY", "tier": "tier_5_emerging_value", "key_market": true },
+    "TWN": { "alpha2": "TW", "name": "Taiwan", "currency": "TWD", "tier": "tier_3_growth_core", "key_market": true },
+    "TZA": { "alpha2": "TZ", "name": "Tanzania", "currency": "TZS", "tier": "tier_5_emerging_value", "key_market": false },
+    "UGA": { "alpha2": "UG", "name": "Uganda", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "UKR": { "alpha2": "UA", "name": "Ukraine", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "URY": { "alpha2": "UY", "name": "Uruguay", "currency": "USD", "tier": "tier_3_growth_core", "key_market": false },
+    "USA": { "alpha2": "US", "name": "United States", "currency": "USD", "tier": "tier_1_anchor", "key_market": true },
+    "UZB": { "alpha2": "UZ", "name": "Uzbekistan", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "VCT": { "alpha2": "VC", "name": "St. Vincent and the Grenadines", "currency": "USD", "tier": "tier_4_emerging_upper", "key_market": false },
+    "VEN": { "alpha2": "VE", "name": "Venezuela", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "VGB": { "alpha2": "VG", "name": "British Virgin Islands", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
+    "VNM": { "alpha2": "VN", "name": "Vietnam", "currency": "VND", "tier": "tier_5_emerging_value", "key_market": true },
+    "VUT": { "alpha2": "VU", "name": "Vanuatu", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "XKS": { "alpha2": "XK", "name": "Kosovo", "currency": "EUR", "tier": "tier_5_emerging_value", "key_market": false },
+    "YEM": { "alpha2": "YE", "name": "Yemen", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "ZAF": { "alpha2": "ZA", "name": "South Africa", "currency": "ZAR", "tier": "tier_4_emerging_upper", "key_market": false },
+    "ZMB": { "alpha2": "ZM", "name": "Zambia", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
+    "ZWE": { "alpha2": "ZW", "name": "Zimbabwe", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false }
+  }
+}

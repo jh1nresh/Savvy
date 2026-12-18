@@ -326,6 +326,79 @@ class TestScreenshotRenderingAndUploadManifest(unittest.TestCase):
                 {"data": [{"type": "appScreenshots", "id": "new-shot-1"}, {"type": "appScreenshots", "id": "new-shot-2"}]},
             )
 
+    def test_live_upload_refreshes_asc_jwt_before_expiry(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="savvy-jwt-refresh-") as tmp:
+            root = Path(tmp)
+            key_file = root / "AuthKey.p8"
+            key_file.write_text("DUMMY", encoding="utf-8")
+            img_path = root / "01.png"
+            Image.new("RGB", (1320, 2868), (245, 245, 243)).save(img_path)
+
+            manifest = {
+                "appId": "6769216556",
+                "version": "1.0.2",
+                "sets": [
+                    {
+                        "locale": "en-US",
+                        "device": "6.9",
+                        "screenshotDisplayType": "APP_IPHONE_67",
+                        "screenshots": [
+                            {"order": 1, "fileName": "01.png", "filePath": str(img_path), "fileSize": img_path.stat().st_size, "sourceFileChecksum": "aaa"},
+                            {"order": 2, "fileName": "02.png", "filePath": str(img_path), "fileSize": img_path.stat().st_size, "sourceFileChecksum": "bbb"},
+                        ],
+                    }
+                ],
+            }
+
+            clock = {"now": 100.0}
+            tokens_seen: list[str] = []
+            next_shot = {"n": 0}
+            issued = {"n": 0}
+
+            def fake_jwt(*_args: object) -> str:
+                issued["n"] += 1
+                return f"jwt-{issued['n']}"
+
+            def fake_asc_request(method: str, url: str, token: str, body: dict | None = None) -> dict:
+                tokens_seen.append(token)
+                if method == "GET" and "/appStoreVersions?" in url:
+                    return {"data": [{"id": "ver-edit", "attributes": {"versionString": "1.0.2", "appStoreState": "PREPARE_FOR_SUBMISSION"}}]}
+                if method == "GET" and "/appStoreVersionLocalizations?" in url:
+                    return {"data": [{"id": "loc-en", "attributes": {"locale": "en-US"}}]}
+                if method == "GET" and "/appScreenshotSets?" in url:
+                    return {"data": []}
+                if method == "POST" and url.endswith("/v1/appScreenshotSets"):
+                    return {"data": {"id": "set-new"}}
+                if method == "POST" and url.endswith("/v1/appScreenshots"):
+                    next_shot["n"] += 1
+                    if next_shot["n"] == 2:
+                        clock["now"] += 601.0  # advance past 10m refresh threshold
+                    return {"data": {"id": f"shot-{next_shot['n']}", "attributes": {"uploadOperations": []}}}
+                if method == "PATCH":
+                    return {"data": {}}
+                if method == "GET" and "/appScreenshotSets/set-new/appScreenshots" in url:
+                    return {"data": [{"id": "shot-1"}, {"id": "shot-2"}]}
+                raise AssertionError(f"Unexpected ASC call: {method} {url}")
+
+            env = {
+                "ASC_ISSUER_ID": "issuer-1",
+                "ASC_KEY_ID": "KEY1234567",
+                "ASC_PRIVATE_KEY_PATH": str(key_file),
+            }
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(MOD.time, "monotonic", side_effect=lambda: clock["now"]),
+                mock.patch.object(MOD, "_generate_asc_jwt", side_effect=fake_jwt),
+                mock.patch.object(MOD, "_asc_request", side_effect=fake_asc_request),
+                mock.patch.object(MOD, "_upload_binary_chunks", return_value=None),
+            ):
+                MOD.execute_live_upload(manifest)
+
+            self.assertEqual(issued["n"], 2)
+            self.assertIn("jwt-1", tokens_seen)
+            self.assertIn("jwt-2", tokens_seen)
+            self.assertEqual(tokens_seen[-1], "jwt-2")
+
     def test_raw_dir_maps_39_locales_to_5_in_app_languages_and_renders_complex_scripts(self) -> None:
         with tempfile.TemporaryDirectory(prefix="savvy-raw-map-") as tmp:
             raw_dir = Path(tmp) / "raw"

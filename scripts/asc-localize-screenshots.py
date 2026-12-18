@@ -1401,11 +1401,21 @@ def execute_live_upload(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     if not key_path.exists():
         raise RuntimeError(f"ASC_PRIVATE_KEY_PATH not found: {key_path}")
 
+    token_refresh_seconds = 10 * 60  # refresh 5m before 15m JWT expiry during large batches
+    token_issued_at = time.monotonic()
     token = _generate_asc_jwt(issuer_id, key_id, key_path)
+
+    def current_token() -> str:
+        nonlocal token, token_issued_at
+        now = time.monotonic()
+        if now - token_issued_at >= token_refresh_seconds:
+            token = _generate_asc_jwt(issuer_id, key_id, key_path)
+            token_issued_at = now
+        return token
 
     # 1. Resolve editable iOS App Store version (enforce editable state even when --version is passed)
     versions_url = f"{ASC_API_BASE}/v1/apps/{urllib.parse.quote(app_id)}/appStoreVersions?filter[platform]=IOS"
-    versions = _asc_request("GET", versions_url, token).get("data", [])
+    versions = _asc_request("GET", versions_url, current_token()).get("data", [])
     target_version = None
     desired = manifest.get("version")
     editable_states = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED"}
@@ -1432,7 +1442,7 @@ def execute_live_upload(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
     # 2. Fetch existing appStoreVersionLocalizations
     locs_url = f"{ASC_API_BASE}/v1/appStoreVersions/{version_id}/appStoreVersionLocalizations?limit=200"
-    loc_items = _asc_request("GET", locs_url, token).get("data", [])
+    loc_items = _asc_request("GET", locs_url, current_token()).get("data", [])
     loc_id_by_code = {item["attributes"]["locale"]: item["id"] for item in loc_items}
 
     results: list[dict[str, Any]] = []
@@ -1449,7 +1459,7 @@ def execute_live_upload(manifest: dict[str, Any]) -> list[dict[str, Any]]:
         # 3. Get or create appScreenshotSet; when reusing an existing set, clear prior screenshots
         #    first so re-uploads/rollbacks never hit Apple's 10-screenshot cap or 409 reorder errors.
         sets_url = f"{ASC_API_BASE}/v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets?limit=50"
-        existing_sets = _asc_request("GET", sets_url, token).get("data", [])
+        existing_sets = _asc_request("GET", sets_url, current_token()).get("data", [])
         set_id = None
         reused_existing_set = False
         for existing in existing_sets:
@@ -1461,16 +1471,16 @@ def execute_live_upload(manifest: dict[str, Any]) -> list[dict[str, Any]]:
         deleted_ids: list[str] = []
         if reused_existing_set and set_id:
             existing_shots_url = f"{ASC_API_BASE}/v1/appScreenshotSets/{set_id}/appScreenshots?limit=50"
-            existing_shots = _asc_request("GET", existing_shots_url, token).get("data", [])
+            existing_shots = _asc_request("GET", existing_shots_url, current_token()).get("data", [])
             for old_shot in existing_shots:
                 old_id = old_shot["id"]
-                _asc_request("DELETE", f"{ASC_API_BASE}/v1/appScreenshots/{old_id}", token)
+                _asc_request("DELETE", f"{ASC_API_BASE}/v1/appScreenshots/{old_id}", current_token())
                 deleted_ids.append(old_id)
         else:
             created_set = _asc_request(
                 "POST",
                 f"{ASC_API_BASE}/v1/appScreenshotSets",
-                token,
+                current_token(),
                 {
                     "data": {
                         "type": "appScreenshotSets",
@@ -1491,7 +1501,7 @@ def execute_live_upload(manifest: dict[str, Any]) -> list[dict[str, Any]]:
             reserved = _asc_request(
                 "POST",
                 f"{ASC_API_BASE}/v1/appScreenshots",
-                token,
+                current_token(),
                 {
                     "data": {
                         "type": "appScreenshots",
@@ -1513,7 +1523,7 @@ def execute_live_upload(manifest: dict[str, Any]) -> list[dict[str, Any]]:
             _asc_request(
                 "PATCH",
                 f"{ASC_API_BASE}/v1/appScreenshots/{shot_id}",
-                token,
+                current_token(),
                 {
                     "data": {
                         "type": "appScreenshots",
@@ -1531,19 +1541,19 @@ def execute_live_upload(manifest: dict[str, Any]) -> list[dict[str, Any]]:
         current_shots = _asc_request(
             "GET",
             f"{ASC_API_BASE}/v1/appScreenshotSets/{set_id}/appScreenshots?limit=50",
-            token,
+            current_token(),
         ).get("data", [])
         current_ids = [s["id"] for s in current_shots]
         uploaded_set = set(uploaded_ids)
         for stray_id in current_ids:
             if stray_id not in uploaded_set:
-                _asc_request("DELETE", f"{ASC_API_BASE}/v1/appScreenshots/{stray_id}", token)
+                _asc_request("DELETE", f"{ASC_API_BASE}/v1/appScreenshots/{stray_id}", current_token())
         remaining_ids = [sid for sid in current_ids if sid in uploaded_set]
         if remaining_ids != uploaded_ids and len(remaining_ids) == len(uploaded_ids):
             _asc_request(
                 "PATCH",
                 f"{ASC_API_BASE}/v1/appScreenshotSets/{set_id}/relationships/appScreenshots",
-                token,
+                current_token(),
                 {"data": [{"type": "appScreenshots", "id": sid} for sid in uploaded_ids]},
             )
         results.append(

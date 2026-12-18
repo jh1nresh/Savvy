@@ -8,6 +8,15 @@ import SwiftUI
 /// sheet presentation modifiers because those can abort SwiftUI's presentation
 /// coordinator when attached to an in-tree view.
 
+private enum SearchEditsPalette {
+    static let canvas = Color.white
+    static let surface = Color(hex: "F2F2F5")
+    static let activePill = Color(hex: "EBEBEF")
+    static let ink = Color(hex: "111111")
+    static let muted = Color(hex: "66666B")
+    static let hairline = Color(hex: "E5E5EA")
+}
+
 struct SaveMapSearchContent: View {
     @ObservedObject var mapViewModel: MapViewModel
     let initialQuery: String
@@ -22,8 +31,16 @@ struct SaveMapSearchContent: View {
     @State private var searchRequestID = UUID()
     @FocusState private var isFocused: Bool
 
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasActiveFilters: Bool {
+        !mapViewModel.selectedIntentFilters.isEmpty || !mapViewModel.selectedCategories.isEmpty
+    }
+
     private var savedResults: [Place] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmedQuery
         return mapViewModel.filteredPlaces.filter {
             text.isEmpty
                 || SaveSearchTextMatch.matchesSavedPlace($0.name, query: text)
@@ -33,115 +50,15 @@ struct SaveMapSearchContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                    TextField(localized(
-                        "Search places",
-                        "搜尋地點",
-                        "搜索地点",
-                        "場所を検索",
-                        "장소 검색"
-                    ), text: $query)
-                        .font(SaveAtlasType.body(17))
-                        .focused($isFocused)
-                        .submitLabel(.search)
-                        .onSubmit(submit)
-                        .accessibilityIdentifier("map.search.input")
-                    if !query.isEmpty {
-                        Button(action: clearQueryForRetry) {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 16))
-                                .foregroundStyle(SaveAtlasPalette.muted)
-                                .frame(width: 36, height: 44)
-                        }
-                        .accessibilityLabel(localized(
-                            "Clear search",
-                            "清除搜尋",
-                            "清除搜索",
-                            "検索をクリア",
-                            "검색어 지우기"
-                        ))
-                        .accessibilityIdentifier("map.search.clear")
-                    }
-                    Button(action: submit) {
-                        Image(systemName: "arrow.right").frame(width: 44, height: 44)
-                    }
-                    .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel(localized(
-                        "Search map",
-                        "搜尋地圖",
-                        "搜索地图",
-                        "マップを検索",
-                        "지도 검색"
-                    ))
-                    .accessibilityIdentifier("map.search.submit")
-                }
-                .foregroundStyle(SaveAtlasPalette.forest)
-                .padding(.leading, 12)
-                .background(SaveAtlasPalette.canvas, in: Capsule())
+            searchHeader
 
-                Button {
-                    isFocused = false
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(SaveAtlasPalette.forest)
-                        .frame(width: 44, height: 44)
-                        .background(SaveAtlasPalette.canvas, in: Circle())
-                }
-                .accessibilityLabel(localized(
-                    "Close search",
-                    "關閉搜尋",
-                    "关闭搜索",
-                    "検索を閉じる",
-                    "검색 닫기"
-                ))
-                .accessibilityIdentifier("map.search.close")
-            }
-            .padding(.top, 16)
-            .padding(.horizontal, 16)
-
-            if preservesExactSearchClue {
-                HStack(spacing: 8) {
-                    Text(localized(
-                        "Not the right match? Search the exact place name.",
-                        "結果不對？輸入正確店名重新搜尋。",
-                        "结果不对？输入正确店名重新搜索。",
-                        "違う場所ですか？正確な店名で再検索できます。",
-                        "원하는 장소가 아닌가요? 정확한 장소 이름으로 다시 검색해 보세요."
-                    ))
-                        .font(SaveAtlasType.body(12.5))
-                        .foregroundStyle(SaveAtlasPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    if !query.isEmpty {
-                        Button(action: clearQueryForRetry) {
-                            Text(localized(
-                                "Clear & retype",
-                                "清除重搜",
-                                "清除重搜",
-                                "クリアして再入力",
-                                "지우고 다시 검색"
-                            ))
-                                .font(SaveAtlasType.strong(12.5))
-                                .foregroundStyle(SaveAtlasPalette.forest)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(SaveAtlasPalette.canvas, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("map.search.clearAndRetype")
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-            }
+            Rectangle()
+                .fill(SearchEditsPalette.hairline)
+                .frame(height: 0.5)
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    HStack {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
                         Text(localized(
                             "Your Map Stamps",
                             "你的地圖章",
@@ -149,14 +66,18 @@ struct SaveMapSearchContent: View {
                             "あなたのマップスタンプ",
                             "내 맵 스탬프"
                         ))
-                            .font(SaveAtlasType.strong(15))
-                        Spacer()
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(SearchEditsPalette.ink)
+                        Spacer(minLength: 8)
                         Menu {
                             ForEach(SaveMapDrawerIntent.allCases) { intent in
                                 Button {
                                     mapViewModel.toggleIntentFilter(intent)
                                 } label: {
-                                    Label(intent.chipLabel(language: languageSettings.language), systemImage: mapViewModel.selectedIntentFilters.contains(intent) ? "checkmark" : intent.systemImage)
+                                    Label(
+                                        intent.chipLabel(language: languageSettings.language),
+                                        systemImage: mapViewModel.selectedIntentFilters.contains(intent) ? "checkmark" : intent.systemImage
+                                    )
                                 }
                             }
                             Divider()
@@ -164,7 +85,10 @@ struct SaveMapSearchContent: View {
                                 Button {
                                     mapViewModel.toggleCategory(category)
                                 } label: {
-                                    Label(category.displayName(language: languageSettings.language), systemImage: mapViewModel.selectedCategories.contains(category) ? "checkmark" : "circle")
+                                    Label(
+                                        category.displayName(language: languageSettings.language),
+                                        systemImage: mapViewModel.selectedCategories.contains(category) ? "checkmark" : "circle"
+                                    )
                                 }
                             }
                         } label: {
@@ -175,26 +99,50 @@ struct SaveMapSearchContent: View {
                                 "フィルター",
                                 "필터"
                             ), systemImage: "slider.horizontal.3")
-                                .font(SaveAtlasType.body(14))
-                                .frame(minHeight: 44)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .foregroundStyle(hasActiveFilters ? Color.white : SearchEditsPalette.ink)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 34)
+                            .background(
+                                hasActiveFilters ? SearchEditsPalette.ink : SearchEditsPalette.surface,
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().stroke(
+                                    hasActiveFilters ? SearchEditsPalette.ink : SearchEditsPalette.hairline,
+                                    lineWidth: 0.75
+                                )
+                            )
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .accessibilityIdentifier("map.search.filters")
                     }
+
                     ForEach(savedResults) { place in
                         Button {
+                            SaveHaptics.tap()
                             isFocused = false
                             onOpenPlace(place)
                         } label: {
-                            resultRow(place.name, detail: place.address, state: localized(
-                                "Saved",
-                                "已存",
-                                "已存",
-                                "保存済み",
-                                "저장됨"
-                            ), tint: SaveAtlasPalette.mint)
+                            resultRow(
+                                place.name,
+                                detail: place.address,
+                                state: localized(
+                                    "Saved",
+                                    "已存",
+                                    "已存",
+                                    "保存済み",
+                                    "저장됨"
+                                ),
+                                isSaved: true
+                            )
                         }
+                        .savvyPressFeedback()
                         .accessibilityIdentifier("map.search.saved.\(place.id.uuidString)")
                     }
+
                     if savedResults.isEmpty {
                         Text(localized(
                             "No saved places match.",
@@ -203,10 +151,17 @@ struct SaveMapSearchContent: View {
                             "一致する保存済みの場所がありません。",
                             "일치하는 저장된 장소가 없습니다."
                         ))
-                            .font(SaveAtlasType.body(14))
-                            .foregroundStyle(SaveAtlasPalette.muted)
+                        .font(.subheadline)
+                        .foregroundStyle(SearchEditsPalette.muted)
+                        .padding(.vertical, 4)
                     }
-                    if !submittedQuery.isEmpty && submittedQuery == query.trimmingCharacters(in: .whitespacesAndNewlines) {
+
+                    if !submittedQuery.isEmpty && submittedQuery == trimmedQuery {
+                        Rectangle()
+                            .fill(SearchEditsPalette.hairline)
+                            .frame(height: 0.5)
+                            .padding(.top, 6)
+
                         Text(localized(
                             "Map results · Not saved",
                             "地圖結果 · 尚未儲存",
@@ -214,10 +169,29 @@ struct SaveMapSearchContent: View {
                             "マップの結果 · 未保存",
                             "지도 결과 · 미저장"
                         ))
-                            .font(SaveAtlasType.strong(15))
-                            .padding(.top, 12)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(SearchEditsPalette.ink)
+                        .padding(.top, 4)
+
                         if mapViewModel.isLoadingMapCandidates {
-                            ProgressView().frame(maxWidth: .infinity).padding()
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .tint(SearchEditsPalette.ink)
+                                Text(localized(
+                                    "Searching map…",
+                                    "正在搜尋地圖…",
+                                    "正在搜索地图…",
+                                    "マップを検索中…",
+                                    "지도 검색 중…"
+                                ))
+                                .font(.subheadline)
+                                .foregroundStyle(SearchEditsPalette.muted)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 56)
+                            .background(
+                                SearchEditsPalette.surface,
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            )
                         } else if mapViewModel.mapCandidates.isEmpty {
                             Text(
                                 mapViewModel.mapSearchNeedsLocationHint
@@ -236,13 +210,16 @@ struct SaveMapSearchContent: View {
                                         "지도 검색 결과가 없습니다. 장소 이름과 도시를 함께 입력해 보세요."
                                     )
                             )
-                                .font(SaveAtlasType.body(14))
-                                .foregroundStyle(SaveAtlasPalette.muted)
+                            .font(.subheadline)
+                            .foregroundStyle(SearchEditsPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 4)
                         } else {
                             let savedIndex = mapViewModel.savedPlaceLookupIndex
                             ForEach(mapViewModel.mapCandidates) { candidate in
                                 let existingPlace = savedIndex.firstMatch(for: candidate.asMatchingPlace())
                                 Button {
+                                    SaveHaptics.tap()
                                     isFocused = false
                                     if let existingPlace {
                                         onOpenPlace(existingPlace)
@@ -251,41 +228,50 @@ struct SaveMapSearchContent: View {
                                     }
                                 } label: {
                                     if existingPlace != nil {
-                                        resultRow(candidate.title, detail: candidate.subtitle, state: localized(
-                                            "Saved",
-                                            "已收藏",
-                                            "已收藏",
-                                            "保存済み",
-                                            "저장됨"
-                                        ), tint: SaveAtlasPalette.mint)
+                                        resultRow(
+                                            candidate.title,
+                                            detail: candidate.subtitle,
+                                            state: localized(
+                                                "Saved",
+                                                "已收藏",
+                                                "已收藏",
+                                                "保存済み",
+                                                "저장됨"
+                                            ),
+                                            isSaved: true
+                                        )
                                     } else {
-                                        resultRow(candidate.title, detail: candidate.subtitle, state: localized(
-                                            "Not saved",
-                                            "未儲存",
-                                            "未保存",
-                                            "未保存",
-                                            "미저장"
-                                        ), tint: SaveAtlasPalette.sky)
+                                        resultRow(
+                                            candidate.title,
+                                            detail: candidate.subtitle,
+                                            state: localized(
+                                                "Not saved",
+                                                "未儲存",
+                                                "未保存",
+                                                "未保存",
+                                                "미저장"
+                                            ),
+                                            isSaved: false
+                                        )
                                     }
                                 }
+                                .savvyPressFeedback()
                                 .accessibilityIdentifier("map.search.candidate.\(candidate.id)")
                             }
                         }
                     }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(SaveAtlasPalette.forest)
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
             }
+            .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            // Clip only the scrolling rows, leaving the live editor outside
-            // the mask. The enclosing panel supplies the rounded paper.
-            .clipShape(UnevenRoundedRectangle(
-                bottomLeadingRadius: 32,
-                bottomTrailingRadius: 32,
-                style: .continuous
-            ))
         }
+        .background(SearchEditsPalette.canvas)
+        .foregroundStyle(SearchEditsPalette.ink)
+        .tint(SearchEditsPalette.ink)
+        .preferredColorScheme(.light)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.search.root")
         .onAppear {
@@ -302,7 +288,156 @@ struct SaveMapSearchContent: View {
         }
     }
 
+    private var searchHeader: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(SearchEditsPalette.muted)
+                        .accessibilityHidden(true)
+
+                    TextField(
+                        "",
+                        text: $query,
+                        prompt: Text(localized(
+                            "Search places",
+                            "搜尋地點",
+                            "搜索地点",
+                            "場所を検索",
+                            "장소 검색"
+                        ))
+                        .foregroundStyle(SearchEditsPalette.muted)
+                    )
+                    .font(.body)
+                    .foregroundStyle(SearchEditsPalette.ink)
+                    .tint(SearchEditsPalette.ink)
+                    .focused($isFocused)
+                    .submitLabel(.search)
+                    .onSubmit(submit)
+                    .accessibilityIdentifier("map.search.input")
+
+                    if !query.isEmpty {
+                        Button(action: clearQueryForRetry) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(SearchEditsPalette.muted)
+                                .frame(width: 36, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(localized(
+                            "Clear search",
+                            "清除搜尋",
+                            "清除搜索",
+                            "検索をクリア",
+                            "검색어 지우기"
+                        ))
+                        .accessibilityIdentifier("map.search.clear")
+                    }
+
+                    Button(action: submit) {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(trimmedQuery.isEmpty ? SearchEditsPalette.muted : Color.white)
+                            .frame(width: 30, height: 30)
+                            .background(
+                                trimmedQuery.isEmpty ? SearchEditsPalette.activePill : SearchEditsPalette.ink,
+                                in: Circle()
+                            )
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(trimmedQuery.isEmpty)
+                    .accessibilityLabel(localized(
+                        "Search map",
+                        "搜尋地圖",
+                        "搜索地图",
+                        "マップを検索",
+                        "지도 검색"
+                    ))
+                    .accessibilityIdentifier("map.search.submit")
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 4)
+                .frame(minHeight: 46)
+                .background(SearchEditsPalette.surface, in: Capsule())
+                .overlay(Capsule().stroke(SearchEditsPalette.hairline, lineWidth: 0.75))
+
+                Button {
+                    SaveHaptics.tap()
+                    isFocused = false
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(SearchEditsPalette.ink)
+                        .frame(width: 36, height: 36)
+                        .background(SearchEditsPalette.surface, in: Circle())
+                        .overlay(Circle().stroke(SearchEditsPalette.hairline, lineWidth: 0.75))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .savvyPressFeedback()
+                .accessibilityLabel(localized(
+                    "Close search",
+                    "關閉搜尋",
+                    "关闭搜索",
+                    "検索を閉じる",
+                    "검색 닫기"
+                ))
+                .accessibilityIdentifier("map.search.close")
+            }
+
+            if preservesExactSearchClue {
+                HStack(spacing: 10) {
+                    Text(localized(
+                        "Not the right match? Search the exact place name.",
+                        "結果不對？輸入正確店名重新搜尋。",
+                        "结果不对？输入正确店名重新搜索。",
+                        "違う場所ですか？正確な店名で再検索できます。",
+                        "원하는 장소가 아닌가요? 정확한 장소 이름으로 다시 검색해 보세요."
+                    ))
+                    .font(.footnote)
+                    .foregroundStyle(SearchEditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Spacer(minLength: 8)
+
+                    if !query.isEmpty {
+                        Button(action: clearQueryForRetry) {
+                            Text(localized(
+                                "Clear & retype",
+                                "清除重搜",
+                                "清除重搜",
+                                "クリアして再入力",
+                                "지우고 다시 검색"
+                            ))
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .foregroundStyle(SearchEditsPalette.ink)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 32)
+                            .background(SearchEditsPalette.surface, in: Capsule())
+                            .overlay(Capsule().stroke(SearchEditsPalette.hairline, lineWidth: 0.75))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .savvyPressFeedback()
+                        .accessibilityIdentifier("map.search.clearAndRetype")
+                    }
+                }
+            }
+        }
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .padding(.horizontal, 16)
+        .background(SearchEditsPalette.canvas)
+    }
+
     private func clearQueryForRetry() {
+        SaveHaptics.tap()
         query = ""
         submittedQuery = ""
         searchRequestID = UUID()
@@ -311,28 +446,66 @@ struct SaveMapSearchContent: View {
     }
 
     private func submit() {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmedQuery
         guard !text.isEmpty else { return }
+        SaveHaptics.tap()
         isFocused = false
         submittedQuery = text
         searchRequestID = UUID()
     }
 
-    private func resultRow(_ title: String, detail: String, state: String, tint: Color) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "mappin")
+    private func resultRow(_ title: String, detail: String, state: String, isSaved: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: isSaved ? "checkmark" : "mappin")
+                .font(.system(size: isSaved ? 14 : 15, weight: .semibold))
+                .foregroundStyle(isSaved ? Color.white : SearchEditsPalette.ink)
                 .frame(width: 36, height: 36)
-                .background(tint, in: RoundedRectangle(cornerRadius: 10))
+                .background(
+                    isSaved ? SearchEditsPalette.ink : SearchEditsPalette.canvas,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(isSaved ? SearchEditsPalette.ink : SearchEditsPalette.hairline, lineWidth: 0.75)
+                )
+                .accessibilityHidden(true)
+
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(SaveAtlasType.strong(17))
-                Text(detail).font(SaveAtlasType.body(13)).foregroundStyle(SaveAtlasPalette.muted)
-                Text(state).font(SaveAtlasType.body(11)).foregroundStyle(SaveAtlasPalette.muted)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(SearchEditsPalette.ink)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(SearchEditsPalette.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                Text(state)
+                    .font(.caption2.weight(isSaved ? .semibold : .medium))
+                    .foregroundStyle(isSaved ? SearchEditsPalette.ink : SearchEditsPalette.muted)
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(SearchEditsPalette.muted.opacity(0.75))
+                .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .background(
+            SearchEditsPalette.surface,
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(SearchEditsPalette.hairline, lineWidth: 0.5)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func localized(

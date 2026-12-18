@@ -1,0 +1,1865 @@
+{
+  "schemaVersion": "1.0.0",
+  "app": {
+    "name": "Savvy",
+    "appleId": "6769216556",
+    "bundleId": "com.wanderly.app",
+    "designSystem": "Pure Edits Monochrome Light",
+    "palette": {
+      "canvas": "#FFFFFF",
+      "editorialCanvas": "#FAF9F4",
+      "card": "#F2F2F5",
+      "pill": "#EBEBEF",
+      "ink": "#111111",
+      "muted": "#6E6E73",
+      "hairline": "#E5E5EA",
+      "accent": "#FF4D6D",
+      "deviceFrame": "#1E1D1B"
+    }
+  },
+  "devices": {
+    "6.9": {
+      "label": "iPhone 6.9\" Display (iPhone 16 Pro Max)",
+      "width": 1320,
+      "height": 2868,
+      "ascDisplayType": "APP_IPHONE_67"
+    },
+    "6.9-alt": {
+      "label": "iPhone 6.9\" / 6.7\" Alternate (iPhone 15 Pro Max)",
+      "width": 1290,
+      "height": 2796,
+      "ascDisplayType": "APP_IPHONE_67"
+    },
+    "6.5": {
+      "label": "iPhone 6.5\" Display (iPhone 14 Plus / XS Max)",
+      "width": 1284,
+      "height": 2778,
+      "ascDisplayType": "APP_IPHONE_65"
+    }
+  },
+  "budgets": {
+    "latin": {
+      "badgeMaxChars": 24,
+      "badgeMaxLines": 1,
+      "headlineMaxChars": 38,
+      "headlineMaxLines": 2,
+      "subheadlineMaxChars": 82,
+      "subheadlineMaxLines": 2
+    },
+    "cjk": {
+      "badgeMaxChars": 14,
+      "badgeMaxLines": 1,
+      "headlineMaxChars": 20,
+      "headlineMaxLines": 2,
+      "subheadlineMaxChars": 42,
+      "subheadlineMaxLines": 2
+    }
+  },
+  "slideOrder": [
+    {
+      "id": "01-capture-anywhere",
+      "index": 1,
+      "rawFilename": "01-capture-anywhere.png",
+      "surface": "Share Extension + Plan to review (SaveCaptureFlowView)",
+      "mockupType": "capture_sheet",
+      "accentVariant": "ivory"
+    },
+    {
+      "id": "02-map-stamps",
+      "index": 2,
+      "rawFilename": "02-map-stamps.png",
+      "surface": "Map Tab (LivePlanningMapRoot / Apple MapKit Photo Pins)",
+      "mockupType": "map_stamps",
+      "accentVariant": "pure"
+    },
+    {
+      "id": "03-review-with-evidence",
+      "index": 3,
+      "rawFilename": "03-review-with-evidence.png",
+      "surface": "Plan to review candidate confirmation + host source badges",
+      "mockupType": "review_evidence",
+      "accentVariant": "ivory"
+    },
+    {
+      "id": "04-savvy-ai-dock",
+      "index": 4,
+      "rawFilename": "04-savvy-ai-dock.png",
+      "surface": "Unified Bottom Liquid Glass Search + Multi-Turn Savvy AI",
+      "mockupType": "ai_dock",
+      "accentVariant": "pure"
+    },
+    {
+      "id": "05-saved-photo-wall",
+      "index": 5,
+      "rawFilename": "05-saved-photo-wall.png",
+      "surface": "Saved 2-Column Photo Wall (SavedGalleryWall) + Trips",
+      "mockupType": "photo_wall",
+      "accentVariant": "ivory"
+    },
+    {
+      "id": "06-offline-passport",
+      "index": 6,
+      "rawFilename": "06-offline-passport.png",
+      "surface": "Savvy Passport (&) + Offline Travel Vault + Show Driver",
+      "mockupType": "passport_vault",
+      "accentVariant": "pure"
+    }
+  ],
+  "locales": {
+    "en-US": {
+      "languageName": "English (U.S.)",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1-Tap Capture",
+          "headline": "Save spots from any link or screenshot",
+          "subheadline": "Share from Instagram, Threads, or Maps. Savvy keeps every source."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Personal Map",
+          "headline": "Turn saved clues into Map Stamps",
+          "subheadline": "See every restaurant, cafe, and sight pinned cleanly on Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Review First",
+          "headline": "Check the source before you pin",
+          "subheadline": "Every extracted spot keeps its original post link. Zero mystery pins."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Plan tonight from your own map",
+          "subheadline": "Ask Savvy AI for nearby picks and routes built strictly from your list."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Saved & Trips",
+          "headline": "Your food & travel wall, organized",
+          "subheadline": "Browse places by city or trip in a calm, monochrome photo library."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline Vault",
+          "headline": "Ready offline, wherever you land",
+          "subheadline": "Track visited cities, copy local addresses, and show drivers in one tap."
+        }
+      ]
+    },
+    "zh-Hant": {
+      "languageName": "Chinese (Traditional)",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "cjk",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "一鍵收進來",
+          "headline": "貼文截圖一丟，地點自動收好",
+          "subheadline": "支援 IG、Threads、Google 地圖連結，保留完整原始來源。"
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "專屬地圖章",
+          "headline": "把想去的店變成你的地圖章",
+          "subheadline": "餐廳、咖啡廳與景點清楚標在 Apple 地圖，走過不錯過。"
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "看證據再存",
+          "headline": "確認來源再存，拒絕神秘地標",
+          "subheadline": "每個擷取地點都附上原貼文出處，編輯確認後才上地圖。"
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "用你的清單，秒排今晚路線",
+          "subheadline": "直接問 Savvy AI，只從你存過的好店挑附近美食與順遊行程。"
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "收藏與旅程",
+          "headline": "按城市整理你的私藏相片牆",
+          "subheadline": "極簡純白雙欄版面，一眼翻找各城市的愛店與旅程清單。"
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "離線旅行庫",
+          "headline": "出國沒網路，地址照樣隨時開",
+          "subheadline": "記錄去過的城市章，一鍵複製當地地址或直接給司機看。"
+        }
+      ]
+    },
+    "zh-Hans": {
+      "languageName": "Chinese (Simplified)",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "cjk",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "一键收进来",
+          "headline": "帖子截图一丢，地点自动收好",
+          "subheadline": "支持小红书、IG、地图链接与截图，完整保留原始出处。"
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "专属地图章",
+          "headline": "把想去的店变成你的地图章",
+          "subheadline": "餐厅、咖啡馆与景点清晰标注在地图上，附近好店一眼可见。"
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "看证据再存",
+          "headline": "核对出处再存，告别糊涂收藏",
+          "subheadline": "每条识别结果都附带原帖来源，先确认再写入你的地图。"
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "按你的清单，秒排顺路行程",
+          "subheadline": "向 Savvy AI 提问，严格基于你收藏的地点推荐附近餐厅与路线。"
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "收藏与旅程",
+          "headline": "按城市整理的私藏美食照片墙",
+          "subheadline": "清爽极简双栏画廊，按城市和旅程快速翻找心仪好店。"
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "离线旅行库",
+          "headline": "出国没信号，地址一样随时查",
+          "subheadline": "记录去过的城市章，一键复制当地地址或大字给司机看。"
+        }
+      ]
+    },
+    "ja": {
+      "languageName": "Japanese",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "cjk",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "ワンタップ保存",
+          "headline": "SNSもスクショも瞬時に保存",
+          "subheadline": "InstagramやThreads、地図リンクから元情報ごと一括取り込み。"
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "マップスタンプ",
+          "headline": "行きたい店がマップスタンプに",
+          "subheadline": "カフェや名店をAppleマップに整理。現在地の近くからすぐ探せます。"
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "根拠を見て保存",
+          "headline": "元の投稿を見てから地図に登録",
+          "subheadline": "抽出された場所には引用元リンクを保持。謎のピンが増えません。"
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "自分の保存リストでAIが提案",
+          "subheadline": "今夜のディナーや散策ルートを、あなたの保存済みスポットだけから作成。"
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "保存と旅リスト",
+          "headline": "都市ごとに整うグルメ写真帳",
+          "subheadline": "静かなモノクロの2列ギャラリーで、街ごと・旅ごとに見返せます。"
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "オフライン対応",
+          "headline": "旅先でオフラインでもすぐ開く",
+          "subheadline": "訪問済みの都市を記録。現地住所コピーや運転手への提示もワンタップ。"
+        }
+      ]
+    },
+    "ko": {
+      "languageName": "Korean",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "cjk",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "원탭 저장",
+          "headline": "링크·스크린샷 한 번에 장소 저장",
+          "subheadline": "인스타, 스레드, 지도 링크를 공유하면 출처까지 그대로 보관해요."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "맵 스탬프",
+          "headline": "가고 싶은 곳을 맵 스탬프로",
+          "subheadline": "맛집, 카페, 명소를 애플 지도에 깔끔하게 모아 내 주변부터 확인하세요."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "근거 보고 저장",
+          "headline": "출처를 확인하고 지도에 핀하기",
+          "subheadline": "추출된 장소마다 원본 게시물 링크를 유지해 헷갈리는 핀이 없어요."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "내 저장 리스트로 AI 일정 추천",
+          "subheadline": "내가 저장한 장소만 바탕으로 오늘 저녁 메뉴와 동선을 바로 짜드려요."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "저장 & 여행",
+          "headline": "도시별로 정리되는 나만의 장소 앨범",
+          "subheadline": "깔끔한 2열 포토 월에서 도시별·여행별 맛집과 카페를 한눈에 보세요."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "오프라인 보관함",
+          "headline": "오프라인에서도 바로 여는 패스포트",
+          "subheadline": "방문한 도시를 기록하고 현지 주소 복사·기사님 보여주기까지 한 번에."
+        }
+      ]
+    },
+    "en-GB": {
+      "languageName": "English (U.K.)",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1-Tap Capture",
+          "headline": "Save spots from any link or screenshot",
+          "subheadline": "Share from Instagram, Threads, or Maps. Savvy keeps every source."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Personal Map",
+          "headline": "Turn saved clues into Map Stamps",
+          "subheadline": "See every restaurant, cafe, and sight pinned neatly on Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Review First",
+          "headline": "Check the source before you pin",
+          "subheadline": "Every extracted spot keeps its original post link. Zero mystery pins."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Plan tonight from your own map",
+          "subheadline": "Ask Savvy AI for nearby picks and routes built strictly from your list."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Saved & Trips",
+          "headline": "Your food & travel wall, organised",
+          "subheadline": "Browse places by city or trip in a calm, monochrome photo library."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline Vault",
+          "headline": "Ready offline, wherever you land",
+          "subheadline": "Track visited cities, copy local addresses, and show drivers in one tap."
+        }
+      ]
+    },
+    "en-AU": {
+      "languageName": "English (Australia)",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1-Tap Capture",
+          "headline": "Save spots from any link or screenshot",
+          "subheadline": "Share from Instagram, Threads, or Maps. Savvy keeps every source."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Personal Map",
+          "headline": "Turn saved clues into Map Stamps",
+          "subheadline": "See every restaurant, cafe, and sight pinned cleanly on Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Review First",
+          "headline": "Check the source before you pin",
+          "subheadline": "Every extracted spot keeps its original post link. Zero mystery pins."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Plan tonight from your own map",
+          "subheadline": "Ask Savvy AI for nearby picks and routes built strictly from your list."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Saved & Trips",
+          "headline": "Your food & travel wall, organised",
+          "subheadline": "Browse places by city or trip in a calm, monochrome photo library."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline Vault",
+          "headline": "Ready offline, wherever you land",
+          "subheadline": "Track visited cities, copy local addresses, and show drivers in one tap."
+        }
+      ]
+    },
+    "en-CA": {
+      "languageName": "English (Canada)",
+      "wave": 1,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1-Tap Capture",
+          "headline": "Save spots from any link or screenshot",
+          "subheadline": "Share from Instagram, Threads, or Maps. Savvy keeps every source."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Personal Map",
+          "headline": "Turn saved clues into Map Stamps",
+          "subheadline": "See every restaurant, cafe, and sight pinned cleanly on Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Review First",
+          "headline": "Check the source before you pin",
+          "subheadline": "Every extracted spot keeps its original post link. Zero mystery pins."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Plan tonight from your own map",
+          "subheadline": "Ask Savvy AI for nearby picks and routes built strictly from your list."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Saved & Trips",
+          "headline": "Your food & travel wall, organized",
+          "subheadline": "Browse places by city or trip in a calm, monochrome photo library."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline Vault",
+          "headline": "Ready offline, wherever you land",
+          "subheadline": "Track visited cities, copy local addresses, and show drivers in one tap."
+        }
+      ]
+    },
+    "de-DE": {
+      "languageName": "German",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1-Tap-Speichern",
+          "headline": "Orte aus Links & Screenshots sichern",
+          "subheadline": "Teile aus Instagram, Threads oder Maps. Savvy behält jede Quelle."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Eigene Karte",
+          "headline": "Mach Funde zu deinen Kartenstempeln",
+          "subheadline": "Alle Restaurants, Cafés und Tipps übersichtlich auf Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Erst prüfen",
+          "headline": "Prüfe die Quelle vor dem Pinnen",
+          "subheadline": "Jeder erkannte Ort behält seinen Originalpost. Keine Rätsel-Pins."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Plane heute Abend aus deiner Liste",
+          "subheadline": "Frag Savvy AI nach Tipps und Routen nur aus deinen gemerkten Orten."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Orte & Reisen",
+          "headline": "Deine Food- & Reisewand, sortiert",
+          "subheadline": "Stöbere nach Stadt oder Trip in einer ruhigen Fotogalerie."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline-Tresor",
+          "headline": "Offline bereit, wo immer du landest",
+          "subheadline": "Städte abhaken, Adressen kopieren und Fahrern mit einem Tipp zeigen."
+        }
+      ]
+    },
+    "fr-FR": {
+      "languageName": "French",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Capture 1 tap",
+          "headline": "Sauvez un lieu depuis un lien",
+          "subheadline": "Partagez depuis Instagram, Threads ou Maps. Savvy garde la source."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Carte perso",
+          "headline": "Vos repérages en tampons sur carte",
+          "subheadline": "Chaque resto, café et adresse s'affiche clairement sur Apple Plans."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Vérifier avant",
+          "headline": "Vérifiez la source avant d'épingler",
+          "subheadline": "Chaque lieu extrait conserve le post d'origine. Zéro pin mystère."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planifiez ce soir avec votre carte",
+          "subheadline": "Demandez à Savvy AI un parcours basé uniquement sur vos favoris."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Favoris & Trips",
+          "headline": "Votre mur food et voyage bien rangé",
+          "subheadline": "Explorez vos adresses par ville ou voyage dans une galerie épurée."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Coffre hors ligne",
+          "headline": "Prêt hors ligne dès votre arrivée",
+          "subheadline": "Suivez vos villes, copiez l'adresse et montrez-la au chauffeur."
+        }
+      ]
+    },
+    "es-ES": {
+      "languageName": "Spanish (Spain)",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Captura rápida",
+          "headline": "Guarda sitios de enlaces o capturas",
+          "subheadline": "Comparte desde Instagram, Threads o Maps. Savvy guarda cada fuente."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Mapa personal",
+          "headline": "Convierte pistas en sellos de mapa",
+          "subheadline": "Ve cada restaurante, café y rincón bien ordenado en Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Revisa antes",
+          "headline": "Comprueba la fuente antes de fijar",
+          "subheadline": "Cada sitio detectado mantiene su enlace original. Cero pines dudosos."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Organiza esta noche con tu mapa",
+          "subheadline": "Pide a Savvy AI rutas e ideas creadas solo con tus sitios guardados."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Guardados",
+          "headline": "Tu muro gastro y de viaje en orden",
+          "subheadline": "Explora por ciudad o viaje en una galería limpia y minimalista."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Sin conexión",
+          "headline": "Listo sin conexión al aterrizar",
+          "subheadline": "Registra ciudades, copia direcciones locales y muéstralas al taxi."
+        }
+      ]
+    },
+    "es-MX": {
+      "languageName": "Spanish (Mexico)",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Guarda en 1 toque",
+          "headline": "Guarda lugares de links o capturas",
+          "subheadline": "Comparte desde Instagram, Threads o Maps. Savvy guarda la fuente."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Tu mapa",
+          "headline": "Convierte pistas en sellos de mapa",
+          "subheadline": "Ve cada restaurante, café y spot guardado en tu mapa de Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Revisa primero",
+          "headline": "Checa la fuente antes de guardar",
+          "subheadline": "Cada lugar conserva el link original del post. Cero pines perdidos."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Arma tu plan de hoy desde tu mapa",
+          "subheadline": "Pide a Savvy AI rutas y cenas cerca solo con tus lugares guardados."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Lugares y viajes",
+          "headline": "Tu muro de comida y viajes en orden",
+          "subheadline": "Navega por ciudad o viaje en una galería limpia y sin ruido."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Modo offline",
+          "headline": "Listo sin señal al bajar del avión",
+          "subheadline": "Lleva tus ciudades, copia direcciones y muéstralas al chofer."
+        }
+      ]
+    },
+    "pt-BR": {
+      "languageName": "Portuguese (Brazil)",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Salve em 1 toque",
+          "headline": "Salve lugares de links ou prints",
+          "subheadline": "Compartilhe do Instagram, Threads ou Maps. O Savvy guarda a fonte."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Mapa pessoal",
+          "headline": "Transforme dicas em selos no mapa",
+          "subheadline": "Veja restaurantes, cafés e passeios organizados no Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Revise antes",
+          "headline": "Confira a fonte antes de fixar",
+          "subheadline": "Cada lugar extraído mantém o post original. Zero pins misteriosos."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planeje hoje usando seu próprio mapa",
+          "subheadline": "Peça ao Savvy AI rotas e escolhas feitas só com a sua lista."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Salvos e viagens",
+          "headline": "Seu mural de comida e viagem em dia",
+          "subheadline": "Explore lugares por cidade ou viagem numa galeria limpa e calma."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Cofre offline",
+          "headline": "Pronto offline onde você pousar",
+          "subheadline": "Registre cidades, copie endereços e mostre ao motorista num toque."
+        }
+      ]
+    },
+    "it": {
+      "languageName": "Italian",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Salva in 1 tap",
+          "headline": "Salva posti da link e screenshot",
+          "subheadline": "Condividi da Instagram, Threads o Maps. Savvy conserva ogni fonte."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Mappa personale",
+          "headline": "Trasforma gli spunti in timbri mappa",
+          "subheadline": "Vedi locali, caffè e tappe ordinati su Apple Mappe vicino a te."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Verifica prima",
+          "headline": "Controlla la fonte prima di salvare",
+          "subheadline": "Ogni posto mantiene il link del post originale. Zero pin dubbi."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Organizza stasera dalla tua mappa",
+          "subheadline": "Chiedi a Savvy AI itinerari creati solo dai tuoi luoghi salvati."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Salvati e viaggi",
+          "headline": "La tua bacheca food e viaggi",
+          "subheadline": "Sfoglia i posti per città o viaggio in una galleria essenziale."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Archivio offline",
+          "headline": "Pronto offline appena atterri",
+          "subheadline": "Segna le città, copia gli indirizzi e mostrali al tassista."
+        }
+      ]
+    },
+    "nl-NL": {
+      "languageName": "Dutch",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1-tik opslaan",
+          "headline": "Bewaar plekken uit elke link of foto",
+          "subheadline": "Deel uit Instagram, Threads of Maps. Savvy bewaart elke bron."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Eigen kaart",
+          "headline": "Zet tips om in jouw kaartstempels",
+          "subheadline": "Zie elk restaurant, café en uitje strak gepind op Apple Kaarten."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Eerst checken",
+          "headline": "Check de bron voordat je pint",
+          "subheadline": "Elke gevonden plek houdt de originele post. Geen losse raadsels."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Plan vanavond met je eigen kaart",
+          "subheadline": "Vraag Savvy AI om routes en tips uit jouw eigen bewaarde lijst."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Bewaard & trips",
+          "headline": "Je food- en reismuur overzichtelijk",
+          "subheadline": "Blader per stad of trip door een rustige, heldere fotobibliotheek."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline kluis",
+          "headline": "Offline klaar, waar je ook landt",
+          "subheadline": "Houd steden bij, kopieer adressen en toon ze direct aan chauffeurs."
+        }
+      ]
+    },
+    "sv": {
+      "languageName": "Swedish",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Spara med 1 tryck",
+          "headline": "Spara ställen från länkar & skärmklipp",
+          "subheadline": "Dela från Instagram, Threads eller Kartor. Savvy sparar källan."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Egen karta",
+          "headline": "Gör tips till dina kartstämplar",
+          "subheadline": "Se restauranger, kaféer och sevärdheter snyggt på Apple Kartor."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Granska först",
+          "headline": "Kolla källan innan du nålar fast",
+          "subheadline": "Varje plats behåller sin ursprungliga länk. Inga mystiska nålar."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planera kvällen från din egen karta",
+          "subheadline": "Be Savvy AI om närliggande val och rutter från din sparade lista."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Sparat & resor",
+          "headline": "Din mat- och resevägg i fin ordning",
+          "subheadline": "Bläddra per stad eller resa i ett lugnt, stilrent fotobibliotek."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline-valv",
+          "headline": "Redo offline, var du än landar",
+          "subheadline": "Följ besökta städer, kopiera adresser och visa föraren med ett tryck."
+        }
+      ]
+    },
+    "vi": {
+      "languageName": "Vietnamese",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Lưu 1 chạm",
+          "headline": "Lưu địa điểm từ mọi link & ảnh chụp",
+          "subheadline": "Chia sẻ từ Instagram, Threads hay Maps. Savvy giữ nguyên nguồn gốc."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Bản đồ riêng",
+          "headline": "Biến gợi ý thành dấu bản đồ riêng",
+          "subheadline": "Xem quán ăn, cà phê và điểm đến ghim gọn gàng trên Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Xem nguồn trước",
+          "headline": "Kiểm tra nguồn trước khi ghim",
+          "subheadline": "Mỗi địa điểm đều giữ link bài gốc, không còn ghim mơ hồ khó nhớ."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Lên lịch tối nay từ bản đồ của bạn",
+          "subheadline": "Hỏi Savvy AI gợi ý quán gần đây và lộ trình chỉ từ danh sách bạn lưu."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Đã lưu & Chuyến",
+          "headline": "Tường ảnh ẩm thực gọn theo thành phố",
+          "subheadline": "Duyệt quán theo thành phố hoặc chuyến đi trong thư viện ảnh tinh gọn."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Kho ngoại tuyến",
+          "headline": "Sẵn sàng ngoại tuyến mọi nơi bạn đến",
+          "subheadline": "Lưu dấu thành phố, sao chép địa chỉ và đưa tài xế xem chỉ một chạm."
+        }
+      ]
+    },
+    "th": {
+      "languageName": "Thai",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "เก็บในแตะเดียว",
+          "headline": "บันทึกร้านจากลิงก์และสกรีนช็อต",
+          "subheadline": "แชร์จาก Instagram Threads หรือ Maps ได้ทันที พร้อมเก็บลิงก์ต้นทางครบ"
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "แผนที่ส่วนตัว",
+          "headline": "เปลี่ยนลิสต์ร้านเป็นแสตมป์บนแผนที่",
+          "subheadline": "ดูร้านอาหาร คาเฟ่ และที่เที่ยวทั้งหมดปักหมุดชัดเจนบน Apple Maps"
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "เช็กก่อนบันทึก",
+          "headline": "ตรวจสอบต้นทางก่อนปักหมุดจริง",
+          "subheadline": "ทุกร้านที่ดึงมาแนบลิงก์โพสต์เดิม ไม่มีหมุดปริศนาให้ลืมที่มา"
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "วางแผนมื้อเย็นจากแผนที่ของคุณ",
+          "subheadline": "ถาม Savvy AI เพื่อจัดเส้นทางและร้านใกล้ตัวจากลิสต์ที่คุณบันทึกไว้เท่านั้น"
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "ที่เก็บและทริป",
+          "headline": "คลังภาพร้านโปรดจัดหมวดตามเมือง",
+          "subheadline": "เปิดดูร้านตามเมืองหรือทริปในแกลเลอรีโทนเรียบสะอาดตา"
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "ใช้งานออฟไลน์",
+          "headline": "เปิดดูที่อยู่ได้แม้ไม่มีเน็ตต่างแดน",
+          "subheadline": "เก็บแสตมป์เมืองที่เคยไป คัดลอกที่อยู่ หรือเปิดให้คนขับดูในแตะเดียว"
+        }
+      ]
+    },
+    "id": {
+      "languageName": "Indonesian",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Simpan 1 Ketuk",
+          "headline": "Simpan tempat dari link & screenshot",
+          "subheadline": "Bagikan dari Instagram, Threads, atau Maps. Savvy simpan sumbernya."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Peta Pribadi",
+          "headline": "Ubah daftar jadi Map Stamps rapi",
+          "subheadline": "Lihat restoran, kafe, dan wisata terpin rapi di Apple Maps kamu."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Cek Dulu",
+          "headline": "Cek sumber sebelum pin ke peta",
+          "subheadline": "Setiap tempat menyimpan link postingan asli. Tanpa pin membingungkan."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Rencanakan malam dari petamu sendiri",
+          "subheadline": "Minta Savvy AI pilih tempat dekat & rute khusus dari daftar simpananmu."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Simpan & Trip",
+          "headline": "Galeri kuliner & travel makin rapi",
+          "subheadline": "Jelajahi tempat per kota atau trip dalam galeri foto monokrom tenang."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Brankas Offline",
+          "headline": "Siap offline di mana pun mendarat",
+          "subheadline": "Catat kota dikunjungi, salin alamat, dan tunjukkan ke sopir 1 ketuk."
+        }
+      ]
+    },
+    "ms": {
+      "languageName": "Malay",
+      "wave": 2,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Simpan 1 Ketik",
+          "headline": "Simpan lokasi dari pautan & tangkapan",
+          "subheadline": "Kongsi dari Instagram, Threads atau Maps. Savvy simpan setiap sumber."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Peta Peribadi",
+          "headline": "Tukar senarai jadi Map Stamps kemas",
+          "subheadline": "Lihat restoran, kafe dan tarikan dipin kemas di Apple Maps anda."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Semak Dahulu",
+          "headline": "Semak sumber sebelum anda pin",
+          "subheadline": "Setiap tempat kekalkan pautan hantaran asal. Tiada pin meragukan."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Rancang malam ini dari peta anda",
+          "subheadline": "Tanya Savvy AI cadangan berdekatan dan laluan hanya dari senarai anda."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Simpan & Trip",
+          "headline": "Galeri makan & kembara lebih teratur",
+          "subheadline": "Semak lokasi ikut bandar atau trip dalam galeri foto yang tenang."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Peti Luar Talian",
+          "headline": "Sedia luar talian di mana jua mendarat",
+          "subheadline": "Rekod bandar dilawati, salin alamat dan tunjuk pemandu satu ketik."
+        }
+      ]
+    },
+    "ar-SA": {
+      "languageName": "Arabic",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": true,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "حفظ بنقرة واحدة",
+          "headline": "احفظ الأماكن من أي رابط أو لقطة",
+          "subheadline": "شارك من Instagram أو Threads أو Maps ويحفظ Savvy المصدر الأصلي."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "خريطتك الخاصة",
+          "headline": "حوّل اختياراتك إلى أختام على الخريطة",
+          "subheadline": "شاهد المطاعم والمقاهي والمعالم مرتبة بوضوح على خرائط Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "راجع قبل الحفظ",
+          "headline": "تحقق من المصدر قبل التثبيت",
+          "subheadline": "كل مكان يحتفظ برابط المنشور الأصلي. لا مزيد من الدبابيس الغامضة."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "خطّط ليلتك من خريطتك المحفوظة",
+          "subheadline": "اسأل Savvy AI عن ترشيحات ومسارات قريبة من قائمتك المحفوظة فقط."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "المحفوظات والرحلات",
+          "headline": "معرض مطاعمك وسفرك بكل ترتيب",
+          "subheadline": "تصفح الأماكن حسب المدينة أو الرحلة في مكتبة صور هادئة ومنظمة."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "خزنة بدون إنترنت",
+          "headline": "جاهز بدون إنترنت أينما هبطت",
+          "subheadline": "سجّل المدن وانسخ العنوان المحلي أو اعرضه للسائق بضغطة واحدة."
+        }
+      ]
+    },
+    "ca": {
+      "languageName": "Catalan",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Captura 1 toc",
+          "headline": "Desa llocs de qualsevol enllaç",
+          "subheadline": "Comparteix d'Instagram, Threads o Maps. Savvy conserva cada font."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Mapa personal",
+          "headline": "Converteix pistes en segells al mapa",
+          "subheadline": "Veu cada restaurant, cafè i racó ordenat dins d'Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Revisa abans",
+          "headline": "Comprova la font abans de fixar",
+          "subheadline": "Cada lloc manté l'enllaç original del post. Zero pins misteriosos."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planifica avui des del teu mapa",
+          "subheadline": "Demana a Savvy AI rutes i idees fetes només amb la teva llista."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Desats i viatges",
+          "headline": "El teu mur de food i viatges ordenat",
+          "subheadline": "Navega per ciutat o viatge en una galeria neta i minimalista."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Arxiu offline",
+          "headline": "Llest sense connexió quan aterris",
+          "subheadline": "Registra ciutats, copia adreces locals i mostra-les al taxista."
+        }
+      ]
+    },
+    "cs": {
+      "languageName": "Czech",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Uložit 1 klepnutím",
+          "headline": "Ukládej místa z odkazů i snímků",
+          "subheadline": "Sdílej z Instagramu, Threads či Map. Savvy uchová každý zdroj."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Osobní mapa",
+          "headline": "Proměň tipy v razítka na mapě",
+          "subheadline": "Všechny restaurace, kavárny a místa přehledně v Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Nejdřív ověř",
+          "headline": "Zkontroluj zdroj před připnutím",
+          "subheadline": "Každé místo si drží původní odkaz. Už žádné záhadné špendlíky."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Naplánuj večer ze své vlastní mapy",
+          "subheadline": "Zeptej se Savvy AI na trasy a tipy jen z tvých uložených míst."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Uložené & cesty",
+          "headline": "Tvá zeď jídla a cest v dokonalém řádu",
+          "subheadline": "Procházej místa podle města či cesty v čisté fotogalerii."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline trezor",
+          "headline": "Funguje offline, kamkoli přiletíš",
+          "subheadline": "Sleduj města, kopíruj adresy a ukaž je řidiči jedním klepnutím."
+        }
+      ]
+    },
+    "da": {
+      "languageName": "Danish",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Gem med 1 tryk",
+          "headline": "Gem steder fra links og skærmbilleder",
+          "subheadline": "Del fra Instagram, Threads eller Kort. Savvy gemmer hver kilde."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Personligt kort",
+          "headline": "Gør dine tips til kortstempler",
+          "subheadline": "Se restauranter, caféer og oplevelser rent samlet på Apple Kort."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Tjek først",
+          "headline": "Tjek kilden før du sætter nålen",
+          "subheadline": "Hvert fundet sted gemmer sit originale opslag. Ingen mystiske nåle."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planlæg aftenen fra dit eget kort",
+          "subheadline": "Spørg Savvy AI om ruter og forslag kun fra dine gemte steder."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Gemt & ture",
+          "headline": "Din mad- og rejsevæg helt i orden",
+          "subheadline": "Udforsk steder efter by eller rejse i et roligt fotobibliotek."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline-boks",
+          "headline": "Klar offline, hvor end du lander",
+          "subheadline": "Følg besøgte byer, kopiér adresser og vis chaufføren med ét tryk."
+        }
+      ]
+    },
+    "el": {
+      "languageName": "Greek",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Άμεση αποθήκευση",
+          "headline": "Σώσε μέρη από κάθε link ή screenshot",
+          "subheadline": "Κοινοποίησε από Instagram, Threads ή Maps. Το Savvy κρατά την πηγή."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Δικός σου χάρτης",
+          "headline": "Κάνε τις σημειώσεις σφραγίδες χάρτη",
+          "subheadline": "Δες εστιατόρια, καφέ και αξιοθέατα καθαρά πάνω στο Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Έλεγχος πηγής",
+          "headline": "Δες την πηγή πριν καρφιτσώσεις",
+          "subheadline": "Κάθε μέρος κρατά το αρχικό link της ανάρτησης. Χωρίς άγνωστα pins."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Οργάνωσε απόψε από τη λίστα σου",
+          "subheadline": "Ζήτησε από το Savvy AI προτάσεις και διαδρομές μόνο από τα δικά σου."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Αγαπημένα",
+          "headline": "Ο τοίχος φαγητού & ταξιδιού σου",
+          "subheadline": "Περιηγήσου ανά πόλη ή ταξίδι σε μια ήρεμη, καθαρή συλλογή φωτό."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Χωρίς ίντερνετ",
+          "headline": "Έτοιμο offline όπου κι αν φτάσεις",
+          "subheadline": "Κατέγραψε πόλεις, αντέγραψε διευθύνσεις και δείξε τις στον οδηγό."
+        }
+      ]
+    },
+    "fi": {
+      "languageName": "Finnish",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1 napautus",
+          "headline": "Tallenna paikat linkistä tai kuvasta",
+          "subheadline": "Jaa Instagramista, Threadsista tai Kartoista. Savvy säilyttää lähteen."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Oma kartta",
+          "headline": "Muuta vinkit omiksi karttaleimoiksi",
+          "subheadline": "Näe ravintolat, kahvilat ja kohteet siististi Apple Kartoissa."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Tarkista ensin",
+          "headline": "Tarkista lähde ennen kiinnitystä",
+          "subheadline": "Jokainen paikka pitää alkuperäisen postauksen. Ei mysteerimerkkejä."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Suunnittele ilta omalta kartaltasi",
+          "subheadline": "Kysy Savvy AI:lta reittejä ja suosikkeja vain omasta listastasi."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Tallennetut",
+          "headline": "Ruoka- ja matkaseinäsi järjestyksessä",
+          "subheadline": "Selaa paikkoja kaupungeittain tai matkoittain rauhallisessa galleriassa."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline-holvi",
+          "headline": "Valmis offline missä vain laskeudut",
+          "subheadline": "Seuraa kaupunkeja, kopioi osoite ja näytä kuskille yhdellä napilla."
+        }
+      ]
+    },
+    "fr-CA": {
+      "languageName": "French (Canada)",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Capture 1 clic",
+          "headline": "Sauvegardez un lieu d'un lien ou écran",
+          "subheadline": "Partagez d'Instagram, Threads ou Plans. Savvy garde chaque source."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Carte perso",
+          "headline": "Vos trouvailles en timbres sur carte",
+          "subheadline": "Voyez chaque resto, café et attrait bien classé sur Apple Plans."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Vérifier avant",
+          "headline": "Vérifiez la source avant d'épingler",
+          "subheadline": "Chaque lieu extrait conserve le lien original. Zéro épingle obscure."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planifiez ce soir avec votre carte",
+          "subheadline": "Demandez à Savvy AI un itinéraire basé uniquement sur vos favoris."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Favoris & Voyages",
+          "headline": "Votre mur bouffe et voyage en ordre",
+          "subheadline": "Parcourez vos adresses par ville ou voyage dans une galerie sobre."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Coffre hors ligne",
+          "headline": "Prêt hors ligne dès l'atterrissage",
+          "subheadline": "Suivez vos villes, copiez l'adresse et montrez-la au chauffeur."
+        }
+      ]
+    },
+    "he": {
+      "languageName": "Hebrew",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": true,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "שמירה בלחיצה",
+          "headline": "שמור מקומות מכל קישור או צילום מסך",
+          "subheadline": "שתף מ-Instagram, Threads או Maps ו-Savvy שומר את המקור המלא."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "מפה אישית",
+          "headline": "הפוך המלצות לחותמות על המפה",
+          "subheadline": "ראה כל מסעדה, בית קפה ואטרקציה מסודרים נקי על Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "בדיקה לפני שמירה",
+          "headline": "בדוק את המקור לפני ההצמדה",
+          "subheadline": "כל מקום שומר את הקישור לפוסט המקורי. בלי סיכות מסתוריות."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "תכנן את הערב מהמפה שלך",
+          "subheadline": "בקש מ-Savvy AI מסלול והמלצות קרובות רק מהמקומות ששמרת."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "שמורים וטיולים",
+          "headline": "קיר האוכל והטיולים שלך מסודר",
+          "subheadline": "דפדף לפי עיר או טיול בגלריית תמונות נקייה ושקטה."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "כספת אופליין",
+          "headline": "מוכן גם אופליין בכל נחיתה",
+          "subheadline": "עקוב אחר ערים, העתק כתובת מקומית והצג לנהג בלחיצה אחת."
+        }
+      ]
+    },
+    "hi": {
+      "languageName": "Hindi",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1-टैप सेव",
+          "headline": "लिंक या स्क्रीनशॉट से जगहें सेव करें",
+          "subheadline": "Instagram, Threads या Maps से शेयर करें। Savvy हर स्रोत सहेजता है।"
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "पर्सनल मैप",
+          "headline": "सेव की गई जगहों को मैप स्टैम्प बनाएं",
+          "subheadline": "हर रेस्तरां, कैफे और दर्शनीय स्थल को Apple Maps पर साफ देखें।"
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "पहले जांचें",
+          "headline": "पिन करने से पहले मूल स्रोत जांचें",
+          "subheadline": "हर निकाले गए स्थान के साथ मूल पोस्ट लिंक रहता है। कोई उलझन नहीं।"
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "अपने मैप से आज का प्लान बनाएं",
+          "subheadline": "Savvy AI से केवल आपकी सेव सूची के आधार पर पास के सुझाव और रूट पाएं।"
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "सेव और ट्रिप्स",
+          "headline": "फूड और ट्रैवल वॉल, शहर के हिसाब से",
+          "subheadline": "शांत मोनोक्रोम फोटो गैलरी में शहर या ट्रिप के अनुसार जगहें देखें।"
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "ऑफलाइन वॉल्ट",
+          "headline": "बिना नेटवर्क भी हर सफर में तैयार",
+          "subheadline": "घूमे शहर ट्रैक करें, पता कॉपी करें और एक टैप में ड्राइवर को दिखाएं।"
+        }
+      ]
+    },
+    "hr": {
+      "languageName": "Croatian",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Spremi 1 dodirom",
+          "headline": "Spremi mjesta iz linka ili slike",
+          "subheadline": "Podijeli s Instagrama, Threadsa ili Karata. Savvy čuva svaki izvor."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Osobna karta",
+          "headline": "Pretvori ideje u pečate na karti",
+          "subheadline": "Pregledaj restorane, kafiće i znamenitosti uredno na Apple Kartama."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Prvo provjeri",
+          "headline": "Provjeri izvor prije spremanja",
+          "subheadline": "Svako mjesto čuva izvornu objavu. Nema više nepoznatih pribadača."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planiraj večer sa svoje karte",
+          "subheadline": "Pitaj Savvy AI za rute i preporuke samo iz tvojih spremljenih mjesta."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Spremljeno",
+          "headline": "Tvoj zid hrane i putovanja, uredan",
+          "subheadline": "Pretražuj po gradu ili putovanju u mirnoj, čistoj fotogaleriji."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline trezor",
+          "headline": "Spreman offline gdje god sletiš",
+          "subheadline": "Prati gradove, kopiraj adrese i pokaži vozaču jednim dodirom."
+        }
+      ]
+    },
+    "hu": {
+      "languageName": "Hungarian",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "1 érintéses mentés",
+          "headline": "Ments helyeket linkből és fotóból",
+          "subheadline": "Oszd meg Instagramról, Threadsről vagy Térképről. A forrás megmarad."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Saját térkép",
+          "headline": "Váltsd a tippeket térképpecsétekre",
+          "subheadline": "Lásd az éttermeket, kávézókat és látnivalókat tisztán az Apple Térképen."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Előbb ellenőrizd",
+          "headline": "Nézd meg a forrást mentés előtt",
+          "subheadline": "Minden hely megőrzi az eredeti poszt linkjét. Nincs rejtélyes gombostű."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Tervezd az estét a saját listádból",
+          "subheadline": "Kérj a Savvy AI-tól közeli tippeket és útvonalat a mentett helyeidből."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Mentések & utak",
+          "headline": "Gasztró- és utazási falad rendben",
+          "subheadline": "Böngéssz város vagy utazás szerint letisztult fotógalériában."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline széf",
+          "headline": "Offline is kész, bárhol szállsz le",
+          "subheadline": "Kövesd a városokat, másold a címet, és mutasd meg a sofőrnek 1 érintéssel."
+        }
+      ]
+    },
+    "no": {
+      "languageName": "Norwegian",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Lagre med 1 trykk",
+          "headline": "Lagre steder fra lenker & skjermklipp",
+          "subheadline": "Del fra Instagram, Threads eller Kart. Savvy tar vare på kilden."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Eget kart",
+          "headline": "Gjør tips til dine kartstempler",
+          "subheadline": "Se restauranter, kafeer og opplevelser ryddig samlet i Apple Kart."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Sjekk først",
+          "headline": "Sjekk kilden før du fester nålen",
+          "subheadline": "Hvert sted beholder sitt opprinnelige innlegg. Ingen ukjente nåler."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planlegg kvelden fra ditt eget kart",
+          "subheadline": "Spør Savvy AI om ruter og forslag kun fra din egen lagrede liste."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Lagret & turer",
+          "headline": "Din mat- og reisevegg i full orden",
+          "subheadline": "Bla etter by eller tur i et rolig, stilrent fotobibliotek."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline-hvelv",
+          "headline": "Klar offline uansett hvor du lander",
+          "subheadline": "Hold oversikt over byer, kopier adresser og vis sjåføren med ett trykk."
+        }
+      ]
+    },
+    "pl": {
+      "languageName": "Polish",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Zapis 1 kliknięciem",
+          "headline": "Zapisuj miejsca z linków i zrzutów",
+          "subheadline": "Udostępnij z Instagrama, Threads lub Map. Savvy zachowa źródło."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Własna mapa",
+          "headline": "Zamień polecenia w stemple na mapie",
+          "subheadline": "Przeglądaj restauracje, kawiarnie i atrakcje czysto na Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Sprawdź najpierw",
+          "headline": "Sprawdź źródło zanim przypniesz",
+          "subheadline": "Każde miejsce zachowuje link do wpisu. Koniec z zagadkowymi pinezkami."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Zaplanuj wieczór ze swojej mapy",
+          "subheadline": "Poproś Savvy AI o trasy i wybór lokali wyłącznie z Twojej listy."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Zapisane i tripy",
+          "headline": "Twoja ściana smaków i podróży",
+          "subheadline": "Przeglądaj miejsca według miasta lub wyjazdu w spokojnej galerii."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Sejf offline",
+          "headline": "Gotowe offline, gdziekolwiek lecisz",
+          "subheadline": "Śledź miasta, kopiuj lokalne adresy i pokaż kierowcy jednym kliknięciem."
+        }
+      ]
+    },
+    "pt-PT": {
+      "languageName": "Portuguese (Portugal)",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Guardar num toque",
+          "headline": "Guarde locais de links ou capturas",
+          "subheadline": "Partilhe do Instagram, Threads ou Mapas. A Savvy guarda cada fonte."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Mapa pessoal",
+          "headline": "Transforme pistas em selos no mapa",
+          "subheadline": "Veja restaurantes, cafés e recantos organizados no Apple Mapas."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Rever antes",
+          "headline": "Confirme a fonte antes de fixar",
+          "subheadline": "Cada local mantém a publicação original. Zero alfinetes misteriosos."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planeie esta noite no seu mapa",
+          "subheadline": "Peça à Savvy AI percursos criados apenas a partir da sua lista."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Guardados",
+          "headline": "O seu mural de sabores e viagens",
+          "subheadline": "Explore por cidade ou viagem numa galeria fotográfica serena."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Cofre offline",
+          "headline": "Pronto offline onde quer que aterre",
+          "subheadline": "Registe cidades, copie moradas locais e mostre ao motorista num toque."
+        }
+      ]
+    },
+    "ro": {
+      "languageName": "Romanian",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Salvare rapidă",
+          "headline": "Salvează locuri din linkuri și capturi",
+          "subheadline": "Trimite din Instagram, Threads sau Maps. Savvy păstrează sursa."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Harta ta",
+          "headline": "Transformă ideile în ștampile pe hartă",
+          "subheadline": "Vezi restaurante, cafenele și atracții clar pe Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Verifică întâi",
+          "headline": "Verifică sursa înainte să salvezi",
+          "subheadline": "Fiecare loc păstrează postarea originală. Fără pinuri misterioase."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Planifică seara din propria hartă",
+          "subheadline": "Cere-i lui Savvy AI rute și alegeri doar din lista ta salvată."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Salvate & Călătorii",
+          "headline": "Galeria ta de locuri, bine ordonată",
+          "subheadline": "Răsfoiește pe orașe sau călătorii într-o bibliotecă foto curată."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Seif offline",
+          "headline": "Gata offline oriunde aterizezi",
+          "subheadline": "Urmărește orașe, copiază adrese locale și arată șoferului rapid."
+        }
+      ]
+    },
+    "ru": {
+      "languageName": "Russian",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "В одно касание",
+          "headline": "Сохраняйте места из ссылок и скринов",
+          "subheadline": "Делитесь из Instagram, Threads или Карт — Savvy сохранит источник."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Личная карта",
+          "headline": "Превратите заметки в штампы на карте",
+          "subheadline": "Рестораны, кофейни и локации аккуратно собраны на Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Сначала проверка",
+          "headline": "Проверьте источник перед сохранением",
+          "subheadline": "Каждое место хранит ссылку на исходный пост. Никаких случайных меток."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Планируйте вечер по своей карте",
+          "subheadline": "Спросите Savvy AI: маршруты и выбор мест только из вашего списка."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Места и поездки",
+          "headline": "Галерея любимых мест по городам",
+          "subheadline": "Листайте локации по городам и поездкам в спокойной фотоленте."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Офлайн-сейф",
+          "headline": "Работает офлайн в любой поездке",
+          "subheadline": "Отмечайте города, копируйте адрес и показывайте водителю в один тап."
+        }
+      ]
+    },
+    "sk": {
+      "languageName": "Slovak",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Uložiť 1 klikom",
+          "headline": "Ukladaj miesta z odkazov aj snímok",
+          "subheadline": "Zdieľaj z Instagramu, Threads či Máp. Savvy zachová každý zdroj."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Osobná mapa",
+          "headline": "Premeň tipy na pečiatky na mape",
+          "subheadline": "Všetky reštaurácie, kaviarne a miesta prehľadne v Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Najprv over",
+          "headline": "Skontroluj zdroj pred pripnutím",
+          "subheadline": "Každé miesto si drží pôvodný príspevok. Žiadne záhadné špendlíky."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Naplánuj večer zo svojej mapy",
+          "subheadline": "Opýtaj sa Savvy AI na trasy a tipy len z tvojich uložených miest."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Uložené & výlety",
+          "headline": "Tvoja stena jedla a ciest v poriadku",
+          "subheadline": "Prechádzaj miesta podľa mesta či výletu v čistej fotogalérii."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Offline trezor",
+          "headline": "Pripravené offline, kamkoľvek letíš",
+          "subheadline": "Sleduj mestá, kopíruj adresy a ukáž ich vodičovi jedným klepnutím."
+        }
+      ]
+    },
+    "tr": {
+      "languageName": "Turkish",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "Tek Dokunuş",
+          "headline": "Link veya ekran görüntüsüyle kaydet",
+          "subheadline": "Instagram, Threads veya Harita'dan paylaş. Savvy kaynağı saklar."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Kişisel Harita",
+          "headline": "Notlarını harita damgalarına dönüştür",
+          "subheadline": "Restoran, kafe ve duraklarını Apple Harita üzerinde düzenli gör."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Önce Kontrol Et",
+          "headline": "Pinlemeden önce kaynağını kontrol et",
+          "subheadline": "Her mekan orijinal gönderi linkini korur. Belirsiz pinlere son."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Bu akşamı kendi haritandan planla",
+          "subheadline": "Savvy AI sadece senin kaydettiğin mekanlarla yakın rota önerir."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Kayıtlar & Gezi",
+          "headline": "Yeme-içme ve gezi duvarın düzenli",
+          "subheadline": "Şehre veya geziye göre sade monokrom fotoğraf arşivinde gezin."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Çevrimdışı Kasa",
+          "headline": "İndiğin her yerde çevrimdışı hazır",
+          "subheadline": "Şehirleri takip et, adresi kopyala ve şoföre tek dokunuşla göster."
+        }
+      ]
+    },
+    "uk": {
+      "languageName": "Ukrainian",
+      "wave": 3,
+      "status": "ready",
+      "budgetProfile": "latin",
+      "rtl": false,
+      "slides": [
+        {
+          "id": "01-capture-anywhere",
+          "badge": "В один дотик",
+          "headline": "Зберігай місця з посилань і скрінів",
+          "subheadline": "Ділись з Instagram, Threads чи Карт — Savvy збереже першоджерело."
+        },
+        {
+          "id": "02-map-stamps",
+          "badge": "Власна мапа",
+          "headline": "Перетвори ідеї на штампи на мапі",
+          "subheadline": "Ресторани, кав'ярні й локації охайно зібрані на Apple Maps."
+        },
+        {
+          "id": "03-review-with-evidence",
+          "badge": "Спочатку перевір",
+          "headline": "Перевір джерело перед збереженням",
+          "subheadline": "Кожне місце зберігає лінк на пост. Жодних випадкових пінів."
+        },
+        {
+          "id": "04-savvy-ai-dock",
+          "badge": "Savvy AI",
+          "headline": "Сплануй вечір зі своєї мапи",
+          "subheadline": "Запитай Savvy AI про маршрути й вибір лише з твоїх збережених місць."
+        },
+        {
+          "id": "05-saved-photo-wall",
+          "badge": "Збережене",
+          "headline": "Твоя стіна смаків і подорожей",
+          "subheadline": "Гортай локації за містами й поїздками в спокійній фотогалереї."
+        },
+        {
+          "id": "06-offline-passport",
+          "badge": "Офлайн-сейф",
+          "headline": "Готово офлайн, де б ти не приземлився",
+          "subheadline": "Відмічай міста, копіюй адресу й покажи водію в один дотик."
+        }
+      ]
+    }
+  }
+}

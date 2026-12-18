@@ -341,7 +341,7 @@
     "BEL": { "alpha2": "BE", "name": "Belgium", "currency": "EUR", "tier": "tier_1_anchor", "key_market": false },
     "BEN": { "alpha2": "BJ", "name": "Benin", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
     "BFA": { "alpha2": "BF", "name": "Burkina Faso", "currency": "USD", "tier": "tier_5_emerging_value", "key_market": false },
-    "BGR": { "alpha2": "BG", "name": "Bulgaria", "currency": "BGN", "tier": "tier_3_growth_core", "key_market": false },
+    "BGR": { "alpha2": "BG", "name": "Bulgaria", "currency": "EUR", "tier": "tier_3_growth_core", "key_market": false },
     "BHR": { "alpha2": "BH", "name": "Bahrain", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
     "BHS": { "alpha2": "BS", "name": "Bahamas", "currency": "USD", "tier": "tier_2_developed_asia_eu", "key_market": false },
     "BIH": { "alpha2": "BA", "name": "Bosnia and Herzegovina", "currency": "EUR", "tier": "tier_4_emerging_upper", "key_market": false },

@@ -122,7 +122,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.app
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SAVVY_MAIN_APP"
         MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "256"
+        CURRENT_PROJECT_VERSION: "257"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: SAV-E/SAV-E.entitlements
       configs:
@@ -138,7 +138,7 @@ targets:
       base:
         DEFINES_MODULE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.debugbridge.core
-        CURRENT_PROJECT_VERSION: "256"
+        CURRENT_PROJECT_VERSION: "257"
         GENERATE_INFOPLIST_FILE: YES
         SKIP_INSTALL: YES
 
@@ -153,7 +153,7 @@ targets:
       base:
         DEFINES_MODULE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.debugbridge.touch
-        CURRENT_PROJECT_VERSION: "256"
+        CURRENT_PROJECT_VERSION: "257"
         GENERATE_INFOPLIST_FILE: YES
         SKIP_INSTALL: YES
 
@@ -169,7 +169,7 @@ targets:
       base:
         DEFINES_MODULE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.debugbridge.ui
-        CURRENT_PROJECT_VERSION: "256"
+        CURRENT_PROJECT_VERSION: "257"
         GENERATE_INFOPLIST_FILE: YES
         SKIP_INSTALL: YES
 
@@ -202,7 +202,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.app.Clip
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "256"
+        CURRENT_PROJECT_VERSION: "257"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: SAV-EClip/SAV-EClip.entitlements
         GENERATE_INFOPLIST_FILE: true
@@ -257,7 +257,7 @@ targets:
         CODE_SIGN_IDENTITY: Apple Development
         PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.app.ShareExtension
         MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "256"
+        CURRENT_PROJECT_VERSION: "257"
         GENERATE_INFOPLIST_FILE: false
         INFOPLIST_FILE: SAV-EShareExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: SAV-EShareExtension/SAV-EShareExtension.entitlements

@@ -21,11 +21,13 @@ included:
   - SAV-EClip
   - SAV-EShareExtension
   - SAV-EShared
+  - Prototypes/DatePlanDemo/Main
+  - Prototypes/DatePlanDemo/Sources
 
 excluded:
   - .build
   - DerivedData
-  - Prototypes
+  - Prototypes/CreatorLists
   - Tests
   - SAV-E/DebugBridge
 

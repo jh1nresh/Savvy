@@ -443,17 +443,6 @@ test("account status route runs before ensureProfile and stays outside the mutat
   assert.ok(methodGateIndex < clientAcquireIndex, "confirm method gate must run before acquiring a client");
   assert.match(confirmBlock, /finally\s*{\s*client\.release\(\)/s);
 
-  const linkStart = serverSource.indexOf("async function linkPrivyUserToProfile");
-  const linkEnd = serverSource.indexOf("async function lookupAppleLinkedPrivySubject");
-  const linkBlock = serverSource.slice(linkStart, linkEnd);
-  assert.match(linkBlock, /pool\.connect\(\)/);
-  assert.match(linkBlock, /client\.query\("begin"\)/);
-  assert.match(linkBlock, /lockProfileSubject\(client, privyUserId\)/);
-  assert.match(linkBlock, /for update/i);
-  assert.match(linkBlock, /client\.query\("commit"\)/);
-  assert.match(linkBlock, /client\.query\("rollback"\)/);
-  assert.match(linkBlock, /client\.release\(\)/);
-
   const resolverStart = serverSource.indexOf("async function profileIdForPrivySubject");
   const resolverEnd = serverSource.indexOf("async function verifiedPrivySubject");
   const resolverBlock = serverSource.slice(resolverStart, resolverEnd);

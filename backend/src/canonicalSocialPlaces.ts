@@ -1053,29 +1053,6 @@ function rankNameMatchesFromList<T extends CanonicalPlace>(
   return [...sortCandidatesByCoord(exactMatches, coord), ...sortCandidatesByCoord(fuzzyMatches, coord)].slice(0, maxResults);
 }
 
-function rankNameMatchFromList<T extends CanonicalPlace>(
-  places: readonly T[],
-  query: CanonicalPlaceMatchQuery,
-  coord?: Coordinate,
-): T | undefined {
-  const normalizedName = query.name ? normalizePlaceMatchText(query.name) : "";
-  if (normalizedName.length < 2) return undefined;
-  const normalizedCity = query.city?.trim().toLowerCase();
-  const candidates = normalizedCity ? places.filter((p) => p.city === normalizedCity) : places;
-  const withNames = candidates.map((place) => ({ place, names: extractNormalizedPlaceNames(place) }));
-  const exactMatches = withNames
-    .filter(({ names }) => names.includes(normalizedName))
-    .map(({ place }) => place);
-  const exactHit = pickBestCandidate(exactMatches, coord);
-  if (exactHit) return exactHit;
-  const fuzzyMatches = withNames
-    .filter(({ names }) =>
-      names.some((n) => n.length >= 2 && (n.includes(normalizedName) || normalizedName.includes(n))),
-    )
-    .map(({ place }) => place);
-  return pickBestCandidate(fuzzyMatches, coord);
-}
-
 type NormalizedListQuery = {
   creator: string | undefined;
   city: string | undefined;

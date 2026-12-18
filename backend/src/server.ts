@@ -10,7 +10,7 @@ import { capturedSourceTexts, recordCapturedSourceText, completeEmptySourceAnaly
 import { AnalysisControlError, AnalysisUsageStore, analysisID, analysisLimits, analysisPrices, geminiTokens, normalizeGeminiGenerationConfig, trackAnalysisOperation, withAnalysisUsage } from "./analysisUsage.js";
 import { runAnalysisRecovery } from "./analysisRecovery.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomUUID, randomBytes, createHash } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import { decodeJwt, importSPKI, jwtVerify, type JWTPayload, type KeyLike } from "jose";
 import {
   APPLE_IDENTITY_ISSUER,
@@ -595,19 +595,6 @@ const agentDecisionFields = [
   "candidate_id",
   "action",
   "reason",
-  "created_at",
-] as const;
-
-const agentCapabilityFields = [
-  "id",
-  "agent_family",
-  "vertical",
-  "action",
-  "description",
-  "risk_level",
-  "input_schema",
-  "output_schema",
-  "enabled",
   "created_at",
 ] as const;
 
@@ -6042,10 +6029,6 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function safeErrorKind(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
-}
-
 async function ensureCaptureOwner(captureId: string, userId: string): Promise<void> {
   const { rows } = await pool.query("select id from captures where id = $1 and user_id = $2", [captureId, userId]);
   if (!rows[0]) throw new ApiError(404, "Capture not found");
@@ -6101,12 +6084,6 @@ async function ensureOwnedCaptureReference(captureId: unknown, userId: string): 
   if (captureId === undefined || captureId === null) return;
   if (typeof captureId !== "string") throw new ApiError(400, "capture_id must be a string");
   await ensureCaptureOwner(captureId, userId);
-}
-
-async function ensureOwnedCandidateReference(candidateId: unknown, userId: string): Promise<void> {
-  if (candidateId === undefined || candidateId === null) return;
-  if (typeof candidateId !== "string") throw new ApiError(400, "place_candidate_id must be a string");
-  await ensureCandidateOwner(candidateId, userId);
 }
 
 async function ensureOwnedCandidateReferences(candidateIds: readonly unknown[], userId: string): Promise<void> {
@@ -6171,12 +6148,6 @@ async function ensureWorkOrderOwner(workOrderId: string, userId: string, client?
 async function ensureWorkflowRunOwner(runId: string, userId: string): Promise<void> {
   const { rows } = await pool.query("select id from workflow_runs where id = $1 and user_id = $2", [runId, userId]);
   if (!rows[0]) throw new ApiError(404, "Workflow run not found");
-}
-
-async function workflowRunForUser(runId: string, userId: string): Promise<JsonBody> {
-  const { rows } = await pool.query("select * from workflow_runs where id = $1 and user_id = $2", [runId, userId]);
-  if (!rows[0]) throw new ApiError(404, "Workflow run not found");
-  return asObject(rows[0]);
 }
 
 async function recordPlaceRecoveryResult(
@@ -7228,13 +7199,6 @@ async function createClearingBlockForPendingReceipts(userId: string, body: JsonB
   }
 }
 
-async function syncWorkOrderStatusForRun(run: JsonBody, status: string): Promise<void> {
-  const workOrderId = stringValue(run.work_order_id);
-  const userId = stringValue(run.user_id);
-  if (!workOrderId || !userId) return;
-  await pool.query("update work_orders set status = $1 where id = $2 and user_id = $3", [status, workOrderId, userId]);
-}
-
 function boundedClearingBlockLimit(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value)) return 50;
   return Math.max(1, Math.min(100, value));
@@ -7361,43 +7325,6 @@ async function lockProfileSubject(client: PoolClient, privySubject: string): Pro
     "select pg_advisory_xact_lock(hashtext($1))",
     [`save-profile-subject:v0:${privySubject}`],
   );
-}
-
-async function linkPrivyUserToProfile(profileId: string, privyUserId: string): Promise<void> {
-  const client = await pool.connect();
-  try {
-    await client.query("begin");
-    await lockProfileSubject(client, privyUserId);
-    const { rows: existingRows } = await client.query(
-      `select id, privy_user_id
-       from profiles
-       where id = $1 or privy_user_id = $1
-       for update`,
-      [privyUserId],
-    );
-    const hasConflict = existingRows.some((row) => {
-      const existingId = typeof row.id === "string" ? row.id : "";
-      const existingBinding = typeof row.privy_user_id === "string" ? row.privy_user_id : "";
-      return existingId !== profileId
-        || (existingBinding.length > 0 && existingBinding !== privyUserId);
-    });
-    if (hasConflict) throw new Error("Privy profile link conflict");
-
-    const { rows } = await client.query(
-      `update profiles
-       set privy_user_id = $2, updated_at = now()
-       where id = $1 and (privy_user_id is null or privy_user_id = $2)
-       returning id`,
-      [profileId, privyUserId],
-    );
-    if (!rows[0]) throw new Error("Privy profile link target unavailable");
-    await client.query("commit");
-  } catch (error) {
-    await client.query("rollback");
-    throw error;
-  } finally {
-    client.release();
-  }
 }
 
 async function lookupAppleLinkedPrivySubject(token: string): Promise<string> {

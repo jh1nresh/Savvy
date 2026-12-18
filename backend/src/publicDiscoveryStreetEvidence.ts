@@ -28,12 +28,14 @@ function matchedKey(match: RegExpMatchArray): string {
 export function publicStreetKey(place: PublicDiscoveryPlace): string | undefined {
   const evidence = normalize(place.address).match(new RegExp(`^(?:[0-9]{3,6})?(?:台灣)?${address}$`, "u"));
   if (evidence) return matchedKey(evidence);
+  return undefined;
 }
 
 /** Narrow address evidence. Ambiguous results still need a branch reviewer. */
 export function preflightTaipeiStreet(place: PublicDiscoveryPlace, placesAtAddress: ReadonlySet<string>) {
   if (!publicStreetKey(place) || !supportedCategories.has(place.category)) return "unsupported_address";
   if (placesAtAddress.size !== 1 || !placesAtAddress.has(`${place.provider}:${place.providerPlaceID}`)) return "shared_address";
+  return undefined;
 }
 
 export function classifyTaipeiStreetCaption(

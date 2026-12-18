@@ -166,7 +166,7 @@ test("ensureUserForApple does not scan the Privy user list", async () => {
 });
 
 test("ensureUserForApple imports a missing Apple subject instead of using the raw sub", async () => {
-  const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+  const fetchImpl = async (url: string | URL | Request, _init?: RequestInit) => {
     if (url.toString().endsWith("/v1/users/apple/subject")) {
       return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
     }

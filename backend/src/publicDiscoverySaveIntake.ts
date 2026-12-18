@@ -43,6 +43,7 @@ function savedIdentity(row: Record<string, unknown>): string | undefined {
   if ((provider == null || provider === "google_places") && isPublicDiscoveryVenueID(row.google_place_id)) {
     return key("google_places", row.google_place_id);
   }
+  return undefined;
 }
 
 function extractDraft(platform: Platform, url: string | undefined): [string, Candidate] | undefined {

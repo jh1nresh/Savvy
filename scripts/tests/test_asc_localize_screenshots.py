@@ -256,6 +256,7 @@ class TestScreenshotRenderingAndUploadManifest(unittest.TestCase):
 
             calls: list[tuple[str, str, dict | None]] = []
             next_shot_num = {"n": 0}
+            set_shot_ids = ["old-shot-1", "old-shot-2"]
 
             def fake_asc_request(method: str, url: str, token: str, body: dict | None = None) -> dict:
                 calls.append((method, url, body))
@@ -271,14 +272,21 @@ class TestScreenshotRenderingAndUploadManifest(unittest.TestCase):
                 if method == "GET" and "/appScreenshotSets?" in url:
                     return {"data": [{"id": "set-existing-67", "attributes": {"screenshotDisplayType": "APP_IPHONE_67"}}]}
                 if method == "GET" and "/appScreenshotSets/set-existing-67/appScreenshots" in url:
-                    return {"data": [{"id": "old-shot-1"}, {"id": "old-shot-2"}]}
+                    # Simulate ASC returning newly uploaded shots out of order so step 5 triggers reorder PATCH.
+                    returned = list(reversed(set_shot_ids)) if next_shot_num["n"] > 0 else list(set_shot_ids)
+                    return {"data": [{"id": sid} for sid in returned]}
                 if method == "DELETE" and "/v1/appScreenshots/old-shot-" in url:
+                    deleted_id = url.rsplit("/", 1)[-1]
+                    if deleted_id in set_shot_ids:
+                        set_shot_ids.remove(deleted_id)
                     return {}
                 if method == "POST" and url.endswith("/v1/appScreenshots"):
                     next_shot_num["n"] += 1
+                    new_id = f"new-shot-{next_shot_num['n']}"
+                    set_shot_ids.append(new_id)
                     return {
                         "data": {
-                            "id": f"new-shot-{next_shot_num['n']}",
+                            "id": new_id,
                             "attributes": {"uploadOperations": []},
                         }
                     }

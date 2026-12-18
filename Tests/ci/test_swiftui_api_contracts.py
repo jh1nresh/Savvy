@@ -179,6 +179,59 @@ class SwiftUIApiContractTests(unittest.TestCase):
             # Every regex in .swiftlint.yml must compile cleanly
             re.compile(spec["regex"])
 
+    def test_shipping_swift_dirs_from_project_yml_are_covered_by_swiftlint(self) -> None:
+        """Ensure no shipping Swift source directory in project.yml escapes .swiftlint.yml."""
+        project_yml = (ROOT / "project.yml").read_text(encoding="utf-8")
+        shipping_targets = {"SAVE", "SAVEClip", "SAVEShareExtension"}
+        in_targets = False
+        current_target: str | None = None
+        in_sources = False
+        source_paths: list[str] = []
+
+        for raw in project_yml.splitlines():
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(raw) - len(raw.lstrip(" "))
+            if indent == 0:
+                in_targets = stripped == "targets:"
+                current_target = None
+                in_sources = False
+                continue
+            if not in_targets:
+                continue
+            if indent == 2 and stripped.endswith(":"):
+                current_target = stripped[:-1]
+                in_sources = False
+                continue
+            if current_target not in shipping_targets:
+                continue
+            if indent == 4:
+                in_sources = stripped == "sources:"
+                continue
+            if in_sources and indent == 6 and stripped.startswith("- path:"):
+                source_paths.append(stripped.split(":", 1)[1].strip().strip("'\""))
+
+        linted_set = set(self.swift_files)
+        missing_dirs: list[str] = []
+        for rel in source_paths:
+            candidate = ROOT / rel
+            if not candidate.is_dir():
+                continue
+            swift_under = [
+                f for f in candidate.rglob("*.swift")
+                if "DebugBridge" not in f.parts
+            ]
+            if swift_under and not any(f in linted_set for f in swift_under):
+                missing_dirs.append(rel)
+
+        self.assertEqual(
+            missing_dirs,
+            [],
+            "Shipping Swift directories in project.yml are excluded from .swiftlint.yml: "
+            + ", ".join(missing_dirs),
+        )
+
     def test_shipping_targets_have_zero_error_severity_swiftui_api_violations(self) -> None:
         error_rules = {
             rid: spec for rid, spec in self.rules.items() if spec["severity"] == "error"

@@ -414,14 +414,6 @@ export function gcj02ToWgs84(latitude: number, longitude: number): { latitude: n
   return { latitude: wgsLat, longitude: wgsLon };
 }
 
-function inBounds(post: PublicDiscoveryPost, [west, south, east, north]: Bounds): boolean {
-  const { latitude, longitude } = post.place.coordinateSystem === "GCJ02"
-    ? gcj02ToWgs84(post.place.latitude, post.place.longitude)
-    : post.place;
-  const includes = (lon: number) => west <= east ? lon >= west && lon <= east : lon >= west || lon <= east;
-  return latitude >= south && latitude <= north
-    && (includes(longitude) || (Math.abs(longitude) === 180 && includes(-longitude)));
-}
 function cursorFor(indexRevision: string, bounds: Bounds, venue: VenueFilter | null, limit: number, offset: number): string {
   const scope = venue === null ? [indexRevision, bounds, limit, offset] : [indexRevision, bounds, venue, limit, offset];
   return createHash("sha256").update(JSON.stringify(scope)).digest("base64url");

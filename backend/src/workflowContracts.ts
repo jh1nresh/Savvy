@@ -429,7 +429,7 @@ function receiptDraft(
 
 function downgradeUnsafeConfirmedResult(
   resultType: WorkflowResultType,
-  evidenceTier: EvidenceTier,
+  _evidenceTier: EvidenceTier,
   technicalFailure: boolean,
 ): WorkflowResultType {
   if (technicalFailure) return "technical_failure";

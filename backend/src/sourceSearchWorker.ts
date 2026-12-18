@@ -1912,7 +1912,6 @@ function isUsableCandidateName(value: string): boolean {
 }
 
 function isGenericSearchResult(title: string, url?: URL): boolean {
-  const loweredTitle = title.toLowerCase();
   const host = url?.host.toLowerCase().replace(/^www\./, "") ?? "";
   const path = url?.pathname.toLowerCase() ?? "";
 

@@ -152,6 +152,33 @@ def find_rounded_font_violations(sources: dict[str, str]) -> list[str]:
     return violations
 
 
+LEGACY_ATLAS_RE = re.compile(r"\b(?:SaveAtlasPalette|SaveAtlasType)\b")
+LEGACY_ATLAS_GRANDFATHERED = frozenset({
+    # Legacy Atlas palette/typography definitions and shared modifiers (until full retirement).
+    "SAV-E/Extensions/Color+Theme.swift",
+    # Remaining legacy/debug/test-harness views — shrink this allowlist over time, never add to it.
+    "SAV-E/Testing/GooglePlacesPhotoAttributionEvidenceView.swift",
+    "SAV-E/Views/Detail/PlaceDetailComponents.swift",
+    "SAV-E/Views/Drawer/Components/SaveSearchResultsComponent.swift",
+    "SAV-E/Views/Profile/SaveProPaywallView.swift",
+    "SAV-E/Views/Shared/RelatedPlaceSourcesPanel.swift",
+    "SAV-E/Views/Shared/SaveDisplayTitle.swift",
+    "SAV-E/Views/Shared/SavvyBrandMark.swift",
+})
+
+
+def find_legacy_atlas_violations(sources: dict[str, str]) -> list[str]:
+    """Enforce repo-wide Legacy Atlas ratchet: forbid SaveAtlasPalette/SaveAtlasType outside grandfathered files."""
+    violations: list[str] = []
+    for rel, text in sorted(sources.items()):
+        if rel in LEGACY_ATLAS_GRANDFATHERED:
+            continue
+        hits = sorted(set(LEGACY_ATLAS_RE.findall(_shipping_swift_code(text))))
+        if hits:
+            violations.append(f"{rel}: {hits}")
+    return violations
+
+
 BANNED_UI_STRING_PATTERNS = (
     ("sparkles emoji", re.compile(r'"[^"\n]*✨[^"\n]*"')),
     ("leaked Source URL: label", re.compile(r'"Source URL:[^"\n]*"')),
@@ -726,6 +753,7 @@ class AgentContractLintTests(unittest.TestCase):
         sources = self._collect_swift_sources((
             ROOT / "SAV-E/App",
             ROOT / "SAV-E/Views/Drawer/SaveMapSearchContent.swift",
+            ROOT / "SAV-E/Views/Import/GoogleTakeoutImportView.swift",
             ROOT / "SAV-E/Views/Profile",
             ROOT / "SAV-E/Views/Paywall",
             ROOT / "SAV-EShareExtension",
@@ -834,18 +862,56 @@ class AgentContractLintTests(unittest.TestCase):
         # Negative proof: synthetic 16 MB payload fails the 15 MB ceiling.
         self.assertTrue(check_app_clip_budget_bytes(16 * 1024 * 1024))
 
-    def test_map_search_sheet_uses_edits_monochrome_not_legacy_atlas(self):
-        search_path = ROOT / "SAV-E/Views/Drawer/SaveMapSearchContent.swift"
-        code = _shipping_swift_code(search_path.read_text(encoding="utf-8"))
-        self.assertNotIn(
-            "SaveAtlasPalette",
-            code,
-            "SaveMapSearchContent must use Pure Edits Monochrome Light tokens, not legacy SaveAtlasPalette",
+    def test_repo_wide_legacy_atlas_ratchet(self):
+        sources = self._collect_swift_sources((
+            ROOT / "SAV-E",
+            ROOT / "Prototypes/DatePlanDemo/Main",
+            ROOT / "SAV-EClip",
+            ROOT / "SAV-EShareExtension",
+        ))
+        for locked in (
+            "SAV-E/Views/Drawer/SaveMapSearchContent.swift",
+            "SAV-E/App/ContentView.swift",
+            "SAV-E/Views/Import/GoogleTakeoutImportView.swift",
+        ):
+            self.assertNotIn(
+                locked,
+                LEGACY_ATLAS_GRANDFATHERED,
+                f"{locked} is permanently locked off legacy Atlas and must never be grandfathered",
+            )
+            self.assertIn(locked, sources, f"Expected locked shipping Swift file missing: {locked}")
+
+        self.assertEqual(
+            find_legacy_atlas_violations(sources),
+            [],
+            "New or migrated shipping Swift surfaces must use Pure Edits Monochrome Light + SF Pro, not legacy SaveAtlasPalette/SaveAtlasType",
         )
-        self.assertNotIn(
-            "SaveAtlasType",
-            code,
-            "SaveMapSearchContent must use SF Pro system typography, not legacy SaveAtlasType",
+        stale_grandfathered = sorted(
+            rel
+            for rel in LEGACY_ATLAS_GRANDFATHERED
+            if rel not in sources or not LEGACY_ATLAS_RE.search(_shipping_swift_code(sources[rel]))
+        )
+        self.assertEqual(
+            stale_grandfathered,
+            [],
+            f"Remove already-clean or deleted files from LEGACY_ATLAS_GRANDFATHERED to tighten the ratchet: {stale_grandfathered}",
+        )
+        # Negative proof: synthetic SaveAtlasPalette and SaveAtlasType violations are caught;
+        # comments and #Preview blocks are ignored.
+        self.assertEqual(
+            find_legacy_atlas_violations({
+                "SAV-E/Views/Drawer/SyntheticPalette.swift": "let bg = SaveAtlasPalette.paper",
+                "SAV-E/Views/Import/SyntheticType.swift": "let font = SaveAtlasType.body(14)",
+                "SAV-E/App/CommentAndPreviewOnly.swift": (
+                    "// SaveAtlasPalette.ink\n"
+                    "/* SaveAtlasType.strong(12) */\n"
+                    '#Preview { Text("x").foregroundStyle(SaveAtlasPalette.ink).font(SaveAtlasType.body(12)) }\n'
+                ),
+            }),
+            [
+                "SAV-E/Views/Drawer/SyntheticPalette.swift: ['SaveAtlasPalette']",
+                "SAV-E/Views/Import/SyntheticType.swift: ['SaveAtlasType']",
+            ],
         )
 
 

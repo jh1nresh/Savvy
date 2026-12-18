@@ -1022,6 +1022,157 @@ final class PlaceDeduplicationTests: XCTestCase {
     }
 
     @MainActor
+    func testMapSearchQueryPolicyHandlesWhitespaceNewlinesUnicodeAndTransitions() {
+        // Counterexample Bug A: whitespace/newline-padded initial queries must normalize at init
+        // so "Map results · Not saved" stays visible instead of hiding behind submittedQuery != trimmedQuery.
+        let paddedCases: [(raw: String, expected: String)] = [
+            ("  Conde Bar\n", "Conde Bar"),
+            ("\t\n  Conde Bar \r\n\t", "Conde Bar"),
+            ("   山上走走 🥩 台北\n ", "山上走走 🥩 台北"),
+            ("Café São 🍣\t", "Café São 🍣"),
+        ]
+        for (raw, expected) in paddedCases {
+            let state = SaveMapSearchQueryPolicy.State(initialQuery: raw)
+            XCTAssertEqual(state.query, expected, "Initial query must trim: \(raw.debugDescription)")
+            XCTAssertEqual(state.submittedQuery, expected, "Initial submittedQuery must trim: \(raw.debugDescription)")
+            XCTAssertEqual(state.trimmedQuery, expected)
+            XCTAssertTrue(state.canSubmit)
+            XCTAssertTrue(
+                state.shouldShowMapResults,
+                "Normalized non-empty initial query must show map results immediately: \(raw.debugDescription)"
+            )
+            XCTAssertTrue(
+                SaveMapSearchQueryPolicy.shouldShowMapResults(query: raw, submittedQuery: raw),
+                "Raw equivalent padded query/submittedQuery must still show map results"
+            )
+            XCTAssertEqual(
+                SaveMapSearchQueryPolicy.normalizedQuery(SaveMapSearchQueryPolicy.normalizedQuery(raw)),
+                expected,
+                "Normalization must be idempotent"
+            )
+        }
+
+        // Whitespace-only and empty initial queries must NEVER trigger or show map results.
+        for blank in ["", " ", "   \t\n\r  ", "\n\n\t"] {
+            let state = SaveMapSearchQueryPolicy.State(initialQuery: blank)
+            XCTAssertEqual(state.query, "")
+            XCTAssertEqual(state.submittedQuery, "")
+            XCTAssertFalse(state.canSubmit)
+            XCTAssertFalse(state.shouldShowMapResults)
+            XCTAssertFalse(SaveMapSearchQueryPolicy.shouldShowMapResults(query: blank, submittedQuery: blank))
+            XCTAssertFalse(SaveMapSearchQueryPolicy.shouldShowMapResults(query: "Conde Bar", submittedQuery: blank))
+        }
+
+        // Clear-then-retype and re-submit lifecycle.
+        var state = SaveMapSearchQueryPolicy.State(initialQuery: "  Conde Bar\n")
+        XCTAssertTrue(state.shouldShowMapResults)
+
+        // Trailing space while focused does not flicker results away; editing text hides stale results.
+        state.query = "Conde Bar  "
+        XCTAssertTrue(state.shouldShowMapResults)
+        state.query = "Conde"
+        XCTAssertFalse(state.shouldShowMapResults, "Editing query away from submittedQuery must hide stale map results")
+
+        // Clear resets both query and submittedQuery.
+        state.clear()
+        XCTAssertEqual(state.query, "")
+        XCTAssertEqual(state.submittedQuery, "")
+        XCTAssertFalse(state.canSubmit)
+        XCTAssertFalse(state.shouldShowMapResults)
+
+        // Submitting whitespace-only after clear is rejected cleanly.
+        state.query = " \t\n "
+        XCTAssertNil(state.submit())
+        XCTAssertEqual(state.submittedQuery, "")
+        XCTAssertFalse(state.shouldShowMapResults)
+
+        // Retyping CJK + emoji and submitting normalizes and reveals map results.
+        state.query = "  八和和牛 🐮 台北\n"
+        XCTAssertTrue(state.canSubmit)
+        XCTAssertFalse(state.shouldShowMapResults)
+        XCTAssertEqual(state.submit(), "八和和牛 🐮 台北")
+        XCTAssertEqual(state.submittedQuery, "八和和牛 🐮 台北")
+        XCTAssertTrue(state.shouldShowMapResults)
+
+        // Re-submitting an edited query updates submittedQuery and keeps results visible.
+        state.query = "  Onibus Coffee  "
+        XCTAssertFalse(state.shouldShowMapResults)
+        XCTAssertEqual(state.submit(), "Onibus Coffee")
+        XCTAssertTrue(state.shouldShowMapResults)
+    }
+
+    @MainActor
+    func testSaveDoodleMapPeekOpenRejectsStaleRequestAndMismatchedClueID() async {
+        let map = MapViewModel(usesRemotePersistence: false)
+        let saved = makePlace(
+            name: "Conde Bar",
+            address: "Da'an, Taipei",
+            latitude: 25.0330,
+            longitude: 121.5500,
+            googlePlaceId: "ChIJconde123",
+            sourceUrl: nil
+        )
+        let clueA = review(date: 10, located: false)
+        let clueB = review(date: 20, located: false)
+        map.places = [saved]
+        map.reviewCandidates = [clueA, clueB]
+
+        // 1. Stale request is rejected immediately without restoring or mutating clues.
+        var restoreCount = 0
+        let staleOutcome = await SaveDoodleMapPeekOpen.perform(
+            place: saved,
+            mapViewModel: map,
+            isExactSearchSessionActive: true,
+            exactSearchClueID: clueA.id,
+            restoreResolution: { restoreCount += 1 },
+            isCurrentRequest: { false }
+        )
+        XCTAssertEqual(staleOutcome, .stayOnSearch)
+        XCTAssertEqual(restoreCount, 0, "Stale request must bail before restoreResolution")
+        XCTAssertEqual(map.reviewCandidates.count, 2)
+
+        // 2. Non-exact-search session opens the saved stamp directly.
+        let directOutcome = await SaveDoodleMapPeekOpen.perform(
+            place: saved,
+            mapViewModel: map,
+            isExactSearchSessionActive: false,
+            exactSearchClueID: nil,
+            restoreResolution: {},
+            isCurrentRequest: { true }
+        )
+        XCTAssertEqual(directOutcome, .openStamp(saved.id))
+        XCTAssertEqual(map.reviewCandidates.count, 2)
+
+        // 3. Mismatched exactSearchClueID vs activeExactSearchClueID stays on search without retiring either clue.
+        map.beginExactSearchResolution(for: clueA)
+        let mismatchedOutcome = await SaveDoodleMapPeekOpen.perform(
+            place: saved,
+            mapViewModel: map,
+            isExactSearchSessionActive: true,
+            exactSearchClueID: clueB.id,
+            restoreResolution: {},
+            isCurrentRequest: { true }
+        )
+        XCTAssertEqual(mismatchedOutcome, .stayOnSearch)
+        XCTAssertEqual(map.activeExactSearchClueID, clueA.id)
+        XCTAssertTrue(map.reviewCandidates.contains(where: { $0.id == clueA.id }))
+        XCTAssertTrue(map.reviewCandidates.contains(where: { $0.id == clueB.id }))
+
+        // 4. Matching active clue resolves cleanly and retires only clueA.
+        let resolvedOutcome = await SaveDoodleMapPeekOpen.perform(
+            place: saved,
+            mapViewModel: map,
+            isExactSearchSessionActive: true,
+            exactSearchClueID: clueA.id,
+            restoreResolution: {},
+            isCurrentRequest: { true }
+        )
+        XCTAssertEqual(resolvedOutcome, .resolvedStamp(saved.id))
+        XCTAssertFalse(map.reviewCandidates.contains(where: { $0.id == clueA.id }))
+        XCTAssertTrue(map.reviewCandidates.contains(where: { $0.id == clueB.id }))
+    }
+
+    @MainActor
     private func review(date: Double, located: Bool) -> PlaceReviewCandidate {
         PlaceReviewCandidate(id: UUID(), captureId: UUID(), name: "Cafe", address: located ? "1 Test Way" : "",
             city: nil, latitude: located ? 25.03 : nil, longitude: located ? 121.55 : nil,

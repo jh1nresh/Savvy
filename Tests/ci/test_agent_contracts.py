@@ -725,6 +725,7 @@ class AgentContractLintTests(unittest.TestCase):
     def test_sf_pro_everywhere_no_rounded_font_in_active_edits_surfaces(self):
         sources = self._collect_swift_sources((
             ROOT / "SAV-E/App",
+            ROOT / "SAV-E/Views/Drawer/SaveMapSearchContent.swift",
             ROOT / "SAV-E/Views/Profile",
             ROOT / "SAV-E/Views/Paywall",
             ROOT / "SAV-EShareExtension",
@@ -832,6 +833,20 @@ class AgentContractLintTests(unittest.TestCase):
         self.assertEqual(check_app_clip_budget_bytes(shipped), [])
         # Negative proof: synthetic 16 MB payload fails the 15 MB ceiling.
         self.assertTrue(check_app_clip_budget_bytes(16 * 1024 * 1024))
+
+    def test_map_search_sheet_uses_edits_monochrome_not_legacy_atlas(self):
+        search_path = ROOT / "SAV-E/Views/Drawer/SaveMapSearchContent.swift"
+        code = _shipping_swift_code(search_path.read_text(encoding="utf-8"))
+        self.assertNotIn(
+            "SaveAtlasPalette",
+            code,
+            "SaveMapSearchContent must use Pure Edits Monochrome Light tokens, not legacy SaveAtlasPalette",
+        )
+        self.assertNotIn(
+            "SaveAtlasType",
+            code,
+            "SaveMapSearchContent must use SF Pro system typography, not legacy SaveAtlasType",
+        )
 
 
 if __name__ == "__main__":

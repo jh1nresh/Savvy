@@ -8,7 +8,7 @@ final class SavvyClipOnboardingPaywallTests: XCTestCase {
     func testClipPolicyMatchesAuthoritativeSAVEProAccessPolicy() {
         let clipPolicy = SavvyClipPolicyConfig.default
         XCTAssertEqual(clipPolicy.freeSavedPlaceLimit, SAVEProAccessPolicy.freeSavedPlaceLimit)
-        XCTAssertEqual(clipPolicy.freeSavedPlaceLimit, 15)
+        XCTAssertEqual(clipPolicy.freeSavedPlaceLimit, 50)
         XCTAssertEqual(clipPolicy.freeTrialDays, 7)
         XCTAssertFalse(clipPolicy.showsAutomaticLaunchPaywall)
         XCTAssertEqual(clipPolicy.showsAutomaticLaunchPaywall, SAVEProAccessPolicy.showsAutomaticLaunchPaywall)

@@ -1280,19 +1280,19 @@ final class LivePlanningLibraryTests: XCTestCase {
         }
     }
 
-    func testFreeSavedPlaceLimitIs15AcrossPolicyHandoffAndClip() {
-        XCTAssertEqual(SAVEProAccessPolicy.freeSavedPlaceLimit, 15)
+    func testFreeSavedPlaceLimitIs50AcrossPolicyHandoffAndClip() {
+        XCTAssertEqual(SAVEProAccessPolicy.freeSavedPlaceLimit, 50)
         XCTAssertEqual(SAVEProAccessPolicy.freeDailyAILimit, 10)
-        XCTAssertEqual(ClipListHandoff.freeLimit, 15)
-        XCTAssertEqual(ClipListSaveCounts.freeLimit, 15)
-        XCTAssertEqual(SavePlaceLimitError.parkedInUnplacedInbox.errorDescription, "Free: 15 places")
-        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .free, savedPlaceCount: 14), .allowed)
-        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .free, savedPlaceCount: 15), .overFreeLimit)
-        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .free, savedPlaceCount: 16), .overFreeLimit)
-        XCTAssertEqual(SavePlaceLimitGate.remainingNewSaves(tier: .free, savedPlaceCount: 14), 1)
-        XCTAssertEqual(SavePlaceLimitGate.remainingNewSaves(tier: .free, savedPlaceCount: 15), 0)
-        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .pro, savedPlaceCount: 15), .allowed)
-        XCTAssertNil(SavePlaceLimitGate.remainingNewSaves(tier: .pro, savedPlaceCount: 15))
+        XCTAssertEqual(ClipListHandoff.freeLimit, 50)
+        XCTAssertEqual(ClipListSaveCounts.freeLimit, 50)
+        XCTAssertEqual(SavePlaceLimitError.parkedInUnplacedInbox.errorDescription, "Free: 50 places")
+        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .free, savedPlaceCount: 49), .allowed)
+        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .free, savedPlaceCount: 50), .overFreeLimit)
+        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .free, savedPlaceCount: 51), .overFreeLimit)
+        XCTAssertEqual(SavePlaceLimitGate.remainingNewSaves(tier: .free, savedPlaceCount: 49), 1)
+        XCTAssertEqual(SavePlaceLimitGate.remainingNewSaves(tier: .free, savedPlaceCount: 50), 0)
+        XCTAssertEqual(SavePlaceLimitGate.decide(tier: .pro, savedPlaceCount: 50), .allowed)
+        XCTAssertNil(SavePlaceLimitGate.remainingNewSaves(tier: .pro, savedPlaceCount: 50))
     }
 
     func testBulkReviewPolicySeededPropertyInvariants() {

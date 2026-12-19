@@ -19,15 +19,15 @@ import {
   type SavedPlaceIdentity,
 } from "./savedPlaceLimit.js";
 
-test("free tier allows the 15th place and parks the 16th", () => {
-  assert.equal(freeSavedPlaceLimit, 15);
-  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 14, isNewPlace: true }), "allowed");
-  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 15, isNewPlace: true }), "over_free_limit");
-  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 25, isNewPlace: true }), "over_free_limit");
+test("free tier allows the 50th place and parks the 51st", () => {
+  assert.equal(freeSavedPlaceLimit, 50);
+  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 49, isNewPlace: true }), "allowed");
+  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 50, isNewPlace: true }), "over_free_limit");
+  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 60, isNewPlace: true }), "over_free_limit");
 });
 
 test("dedup and Pro inserts stay allowed after the free count is full", () => {
-  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 15, isNewPlace: false }), "allowed");
+  assert.equal(decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 50, isNewPlace: false }), "allowed");
   assert.equal(decideSavedPlaceInsert({ tier: "pro", savedPlaceCount: 9_999, isNewPlace: true }), "allowed");
 });
 
@@ -37,17 +37,17 @@ test("structured over-limit error is what the client parks on", () => {
   assert.deepEqual(error.body, {
     error: "saved_place_limit",
     code: "over_free_limit",
-    limit: 15,
+    limit: 50,
   });
 });
 
-test("assertNewSavedPlaceAllowed counts after entitlement and rejects a free 16th", async () => {
+test("assertNewSavedPlaceAllowed counts after entitlement and rejects a free 51st", async () => {
   const calls: string[] = [];
   const client = {
     query: async (sql: string) => {
       calls.push(sql);
       if (sql.includes("subscription_entitlements")) return { rows: [] };
-      if (sql.includes("from places where user_id")) return { rows: venues(15) };
+      if (sql.includes("from places where user_id")) return { rows: venues(50) };
       return { rows: [] };
     },
   };
@@ -78,7 +78,7 @@ test("assertNewSavedPlaceAllowed recovers when entitlement schema is missing ins
         aborted = true;
         throw Object.assign(new Error("relation does not exist"), { code: "42P01" });
       }
-      if (sql.includes("from places where user_id")) return { rows: venues(15) };
+      if (sql.includes("from places where user_id")) return { rows: venues(50) };
       return { rows: [] };
     },
   };
@@ -92,13 +92,13 @@ test("assertNewSavedPlaceAllowed recovers when entitlement schema is missing ins
   );
 });
 
-test("assertNewSavedPlaceAllowed lets Pro create past 15", async () => {
+test("assertNewSavedPlaceAllowed lets Pro create past 50", async () => {
   const client = {
     query: async (sql: string) => {
       if (sql.includes("subscription_entitlements")) {
         return { rows: [{ status: "active", expires_at: "2099-01-01T00:00:00Z" }] };
       }
-      if (sql.includes("from places where user_id")) return { rows: venues(15) };
+      if (sql.includes("from places where user_id")) return { rows: venues(50) };
       return { rows: [] };
     },
   };
@@ -181,8 +181,8 @@ test("C1 every production places insert is behind the atomic cap", () => {
   }
 });
 
-test("C2 concurrent 15th and 16th serialize to exactly one insert", async () => {
-  let count = 14;
+test("C2 concurrent 50th and 51st serialize to exactly one insert", async () => {
+  let count = 49;
   let holding: Promise<void> | null = null;
   let unlock = () => {};
 
@@ -220,7 +220,7 @@ test("C2 concurrent 15th and 16th serialize to exactly one insert", async () => 
     }),
   ]);
 
-  assert.equal(count, 15);
+  assert.equal(count, 50);
   assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
   assert.equal(results.filter((result) => result.status === "rejected").length, 1);
   const rejected = results.find((result) => result.status === "rejected");
@@ -239,7 +239,7 @@ test("A1/D3 count is this account's places only", () => {
 
 test("A3 same-id retry is not a new insert", () => {
   assert.equal(
-    decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 15, isNewPlace: false }),
+    decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 50, isNewPlace: false }),
     "allowed",
   );
   const server = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
@@ -259,7 +259,7 @@ test("C3 direct API writes nothing and returns over_free_limit", () => {
   assert.deepEqual(error.body, {
     error: "saved_place_limit",
     code: "over_free_limit",
-    limit: 15,
+    limit: 50,
   });
   const server = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
   const places = server.slice(
@@ -288,7 +288,7 @@ test("D2 over-limit body is counts and codes only", () => {
   assert.equal(error.message, "saved_place_limit");
   assert.doesNotMatch(JSON.stringify(error), /latitude|longitude|name|caption|address/i);
   assert.equal(
-    decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 15, isNewPlace: true }),
+    decideSavedPlaceInsert({ tier: "free", savedPlaceCount: 50, isNewPlace: true }),
     "over_free_limit",
   );
 });
@@ -300,8 +300,8 @@ function venues(count: number): SavedPlaceIdentity[] {
   }));
 }
 
-test("14 canonical venues with a duplicate row allow the 15th; canonical 16th is refused", async () => {
-  const rows = venues(14);
+test("49 canonical venues with a duplicate row allow the 50th; canonical 51st is refused", async () => {
+  const rows = venues(49);
   rows.push({ ...rows[0], id: "duplicate-row" });
   const client = { query: async (sql: string, params?: unknown[]) => {
     if (sql.includes("from places where user_id")) {
@@ -310,13 +310,13 @@ test("14 canonical venues with a duplicate row allow the 15th; canonical 16th is
     }
     return { rows: [] };
   } };
-  const fifteenth = { ...venues(15)[14], id: "fifteenth" };
-  await assertNewSavedPlaceAllowed(client as never, "owner", fifteenth);
-  rows.push(fifteenth);
-  assert.equal(rows.length, 16);
-  assert.equal(consolidatedSavedPlaces(rows).length, 15);
-  await assertNewSavedPlaceAllowed(client as never, "owner", { ...fifteenth, id: "retry" });
-  await assert.rejects(() => assertNewSavedPlaceAllowed(client as never, "owner", venues(16)[15]), SavedPlaceLimitError);
+  const fiftieth = { ...venues(50)[49], id: "fiftieth" };
+  await assertNewSavedPlaceAllowed(client as never, "owner", fiftieth);
+  rows.push(fiftieth);
+  assert.equal(rows.length, 51);
+  assert.equal(consolidatedSavedPlaces(rows).length, 50);
+  await assertNewSavedPlaceAllowed(client as never, "owner", { ...fiftieth, id: "retry" });
+  await assert.rejects(() => assertNewSavedPlaceAllowed(client as never, "owner", venues(51)[50]), SavedPlaceLimitError);
 });
 
 test("canonical identity honors provider conflicts, coordinates, addresses and Unicode names", () => {
@@ -382,10 +382,10 @@ test("canonical consolidation uses stable earliest identity and inherits missing
   assert.equal(rows[1].google_place_id, undefined, "do not mutate fetched rows");
 });
 
-test("persisted WGS84 and omitted incoming coordinate system remain one venue at 15", async () => {
-  const rows = venues(15).map(place => ({ ...place, coordinate_system: "WGS84" }));
+test("persisted WGS84 and omitted incoming coordinate system remain one venue at 50", async () => {
+  const rows = venues(50).map(place => ({ ...place, coordinate_system: "WGS84" }));
   const client = { query: async (sql: string) => ({ rows: sql.includes("from places where user_id") ? rows : [] }) };
-  const duplicate = { ...venues(15)[0], id: "duplicate-with-default-coordinate-system" };
+  const duplicate = { ...venues(50)[0], id: "duplicate-with-default-coordinate-system" };
   assert.equal(savedPlacesMatch(rows[0], duplicate), true);
   await assertNewSavedPlaceAllowed(client as never, "owner", duplicate);
   assert.equal(savedPlacesMatch(rows[0], { ...duplicate, coordinate_system: "GCJ-02" }), false);
@@ -494,8 +494,8 @@ function duplicateCollection(count: number): SavedPlaceIdentity[] {
   return [...rows, { ...rows[0], id: "duplicate-row" }];
 }
 
-test("PATCH duplicate-to-unique at 15 rolls back every field without a durable 16th", async () => {
-  const db = new PlacePatchDatabase(duplicateCollection(15));
+test("PATCH duplicate-to-unique at 50 rolls back every field without a durable 51st", async () => {
+  const db = new PlacePatchDatabase(duplicateCollection(50));
   const before = structuredClone(db.rows);
   await assert.rejects(() => updateSavedPlaceWithinLimit(db as never, "owner", "duplicate-row", {
     sql: "update places set name = $1, note = $2", values: ["Unique replacement venue", "must roll back too"],
@@ -506,8 +506,8 @@ test("PATCH duplicate-to-unique at 15 rolls back every field without a durable 1
   assert.equal(db.releases, 1);
 });
 
-test("PATCH 14-to-15 and Pro growth commit actual replacement rows", async () => {
-  for (const [count, tier] of [[14, "free"], [15, "pro"]] as const) {
+test("PATCH 49-to-50 and Pro growth commit actual replacement rows", async () => {
+  for (const [count, tier] of [[49, "free"], [50, "pro"]] as const) {
     const db = new PlacePatchDatabase(duplicateCollection(count), tier);
     const result = await updateSavedPlaceWithinLimit(db as never, "owner", "duplicate-row", renamePatch);
     assert.equal(result?.name, "Unique replacement venue");
@@ -541,7 +541,7 @@ test("PATCH foreign and missing rows return not-found before entitlement or writ
 });
 
 test("PATCH omitted identity preserves dedup but explicit null can split the venue", async () => {
-  const rows = venues(15);
+  const rows = venues(50);
   rows[0].google_place_id = "shared-google";
   rows.push({ ...rows[0], id: "duplicate-row", name: "Different name held together by Google ID" });
   const db = new PlacePatchDatabase(rows);
@@ -554,7 +554,7 @@ test("PATCH omitted identity preserves dedup but explicit null can split the ven
 });
 
 test("PATCH projection uses actual RETURNING fields and SQL earliest-date semantics", async () => {
-  const db = new PlacePatchDatabase(duplicateCollection(15));
+  const db = new PlacePatchDatabase(duplicateCollection(50));
   const update = {
     sql: "update places set note = $1, created_at = least(created_at, $2::timestamptz)",
     values: ["accepted note", "2099-01-01T00:00:00Z"],
@@ -578,9 +578,9 @@ test("PATCH backdating a representative is projected and rolled back if it split
     { id: "north", name: "Bridge Cafe", latitude: 25.0009, longitude: 121, created_at: "2026-01-02" },
     { id: "south", name: "Bridge Cafe", latitude: 24.9991, longitude: 121, created_at: "2026-01-03" },
   ];
-  const rows = [...venues(14), ...bridge];
-  assert.equal(consolidatedSavedPlaces(rows).length, 15);
-  assert.equal(consolidatedSavedPlaces(rows.map(row => row.id === "north" ? { ...row, created_at: "2025-01-01" } : row)).length, 16);
+  const rows = [...venues(49), ...bridge];
+  assert.equal(consolidatedSavedPlaces(rows).length, 50);
+  assert.equal(consolidatedSavedPlaces(rows.map(row => row.id === "north" ? { ...row, created_at: "2025-01-01" } : row)).length, 51);
   const db = new PlacePatchDatabase(rows);
   await assert.rejects(() => updateSavedPlaceWithinLimit(db as never, "owner", "north", {
     sql: "update places set created_at = least(created_at, $1::timestamptz)", values: ["2025-01-01"],
@@ -589,7 +589,7 @@ test("PATCH backdating a representative is projected and rolled back if it split
 });
 
 test("PATCH and POST contend on the same owner lock and admit only one final slot", async () => {
-  const db = new PlacePatchDatabase(duplicateCollection(14));
+  const db = new PlacePatchDatabase(duplicateCollection(49));
   async function post() {
     const client = await db.connect();
     try {
@@ -607,7 +607,7 @@ test("PATCH and POST contend on the same owner lock and admit only one final slo
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   const rejected = results.find(result => result.status === "rejected");
   assert.ok(rejected?.status === "rejected" && rejected.reason instanceof SavedPlaceLimitError);
-  assert.equal(consolidatedSavedPlaces(db.rows).length, 15);
+  assert.equal(consolidatedSavedPlaces(db.rows).length, 50);
   assert.equal(db.commits, 1);
   assert.equal(db.rollbacks, 1);
   assert.equal(db.releases, 2);
@@ -615,7 +615,7 @@ test("PATCH and POST contend on the same owner lock and admit only one final slo
 });
 
 test("PATCH update failures rollback and release rather than partially committing", async () => {
-  const db = new PlacePatchDatabase(duplicateCollection(14));
+  const db = new PlacePatchDatabase(duplicateCollection(49));
   const before = structuredClone(db.rows);
   db.failUpdate = true;
   await assert.rejects(() => updateSavedPlaceWithinLimit(db as never, "owner", "duplicate-row", renamePatch), /fixture update failure/);
@@ -672,8 +672,8 @@ function chronologyFixture(canonicalCount: number): PlacePatchDatabase {
 }
 
 for (const route of ["reuseCapture", "prepareCandidate", "reconcileSavedCandidates"] as const) {
-  test(`${route} chronology uses the production guard: split at 15 rolls back all provenance, 14 preserves backdate`, async () => {
-    for (const count of [14, 15]) {
+  test(`${route} chronology uses the production guard: split at 50 rolls back all provenance, 49 preserves backdate`, async () => {
+    for (const count of [49, 50]) {
       const db = chronologyFixture(count);
       const initial = structuredClone(db.rows);
       const client = await db.connect();
@@ -695,7 +695,7 @@ for (const route of ["reuseCapture", "prepareCandidate", "reconcileSavedCandidat
         } catch (error) { await client.query("rollback"); throw error; }
         finally { client.release(); }
       };
-      if (count === 15) {
+      if (count === 50) {
         await assert.rejects(mutate, SavedPlaceLimitError);
         assert.deepEqual(db.rows, initial, "source/candidate chronology and evidence must rollback with places");
         assert.equal(db.rollbacks, 1);
@@ -703,7 +703,7 @@ for (const route of ["reuseCapture", "prepareCandidate", "reconcileSavedCandidat
       } else {
         await mutate();
         assert.equal(db.rows.find(row => row.id === "north")?.created_at, "2025-01-01");
-        assert.equal(consolidatedSavedPlaces(db.rows.filter(row => !row.fixtureTable)).length, 15);
+        assert.equal(consolidatedSavedPlaces(db.rows.filter(row => !row.fixtureTable)).length, 50);
         assert.equal(db.commits, 1);
       }
       assert.equal(db.releases, 1);
@@ -734,7 +734,7 @@ test("candidate confirm PATCH uses the same growth refusal as place writes", () 
   );
   assert.match(server, /error instanceof SavedPlaceLimitError/);
   const error = new SavedPlaceLimitError();
-  assert.deepEqual(error.body, { error: "saved_place_limit", code: "over_free_limit", limit: 15 });
+  assert.deepEqual(error.body, { error: "saved_place_limit", code: "over_free_limit", limit: 50 });
   assert.equal(error.status, 403);
 });
 
@@ -772,15 +772,15 @@ test("canonical groups retain ordered representatives, membership and inherited 
   assert.equal(consolidatedSavedPlaces([{ ...first, google_place_id: "" }, alias])[0].google_place_id, "");
 });
 
-test("DELETE representative or alias removes the whole bridge venue at 15 without resurfacing siblings", async () => {
+test("DELETE representative or alias removes the whole bridge venue at 50 without resurfacing siblings", async () => {
   for (const target of ["middle", "north", "south"]) {
-    const db = chronologyFixture(15);
+    const db = chronologyFixture(50);
     db.rows = db.rows.filter(row => !row.fixtureTable);
-    assert.equal(consolidatedSavedPlaces(db.rows).length, 15);
+    assert.equal(consolidatedSavedPlaces(db.rows).length, 50);
     await deleteSavedPlaceGroup(db as never, "owner", target);
-    assert.equal(consolidatedSavedPlaces(db.rows).length, 14);
+    assert.equal(consolidatedSavedPlaces(db.rows).length, 49);
     assert.equal(db.rows.some(row => ["middle", "north", "south"].includes(String(row.id))), false);
-    assert.equal(db.rows.length, 14);
+    assert.equal(db.rows.length, 49);
     assert.equal(db.commits, 1);
     assert.equal(db.rollbacks, 0);
     assert.equal(db.releases, 1);
@@ -837,7 +837,7 @@ test("DELETE failure rolls back all tentative aliases and releases the connectio
 });
 
 test("DELETE serializes with POST and PATCH using the same owner lock and exposes the freed slot", async () => {
-  const db = new PlacePatchDatabase(duplicateCollection(15));
+  const db = new PlacePatchDatabase(duplicateCollection(50));
   const post = async () => {
     const client = await db.connect();
     try {
@@ -854,7 +854,7 @@ test("DELETE serializes with POST and PATCH using the same owner lock and expose
     post(),
     updateSavedPlaceWithinLimit(db as never, "owner", "place-1", { sql: "update places set note = $1", values: ["Preserved edit"] }),
   ]);
-  assert.equal(consolidatedSavedPlaces(db.rows).length, 15);
+  assert.equal(consolidatedSavedPlaces(db.rows).length, 50);
   assert.equal(db.rows.some(row => row.id === "place-0" || row.id === "duplicate-row"), false);
   assert.equal(db.rows.find(row => row.id === "place-1")?.note, "Preserved edit");
   assert.deepEqual(db.calls.filter(call => call.sql.includes("pg_advisory_xact_lock")).map(call => call.values), [["owner"], ["owner"], ["owner"]]);
@@ -864,7 +864,7 @@ test("DELETE serializes with POST and PATCH using the same owner lock and expose
 });
 
 test("legacy default row DELETE compensates a committed duplicate POST without deleting existing aliases", async () => {
-  const db = new PlacePatchDatabase(duplicateCollection(15));
+  const db = new PlacePatchDatabase(duplicateCollection(50));
   const original = structuredClone(db.rows);
   const incoming = { ...db.rows[0], id: "new-review-alias" };
   db.onQuery = (sql, values, working) => {
@@ -885,22 +885,22 @@ test("legacy default row DELETE compensates a committed duplicate POST without d
   // sends an unqualified DELETE for only the row created by that POST.
   await deleteSavedPlace(db as never, "owner", "new-review-alias");
   assert.deepEqual(db.rows, original);
-  assert.equal(consolidatedSavedPlaces(db.rows).length, 15);
+  assert.equal(consolidatedSavedPlaces(db.rows).length, 50);
   assert.deepEqual(db.calls.find(call => call.sql.startsWith("delete from places"))?.values, ["owner", ["new-review-alias"]]);
 });
 
 test("exact-row bridge deletion preserves Free cap without widening the requested deletion", async () => {
-  for (const count of [14, 15]) {
+  for (const count of [49, 50]) {
     const db = chronologyFixture(count);
     db.rows = db.rows.filter(row => !row.fixtureTable);
     const before = structuredClone(db.rows);
-    if (count === 15) {
+    if (count === 50) {
       await assert.rejects(() => deleteSavedPlace(db as never, "owner", "middle"), SavedPlaceLimitError);
       assert.deepEqual(db.rows, before);
       assert.equal(db.rollbacks, 1);
     } else {
       await deleteSavedPlace(db as never, "owner", "middle");
-      assert.equal(consolidatedSavedPlaces(db.rows).length, 15);
+      assert.equal(consolidatedSavedPlaces(db.rows).length, 50);
       assert.equal(db.rows.some(row => row.id === "middle"), false);
       assert.ok(db.rows.some(row => row.id === "north") && db.rows.some(row => row.id === "south"));
     }
@@ -908,10 +908,10 @@ test("exact-row bridge deletion preserves Free cap without widening the requeste
 });
 
 test("exact-row deletion permits Pro regrouping and no-growth legacy over-limit compensation", async () => {
-  const bridge = chronologyFixture(15).rows.filter(row => !row.fixtureTable);
+  const bridge = chronologyFixture(50).rows.filter(row => !row.fixtureTable);
   const pro = new PlacePatchDatabase(bridge, "pro");
   await deleteSavedPlace(pro as never, "owner", "middle");
-  assert.equal(consolidatedSavedPlaces(pro.rows).length, 16);
+  assert.equal(consolidatedSavedPlaces(pro.rows).length, 51);
   const legacy = new PlacePatchDatabase(duplicateCollection(110));
   await deleteSavedPlace(legacy as never, "owner", "duplicate-row");
   assert.equal(legacy.rows.length, 110);
@@ -937,7 +937,7 @@ test("delete scope defaults to legacy row, accepts explicit group and rejects un
 });
 
 test("legacy exact-row rollback serializes with POST and PATCH without freeing a canonical slot", async () => {
-  const db = new PlacePatchDatabase(duplicateCollection(15));
+  const db = new PlacePatchDatabase(duplicateCollection(50));
   const post = async () => {
     const client = await db.connect();
     try {
@@ -957,7 +957,7 @@ test("legacy exact-row rollback serializes with POST and PATCH without freeing a
   assert.ok(results[1].status === "rejected" && results[1].reason instanceof SavedPlaceLimitError);
   assert.equal(results[2].status, "fulfilled");
   assert.equal(db.rows.find(row => row.id === "place-0")?.note, "Still saved");
-  assert.equal(consolidatedSavedPlaces(db.rows).length, 15);
+  assert.equal(consolidatedSavedPlaces(db.rows).length, 50);
   assert.equal(db.releases, 3);
 });
 
@@ -1017,17 +1017,17 @@ async function executeCoercedInsert(
 
 const stringCoordinateInput = { ...venues(1)[0], id: "coerced-new", latitude: "26", longitude: "121" };
 
-test("reproduction: raw-coordinate precheck accepts 15 but database float conversion commits 16", async () => {
-  const db = coercedInsertDatabase(15);
+test("reproduction: raw-coordinate precheck accepts 50 but database float conversion commits 51", async () => {
+  const db = coercedInsertDatabase(50);
   assert.equal(savedPlacesMatch(db.rows[0], stringCoordinateInput), true, "raw strings fall back to matching name/address");
   const saved = await executeCoercedInsert(db, stringCoordinateInput, { legacyPrecheck: true });
   assert.equal(saved?.latitude, 26);
-  assert.equal(consolidatedSavedPlaces(db.rows).length, 16, "reproduces the old unsafe transaction before the actual-row guard");
+  assert.equal(consolidatedSavedPlaces(db.rows).length, 51, "reproduces the old unsafe transaction before the actual-row guard");
 });
 
-test("plain and receipt actual-row guards rollback coerced 16th and any tentative receipt event", async () => {
+test("plain and receipt actual-row guards rollback coerced 51st and any tentative receipt event", async () => {
   for (const receipt of [false, true]) {
-    const db = coercedInsertDatabase(15);
+    const db = coercedInsertDatabase(50);
     const original = structuredClone(db.rows);
     await assert.rejects(() => executeCoercedInsert(db, stringCoordinateInput, { receipt }), SavedPlaceLimitError);
     assert.deepEqual(db.rows, original);
@@ -1039,9 +1039,9 @@ test("plain and receipt actual-row guards rollback coerced 16th and any tentativ
   }
 });
 
-test("coerced coordinates preserve 14-to-15, true duplicates at 15 and Pro compatibility", async () => {
+test("coerced coordinates preserve 49-to-50, true duplicates at 50 and Pro compatibility", async () => {
   for (const receipt of [false, true]) {
-    for (const [count, tier, latitude, expected] of [[14, "free", "26", 15], [15, "free", "25", 15], [15, "pro", "26", 16]] as const) {
+    for (const [count, tier, latitude, expected] of [[49, "free", "26", 50], [50, "free", "25", 50], [50, "pro", "26", 51]] as const) {
       const db = coercedInsertDatabase(count, tier);
       const row = await executeCoercedInsert(db, { ...stringCoordinateInput, latitude }, { receipt });
       assert.equal(row?.latitude, Number(latitude));
@@ -1052,20 +1052,20 @@ test("coerced coordinates preserve 14-to-15, true duplicates at 15 and Pro compa
 });
 
 test("actual database no-op rows preserve same-id and receipt retries above the cap", async () => {
-  const db = coercedInsertDatabase(25);
+  const db = coercedInsertDatabase(60);
   const original = structuredClone(db.rows);
   const row = await executeCoercedInsert(db, { ...stringCoordinateInput, id: "place-0", name: "Ignored conflict update" });
   assert.equal(row?.name, original[0].name);
   assert.deepEqual(db.rows, original);
-  const receipts = coercedInsertDatabase(25);
+  const receipts = coercedInsertDatabase(60);
   receipts.rows[0].origin_shared_place_link_id = "receipt-link";
   const receipt = await executeCoercedInsert(receipts, { ...stringCoordinateInput, name: "Ignored receipt retry" }, { receipt: true });
   assert.equal(receipt?.id, "place-0");
-  assert.equal(consolidatedSavedPlaces(receipts.rows.filter(value => !value.fixtureTable)).length, 25);
+  assert.equal(consolidatedSavedPlaces(receipts.rows.filter(value => !value.fixtureTable)).length, 60);
 });
 
 test("coerced insert foreign-id conflict and invalid database input rollback and release", async () => {
-  const db = coercedInsertDatabase(15);
+  const db = coercedInsertDatabase(50);
   db.rows.push({ ...venues(1)[0], id: "foreign", user_id: "other" });
   const original = structuredClone(db.rows);
   assert.equal(await executeCoercedInsert(db, { ...stringCoordinateInput, id: "foreign" }), undefined);
@@ -1078,7 +1078,7 @@ test("coerced insert foreign-id conflict and invalid database input rollback and
 });
 
 test("concurrent coerced inserts share the owner lock and admit only one final slot", async () => {
-  const db = coercedInsertDatabase(14);
+  const db = coercedInsertDatabase(49);
   const results = await Promise.allSettled([
     executeCoercedInsert(db, stringCoordinateInput),
     executeCoercedInsert(db, { ...stringCoordinateInput, id: "second-coerced", latitude: "27" }),
@@ -1086,7 +1086,7 @@ test("concurrent coerced inserts share the owner lock and admit only one final s
   assert.equal(results.filter(value => value.status === "fulfilled").length, 1);
   const rejected = results.find(value => value.status === "rejected");
   assert.ok(rejected?.status === "rejected" && rejected.reason instanceof SavedPlaceLimitError);
-  assert.equal(consolidatedSavedPlaces(db.rows).length, 15);
+  assert.equal(consolidatedSavedPlaces(db.rows).length, 50);
   assert.equal(db.commits, 1);
   assert.equal(db.rollbacks, 1);
   assert.equal(db.releases, 2);

@@ -132,7 +132,7 @@ nonisolated struct SavvyClipPolicyConfig: Equatable, Sendable {
     let privacyURL: String
 
     static let `default` = SavvyClipPolicyConfig(
-        freeSavedPlaceLimit: 15,
+        freeSavedPlaceLimit: 50,
         freeTrialDays: 7,
         showsAutomaticLaunchPaywall: false,
         termsURL: "https://savvy.jeezlabs.io/terms",

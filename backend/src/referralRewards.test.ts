@@ -97,7 +97,7 @@ test("redeemReferralCode enforces valid code, no self-referral, one redemption p
   };
 
   const inviterSummary = await getReferralSummaryForUser(db as never, "did:privy:inviter");
-  assert.equal(inviterSummary.effectiveFreePlaceLimit, 15);
+  assert.equal(inviterSummary.effectiveFreePlaceLimit, 50);
   assert.equal(inviterSummary.effectiveFreeDailyAILimit, 10);
 
   // Self-referral rejected
@@ -116,7 +116,7 @@ test("redeemReferralCode enforces valid code, no self-referral, one redemption p
   for (let i = 1; i <= 6; i += 1) {
     const friendSummary = await redeemReferralCode(db as never, `did:privy:friend-${i}`, inviterSummary.code);
     assert.equal(friendSummary.hasRedeemed, true);
-    assert.equal(friendSummary.effectiveFreePlaceLimit, 25);
+    assert.equal(friendSummary.effectiveFreePlaceLimit, 60);
     assert.equal(friendSummary.effectiveFreeDailyAILimit, 12);
   }
 
@@ -129,7 +129,7 @@ test("redeemReferralCode enforces valid code, no self-referral, one redemption p
   const afterSix = await getReferralSummaryForUser(db as never, "did:privy:inviter");
   assert.equal(afterSix.invitedCount, 6);
   assert.equal(afterSix.creditedInvites, 5);
-  assert.equal(afterSix.effectiveFreePlaceLimit, 65);
+  assert.equal(afterSix.effectiveFreePlaceLimit, 100);
   assert.equal(afterSix.effectiveFreeDailyAILimit, 20);
 });
 
@@ -169,14 +169,14 @@ test("server.ts excludes /v0/referrals/me from public referral route, passes ref
     /deleteProfile: async \(\) => \{\s*await deleteReferralDataForUser\(pool, userId\);/,
   );
 
-  // Batch save honors referral-adjusted limit > 15
+  // Batch save honors referral-adjusted limit > 50
   const plan = planClipListSave({
-    items: [{ name: "Cafe 16", latitude: 25.03, longitude: 121.56 }],
+    items: [{ name: "Cafe 51", latitude: 25.03, longitude: 121.56 }],
     existingIdentities: [],
-    savedPlaceCount: 15,
-    limit: 25,
+    savedPlaceCount: 50,
+    limit: 60,
   });
   assert.equal(plan.newlySaved, 1);
   assert.equal(plan.overCap, 0);
-  assert.equal(plan.limit, 25);
+  assert.equal(plan.limit, 60);
 });

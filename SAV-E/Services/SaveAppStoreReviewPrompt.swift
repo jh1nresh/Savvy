@@ -30,14 +30,14 @@ nonisolated enum SaveAppStoreReviewDecision: Equatable, Sendable {
 ///
 /// Invariants:
 /// - Never prompt in Reviewer Demo or automated UI/unit test runs.
-/// - Require a real delight moment: `>= minimumConfirmedPlaces` (default `3`)
+/// - Require a real delight moment: `>= minimumConfirmedPlaces` (default `5`)
 ///   or a real visited stamp.
 /// - Prompt at most once per `CFBundleShortVersionString` **and** respect a
 ///   minimum cross-version cooldown (`cooldownDays`, default `60` days) so rapid
 ///   hotfix releases never nag the same user.
 /// - Fail closed on blank version strings or backwards clock skew (`now < lastPromptedAt`).
 nonisolated enum SaveAppStoreReviewPolicy {
-    static let minimumConfirmedPlaces = 3
+    static let minimumConfirmedPlaces = 5
     static let cooldownDays: TimeInterval = 60
     static let cooldownSeconds: TimeInterval = cooldownDays * 86_400
 

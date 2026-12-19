@@ -28,6 +28,9 @@ nonisolated enum SaveNearbyWakeupPolicy {
 
     /// Contextual opt-in threshold: never prompt on cold launch or with an empty map.
     static let minOptInSavedPlacesCount = 2
+    /// Milestone at which a one-time native iOS Alert invites the user to enable
+    /// on-device 200m nearby reminders (staggered before the 5-place App Store review prompt).
+    static let proactivePromptSavedPlacesCount = 3
 
     /// Anti-spam limits.
     static let minIntervalBetweenNotifications: TimeInterval = 4 * 3_600
@@ -59,6 +62,41 @@ nonisolated enum SaveNearbyWakeupPolicy {
 
     static func isOptInEligible(savedPlacesCount: Int) -> Bool {
         savedPlacesCount >= minOptInSavedPlacesCount
+    }
+
+    static func evaluateProactivePrompt(
+        savedPlacesCount: Int,
+        isEnabled: Bool,
+        hasResponded: Bool,
+        notificationAuthorizationStatus: UNAuthorizationStatus,
+        locationAuthorizationStatus: CLAuthorizationStatus,
+        isReviewerDemo: Bool = false,
+        isAutomatedTestRun: Bool = false,
+        requiredPlaces: Int = proactivePromptSavedPlacesCount
+    ) -> SaveNearbyWakeupProactivePromptDecision {
+        if isReviewerDemo {
+            return .ineligibleReviewerDemo
+        }
+        if isAutomatedTestRun {
+            return .ineligibleAutomatedTest
+        }
+        if isEnabled {
+            return .ineligibleAlreadyEnabled
+        }
+        if hasResponded {
+            return .ineligibleAlreadyResponded
+        }
+        let threshold = max(minOptInSavedPlacesCount, requiredPlaces)
+        guard savedPlacesCount >= threshold else {
+            return .ineligibleBelowMilestone(requiredPlaces: threshold)
+        }
+        if notificationAuthorizationStatus == .denied {
+            return .ineligibleNotificationsDenied
+        }
+        if locationAuthorizationStatus == .denied || locationAuthorizationStatus == .restricted {
+            return .ineligibleLocationDenied
+        }
+        return .eligible
     }
 
     static func hasValidCoordinate(latitude: Double, longitude: Double) -> Bool {
@@ -97,6 +135,21 @@ nonisolated enum SaveNearbyWakeupPolicy {
         }
         return trimmed
     }
+}
+
+// MARK: - Proactive Prompt Decision
+
+nonisolated enum SaveNearbyWakeupProactivePromptDecision: Equatable, Sendable {
+    case eligible
+    case ineligibleReviewerDemo
+    case ineligibleAutomatedTest
+    case ineligibleAlreadyEnabled
+    case ineligibleAlreadyResponded
+    case ineligibleBelowMilestone(requiredPlaces: Int)
+    case ineligibleNotificationsDenied
+    case ineligibleLocationDenied
+    case deferredUntilChromeClears
+    case noPendingPrompt
 }
 
 // MARK: - Notification Deep-Link Payload
@@ -1193,6 +1246,46 @@ nonisolated enum SaveNearbyWakeupCopy {
             korean: "iOS 설정 열기"
         )
     }
+
+    static func proactivePromptTitle(language: AppLanguage) -> String {
+        language.localized(
+            english: "Remind you near saved spots?",
+            traditionalChinese: "路過收藏地點時提醒你？",
+            simplifiedChinese: "路过收藏地点时提醒你？",
+            japanese: "保存スポットの近くで通知しますか？",
+            korean: "저장한 장소 근처에서 알려드릴까요?"
+        )
+    }
+
+    static func proactivePromptMessage(language: AppLanguage) -> String {
+        language.localized(
+            english: "Get a gentle heads-up when an open saved place is within 200m (max 2/day). Checked on-device only — background location is never uploaded.",
+            traditionalChinese: "路過 200m 內營業中的收藏地點時提醒你（每日最多 2 則）。僅在本機比對，絕不上傳背景定位。",
+            simplifiedChinese: "路过 200m 内营业中的收藏地点时提醒你（每日最多 2 条）。仅在本机比对，绝不上传后台定位。",
+            japanese: "200m以内に営業中の保存スポットがある時に通知します（1日最大2回）。端末内のみで判定し、位置情報は送信しません。",
+            korean: "200m 이내 영업 중인 저장 장소를 지날 때 알려드려요(하루 최대 2회). 기기 내에서만 확인하며 위치 정보는 전송되지 않아요."
+        )
+    }
+
+    static func proactivePromptEnableButton(language: AppLanguage) -> String {
+        language.localized(
+            english: "Turn On Reminders",
+            traditionalChinese: "開啟提醒",
+            simplifiedChinese: "开启提醒",
+            japanese: "通知をオンにする",
+            korean: "알림 켜기"
+        )
+    }
+
+    static func proactivePromptDismissButton(language: AppLanguage) -> String {
+        language.localized(
+            english: "Not Now",
+            traditionalChinese: "先不用",
+            simplifiedChinese: "暂不",
+            japanese: "今はしない",
+            korean: "나중에"
+        )
+    }
 }
 
 // MARK: - CLLocationManager Coordinator
@@ -1203,12 +1296,14 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
     nonisolated static let enabledDefaultsKey = "savvy.nearbyWakeup.enabled.v1"
     nonisolated static let radiusDefaultsKey = "savvy.nearbyWakeup.radiusMeters.v1"
+    nonisolated static let proactivePromptRespondedDefaultsKey = "savvy.nearbyWakeup.proactivePromptResponded.v1"
 
     @Published private(set) var isEnabled: Bool
     @Published private(set) var monitoredPlaceCount: Int = 0
     @Published private(set) var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @Published private(set) var blockedByDeniedNotifications: Bool = false
     @Published private(set) var pendingOpenedPlaceID: UUID?
+    @Published private(set) var isProactivePromptPresented: Bool = false
 
     private let userDefaults: UserDefaults
     private let stateMachine: SaveNearbyWakeupStateMachine
@@ -1219,12 +1314,24 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
     private let nowProvider: () -> Date
     private let calendarProvider: () -> Calendar
     private let languageProvider: () -> AppLanguage
+    private let automatedTestProvider: () -> Bool
+    private let locationAuthorizationStatusProvider: () -> CLAuthorizationStatus
 
     private var cachedPlacesByID: [UUID: Place] = [:]
     private var cachedGeoPoints: [SaveNearbyWakeupGeoPoint] = []
     private var lastAnchorCoordinate: CLLocationCoordinate2D?
     private var activeOwnerID: String?
     private var optInGeneration: UInt64 = 0
+    private var pendingProactivePromptSavedCount: Int?
+    private var isEvaluatingProactivePrompt = false
+
+    var hasRespondedToProactivePrompt: Bool {
+        userDefaults.bool(forKey: Self.proactivePromptRespondedDefaultsKey)
+    }
+
+    var hasPendingProactivePrompt: Bool {
+        pendingProactivePromptSavedCount != nil
+    }
 
     var fenceRadiusMeters: CLLocationDistance {
         get {
@@ -1264,7 +1371,16 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         notificationScheduler: any SaveWakeupNotificationScheduling,
         nowProvider: @escaping () -> Date = Date.init,
         calendarProvider: @escaping () -> Calendar = { .current },
-        languageProvider: @escaping () -> AppLanguage = { SaveNearbyWakeupManager.resolveCurrentLanguage() }
+        languageProvider: @escaping () -> AppLanguage = { SaveNearbyWakeupManager.resolveCurrentLanguage() },
+        automatedTestProvider: @escaping () -> Bool = {
+            let args = ProcessInfo.processInfo.arguments
+            let env = ProcessInfo.processInfo.environment
+            return args.contains(where: { $0.hasPrefix("--uitest") })
+                || env["XCTestConfigurationFilePath"] != nil
+        },
+        locationAuthorizationStatusProvider: @escaping () -> CLAuthorizationStatus = {
+            LocationService.shared.authorizationStatus
+        }
     ) {
         self.userDefaults = userDefaults
         self.stateMachine = SaveNearbyWakeupStateMachine(store: stateStore)
@@ -1275,6 +1391,8 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         self.nowProvider = nowProvider
         self.calendarProvider = calendarProvider
         self.languageProvider = languageProvider
+        self.automatedTestProvider = automatedTestProvider
+        self.locationAuthorizationStatusProvider = locationAuthorizationStatusProvider
         self.isEnabled = userDefaults.bool(forKey: Self.enabledDefaultsKey)
         super.init()
         locationManager?.delegate = self
@@ -1314,6 +1432,9 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         if !enabled {
             isEnabled = false
             blockedByDeniedNotifications = false
+            pendingProactivePromptSavedCount = nil
+            isProactivePromptPresented = false
+            userDefaults.set(true, forKey: Self.proactivePromptRespondedDefaultsKey)
             userDefaults.set(false, forKey: Self.enabledDefaultsKey)
             stopAllMonitoring()
             return false
@@ -1325,6 +1446,10 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
             userDefaults.set(false, forKey: Self.enabledDefaultsKey)
             return false
         }
+
+        pendingProactivePromptSavedCount = nil
+        isProactivePromptPresented = false
+        userDefaults.set(true, forKey: Self.proactivePromptRespondedDefaultsKey)
 
         if let ownerID {
             activeOwnerID = ownerID
@@ -1353,6 +1478,95 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         userDefaults.set(true, forKey: Self.enabledDefaultsKey)
         syncMonitoredPlaces(places, ownerID: ownerID, anchorLocation: currentLocation)
         return true
+    }
+
+    // MARK: - Proactive 3-Place Alert Prompt
+
+    @discardableResult
+    func queueProactivePromptIfEligible(
+        savedPlacesCount: Int,
+        isReviewerDemo: Bool = false
+    ) -> SaveNearbyWakeupProactivePromptDecision {
+        let decision = SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+            savedPlacesCount: savedPlacesCount,
+            isEnabled: isEnabled,
+            hasResponded: hasRespondedToProactivePrompt,
+            notificationAuthorizationStatus: notificationAuthorizationStatus,
+            locationAuthorizationStatus: locationAuthorizationStatusProvider(),
+            isReviewerDemo: isReviewerDemo,
+            isAutomatedTestRun: automatedTestProvider()
+        )
+        if decision == .eligible {
+            pendingProactivePromptSavedCount = max(pendingProactivePromptSavedCount ?? 0, savedPlacesCount)
+        }
+        return decision
+    }
+
+    @discardableResult
+    func presentPendingProactivePromptIfReady(
+        savedPlacesCount: Int,
+        isReviewerDemo: Bool = false,
+        canPresentNow: () -> Bool
+    ) async -> SaveNearbyWakeupProactivePromptDecision {
+        guard pendingProactivePromptSavedCount != nil else {
+            return .noPendingPrompt
+        }
+        guard !isProactivePromptPresented, !isEvaluatingProactivePrompt, canPresentNow() else {
+            return .deferredUntilChromeClears
+        }
+
+        let startGeneration = optInGeneration
+        isEvaluatingProactivePrompt = true
+        defer { isEvaluatingProactivePrompt = false }
+
+        await refreshNotificationAuthorizationStatus()
+
+        guard startGeneration == optInGeneration,
+              pendingProactivePromptSavedCount != nil,
+              !isProactivePromptPresented else {
+            return hasRespondedToProactivePrompt ? .ineligibleAlreadyResponded : .noPendingPrompt
+        }
+        guard canPresentNow() else {
+            return .deferredUntilChromeClears
+        }
+
+        let decision = SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+            savedPlacesCount: savedPlacesCount,
+            isEnabled: isEnabled,
+            hasResponded: hasRespondedToProactivePrompt,
+            notificationAuthorizationStatus: notificationAuthorizationStatus,
+            locationAuthorizationStatus: locationAuthorizationStatusProvider(),
+            isReviewerDemo: isReviewerDemo,
+            isAutomatedTestRun: automatedTestProvider()
+        )
+        pendingProactivePromptSavedCount = nil
+        if decision == .eligible {
+            isProactivePromptPresented = true
+        }
+        return decision
+    }
+
+    func dismissProactivePrompt() {
+        isProactivePromptPresented = false
+        pendingProactivePromptSavedCount = nil
+        userDefaults.set(true, forKey: Self.proactivePromptRespondedDefaultsKey)
+    }
+
+    @discardableResult
+    func acceptProactivePrompt(
+        places: [Place],
+        ownerID: String? = nil,
+        currentLocation: CLLocation? = nil
+    ) async -> Bool {
+        isProactivePromptPresented = false
+        pendingProactivePromptSavedCount = nil
+        userDefaults.set(true, forKey: Self.proactivePromptRespondedDefaultsKey)
+        return await setEnabled(
+            true,
+            places: places,
+            ownerID: ownerID,
+            currentLocation: currentLocation
+        )
     }
 
     // MARK: - Sync & Fence Rotation
@@ -1399,6 +1613,8 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
         pendingOpenedPlaceID = nil
         blockedByDeniedNotifications = false
+        pendingProactivePromptSavedCount = nil
+        isProactivePromptPresented = false
         cachedPlacesByID = [:]
         cachedGeoPoints = []
         lastAnchorCoordinate = nil

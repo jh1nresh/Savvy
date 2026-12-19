@@ -27,7 +27,7 @@ final class SaveAppStoreReviewPromptTests: XCTestCase {
     func testConfirmedMapStampRequiresMilestoneBoundary() {
         let baseDate = Date(timeIntervalSince1970: 1_797_000_000)
 
-        for count in [-5, -1, 0, 1, 2] {
+        for count in [-5, -1, 0, 1, 2, 3, 4] {
             let decision = SaveAppStoreReviewPolicy.evaluate(
                 trigger: .confirmedMapStamp(totalConfirmedPlaces: count),
                 currentVersion: "1.0.1",
@@ -42,7 +42,14 @@ final class SaveAppStoreReviewPromptTests: XCTestCase {
             )
         }
 
-        for count in [3, 4, 15, 100] {
+        XCTAssertEqual(SaveAppStoreReviewPolicy.minimumConfirmedPlaces, 5)
+        XCTAssertLessThan(
+            SaveNearbyWakeupPolicy.proactivePromptSavedPlacesCount,
+            SaveAppStoreReviewPolicy.minimumConfirmedPlaces,
+            "3-place nearby wakeup alert must be staggered before the 5-place App Store review prompt"
+        )
+
+        for count in [5, 6, 15, 100] {
             let decision = SaveAppStoreReviewPolicy.evaluate(
                 trigger: .confirmedMapStamp(totalConfirmedPlaces: count),
                 currentVersion: "1.0.1",

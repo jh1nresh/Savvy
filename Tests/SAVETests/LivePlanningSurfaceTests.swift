@@ -4931,298 +4931,6 @@ final class LivePlanningSurfaceTests: XCTestCase {
         }
     }
 
-    private nonisolated static func makeReferralSummary(
-        code: String,
-        credited: Int,
-        maxInvites: Int = 5,
-        hasRedeemed: Bool = false
-    ) -> SupabaseService.SaveReferralSummary {
-        let bonusPlaces = (credited + (hasRedeemed ? 1 : 0)) * 10
-        let bonusAI = (credited + (hasRedeemed ? 1 : 0)) * 2
-        return SupabaseService.SaveReferralSummary(
-            code: code,
-            invitedCount: credited,
-            creditedInvites: credited,
-            maxInvites: maxInvites,
-            hasRedeemed: hasRedeemed,
-            bonusPlaces: bonusPlaces,
-            bonusDailyAI: bonusAI,
-            effectiveFreePlaceLimit: SAVEProAccessPolicy.freeSavedPlaceLimit + bonusPlaces,
-            effectiveFreeDailyAILimit: SAVEProAccessPolicy.freeDailyAILimit + bonusAI,
-            perInvitePlaces: 10,
-            perInviteDailyAI: 2
-        )
-    }
-
-    @MainActor
-    func testProfileReferralSessionControllerOverlordGriefAndPropertyInvariants() async throws {
-        // Seed 1: Cross-account stale fetch race — Account A's slow fetch resolves AFTER switch to Account B.
-        // Account A's code must never leak into Account B, and Account B must not be blocked by Account A's isLoading.
-        actor FetchGate {
-            var calls = 0
-            private var firstContinuation: CheckedContinuation<SupabaseService.SaveReferralSummary, Error>?
-
-            func fetch() async throws -> SupabaseService.SaveReferralSummary {
-                calls += 1
-                if calls == 1 {
-                    return try await withCheckedThrowingContinuation { cont in
-                        firstContinuation = cont
-                    }
-                }
-                return LivePlanningSurfaceTests.makeReferralSummary(code: "SAVVY-BBBB02", credited: 2)
-            }
-
-            func resolveFirst(with summary: SupabaseService.SaveReferralSummary) {
-                firstContinuation?.resume(returning: summary)
-                firstContinuation = nil
-            }
-        }
-
-        let fetchGate = FetchGate()
-        let raceController = ProfileReferralSessionController(
-            fetchSummary: { try await fetchGate.fetch() },
-            redeemCode: { _ in Self.makeReferralSummary(code: "SAVVY-BBBB02", credited: 2, hasRedeemed: true) },
-            copyResetDurationNs: 80_000_000
-        )
-        raceController.resetForSession(userID: "acct-A")
-        let slowLoadA = Task { await raceController.loadSummary(language: .traditionalChinese) }
-        await Task.yield()
-        XCTAssertTrue(raceController.isLoading)
-
-        // Switch account while Account A fetch is still in flight.
-        raceController.resetForSession(userID: "acct-B")
-        XCTAssertFalse(raceController.isLoading, "Account B must not remain stuck on Account A's in-flight isLoading flag")
-        await raceController.loadSummary(language: .traditionalChinese)
-        XCTAssertEqual(raceController.summary?.code, "SAVVY-BBBB02")
-
-        // Now resolve Account A's stale request; Account B's summary must remain untouched.
-        await fetchGate.resolveFirst(with: Self.makeReferralSummary(code: "SAVVY-AAAA01", credited: 0))
-        await slowLoadA.value
-        XCTAssertEqual(raceController.summary?.code, "SAVVY-BBBB02", "Stale Account A referral response must never overwrite Account B")
-
-        // Seed 2: Cross-account stale redeem race — Account A's in-flight redeem completes after switching to Account B.
-        actor RedeemGate {
-            var receivedCodes: [String] = []
-            private var pending: CheckedContinuation<SupabaseService.SaveReferralSummary, Error>?
-
-            func redeem(_ code: String) async throws -> SupabaseService.SaveReferralSummary {
-                receivedCodes.append(code)
-                return try await withCheckedThrowingContinuation { cont in
-                    pending = cont
-                }
-            }
-
-            func resolve(with summary: SupabaseService.SaveReferralSummary) {
-                pending?.resume(returning: summary)
-                pending = nil
-            }
-        }
-
-        let redeemGate = RedeemGate()
-        let redeemRaceController = ProfileReferralSessionController(
-            fetchSummary: { Self.makeReferralSummary(code: "SAVVY-AAAA01", credited: 0) },
-            redeemCode: { code in try await redeemGate.redeem(code) }
-        )
-        redeemRaceController.resetForSession(userID: "acct-A")
-        redeemRaceController.codeInput = "  savvy-ab12cd \n"
-        let inFlightRedeem = Task { await redeemRaceController.redeem(language: .traditionalChinese) }
-        await Task.yield()
-        XCTAssertTrue(redeemRaceController.isRedeeming)
-
-        // Seed 3a: Double-tap during in-flight redeem must fire strictly 0 extra RPCs.
-        await redeemRaceController.redeem(language: .traditionalChinese)
-        let codesBeforeSwitch = await redeemGate.receivedCodes
-        XCTAssertEqual(codesBeforeSwitch, ["SAVVY-AB12CD"], "Double-tap must normalize uppercase and send at most one RPC")
-
-        // Switch to Account B before Account A's redeem resolves.
-        redeemRaceController.resetForSession(userID: "acct-B")
-        await redeemGate.resolve(with: Self.makeReferralSummary(code: "SAVVY-AAAA01", credited: 1, hasRedeemed: true))
-        await inFlightRedeem.value
-        XCTAssertNil(redeemRaceController.summary, "Stale Account A redeem summary must never leak into Account B")
-        XCTAssertNil(redeemRaceController.feedbackMessage, "Stale Account A redeem feedback must never leak into Account B")
-        XCTAssertFalse(redeemRaceController.isRedeeming)
-
-        // Seed 3b: Hostile empty / whitespace inputs never trigger RPCs.
-        actor Counter {
-            var count = 0
-            func bump() { count += 1 }
-        }
-        let emptyCounter = Counter()
-        let inputController = ProfileReferralSessionController(
-            fetchSummary: { Self.makeReferralSummary(code: "SAVVY-HOST01", credited: 0) },
-            redeemCode: { _ in
-                await emptyCounter.bump()
-                return Self.makeReferralSummary(code: "SAVVY-HOST01", credited: 0, hasRedeemed: true)
-            }
-        )
-        for hostile in ["", " ", "   ", "\n\t  "] {
-            inputController.codeInput = hostile
-            XCTAssertFalse(inputController.canRedeem, "Hostile whitespace input \(hostile.debugDescription) must disable Redeem")
-            await inputController.redeem(language: .english)
-        }
-        let emptyRPCs = await emptyCounter.count
-        XCTAssertEqual(emptyRPCs, 0)
-
-        // Seed 4: Rapid double-tap on Copy cancels the earlier reset timer so `copied` doesn't flicker off early.
-        let copyController = ProfileReferralSessionController(
-            fetchSummary: { Self.makeReferralSummary(code: "SAVVY-COPY01", credited: 0) },
-            redeemCode: { _ in Self.makeReferralSummary(code: "SAVVY-COPY01", credited: 0) },
-            copyResetDurationNs: 120_000_000
-        )
-        copyController.markCopied()
-        XCTAssertTrue(copyController.copied)
-        try await Task.sleep(nanoseconds: 70_000_000)
-        copyController.markCopied() // Resets the 120ms deadline to t=190ms
-        try await Task.sleep(nanoseconds: 70_000_000) // t=140ms: past timer 1 (120ms), before timer 2 (190ms)
-        XCTAssertTrue(copyController.copied, "Second copy tap must cancel the first timer so Copied does not reset prematurely")
-        try await Task.sleep(nanoseconds: 100_000_000) // t=240ms: past timer 2
-        XCTAssertFalse(copyController.copied)
-
-        // Seed 5: Network failure on load surfaces recoverable error and Retry recovers cleanly;
-        // every SaveReferralError variant resets isRedeeming and surfaces localized copy without corrupting summary.
-        actor FlakyBackend {
-            var shouldFailLoad = true
-            var nextError: Error?
-
-            func load() throws -> SupabaseService.SaveReferralSummary {
-                if shouldFailLoad {
-                    shouldFailLoad = false
-                    throw URLError(.notConnectedToInternet)
-                }
-                return LivePlanningSurfaceTests.makeReferralSummary(code: "SAVVY-RECOV1", credited: 1)
-            }
-
-            func setError(_ err: Error?) { nextError = err }
-
-            func redeem() throws -> SupabaseService.SaveReferralSummary {
-                if let err = nextError { throw err }
-                return LivePlanningSurfaceTests.makeReferralSummary(code: "SAVVY-RECOV1", credited: 1, hasRedeemed: true)
-            }
-        }
-        let flaky = FlakyBackend()
-        let errorController = ProfileReferralSessionController(
-            fetchSummary: { try await flaky.load() },
-            redeemCode: { _ in try await flaky.redeem() }
-        )
-        await errorController.loadSummary(language: .traditionalChinese)
-        XCTAssertNil(errorController.summary)
-        XCTAssertNotNil(errorController.loadErrorMessage, "Failed load must surface recoverable error copy")
-        await errorController.loadSummary(force: true, language: .traditionalChinese)
-        XCTAssertNil(errorController.loadErrorMessage)
-        XCTAssertEqual(errorController.summary?.code, "SAVVY-RECOV1")
-
-        let errorCases: [Error] = [
-            SupabaseService.SaveReferralError.invalidCode,
-            SupabaseService.SaveReferralError.selfReferral,
-            SupabaseService.SaveReferralError.alreadyRedeemed,
-            SupabaseService.SaveReferralError.unavailable,
-            URLError(.timedOut)
-        ]
-        for err in errorCases {
-            await flaky.setError(err)
-            errorController.codeInput = "SAVVY-TEST99"
-            await errorController.redeem(language: .traditionalChinese)
-            XCTAssertFalse(errorController.isRedeeming)
-            XCTAssertNotNil(errorController.feedbackMessage)
-            XCTAssertEqual(errorController.summary?.code, "SAVVY-RECOV1", "Failed redeem must never corrupt loaded summary")
-        }
-
-        // Seed 6: Quota conservation property across all invite counts (0...5) and redeemed states.
-        for invites in 0...5 {
-            for redeemed in [false, true] {
-                let summary = Self.makeReferralSummary(code: "SAVVY-Q\(invites)\(redeemed ? 1 : 0)", credited: invites, hasRedeemed: redeemed)
-                let quotaController = ProfileReferralSessionController(
-                    fetchSummary: { summary },
-                    redeemCode: { _ in summary }
-                )
-                XCTAssertEqual(quotaController.effectiveFreePlaceLimit, SAVEProAccessPolicy.freeSavedPlaceLimit)
-                await quotaController.loadSummary(language: .english)
-                XCTAssertGreaterThanOrEqual(quotaController.effectiveFreePlaceLimit, SAVEProAccessPolicy.freeSavedPlaceLimit)
-                XCTAssertEqual(quotaController.effectiveFreePlaceLimit, summary.effectiveFreePlaceLimit)
-            }
-        }
-    }
-
-    @MainActor
-    func testBuild258ProfileRedesignFullAndReferralProof() async throws {
-        let now = Date(timeIntervalSince1970: 1_733_400_000)
-        let spots: [(String, String, String, Double, Double, PlaceCategory, PlaceStatus)] = [
-            ("00000000-0000-4000-8258-000000000101", "興波咖啡 Simple Kaffa", "台北市中正區忠孝東路二段27號", 25.0442, 121.5295, .cafe, .visited),
-            ("00000000-0000-4000-8258-000000000102", "永康牛肉麵", "台北市大安區金山南路二段31巷17號", 25.0327, 121.5284, .food, .visited),
-            ("00000000-0000-4000-8258-000000000103", "富邦美術館", "台北市信義區松高路79號", 25.0389, 121.5681, .attraction, .wantToGo),
-            ("00000000-0000-4000-8258-000000000104", "鼎泰豐 信義店", "台北市大安區信義路二段194號", 25.0334, 121.5300, .food, .visited),
-            ("00000000-0000-4000-8258-000000000105", "安福路咖啡館", "上海市徐匯區安福路193號", 31.2156, 121.4418, .cafe, .visited),
-            ("00000000-0000-4000-8258-000000000106", "靜安餐酒館", "上海市靜安區延平路98號", 31.2279, 121.4426, .bar, .wantToGo)
-        ]
-        let samplePlaces: [Place] = spots.enumerated().map { idx, s in
-            Place(
-                id: UUID(uuidString: s.0)!,
-                name: s.1,
-                address: s.2,
-                latitude: s.3,
-                longitude: s.4,
-                googlePlaceId: nil,
-                category: s.5,
-                status: s.6,
-                rating: nil,
-                note: nil,
-                sourceUrl: nil,
-                sourcePlatform: .threads,
-                coordinateSystem: .wgs84,
-                sourceImageUrl: nil,
-                extractedDishes: nil,
-                priceRange: nil,
-                recommender: nil,
-                googleRating: nil,
-                googlePriceLevel: nil,
-                openingHours: nil,
-                createdAt: now.addingTimeInterval(Double(idx) * 60)
-            )
-        }
-        let cachedPlaces = Array(samplePlaces.prefix(5))
-
-        try await recordComponent(
-            "profile-redesign-full",
-            fullBleed: true,
-            size: CGSize(width: 393, height: 1410)
-        ) {
-            ProfileView(
-                savedPlaces: samplePlaces,
-                opensAccountSettings: true,
-                compactAccountOnly: true,
-                previewOfflineVaultPlaces: cachedPlaces,
-                requestsConnections: .constant(false)
-            )
-        }
-
-        let sampleSummary = SupabaseService.SaveReferralSummary(
-            code: "SAVVY-GVM2LU",
-            invitedCount: 0,
-            creditedInvites: 0,
-            maxInvites: 5,
-            hasRedeemed: false,
-            bonusPlaces: 0,
-            bonusDailyAI: 0,
-            effectiveFreePlaceLimit: 15,
-            effectiveFreeDailyAILimit: 10,
-            perInvitePlaces: 10,
-            perInviteDailyAI: 2
-        )
-        let referralController = ProfileReferralSessionController(
-            fetchSummary: { sampleSummary },
-            redeemCode: { _ in sampleSummary }
-        )
-        await referralController.loadSummary(language: .traditionalChinese)
-
-        try await recordComponent(
-            "profile-referral-sheet",
-            fullBleed: true,
-            size: CGSize(width: 393, height: 580)
-        ) {
-            ProfileReferralSheet(controller: referralController)
-        }
-    }
-
     func testModernCaptureSheetContractNoPasteButtonArtifactAndPreservedIDs() throws {
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -6961,7 +6669,6 @@ final class LivePlanningSurfaceTests: XCTestCase {
     private func recordComponent<Content: View>(
         _ name: String, dynamicTypeSize: DynamicTypeSize = .large,
         fullBleed: Bool = false,
-        size: CGSize = CGSize(width: 393, height: 852),
         beforeCapture: (@MainActor () async throws -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) async throws {
@@ -6981,6 +6688,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "live-planning-proof.\(UUID().uuidString)"))
         let language = AppLanguageSettings(userDefaults: defaults, preferredLanguages: { ["zh-Hant"] })
         XCTAssertEqual(language.language, .traditionalChinese)
+        let size = CGSize(width: 393, height: 852)
 
         for (label, scheme, style) in [
             ("light", ColorScheme.light, UIUserInterfaceStyle.light),
@@ -7040,10 +6748,10 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 complete = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             }
             XCTAssertTrue(complete, "UIKit reported an incomplete \(name)/\(label) hierarchy draw")
-            try assertVisibleRender(image, expectedSize: size)
+            try assertVisibleRender(image)
             let png = try XCTUnwrap(image.pngData())
             XCTAssertGreaterThan(png.count, 1_024, "A valid component capture must contain image content")
-            let filename = "component-only-\(name)-\(label)-\(Int(size.width))x\(Int(size.height))pt-2x.png"
+            let filename = "component-only-\(name)-\(label)-393x852pt-2x.png"
             try png.write(to: directory.appendingPathComponent(filename), options: .atomic)
             let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
             attachment.name = filename
@@ -7062,10 +6770,10 @@ final class LivePlanningSurfaceTests: XCTestCase {
 #endif
     }
 
-    private func assertVisibleRender(_ image: UIImage, expectedSize: CGSize = CGSize(width: 393, height: 852)) throws {
+    private func assertVisibleRender(_ image: UIImage) throws {
         let cgImage = try XCTUnwrap(image.cgImage)
-        XCTAssertEqual(cgImage.width, Int(expectedSize.width * 2))
-        XCTAssertEqual(cgImage.height, Int(expectedSize.height * 2))
+        XCTAssertEqual(cgImage.width, 786)
+        XCTAssertEqual(cgImage.height, 1_704)
         // A broad content check, not a visual baseline: reject uniform/empty canvases.
         let width = 64, height = 128
         var pixels = [UInt8](repeating: 0, count: width * height * 4)

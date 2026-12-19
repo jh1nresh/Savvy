@@ -238,11 +238,231 @@ struct SavvySignOutConfirmationOverlay: View {
 }
 
 private extension View {
+    func profileCardSurface() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .background(ProfileEditsPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(ProfileEditsPalette.hairline, lineWidth: 0.5))
+    }
+
     func compactProfileCard() -> some View {
-        padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ProfileEditsPalette.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(ProfileEditsPalette.hairline, lineWidth: 1))
+        padding(16).profileCardSurface()
+    }
+
+    func compactGroupedListCard() -> some View {
+        padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .profileCardSurface()
+    }
+}
+
+private struct CompactProfileToggleRow<ToggleContent: View>: View {
+    let icon: String
+    let title: String
+    let detail: String
+    @ViewBuilder let toggle: () -> ToggleContent
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(ProfileEditsPalette.ink)
+                .frame(width: 24, height: 24, alignment: .center)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ProfileEditsPalette.ink)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(ProfileEditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            toggle()
+        }
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+    }
+}
+
+/// Fenced referral state machine enforcing single-flight guards, generation-based account-switch
+/// isolation, cancellable copy feedback timers, and recoverable load/redeem errors.
+@MainActor
+final class ProfileReferralSessionController: ObservableObject {
+    @Published private(set) var summary: SupabaseService.SaveReferralSummary?
+    @Published private(set) var isLoading = false
+    @Published private(set) var loadErrorMessage: String?
+    @Published var codeInput = ""
+    @Published private(set) var isRedeeming = false
+    @Published private(set) var feedbackMessage: String?
+    @Published private(set) var copied = false
+
+    private var ownerUserID: String?
+    private var sessionGeneration = 0
+    private var copyResetTask: Task<Void, Never>?
+
+    private let fetchSummary: @Sendable () async throws -> SupabaseService.SaveReferralSummary
+    private let redeemCode: @Sendable (String) async throws -> SupabaseService.SaveReferralSummary
+    private let copyResetDurationNs: UInt64
+
+    init(
+        fetchSummary: @escaping @Sendable () async throws -> SupabaseService.SaveReferralSummary = {
+            try await SupabaseService.shared.fetchReferralSummary()
+        },
+        redeemCode: @escaping @Sendable (String) async throws -> SupabaseService.SaveReferralSummary = { code in
+            try await SupabaseService.shared.redeemReferralCode(code)
+        },
+        copyResetDurationNs: UInt64 = 1_500_000_000
+    ) {
+        self.fetchSummary = fetchSummary
+        self.redeemCode = redeemCode
+        self.copyResetDurationNs = copyResetDurationNs
+    }
+
+    var effectiveFreePlaceLimit: Int {
+        max(
+            SAVEProAccessPolicy.freeSavedPlaceLimit,
+            summary?.effectiveFreePlaceLimit ?? SAVEProAccessPolicy.freeSavedPlaceLimit
+        )
+    }
+
+    var normalizedInputCode: String {
+        codeInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    var canRedeem: Bool {
+        !isRedeeming && !normalizedInputCode.isEmpty
+    }
+
+    func resetForSession(userID: String?) {
+        sessionGeneration += 1
+        ownerUserID = userID
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        summary = nil
+        isLoading = false
+        loadErrorMessage = nil
+        codeInput = ""
+        isRedeeming = false
+        feedbackMessage = nil
+        copied = false
+    }
+
+    func cancelTimers() {
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        copied = false
+    }
+
+    func markCopied() {
+        copyResetTask?.cancel()
+        copied = true
+        let generation = sessionGeneration
+        let durationNs = copyResetDurationNs
+        copyResetTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: durationNs)
+            } catch {
+                return
+            }
+            guard let self, self.sessionGeneration == generation else { return }
+            self.copied = false
+            self.copyResetTask = nil
+        }
+    }
+
+    func loadSummary(force: Bool = false, language: AppLanguage) async {
+        guard (force || summary == nil), !isLoading else { return }
+        let generation = sessionGeneration
+        let expectedOwner = ownerUserID
+        isLoading = true
+        loadErrorMessage = nil
+        do {
+            let loaded = try await fetchSummary()
+            guard sessionGeneration == generation, ownerUserID == expectedOwner else { return }
+            summary = loaded
+            isLoading = false
+        } catch {
+            guard sessionGeneration == generation, ownerUserID == expectedOwner else { return }
+            isLoading = false
+            loadErrorMessage = language.localized(
+                english: "Couldn’t load your invite code. Check your connection and try again.",
+                traditionalChinese: "暫時無法載入邀請碼，請檢查網路後重試。",
+                simplifiedChinese: "暂时无法加载邀请码，请检查网络后重试。",
+                japanese: "招待コードを読み込めませんでした。通信環境をご確認のうえ再試行してください。",
+                korean: "초대 코드를 불러오지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요."
+            )
+        }
+    }
+
+    func redeem(language: AppLanguage) async {
+        let normalized = normalizedInputCode
+        guard !normalized.isEmpty, !isRedeeming else { return }
+        let generation = sessionGeneration
+        let expectedOwner = ownerUserID
+        isRedeeming = true
+        feedbackMessage = nil
+        do {
+            let updated = try await redeemCode(normalized)
+            guard sessionGeneration == generation, ownerUserID == expectedOwner else { return }
+            isRedeeming = false
+            summary = updated
+            codeInput = ""
+            feedbackMessage = language.localized(
+                english: "Redeemed! You now have \(updated.effectiveFreePlaceLimit) free places and \(updated.effectiveFreeDailyAILimit) daily AI assists.",
+                traditionalChinese: "兌換成功！你現在共有 \(updated.effectiveFreePlaceLimit) 個免費收藏地點、每日 \(updated.effectiveFreeDailyAILimit) 次 AI 詢問。",
+                simplifiedChinese: "兑换成功！你现在共有 \(updated.effectiveFreePlaceLimit) 个免费收藏地点、每日 \(updated.effectiveFreeDailyAILimit) 次 AI 询问。",
+                japanese: "適用しました！現在の無料枠は \(updated.effectiveFreePlaceLimit) 件・AI \(updated.effectiveFreeDailyAILimit) 回/日です。",
+                korean: "등록 완료! 현재 무료 한도는 \(updated.effectiveFreePlaceLimit)곳, 일일 AI \(updated.effectiveFreeDailyAILimit)회입니다."
+            )
+        } catch let error as SupabaseService.SaveReferralError {
+            guard sessionGeneration == generation, ownerUserID == expectedOwner else { return }
+            isRedeeming = false
+            switch error {
+            case .invalidCode:
+                feedbackMessage = language.localized(
+                    english: "Code not found. Double-check and try again.",
+                    traditionalChinese: "找不到這組邀請碼，請確認後再試。",
+                    simplifiedChinese: "找不到这组邀请码，请确认后再试。",
+                    japanese: "招待コードが見つかりませんでした。",
+                    korean: "초대 코드를 찾을 수 없어요."
+                )
+            case .selfReferral:
+                feedbackMessage = language.localized(
+                    english: "You can’t redeem your own referral code.",
+                    traditionalChinese: "不能兌換自己的邀請碼喔。",
+                    simplifiedChinese: "不能兑换自己的邀请码哦。",
+                    japanese: "自分の招待コードは使用できません。",
+                    korean: "본인의 초대 코드는 등록할 수 없어요."
+                )
+            case .alreadyRedeemed:
+                feedbackMessage = language.localized(
+                    english: "You’ve already redeemed a referral code on this account.",
+                    traditionalChinese: "此帳號已經兌換過好友邀請碼了。",
+                    simplifiedChinese: "此账号已经兑换过好友邀请码了。",
+                    japanese: "このアカウントではすでに招待コードを適用済みです。",
+                    korean: "이 계정은 이미 초대 코드를 등록했어요."
+                )
+            case .unavailable:
+                feedbackMessage = language.localized(
+                    english: "Referral service is temporarily unavailable. Try again shortly.",
+                    traditionalChinese: "邀請服務暫時忙碌中，請稍後再試。",
+                    simplifiedChinese: "邀请服务暂时忙碌中，请稍后再试。",
+                    japanese: "招待サービスが一時的に利用できません。",
+                    korean: "초대 서비스를 잠시 이용할 수 없어요."
+                )
+            }
+        } catch {
+            guard sessionGeneration == generation, ownerUserID == expectedOwner else { return }
+            isRedeeming = false
+            feedbackMessage = language.localized(
+                english: "Could not redeem code right now. Please try again.",
+                traditionalChinese: "暫時無法兌換，請檢查網路後再試。",
+                simplifiedChinese: "暂时无法兑换，请检查网络后再试。",
+                japanese: "現在適用できませんでした。もう一度お試しください。",
+                korean: "지금은 등록할 수 없어요. 다시 시도해 주세요."
+            )
+        }
     }
 }
 
@@ -250,38 +470,50 @@ private struct CompactProfileRow: View {
     let icon: String
     let title: String
     var detail: String? = nil
+    var trailingValue: String? = nil
     var destructive = false
     var isBusy = false
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(destructive ? ProfileEditsPalette.destructive : ProfileEditsPalette.ink)
-                .frame(width: 36, height: 36)
-                .background(ProfileEditsPalette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
+                .frame(width: 24, height: 24, alignment: .center)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(destructive ? ProfileEditsPalette.destructive : ProfileEditsPalette.ink)
+                    .lineLimit(1)
                 if let detail {
-                    Text(detail).font(.caption).foregroundStyle(ProfileEditsPalette.muted)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(ProfileEditsPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
+            if let trailingValue {
+                Text(trailingValue)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(ProfileEditsPalette.muted)
+                    .lineLimit(1)
+            }
             if isBusy {
                 ProgressView()
                     .controlSize(.small)
                     .tint(ProfileEditsPalette.ink)
             } else {
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                    .foregroundStyle(ProfileEditsPalette.muted).accessibilityHidden(true)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ProfileEditsPalette.muted.opacity(0.75))
+                    .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-        .padding(.vertical, 3)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
 }
@@ -306,6 +538,7 @@ struct ProfileView: View {
     @StateObject private var viewModel = ProfileViewModel()
     @State private var showEditProfile = false
     @State private var showLanguageSettings = false
+    @State private var showReferralSheet = false
     @State private var showProPaywall = false
     @State private var showSignOutConfirmation = false
     @State private var showSwitchAccountConfirmation = false
@@ -316,11 +549,7 @@ struct ProfileView: View {
     @State private var offlineVaultState: OfflineVaultLoadState = .loaded([])
     @State private var isRestoringPurchases = false
     @State private var restoreStatusMessage: String?
-    @State private var referralSummary: SupabaseService.SaveReferralSummary?
-    @State private var referralCodeInput = ""
-    @State private var isRedeemingReferral = false
-    @State private var referralFeedbackMessage: String?
-    @State private var referralCopied = false
+    @StateObject private var referralController = ProfileReferralSessionController()
     @State private var aiConsentStore = SaveAIConsentStore.shared
     @ObservedObject private var nearbyWakeupManager = SaveNearbyWakeupManager.shared
     @ObservedObject private var locationService = LocationService.shared
@@ -364,7 +593,7 @@ struct ProfileView: View {
 
     private var compactAccountPage: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 20) {
                 compactIdentityAndShareCard
 
                 if let error = viewModel.errorMessage {
@@ -377,9 +606,11 @@ struct ProfileView: View {
 
                 compactProAndVaultCard
 
+                compactPreferencesAndAccountCard
+
                 compactLegalAndSupportCard
 
-                compactPreferencesAndAccountCard
+                compactAccountActionsCard
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 16)
@@ -535,25 +766,12 @@ struct ProfileView: View {
                 )
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.white)
-                .frame(maxWidth: .infinity, minHeight: 46)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(ProfileEditsPalette.ink, in: Capsule())
                 .contentShape(Capsule())
             }
             .savvyPressFeedback(prominent: true)
             .accessibilityIdentifier("live.passport.shareProfile")
-
-            Text(
-                languageSettings.localized(
-                    english: "Private notes are never included when sharing.",
-                    traditionalChinese: "分享時僅包含公開摘要，絕不包含私人筆記。",
-                    simplifiedChinese: "分享时仅包含公开摘要，绝不包含私人笔记。",
-                    japanese: "共有時にプライベートメモが含まれることはありません。",
-                    korean: "공유 시 공개 요약만 포함되며 비공개 메모는 절대 포함되지 않아요."
-                )
-            )
-            .font(.caption2)
-            .foregroundStyle(ProfileEditsPalette.muted)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .compactProfileCard()
         .accessibilityElement(children: .contain)
@@ -578,18 +796,18 @@ struct ProfileView: View {
     }
 
     private var compactProAndVaultCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             compactHeading(
                 languageSettings.localized(
-                    english: "Savvy Pro & Offline Vault",
-                    traditionalChinese: "Savvy Pro 與離線旅遊包",
-                    simplifiedChinese: "Savvy Pro 与离线旅行包",
-                    japanese: "Savvy Pro とオフライン保管庫",
-                    korean: "Savvy Pro 및 오프라인 보관함"
+                    english: "Plan & Offline",
+                    traditionalChinese: "方案與離線儲存",
+                    simplifiedChinese: "方案与离线存储",
+                    japanese: "プランとオフライン",
+                    korean: "플랜 및 오프라인"
                 )
             )
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
                 if !passportPlaces.isEmpty {
                     compactButton(
                         icon: "sparkles",
@@ -620,11 +838,41 @@ struct ProfileView: View {
                         SaveHaptics.tap()
                         showProPaywall = true
                     }
-                    Divider().overlay(ProfileEditsPalette.hairline)
+                    profileInsetDivider
                 }
 
+                if !PrivyAuthService.shared.isReviewerDemo {
+                    compactButton(
+                        icon: "gift",
+                        title: languageSettings.localized(
+                            english: "Invite Friends",
+                            traditionalChinese: "邀請好友領額度",
+                            simplifiedChinese: "邀请好友领额度",
+                            japanese: "友達を招待",
+                            korean: "친구 초대"
+                        ),
+                        detail: languageSettings.localized(
+                            english: "+10 saved places & +2 daily AI each",
+                            traditionalChinese: "雙方各得 +10 收藏地點、+2 每日 AI",
+                            simplifiedChinese: "双方各得 +10 收藏地点、+2 每日 AI",
+                            japanese: "お互いに保存+10件・AI+2回/日",
+                            korean: "서로 저장 +10곳 · 일일 AI +2회"
+                        ),
+                        trailingValue: referralController.summary.map { "\($0.creditedInvites)/\($0.maxInvites)" },
+                        accessibilityIdentifier: "profile.referral.entry"
+                    ) {
+                        SaveHaptics.tap()
+                        showReferralSheet = true
+                    }
+                    profileInsetDivider
+                }
+
+                offlineTravelVaultSection
+
+                profileInsetDivider
+
                 compactButton(
-                    icon: "arrow.clockwise.circle",
+                    icon: "arrow.clockwise",
                     title: languageSettings.localized(
                         english: "Restore Purchases",
                         traditionalChinese: "回復購買",
@@ -632,13 +880,7 @@ struct ProfileView: View {
                         japanese: "購入を復元",
                         korean: "구매 복원"
                     ),
-                    detail: restoreStatusMessage ?? languageSettings.localized(
-                        english: "Sync previous Savvy Pro subscriptions from Apple",
-                        traditionalChinese: "從 Apple 同步先前的 Savvy Pro 訂閱",
-                        simplifiedChinese: "从 Apple 同步先前的 Savvy Pro 订阅",
-                        japanese: "Apple から以前の Savvy Pro サブスクリプションを同期",
-                        korean: "Apple에서 이전 Savvy Pro 구독 동기화"
-                    ),
+                    detail: restoreStatusMessage,
                     accessibilityIdentifier: "profile.restorePurchases",
                     isBusy: isRestoringPurchases
                 ) {
@@ -648,12 +890,8 @@ struct ProfileView: View {
                 }
                 .disabled(isRestoringPurchases)
             }
-
-            Divider().overlay(ProfileEditsPalette.hairline)
-
-            offlineTravelVaultSection
+            .compactGroupedListCard()
         }
-        .compactProfileCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.proAndVaultCard")
     }
@@ -714,7 +952,7 @@ struct ProfileView: View {
             return (item.0, item.1, item.2, url)
         }
 
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 8) {
             compactHeading(
                 languageSettings.localized(
                     english: "Support & Legal",
@@ -724,384 +962,151 @@ struct ProfileView: View {
                     korean: "지원 및 법적 고지"
                 )
             )
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if index > 0 {
-                    Divider().overlay(ProfileEditsPalette.hairline)
-                }
-                compactButton(
-                    icon: row.icon,
-                    title: row.title,
-                    accessibilityIdentifier: row.id
-                ) {
-                    SaveHaptics.tap()
-                    openURL(row.url)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 {
+                        profileInsetDivider
+                    }
+                    compactButton(
+                        icon: row.icon,
+                        title: row.title,
+                        accessibilityIdentifier: row.id
+                    ) {
+                        SaveHaptics.tap()
+                        openURL(row.url)
+                    }
                 }
             }
+            .compactGroupedListCard()
         }
-        .compactProfileCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.legalAndSupportCard")
     }
 
     private var compactPreferencesAndAccountCard: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             compactHeading(
                 languageSettings.localized(
-                    english: "Preferences & Account",
-                    traditionalChinese: "偏好與帳號",
-                    simplifiedChinese: "偏好与账号",
-                    japanese: "設定とアカウント",
-                    korean: "환경설정 및 계정"
+                    english: "Preferences",
+                    traditionalChinese: "偏好設定",
+                    simplifiedChinese: "偏好设置",
+                    japanese: "設定",
+                    korean: "환경설정"
                 )
             )
-            compactButton(
-                icon: "globe",
-                title: languageSettings.localized(
-                    english: "Language",
-                    traditionalChinese: "語言設定",
-                    simplifiedChinese: "语言设置",
-                    japanese: "言語設定",
-                    korean: "언어 설정"
-                ),
-                detail: languageSettings.preference.displayName(language: languageSettings.language),
-                accessibilityIdentifier: "profile.language"
-            ) {
-                SaveHaptics.tap()
-                showLanguageSettings = true
-            }
-            Divider().overlay(ProfileEditsPalette.hairline)
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "hand.raised")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(ProfileEditsPalette.ink)
-                    .frame(width: 22)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(SaveAIConsentCopy.profileToggleTitle(language: languageSettings.language))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(ProfileEditsPalette.ink)
-                    Text(SaveAIConsentCopy.profileToggleDetail(
-                        enabled: aiConsentStore.hasConsented,
-                        language: languageSettings.language
-                    ))
-                        .font(.system(size: 12))
-                        .foregroundStyle(ProfileEditsPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Toggle(
-                    "",
-                    isOn: Binding(
-                        get: { aiConsentStore.hasConsented },
-                        set: { aiConsentStore.setConsent($0) }
-                    )
-                )
-                .labelsHidden()
-                .tint(ProfileEditsPalette.ink)
-                .accessibilityLabel(SaveAIConsentCopy.profileToggleTitle(language: languageSettings.language))
-                .accessibilityIdentifier("profile.aiConsent")
-            }
-            .padding(.vertical, 8)
-            Divider().overlay(ProfileEditsPalette.hairline)
-            if !PrivyAuthService.shared.isReviewerDemo {
-                referralRewardsSection
-                Divider().overlay(ProfileEditsPalette.hairline)
-                nearbyWakeupToggleRow
-                Divider().overlay(ProfileEditsPalette.hairline)
+            VStack(alignment: .leading, spacing: 0) {
                 compactButton(
-                    icon: "arrow.left.arrow.right",
+                    icon: "globe",
                     title: languageSettings.localized(
-                        english: "Switch Account",
-                        traditionalChinese: "切換帳號",
-                        simplifiedChinese: "切换账号",
-                        japanese: "アカウントを切り替え",
-                        korean: "계정 전환"
+                        english: "Language",
+                        traditionalChinese: "語言設定",
+                        simplifiedChinese: "语言设置",
+                        japanese: "言語設定",
+                        korean: "언어 설정"
                     ),
-                    detail: languageSettings.localized(
-                        english: "Sign out and unlink this phone to sign in to another account",
-                        traditionalChinese: "登出並解除這支手機的帳號連結，以登入其他帳號",
-                        simplifiedChinese: "退出登录并解除这部手机的账号关联，以登录其他账号",
-                        japanese: "サインアウトしてこの端末の連携を解除し、別アカウントでサインイン",
-                        korean: "로그아웃 후 이 기기의 계정 연결을 해제하고 다른 계정으로 로그인"
-                    ),
-                    accessibilityIdentifier: "profile.switchAccount",
-                    isBusy: viewModel.isSwitchingAccount
+                    trailingValue: languageSettings.preference.displayName(language: languageSettings.language),
+                    accessibilityIdentifier: "profile.language"
                 ) {
                     SaveHaptics.tap()
-                    showSwitchAccountConfirmation = true
+                    showLanguageSettings = true
                 }
-                .disabled(viewModel.isSwitchingAccount || viewModel.isDeletingAccount)
-                Divider().overlay(ProfileEditsPalette.hairline)
+                if !PrivyAuthService.shared.isReviewerDemo {
+                    profileInsetDivider
+                    nearbyWakeupToggleRow
+                }
+                profileInsetDivider
+                CompactProfileToggleRow(
+                    icon: "shield.lefthalf.filled",
+                    title: SaveAIConsentCopy.profileToggleTitle(language: languageSettings.language),
+                    detail: SaveAIConsentCopy.profileToggleDetail(
+                        enabled: aiConsentStore.hasConsented,
+                        language: languageSettings.language
+                    )
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { aiConsentStore.hasConsented },
+                            set: { aiConsentStore.setConsent($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .tint(ProfileEditsPalette.ink)
+                    .accessibilityLabel(SaveAIConsentCopy.profileToggleTitle(language: languageSettings.language))
+                    .accessibilityIdentifier("profile.aiConsent")
+                }
+                .padding(.vertical, 8)
             }
-            compactButton(
-                icon: "arrow.right.square",
-                title: languageSettings.text(.signOut),
-                accessibilityIdentifier: "profile.signOut",
-                destructive: true
-            ) {
-                SaveHaptics.tap()
-                showSignOutConfirmation = true
-            }
-            .disabled(viewModel.isSwitchingAccount || viewModel.isDeletingAccount)
-            Divider().overlay(ProfileEditsPalette.hairline)
-            compactButton(
-                icon: "trash",
-                title: languageSettings.localized(
-                    english: "Delete Account",
-                    traditionalChinese: "刪除帳號",
-                    simplifiedChinese: "删除账号",
-                    japanese: "アカウントを削除",
-                    korean: "계정 삭제"
-                ),
-                detail: languageSettings.localized(
-                    english: "Permanently delete your account and saved data",
-                    traditionalChinese: "永久刪除帳號與已儲存資料",
-                    simplifiedChinese: "永久删除账号与已保存数据",
-                    japanese: "アカウントと保存データを完全に削除します",
-                    korean: "계정과 저장된 데이터를 영구적으로 삭제합니다"
-                ),
-                accessibilityIdentifier: "profile.deleteAccount",
-                destructive: true,
-                isBusy: viewModel.isDeletingAccount
-            ) {
-                SaveHaptics.tap()
-                showDeleteAccountConfirmation = true
-            }.disabled(viewModel.isDeletingAccount || viewModel.isSwitchingAccount)
+            .compactGroupedListCard()
         }
-        .compactProfileCard()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.controlPocket")
     }
 
-    private var referralRewardsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "gift")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(ProfileEditsPalette.ink)
-                    .frame(width: 22)
-                    .padding(.top, 2)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(languageSettings.localized(
-                        english: "Invite Friends for Bonus Slots",
-                        traditionalChinese: "邀請好友領額外額度",
-                        simplifiedChinese: "邀请好友领额外额度",
-                        japanese: "友達を招待して無料枠を増やす",
-                        korean: "친구 초대하고 무료 한도 늘리기"
-                    ))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ProfileEditsPalette.ink)
-
-                    Text(languageSettings.localized(
-                        english: "Both get +10 saved places & +2 daily AI assists per friend (up to 5 friends).",
-                        traditionalChinese: "每成功邀請 1 位好友，雙方各得 +10 個收藏地點與 +2 次每日 AI（最多 5 位）。",
-                        simplifiedChinese: "每成功邀请 1 位好友，双方各得 +10 个收藏地点与 +2 次每日 AI（最多 5 位）。",
-                        japanese: "1人招待するごとに、お互いに保存場所+10件・毎日のAI+2回（最大5人まで）。",
-                        korean: "친구 1명 초대할 때마다 서로 저장 장소 +10곳, 일일 AI +2회(최대 5명)."
-                    ))
-                    .font(.system(size: 12))
-                    .foregroundStyle(ProfileEditsPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            if let summary = referralSummary {
-                HStack(spacing: 8) {
-                    Text(summary.code)
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                        .foregroundStyle(ProfileEditsPalette.ink)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(ProfileEditsPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .accessibilityIdentifier("profile.referral.code")
-
-                    Button {
-                        UIPasteboard.general.string = summary.code
-                        SaveHaptics.tap()
-                        referralCopied = true
-                        Task {
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
-                            referralCopied = false
-                        }
-                    } label: {
-                        Text(referralCopied
-                             ? languageSettings.localized(english: "Copied", traditionalChinese: "已複製", simplifiedChinese: "已复制", japanese: "コピー済み", korean: "복사됨")
-                             : languageSettings.localized(english: "Copy", traditionalChinese: "複製", simplifiedChinese: "复制", japanese: "コピー", korean: "복사"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(ProfileEditsPalette.ink)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(ProfileEditsPalette.surface, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("profile.referral.copy")
-
-                    ShareLink(
-                        item: languageSettings.localized(
-                            english: "Save spots from IG & Threads on Savvy! Use my code \(summary.code) to get +10 bonus places & +2 daily AI: https://savvy.jeezlabs.io",
-                            traditionalChinese: "用 Savvy 一鍵把 IG / Threads 探店存成地圖！下載後輸入我的邀請碼 \(summary.code)，雙方各拿 +10 個收藏地點與 +2 次每日 AI：https://savvy.jeezlabs.io",
-                            simplifiedChinese: "用 Savvy 一键把 IG / 小红书探店存成地图！下载后输入我的邀请码 \(summary.code)，双方各得 +10 个收藏地点与 +2 次每日 AI：https://savvy.jeezlabs.io",
-                            japanese: "Savvy で IG や投稿のお店を地図に保存しよう！招待コード \(summary.code) を入力するとお互いに保存+10件・AI+2回：https://savvy.jeezlabs.io",
-                            korean: "Savvy로 IG·Threads 맛집을 지도에 저장해 보세요! 초대 코드 \(summary.code) 입력 시 서로 +10장소 & 일일 AI +2회: https://savvy.jeezlabs.io"
-                        )
+    private var compactAccountActionsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            compactHeading(
+                languageSettings.localized(
+                    english: "Account",
+                    traditionalChinese: "帳號",
+                    simplifiedChinese: "账号",
+                    japanese: "アカウント",
+                    korean: "계정"
+                )
+            )
+            VStack(alignment: .leading, spacing: 0) {
+                if !PrivyAuthService.shared.isReviewerDemo {
+                    compactButton(
+                        icon: "arrow.left.arrow.right",
+                        title: languageSettings.localized(
+                            english: "Switch Account",
+                            traditionalChinese: "切換帳號",
+                            simplifiedChinese: "切换账号",
+                            japanese: "アカウントを切り替え",
+                            korean: "계정 전환"
+                        ),
+                        accessibilityIdentifier: "profile.switchAccount",
+                        isBusy: viewModel.isSwitchingAccount
                     ) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(languageSettings.localized(english: "Share", traditionalChinese: "分享", simplifiedChinese: "分享", japanese: "共有", korean: "공유"))
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(ProfileEditsPalette.ink, in: Capsule())
+                        SaveHaptics.tap()
+                        showSwitchAccountConfirmation = true
                     }
-                    .accessibilityIdentifier("profile.referral.share")
+                    .disabled(viewModel.isSwitchingAccount || viewModel.isDeletingAccount)
+                    profileInsetDivider
                 }
-
-                Text(languageSettings.localized(
-                    english: "Invited \(summary.creditedInvites)/\(summary.maxInvites) · Free cap: \(summary.effectiveFreePlaceLimit) places, \(summary.effectiveFreeDailyAILimit) AI/day",
-                    traditionalChinese: "已邀請 \(summary.creditedInvites)/\(summary.maxInvites) 位 · 目前免費上限：\(summary.effectiveFreePlaceLimit) 個地點、\(summary.effectiveFreeDailyAILimit) 次 AI/天",
-                    simplifiedChinese: "已邀请 \(summary.creditedInvites)/\(summary.maxInvites) 位 · 当前免费上限：\(summary.effectiveFreePlaceLimit) 个地点、\(summary.effectiveFreeDailyAILimit) 次 AI/天",
-                    japanese: "招待済み \(summary.creditedInvites)/\(summary.maxInvites) 人・現在の無料枠：\(summary.effectiveFreePlaceLimit) 件、AI \(summary.effectiveFreeDailyAILimit) 回/日",
-                    korean: "초대 완료 \(summary.creditedInvites)/\(summary.maxInvites)명 · 현재 무료 한도: \(summary.effectiveFreePlaceLimit)곳, AI \(summary.effectiveFreeDailyAILimit)회/일"
-                ))
-                .font(.system(size: 12))
-                .foregroundStyle(ProfileEditsPalette.muted)
-
-                if !summary.hasRedeemed {
-                    HStack(spacing: 8) {
-                        TextField(
-                            languageSettings.localized(
-                                english: "Friend’s code (SAVVY-XXXXXX)",
-                                traditionalChinese: "輸入好友邀請碼（SAVVY-XXXXXX）",
-                                simplifiedChinese: "输入好友邀请码（SAVVY-XXXXXX）",
-                                japanese: "友達のコードを入力",
-                                korean: "친구 초대 코드 입력"
-                            ),
-                            text: $referralCodeInput
-                        )
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled(true)
-                        .font(.system(size: 13, design: .monospaced))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(ProfileEditsPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .accessibilityIdentifier("profile.referral.input")
-
-                        Button {
-                            redeemReferral()
-                        } label: {
-                            if isRedeemingReferral {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .frame(minWidth: 52, minHeight: 32)
-                            } else {
-                                Text(languageSettings.localized(
-                                    english: "Redeem",
-                                    traditionalChinese: "兌換",
-                                    simplifiedChinese: "兑换",
-                                    japanese: "適用",
-                                    korean: "등록"
-                                ))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Color.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(ProfileEditsPalette.ink, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isRedeemingReferral || referralCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("profile.referral.redeem")
-                    }
+                compactButton(
+                    icon: "arrow.right.square",
+                    title: languageSettings.text(.signOut),
+                    accessibilityIdentifier: "profile.signOut",
+                    destructive: true
+                ) {
+                    SaveHaptics.tap()
+                    showSignOutConfirmation = true
                 }
-            }
-
-            if let feedback = referralFeedbackMessage {
-                Text(feedback)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ProfileEditsPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 8)
-        .task {
-            await loadReferralSummary()
-        }
-    }
-
-    private func loadReferralSummary() async {
-        guard referralSummary == nil else { return }
-        if let summary = try? await SupabaseService.shared.fetchReferralSummary() {
-            referralSummary = summary
-        }
-    }
-
-    private func redeemReferral() {
-        let trimmed = referralCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isRedeemingReferral else { return }
-        isRedeemingReferral = true
-        referralFeedbackMessage = nil
-        Task {
-            defer { isRedeemingReferral = false }
-            do {
-                let updated = try await SupabaseService.shared.redeemReferralCode(trimmed)
-                referralSummary = updated
-                referralCodeInput = ""
-                referralFeedbackMessage = languageSettings.localized(
-                    english: "Redeemed! You now have \(updated.effectiveFreePlaceLimit) free places and \(updated.effectiveFreeDailyAILimit) daily AI assists.",
-                    traditionalChinese: "兌換成功！你現在共有 \(updated.effectiveFreePlaceLimit) 個免費收藏地點、每日 \(updated.effectiveFreeDailyAILimit) 次 AI 詢問。",
-                    simplifiedChinese: "兑换成功！你现在共有 \(updated.effectiveFreePlaceLimit) 个免费收藏地点、每日 \(updated.effectiveFreeDailyAILimit) 次 AI 询问。",
-                    japanese: "適用しました！現在の無料枠は \(updated.effectiveFreePlaceLimit) 件・AI \(updated.effectiveFreeDailyAILimit) 回/日です。",
-                    korean: "등록 완료! 현재 무료 한도는 \(updated.effectiveFreePlaceLimit)곳, 일일 AI \(updated.effectiveFreeDailyAILimit)회입니다."
-                )
-            } catch let error as SupabaseService.SaveReferralError {
-                switch error {
-                case .invalidCode:
-                    referralFeedbackMessage = languageSettings.localized(
-                        english: "Code not found. Double-check and try again.",
-                        traditionalChinese: "找不到這組邀請碼，請確認後再試。",
-                        simplifiedChinese: "找不到这组邀请码，请确认后再试。",
-                        japanese: "招待コードが見つかりませんでした。",
-                        korean: "초대 코드를 찾을 수 없어요."
-                    )
-                case .selfReferral:
-                    referralFeedbackMessage = languageSettings.localized(
-                        english: "You can’t redeem your own referral code.",
-                        traditionalChinese: "不能兌換自己的邀請碼喔。",
-                        simplifiedChinese: "不能兑换自己的邀请码哦。",
-                        japanese: "自分の招待コードは使用できません。",
-                        korean: "본인의 초대 코드는 등록할 수 없어요."
-                    )
-                case .alreadyRedeemed:
-                    referralFeedbackMessage = languageSettings.localized(
-                        english: "You’ve already redeemed a referral code on this account.",
-                        traditionalChinese: "此帳號已經兌換過好友邀請碼了。",
-                        simplifiedChinese: "此账号已经兑换过好友邀请码了。",
-                        japanese: "このアカウントではすでに招待コードを適用済みです。",
-                        korean: "이 계정은 이미 초대 코드를 등록했어요."
-                    )
-                case .unavailable:
-                    referralFeedbackMessage = languageSettings.localized(
-                        english: "Referral service is temporarily unavailable. Try again shortly.",
-                        traditionalChinese: "邀請服務暫時忙碌中，請稍後再試。",
-                        simplifiedChinese: "邀请服务暂时忙碌中，请稍后再试。",
-                        japanese: "招待サービスが一時的に利用できません。",
-                        korean: "초대 서비스를 잠시 이용할 수 없어요."
-                    )
+                .disabled(viewModel.isSwitchingAccount || viewModel.isDeletingAccount)
+                profileInsetDivider
+                compactButton(
+                    icon: "trash",
+                    title: languageSettings.localized(
+                        english: "Delete Account",
+                        traditionalChinese: "刪除帳號",
+                        simplifiedChinese: "删除账号",
+                        japanese: "アカウントを削除",
+                        korean: "계정 삭제"
+                    ),
+                    accessibilityIdentifier: "profile.deleteAccount",
+                    destructive: true,
+                    isBusy: viewModel.isDeletingAccount
+                ) {
+                    SaveHaptics.tap()
+                    showDeleteAccountConfirmation = true
                 }
-            } catch {
-                referralFeedbackMessage = languageSettings.localized(
-                    english: "Could not redeem code right now. Please try again.",
-                    traditionalChinese: "暫時無法兌換，請檢查網路後再試。",
-                    simplifiedChinese: "暂时无法兑换，请检查网络后再试。",
-                    japanese: "現在適用できませんでした。もう一度お試しください。",
-                    korean: "지금은 등록할 수 없어요. 다시 시도해 주세요."
-                )
+                .disabled(viewModel.isDeletingAccount || viewModel.isSwitchingAccount)
             }
+            .compactGroupedListCard()
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("profile.accountActionsCard")
     }
 
     private var nearbyWakeupToggleRow: some View {
@@ -1119,28 +1124,17 @@ struct ProfileView: View {
                 && (authStatus == .denied || authStatus == .restricted || authStatus == .authorizedWhenInUse))
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "bell.badge")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(ProfileEditsPalette.ink)
-                    .frame(width: 22)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(SaveNearbyWakeupCopy.toggleTitle(language: languageSettings.language))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(ProfileEditsPalette.ink)
-                    Text(SaveNearbyWakeupCopy.toggleDetail(
-                        enabled: nearbyWakeupManager.isEnabled,
-                        isEligible: isEligible,
-                        authorizationStatus: authStatus,
-                        notificationAuthorizationStatus: effectiveNotifStatus,
-                        language: languageSettings.language
-                    ))
-                    .font(.system(size: 12))
-                    .foregroundStyle(ProfileEditsPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
+            CompactProfileToggleRow(
+                icon: "bell.badge",
+                title: SaveNearbyWakeupCopy.toggleTitle(language: languageSettings.language),
+                detail: SaveNearbyWakeupCopy.toggleDetail(
+                    enabled: nearbyWakeupManager.isEnabled,
+                    isEligible: isEligible,
+                    authorizationStatus: authStatus,
+                    notificationAuthorizationStatus: effectiveNotifStatus,
+                    language: languageSettings.language
+                )
+            ) {
                 Toggle(
                     "",
                     isOn: Binding(
@@ -1179,7 +1173,7 @@ struct ProfileView: View {
                 }
                 .savvyPressFeedback()
                 .accessibilityIdentifier("profile.nearbyWakeup.openSettings")
-                .padding(.leading, 34)
+                .padding(.leading, 36)
             }
         }
         .padding(.vertical, 8)
@@ -1221,169 +1215,160 @@ struct ProfileView: View {
         let isVaultUnavailable = offlineVaultState == .unavailable
         let cachedPlaces = offlineVaultCachedPlaces
         let cities = offlineVaultCitySummaries
-        let limit = SAVEProAccessPolicy.freeSavedPlaceLimit
+        let limit = referralController.effectiveFreePlaceLimit
         let savedCount = passportPlaces.count
         let quotaProgress = min(1.0, max(0.0, Double(savedCount) / Double(max(1, limit))))
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Label(
-                    languageSettings.localized(
-                        english: "Offline Travel Vault",
-                        traditionalChinese: "離線旅遊包",
-                        simplifiedChinese: "离线旅行包",
-                        japanese: "オフライン旅行パック",
-                        korean: "오프라인 여행 보관함"
-                    ),
-                    systemImage: "airplane.circle.fill"
-                )
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "airplane")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(ProfileEditsPalette.ink)
+                    .frame(width: 24, height: 24, alignment: .center)
+                    .accessibilityHidden(true)
+
+                Text(languageSettings.localized(
+                    english: "Offline Travel Vault",
+                    traditionalChinese: "離線旅遊包",
+                    simplifiedChinese: "离线旅行包",
+                    japanese: "オフライン旅行パック",
+                    korean: "오프라인 여행 보관함"
+                ))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ProfileEditsPalette.ink)
+                .lineLimit(1)
+
                 Spacer(minLength: 8)
-                HStack(spacing: 4) {
-                    Image(
-                        systemName: isVaultUnavailable
-                            ? "exclamationmark.triangle.fill"
-                            : (cachedPlaces.isEmpty ? "tray" : "checkmark.circle.fill")
-                    )
-                    .font(.caption2.weight(.semibold))
+
+                Text(
+                    isVaultUnavailable
+                        ? languageSettings.localized(
+                            english: "Unavailable",
+                            traditionalChinese: "無法讀取",
+                            simplifiedChinese: "无法读取",
+                            japanese: "読み込めません",
+                            korean: "읽을 수 없음"
+                        )
+                        : cachedPlaces.isEmpty
+                            ? languageSettings.localized(
+                                english: "Not cached",
+                                traditionalChinese: "尚未快取",
+                                simplifiedChinese: "尚未缓存",
+                                japanese: "未キャッシュ",
+                                korean: "캐시 없음"
+                            )
+                            : languageSettings.localized(
+                                english: "\(cachedPlaces.count) cached",
+                                traditionalChinese: "已快取 \(cachedPlaces.count) 筆",
+                                simplifiedChinese: "已缓存 \(cachedPlaces.count) 条",
+                                japanese: "\(cachedPlaces.count) 件キャッシュ済み",
+                                korean: "\(cachedPlaces.count)곳 캐시됨"
+                            )
+                )
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(isVaultUnavailable ? ProfileEditsPalette.destructive : ProfileEditsPalette.muted)
+                .lineLimit(1)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                if isVaultUnavailable || cachedPlaces.isEmpty {
                     Text(
                         isVaultUnavailable
                             ? languageSettings.localized(
-                                english: "Unavailable",
-                                traditionalChinese: "無法讀取",
-                                simplifiedChinese: "无法读取",
-                                japanese: "読み込めません",
-                                korean: "읽을 수 없음"
-                            )
-                            : cachedPlaces.isEmpty
-                                ? languageSettings.localized(
-                                    english: "Not cached",
-                                    traditionalChinese: "尚未快取",
-                                    simplifiedChinese: "尚未缓存",
-                                    japanese: "未キャッシュ",
-                                    korean: "캐시 없음"
-                                )
-                                : languageSettings.localized(
-                                    english: "\(cachedPlaces.count) cached",
-                                    traditionalChinese: "已快取 \(cachedPlaces.count) 筆",
-                                    simplifiedChinese: "已缓存 \(cachedPlaces.count) 条",
-                                    japanese: "\(cachedPlaces.count) 件キャッシュ済み",
-                                    korean: "\(cachedPlaces.count)곳 캐시됨"
-                                )
-                    )
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                }
-                .foregroundStyle(isVaultUnavailable ? ProfileEditsPalette.destructive : ProfileEditsPalette.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(ProfileEditsPalette.surface, in: Capsule())
-                .overlay(Capsule().stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
-            }
-
-            Text(
-                isVaultUnavailable
-                    ? languageSettings.localized(
-                        english: "Unable to read local offline storage right now.",
-                        traditionalChinese: "暫時無法讀取本機離線資料庫。",
-                        simplifiedChinese: "暂时无法读取本地离线数据库。",
-                        japanese: "現在ローカルのオフラインデータを読み込めません。",
-                        korean: "지금은 로컬 오프라인 저장소를 읽을 수 없어요."
-                    )
-                    : cachedPlaces.isEmpty
-                        ? languageSettings.localized(
-                            english: "Saved places cache automatically for offline addresses & taxi cards.",
-                            traditionalChinese: "儲存後自動快取，無網路也能查地址與大字卡。",
-                            simplifiedChinese: "保存后自动缓存，无网络也能查地址和给司机看大字卡。",
-                            japanese: "保存した場所は自動キャッシュされ、オフラインでも住所やタクシーカードを確認できます。",
-                            korean: "저장한 장소는 자동 캐시되어 오프라인에서도 주소와 택시 카드를 확인할 수 있어요."
-                        )
-                        : languageSettings.localized(
-                            english: "Addresses & Show Driver cards available offline.",
-                            traditionalChinese: "無網路也能查地址與給司機看大字卡",
-                            simplifiedChinese: "无网络也能查地址和给司机看大字卡",
-                            japanese: "オフラインでも住所とドライバー提示カードが使えます。",
-                            korean: "오프라인에서도 주소와 기사님께 보여주기 카드를 쓸 수 있어요."
-                        )
-            )
-            .font(.caption)
-            .foregroundStyle(ProfileEditsPalette.muted)
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
-
-            if !cities.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(cities) { item in
-                            HStack(spacing: 5) {
-                                Text(item.city)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(ProfileEditsPalette.ink)
-                                Text("\(item.count)")
-                                    .font(.caption.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(ProfileEditsPalette.muted)
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(ProfileEditsPalette.surface, in: Capsule())
-                            .overlay(Capsule().stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
-                        }
-                    }
-                    .padding(.vertical, 1)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(languageSettings.localized(
-                        english: "Saved Place Quota",
-                        traditionalChinese: "收藏額度",
-                        simplifiedChinese: "收藏额度",
-                        japanese: "保存枠",
-                        korean: "저장 한도"
-                    ))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(ProfileEditsPalette.muted)
-                    Spacer(minLength: 8)
-                    Text(
-                        viewModel.profile.isPremium
-                            ? languageSettings.localized(
-                                english: "Savvy Pro · Unlimited",
-                                traditionalChinese: "Savvy Pro 無上限",
-                                simplifiedChinese: "Savvy Pro 无上限",
-                                japanese: "Savvy Pro・無制限",
-                                korean: "Savvy Pro · 무제한"
+                                english: "Unable to read local offline storage right now.",
+                                traditionalChinese: "暫時無法讀取本機離線資料庫。",
+                                simplifiedChinese: "暂时无法读取本地离线数据库。",
+                                japanese: "現在ローカルのオフラインデータを読み込めません。",
+                                korean: "지금은 로컬 오프라인 저장소를 읽을 수 없어요."
                             )
                             : languageSettings.localized(
-                                english: "\(savedCount) / \(limit) saved",
-                                traditionalChinese: "已存 \(savedCount) / \(limit)",
-                                simplifiedChinese: "已存 \(savedCount) / \(limit)",
-                                japanese: "保存済み \(savedCount) / \(limit)",
-                                korean: "\(savedCount) / \(limit) 저장됨"
+                                english: "Saved places cache automatically for offline addresses & taxi cards.",
+                                traditionalChinese: "儲存後自動快取，無網路也能查地址與大字卡。",
+                                simplifiedChinese: "保存后自动缓存，无网络也能查地址和给司机看大字卡。",
+                                japanese: "保存した場所は自動キャッシュされ、オフラインでも住所やタクシーカードを確認できます。",
+                                korean: "저장한 장소는 자동 캐시되어 오프라인에서도 주소와 택시 카드를 확인할 수 있어요."
                             )
                     )
-                    .font(.caption.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundStyle(ProfileEditsPalette.ink)
+                    .font(.caption)
+                    .foregroundStyle(ProfileEditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if !viewModel.profile.isPremium {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(ProfileEditsPalette.surface)
-                            Capsule()
-                                .fill(ProfileEditsPalette.ink)
-                                .frame(width: max(savedCount > 0 ? 6 : 0, geo.size.width * quotaProgress))
+                if !cities.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(cities) { item in
+                                HStack(spacing: 4) {
+                                    Text(item.city)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(ProfileEditsPalette.ink)
+                                    Text("\(item.count)")
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(ProfileEditsPalette.muted)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(ProfileEditsPalette.surface, in: Capsule())
+                                .overlay(Capsule().stroke(ProfileEditsPalette.hairline, lineWidth: 0.5))
+                            }
                         }
+                        .padding(.vertical, 1)
                     }
-                    .frame(height: 5)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(languageSettings.localized(
+                            english: "Saved Place Quota",
+                            traditionalChinese: "收藏額度",
+                            simplifiedChinese: "收藏额度",
+                            japanese: "保存枠",
+                            korean: "저장 한도"
+                        ))
+                            .font(.caption)
+                            .foregroundStyle(ProfileEditsPalette.muted)
+                        Spacer(minLength: 8)
+                        Text(
+                            viewModel.profile.isPremium
+                                ? languageSettings.localized(
+                                    english: "Savvy Pro · Unlimited",
+                                    traditionalChinese: "Savvy Pro 無上限",
+                                    simplifiedChinese: "Savvy Pro 无上限",
+                                    japanese: "Savvy Pro・無制限",
+                                    korean: "Savvy Pro · 무제한"
+                                )
+                                : languageSettings.localized(
+                                    english: "\(savedCount) / \(limit) saved",
+                                    traditionalChinese: "已存 \(savedCount) / \(limit)",
+                                    simplifiedChinese: "已存 \(savedCount) / \(limit)",
+                                    japanese: "保存済み \(savedCount) / \(limit)",
+                                    korean: "\(savedCount) / \(limit) 저장됨"
+                                )
+                        )
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(ProfileEditsPalette.ink)
+                    }
+
+                    if !viewModel.profile.isPremium {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(ProfileEditsPalette.surface)
+                                Capsule()
+                                    .fill(ProfileEditsPalette.ink)
+                                    .frame(width: max(savedCount > 0 ? 6 : 0, geo.size.width * quotaProgress))
+                            }
+                        }
+                        .frame(height: 4)
+                    }
                 }
             }
-            .padding(.top, 2)
+            .padding(.leading, 36)
         }
+        .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("profile.offlineVault")
     }
@@ -1481,16 +1466,32 @@ struct ProfileView: View {
         )
     }
 
+    private var profileInsetDivider: some View {
+        Divider()
+            .overlay(ProfileEditsPalette.hairline)
+            .padding(.leading, 36)
+    }
+
     private func compactHeading(_ title: String) -> some View {
-        Text(title).font(.caption.weight(.semibold)).foregroundStyle(ProfileEditsPalette.muted)
-            .padding(.bottom, 4)
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(ProfileEditsPalette.muted)
+            .padding(.leading, 4)
     }
 
     private func compactButton(icon: String, title: String, detail: String? = nil,
+                               trailingValue: String? = nil,
                                accessibilityIdentifier: String, destructive: Bool = false, isBusy: Bool = false,
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            CompactProfileRow(icon: icon, title: title, detail: detail, destructive: destructive, isBusy: isBusy)
+            CompactProfileRow(
+                icon: icon,
+                title: title,
+                detail: detail,
+                trailingValue: trailingValue,
+                destructive: destructive,
+                isBusy: isBusy
+            )
         }.savvyPressFeedback().accessibilityIdentifier(accessibilityIdentifier)
     }
 
@@ -1520,10 +1521,16 @@ struct ProfileView: View {
             viewModel.resetForCurrentSession()
             draftAvatarData = nil
             showEditProfile = false
+            showReferralSheet = false
             showSwitchAccountConfirmation = false
+            referralController.resetForSession(userID: currentUserID)
             localSavedPlaces = savedPlaces
             refreshOfflineVaultSnapshot()
-            await viewModel.loadProfile()
+            async let profileLoad: Void = viewModel.loadProfile()
+            if !PrivyAuthService.shared.isReviewerDemo {
+                await referralController.loadSummary(language: languageSettings.language)
+            }
+            await profileLoad
         }
         .onChange(of: savedPlaces) { _, places in
             localSavedPlaces = places
@@ -1546,6 +1553,9 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showLanguageSettings) {
             ProfileLanguageSettingsSheet()
+        }
+        .sheet(isPresented: $showReferralSheet) {
+            ProfileReferralSheet(controller: referralController)
         }
         .fullScreenCover(isPresented: $showProPaywall) {
             SavvyPaywallView(trigger: .passport)
@@ -1928,6 +1938,247 @@ private struct ProfileLanguageSettingsSheet: View {
                         .accessibilityIdentifier("profile.language.close")
                 }
             }
+        }
+    }
+}
+
+struct ProfileReferralSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.appLanguageSettings) private var languageSettings
+    @ObservedObject var controller: ProfileReferralSessionController
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(languageSettings.localized(
+                            english: "Both get +10 saved places & +2 daily AI assists per friend (up to 5 friends).",
+                            traditionalChinese: "每成功邀請 1 位好友，雙方各得 +10 個收藏地點與 +2 次每日 AI（最多 5 位）。",
+                            simplifiedChinese: "每成功邀请 1 位好友，双方各得 +10 个收藏地点与 +2 次每日 AI（最多 5 位）。",
+                            japanese: "1人招待するごとに、お互いに保存場所+10件・毎日のAI+2回（最大5人まで）。",
+                            korean: "친구 1명 초대할 때마다 서로 저장 장소 +10곳, 일일 AI +2회(최대 5명)."
+                        ))
+                        .font(.subheadline)
+                        .foregroundStyle(ProfileEditsPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                        if let summary = controller.summary {
+                            Text(summary.code)
+                                .font(.system(size: 18, weight: .bold, design: .monospaced))
+                                .foregroundStyle(ProfileEditsPalette.ink)
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                                .background(ProfileEditsPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
+                                .accessibilityIdentifier("profile.referral.code")
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    UIPasteboard.general.string = summary.code
+                                    SaveHaptics.tap()
+                                    controller.markCopied()
+                                } label: {
+                                    Label(
+                                        controller.copied
+                                            ? languageSettings.localized(english: "Copied", traditionalChinese: "已複製", simplifiedChinese: "已复制", japanese: "コピー済み", korean: "복사됨")
+                                            : languageSettings.localized(english: "Copy", traditionalChinese: "複製", simplifiedChinese: "复制", japanese: "コピー", korean: "복사"),
+                                        systemImage: controller.copied ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(ProfileEditsPalette.ink)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(ProfileEditsPalette.surface, in: Capsule())
+                                    .overlay(Capsule().stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
+                                }
+                                .savvyPressFeedback()
+                                .accessibilityIdentifier("profile.referral.copy")
+
+                                ShareLink(
+                                    item: languageSettings.localized(
+                                        english: "Save spots from IG & Threads on Savvy! Use my code \(summary.code) to get +10 bonus places & +2 daily AI: https://savvy.jeezlabs.io",
+                                        traditionalChinese: "用 Savvy 一鍵把 IG / Threads 探店存成地圖！下載後輸入我的邀請碼 \(summary.code)，雙方各拿 +10 個收藏地點與 +2 次每日 AI：https://savvy.jeezlabs.io",
+                                        simplifiedChinese: "用 Savvy 一键把 IG / 小红书探店存成地图！下载后输入我的邀请码 \(summary.code)，双方各得 +10 个收藏地点与 +2 次每日 AI：https://savvy.jeezlabs.io",
+                                        japanese: "Savvy で IG や投稿のお店を地図に保存しよう！招待コード \(summary.code) を入力するとお互いに保存+10件・AI+2回：https://savvy.jeezlabs.io",
+                                        korean: "Savvy로 IG·Threads 맛집을 지도에 저장해 보세요! 초대 코드 \(summary.code) 입력 시 서로 +10장소 & 일일 AI +2회: https://savvy.jeezlabs.io"
+                                    )
+                                ) {
+                                    Label(
+                                        languageSettings.localized(english: "Share", traditionalChinese: "分享", simplifiedChinese: "分享", japanese: "共有", korean: "공유"),
+                                        systemImage: "square.and.arrow.up"
+                                    )
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(ProfileEditsPalette.ink, in: Capsule())
+                                }
+                                .savvyPressFeedback(prominent: true)
+                                .accessibilityIdentifier("profile.referral.share")
+                            }
+
+                            Text(languageSettings.localized(
+                                english: "Invited \(summary.creditedInvites)/\(summary.maxInvites) · Free cap: \(summary.effectiveFreePlaceLimit) places, \(summary.effectiveFreeDailyAILimit) AI/day",
+                                traditionalChinese: "已邀請 \(summary.creditedInvites)/\(summary.maxInvites) 位 · 目前免費上限：\(summary.effectiveFreePlaceLimit) 個地點、\(summary.effectiveFreeDailyAILimit) 次 AI/天",
+                                simplifiedChinese: "已邀请 \(summary.creditedInvites)/\(summary.maxInvites) 位 · 当前免费上限：\(summary.effectiveFreePlaceLimit) 个地点、\(summary.effectiveFreeDailyAILimit) 次 AI/天",
+                                japanese: "招待済み \(summary.creditedInvites)/\(summary.maxInvites) 人・現在の無料枠：\(summary.effectiveFreePlaceLimit) 件、AI \(summary.effectiveFreeDailyAILimit) 回/日",
+                                korean: "초대 완료 \(summary.creditedInvites)/\(summary.maxInvites)명 · 현재 무료 한도: \(summary.effectiveFreePlaceLimit)곳, AI \(summary.effectiveFreeDailyAILimit)회/일"
+                            ))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(ProfileEditsPalette.muted)
+                        } else if controller.isLoading {
+                            ProgressView()
+                                .tint(ProfileEditsPalette.ink)
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                if let loadError = controller.loadErrorMessage {
+                                    Text(loadError)
+                                        .font(.caption)
+                                        .foregroundStyle(ProfileEditsPalette.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityIdentifier("profile.referral.loadError")
+                                }
+                                Button {
+                                    SaveHaptics.tap()
+                                    Task { await controller.loadSummary(force: true, language: languageSettings.language) }
+                                } label: {
+                                    Text(languageSettings.localized(
+                                        english: "Retry loading code",
+                                        traditionalChinese: "重新載入邀請碼",
+                                        simplifiedChinese: "重新加载邀请码",
+                                        japanese: "招待コードを再読み込み",
+                                        korean: "초대 코드 다시 불러오기"
+                                    ))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(ProfileEditsPalette.ink)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(ProfileEditsPalette.surface, in: Capsule())
+                                    .overlay(Capsule().stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
+                                }
+                                .savvyPressFeedback()
+                                .accessibilityIdentifier("profile.referral.retry")
+                            }
+                        }
+                    }
+                    .compactProfileCard()
+
+                    if let summary = controller.summary, !summary.hasRedeemed {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(languageSettings.localized(
+                                english: "Redeem a Friend’s Code",
+                                traditionalChinese: "輸入好友邀請碼",
+                                simplifiedChinese: "输入好友邀请码",
+                                japanese: "友達のコードを適用",
+                                korean: "친구 초대 코드 등록"
+                            ))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ProfileEditsPalette.muted)
+                            .padding(.leading, 4)
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    TextField("SAVVY-XXXXXX", text: $controller.codeInput)
+                                        .textInputAutocapitalization(.characters)
+                                        .autocorrectionDisabled(true)
+                                        .submitLabel(.done)
+                                        .onSubmit {
+                                            guard controller.canRedeem else { return }
+                                            Task { await controller.redeem(language: languageSettings.language) }
+                                        }
+                                        .font(.system(size: 14, design: .monospaced))
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 46)
+                                        .background(ProfileEditsPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(ProfileEditsPalette.hairline, lineWidth: 0.75))
+                                        .accessibilityIdentifier("profile.referral.input")
+
+                                    Button {
+                                        SaveHaptics.tap()
+                                        Task { await controller.redeem(language: languageSettings.language) }
+                                    } label: {
+                                        if controller.isRedeeming {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                                .tint(Color.white)
+                                                .frame(minWidth: 68, minHeight: 46)
+                                                .background(ProfileEditsPalette.ink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        } else {
+                                            Text(languageSettings.localized(
+                                                english: "Redeem",
+                                                traditionalChinese: "兌換",
+                                                simplifiedChinese: "兑换",
+                                                japanese: "適用",
+                                                korean: "등록"
+                                            ))
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Color.white)
+                                            .padding(.horizontal, 16)
+                                            .frame(minHeight: 46)
+                                            .background(
+                                                ProfileEditsPalette.ink.opacity(controller.canRedeem ? 1.0 : 0.32),
+                                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            )
+                                        }
+                                    }
+                                    .savvyPressFeedback(prominent: true)
+                                    .disabled(!controller.canRedeem)
+                                    .accessibilityIdentifier("profile.referral.redeem")
+                                }
+
+                                if let feedbackMessage = controller.feedbackMessage {
+                                    Text(feedbackMessage)
+                                        .font(.caption)
+                                        .foregroundStyle(ProfileEditsPalette.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .compactProfileCard()
+                        }
+                    } else if let feedbackMessage = controller.feedbackMessage {
+                        Text(feedbackMessage)
+                            .font(.caption)
+                            .foregroundStyle(ProfileEditsPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(16)
+            }
+            .background(ProfileEditsPalette.canvas.ignoresSafeArea())
+            .tint(ProfileEditsPalette.ink)
+            .navigationTitle(languageSettings.localized(
+                english: "Invite Friends",
+                traditionalChinese: "邀請好友領額度",
+                simplifiedChinese: "邀请好友领额度",
+                japanese: "友達を招待",
+                korean: "친구 초대"
+            ))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(languageSettings.localized(
+                        english: "Done",
+                        traditionalChinese: "完成",
+                        simplifiedChinese: "完成",
+                        japanese: "完了",
+                        korean: "완료"
+                    )) {
+                        SaveHaptics.tap()
+                        dismiss()
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .savvyPressFeedback(plain: false)
+                    .accessibilityIdentifier("profile.referral.close")
+                }
+            }
+        }
+        .task {
+            if controller.summary == nil {
+                await controller.loadSummary(language: languageSettings.language)
+            }
+        }
+        .onDisappear {
+            controller.cancelTimers()
         }
     }
 }

@@ -209,30 +209,30 @@ enum SaveAIConsentCopy {
 
     static func profileToggleTitle(language: AppLanguage) -> String {
         language.localized(
-            english: "AI Data Sharing (Google Gemini)",
-            traditionalChinese: "AI 資料分享（Google Gemini）",
-            simplifiedChinese: "AI 数据共享（Google Gemini）",
-            japanese: "AI データ共有（Google Gemini）",
-            korean: "AI 데이터 공유 (Google Gemini)"
+            english: "AI Data Sharing",
+            traditionalChinese: "AI 資料分享",
+            simplifiedChinese: "AI 数据共享",
+            japanese: "AI データ共有",
+            korean: "AI 데이터 공유"
         )
     }
 
     static func profileToggleDetail(enabled: Bool, language: AppLanguage) -> String {
         if enabled {
             return language.localized(
-                english: "Allowed · Prompts, relevant saved places, and submitted links/screenshots are shared with Google Gemini",
-                traditionalChinese: "已允許・提問、相關收藏地點與送出分析的連結／截圖會傳送給 Google Gemini",
-                simplifiedChinese: "已允许·提问、相关收藏地点与提交分析的链接/截图会发送给 Google Gemini",
-                japanese: "許可中・質問、関連する保存スポット、送信したリンク／スクリーンショットを Google Gemini に送信します",
-                korean: "허용됨 · 질문, 관련 저장 장소 및 분석 요청 링크·스크린샷이 Google Gemini로 전송됩니다"
+                english: "Allowed · Prompts, relevant saved spots & links sent to Google Gemini",
+                traditionalChinese: "已允許・提問、相關收藏與分析連結會傳送給 Google Gemini",
+                simplifiedChinese: "已允许·提问、相关收藏与分析链接会发送给 Google Gemini",
+                japanese: "許可中・質問、関連スポット、送信リンクを Google Gemini へ送信",
+                korean: "허용됨 · 질문, 관련 저장 장소 및 분석 링크를 Google Gemini로 전송"
             )
         }
         return language.localized(
-            english: "Off · Savvy will ask before sending data to Google Gemini",
+            english: "Off · Savvy asks before sending data to Google Gemini",
             traditionalChinese: "已關閉・傳送資料給 Google Gemini 前會先詢問你",
             simplifiedChinese: "已关闭·发送数据给 Google Gemini 前会先询问你",
-            japanese: "オフ・Google Gemini へデータを送信する前に確認します",
-            korean: "꺼짐 · Google Gemini로 데이터를 전송하기 전에 먼저 확인합니다"
+            japanese: "オフ・Google Gemini へ送信する前に確認します",
+            korean: "꺼짐 · Google Gemini로 전송하기 전에 먼저 확인합니다"
         )
     }
 

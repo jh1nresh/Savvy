@@ -15,6 +15,7 @@ struct LiveInteractiveMapSurface: View {
     let friends: [LiveFriendMapPlace]
     let publicVenues: [LivePublicDiscoveryVenue]
     let heatZones: [LiveMapHeatZone]
+    let trendingSpotlights: [LiveMapTrendingSpotlight]
     let savedVenueKeys: Set<LivePublicDiscoveryVenueKey>
     let ownerSubject: String
     let sessionGeneration: Int
@@ -36,25 +37,10 @@ struct LiveInteractiveMapSurface: View {
     @State private var hasError = false
     @State private var isMounted = false
     @State private var pinGroupSelection: LiveExplorePinGroup?
-    @State private var emptyResetEpoch = 0
     @State private var quickScope: LiveMapQuickScope
     let showsQuickScopeFilter: Bool
     let quickScopeBottomInset: CGFloat?
     @StateObject private var pinImageStore = LiveMapPinImageStore()
-
-    private struct RenderablePinGroup: Identifiable {
-        let group: LiveExplorePinGroup
-        let id: String
-
-        init(group: LiveExplorePinGroup, epoch: Int, visualVersion: Int) {
-            self.group = group
-            self.id = LiveInteractiveMapSurface.renderableGroupID(
-                group: group,
-                epoch: epoch,
-                visualVersion: visualVersion
-            )
-        }
-    }
 
     static func renderableGroupID(group: LiveExplorePinGroup, epoch: Int, visualVersion: Int) -> String {
         let members = group.pins.map(\.id).sorted().joined(separator: ",")
@@ -146,6 +132,7 @@ struct LiveInteractiveMapSurface: View {
     init(position: Binding<MapCameraPosition>, pins: [LiveMapPlace], routes: [MKRoute], isInteractive: Bool = true,
          activePinID: String?, friends: [LiveFriendMapPlace] = [], publicVenues: [LivePublicDiscoveryVenue] = [],
          heatZones: [LiveMapHeatZone] = [],
+         trendingSpotlights: [LiveMapTrendingSpotlight] = [],
          savedVenueKeys: Set<LivePublicDiscoveryVenueKey> = [],
          ownerSubject: String, sessionGeneration: Int,
          pinImageStore: LiveMapPinImageStore? = nil,
@@ -163,6 +150,7 @@ struct LiveInteractiveMapSurface: View {
         self.friends = friends
         self.publicVenues = publicVenues
         self.heatZones = heatZones
+        self.trendingSpotlights = trendingSpotlights
         self.savedVenueKeys = savedVenueKeys
         self.ownerSubject = ownerSubject
         self.sessionGeneration = sessionGeneration
@@ -179,7 +167,7 @@ struct LiveInteractiveMapSurface: View {
     }
 
     static let detailLabelMaxLatitudeDelta: CLLocationDegrees = 0.015
-    static let clusteringSpanMultiplier: Double = 1.45
+    static let clusteringSpanMultiplier: Double = 1.08
     static let heatZoneMinOverviewLatitudeDelta: CLLocationDegrees = 0.022
     static let heatZoneZoomSpan: CLLocationDegrees = 0.009
     /// Portrait iPhones fit longitude across the narrow screen width (~2.17:1),
@@ -309,6 +297,41 @@ struct LiveInteractiveMapSurface: View {
         return activePinID == selectedFeaturePinID
     }
 
+    /// Excludes non-saved discovery pins that duplicate an active trending spotlight so each
+    /// spotlight venue renders exactly once (as its Rose-Coral flame marker, never underneath
+    /// a second overlapping ordinary discovery annotation).
+    static func excludingSpotlightDuplicates(
+        from pins: [LiveMapPlace],
+        spotlights: [LiveMapTrendingSpotlight]
+    ) -> [LiveMapPlace] {
+        guard !spotlights.isEmpty else { return pins }
+        let spotlightPinIDs = Set(spotlights.map(\.pin.id))
+        let spotlightVenueKeys = Set(spotlights.compactMap { LivePublicDiscoveryVenueKey(savedPlace: $0.pin.place) })
+        var spotlightCoordsByName: [String: [CLLocationCoordinate2D]] = [:]
+        spotlightCoordsByName.reserveCapacity(spotlights.count)
+        for spotlight in spotlights {
+            let key = CanonicalSocialConsensusStore.normalizedMatchKey(spotlight.pin.place.name)
+            if !key.isEmpty {
+                spotlightCoordsByName[key, default: []].append(spotlight.coordinate)
+            }
+        }
+        return pins.filter { pin in
+            guard pin.origin != .saved else { return true }
+            if spotlightPinIDs.contains(pin.id) { return false }
+            if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place), spotlightVenueKeys.contains(key) {
+                return false
+            }
+            let nameKey = CanonicalSocialConsensusStore.normalizedMatchKey(pin.place.name)
+            if !nameKey.isEmpty, let coords = spotlightCoordsByName[nameKey] {
+                let loc = CLLocation(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude)
+                if coords.contains(where: { loc.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) <= 120.0 }) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
     var body: some View {
         let friendsByPinID = Dictionary(uniqueKeysWithValues: LiveFriendMapPlace.groupedByVenue(friends).compactMap { group in
             group.first.map { ($0.pin.id, group) }
@@ -318,7 +341,11 @@ struct LiveInteractiveMapSurface: View {
         let topicPins = Set(publicByPinID.compactMap { id, venue in
             venue.recentTopicAccountCount(at: now).map { _ in id }
         })
-        let filteredPins = quickScope.filter(pins: pins, heatZones: heatZones, topicPinIDs: topicPins)
+        let activeSpotlights = quickScope == .wantToGo ? [] : trendingSpotlights
+        let filteredPins = Self.excludingSpotlightDuplicates(
+            from: quickScope.filter(pins: pins, heatZones: heatZones, topicPinIDs: topicPins),
+            spotlights: activeSpotlights
+        )
         let visiblePinIDs = Set(filteredPins.map(\.id))
         let visibleHeatZones = quickScope.filterHeatZones(heatZones, visiblePinIDs: visiblePinIDs)
         let showHeatOverlay = !visibleHeatZones.isEmpty && Self.shouldShowHeatZoneOverlay(visibleSpan: visibleSpan)
@@ -326,19 +353,20 @@ struct LiveInteractiveMapSurface: View {
         let visibleGroups = showHeatOverlay
             ? rawGroups.filter { !LiveMapHeatZoneEngine.shouldSuppressClusterPill(group: $0, heatZones: visibleHeatZones) }
             : rawGroups
-        let groups = visibleGroups
-            .map { group in
-                let visualVersion = group.pins.count == 1
-                    ? (pinImageStore.visual(for: group.pins[0])?.version ?? 0)
-                    : 0
-                return RenderablePinGroup(group: group, epoch: emptyResetEpoch, visualVersion: visualVersion)
-            }
-        let singlePins = groups.compactMap { entry -> LiveMapPlace? in
-            guard entry.group.pins.count == 1 else { return nil }
-            return entry.group.pins[0]
+        var clusterPhotoSelections: [String: (primary: LiveMapPlace?, secondary: LiveMapPlace?)] = [:]
+        clusterPhotoSelections.reserveCapacity(visibleGroups.count)
+        for group in visibleGroups where group.pins.count > 1 {
+            clusterPhotoSelections[group.id] = Self.clusterPhotoSelection(for: group) { pinImageStore.visual(for: $0) }
+        }
+        let prefetchCandidates = Self.selectPhotoPrefetchCandidates(
+            from: visibleGroups,
+            visibleRegion: visibleRegion,
+            precomputedSelections: clusterPhotoSelections
+        ) {
+            pinImageStore.visual(for: $0)
         }
         let viewportPrefetchPins = LiveMapPinImageStore.selectViewportPins(
-            from: singlePins,
+            from: prefetchCandidates,
             visibleRegion: visibleRegion
         )
         let publicCoverURLByPlaceID = Self.buildPublicCoverURLByPlaceID(
@@ -352,15 +380,20 @@ struct LiveInteractiveMapSurface: View {
         let hotPlaceIDs: Set<String> = visibleHeatZones.reduce(into: Set<String>()) { $0.formUnion($1.hotPlaceIDs) }
         let showPinHeatBadge = !visibleHeatZones.isEmpty && !showHeatOverlay
         let singleDescriptors = buildSinglePinDescriptors(
-            from: groups,
+            from: visibleGroups,
             friendsByPinID: friendsByPinID,
             publicByPinID: publicByPinID,
             topicPins: topicPins,
             hotPlaceIDs: hotPlaceIDs,
             showPinHeatBadge: showPinHeatBadge
         )
-        let groupDescriptors = buildGroupDescriptors(from: groups, topicPins: topicPins)
+        let groupDescriptors = buildGroupDescriptors(
+            from: visibleGroups,
+            precomputedSelections: clusterPhotoSelections,
+            topicPins: topicPins
+        )
         let heatZoneDescriptors = showHeatOverlay ? buildHeatZoneDescriptors(from: visibleHeatZones) : []
+        let spotlightDescriptors = buildTrendingSpotlightDescriptors(from: activeSpotlights)
 
         return LiveLoupeMapRepresentable(
                 position: $position,
@@ -368,6 +401,7 @@ struct LiveInteractiveMapSurface: View {
                 groupedPins: groupDescriptors,
                 heatZonePills: heatZoneDescriptors,
                 heatZoneCircles: showHeatOverlay ? visibleHeatZones : [],
+                trendingSpotlights: spotlightDescriptors,
                 routes: routes,
                 activePinID: activePinID,
                 isInteractive: isInteractive,
@@ -435,13 +469,8 @@ struct LiveInteractiveMapSurface: View {
                 invalidateInteraction()
             }
         }
-        .onChange(of: pins.isEmpty) { wasEmpty, isEmpty in
-            // Force fresh MapKit annotation registration across N -> 0 -> N category filter round-trips.
-            if wasEmpty && !isEmpty { emptyResetEpoch &+= 1 }
-        }
         .onChange(of: quickScope) { _, _ in
             invalidateInteraction()
-            emptyResetEpoch &+= 1
         }
         .onChange(of: isInteractive) { _, enabled in
             if !enabled && !Self.shouldPreserveFeatureSelectionWhenDisabled(
@@ -532,7 +561,7 @@ struct LiveInteractiveMapSurface: View {
     }
 
     private func buildSinglePinDescriptors(
-        from groups: [RenderablePinGroup],
+        from groups: [LiveExplorePinGroup],
         friendsByPinID: [String: [LiveFriendMapPlace]],
         publicByPinID: [String: LivePublicDiscoveryVenue],
         topicPins: Set<String>,
@@ -541,8 +570,8 @@ struct LiveInteractiveMapSurface: View {
     ) -> [LiveLoupeSinglePinDescriptor] {
         var result: [LiveLoupeSinglePinDescriptor] = []
         result.reserveCapacity(groups.count)
-        for entry in groups where entry.group.pins.count == 1 {
-            let pin = entry.group.pins[0]
+        for group in groups where group.pins.count == 1 {
+            let pin = group.pins[0]
             let isActive = activePinID == pin.id
             let isSaved = isSavedByOwner(pin)
             let friends = friendsByPinID[pin.id] ?? []
@@ -607,8 +636,8 @@ struct LiveInteractiveMapSurface: View {
             let endorsementSourceCount = pin.origin == .saved ? pin.place.sourceCount : 1
             let hasVerifiedBooking = pin.place.verifiedBookingURL != nil
             var a11yTraitsSummary: [String] = []
-            if isRecentTopic {
-                a11yTraitsSummary.append(copy("Recent topic", "近期話題", "近期热门", "最近の話題", "최근 화제"))
+            if isRecentTopic || isHotSpot {
+                a11yTraitsSummary.append(copy("Trending on social", "社群熱議", "社群热议", "SNSで話題", "SNS 화제"))
             }
             if isVisited {
                 a11yTraitsSummary.append(copy("Visited", "已去過", "已去过", "訪問済み", "방문함"))
@@ -622,9 +651,10 @@ struct LiveInteractiveMapSurface: View {
             result.append(LiveLoupeSinglePinDescriptor(
                 id: "pin:\(pin.id)",
                 pin: pin,
-                coordinate: entry.group.center,
+                coordinate: group.center,
                 visual: visual,
                 categoryIconName: pin.place.category.iconName,
+                categoryStickerLabel: pin.place.mapStickerLabel(language: language.language),
                 showsDetails: showsDetails,
                 isActive: isActive,
                 isSaved: isSaved,
@@ -645,13 +675,129 @@ struct LiveInteractiveMapSurface: View {
         return result
     }
 
+    /// Zero-allocation O(k) deterministic top-2 selection for a cluster's editorial photo-stack sprite.
+    /// Prefers pins with an already-loaded map-safe visual, then bundled / verified business /
+    /// saved source images (`LiveMapPinPhotoSource`), tie-broken by pin ID so covers never flicker.
+    /// Fast-paths past `LiveMapPinPhotoSource.resolve` once two loaded visuals already beat unloaded pins.
+    static func clusterPhotoSelection(
+        for group: LiveExplorePinGroup,
+        visualFor: (LiveMapPlace) -> LiveMapPinImageStore.LoadedPinVisual?
+    ) -> (primary: LiveMapPlace?, secondary: LiveMapPlace?) {
+        guard !group.pins.isEmpty else { return (nil, nil) }
+        typealias Rank = (Int, Int, Int, String)
+        func computeRank(_ pin: LiveMapPlace, hasLoaded: Int) -> Rank {
+            let sourceRank: Int = {
+                switch LiveMapPinPhotoSource.resolve(pin.place) {
+                case .bundled: return 0
+                case .verifiedBusiness: return 1
+                case .savedSourceImage: return 2
+                case .lookAroundEligible: return pin.publicSourceURL != nil ? 2 : 3
+                case .categoryIcon: return pin.publicSourceURL != nil ? 2 : 4
+                }
+            }()
+            let isSaved = pin.origin == .saved ? 0 : 1
+            return (hasLoaded, sourceRank, isSaved, pin.id)
+        }
+
+        var best1Pin: LiveMapPlace?
+        var best1Rank: Rank?
+        var best2Pin: LiveMapPlace?
+        var best2Rank: Rank?
+
+        for pin in group.pins {
+            let hasLoaded = visualFor(pin) != nil ? 0 : 1
+            // Fast path: once both top-2 slots hold loaded visuals, any unloaded pin can never displace them.
+            if hasLoaded == 1, let r2 = best2Rank, r2.0 == 0 {
+                continue
+            }
+            let rank = computeRank(pin, hasLoaded: hasLoaded)
+            if let r1 = best1Rank {
+                if rank < r1 {
+                    best2Pin = best1Pin
+                    best2Rank = r1
+                    best1Pin = pin
+                    best1Rank = rank
+                } else if best2Rank == nil || rank < best2Rank! {
+                    best2Pin = pin
+                    best2Rank = rank
+                }
+            } else {
+                best1Pin = pin
+                best1Rank = rank
+            }
+        }
+        return (best1Pin, best2Pin)
+    }
+
+    /// Collects single pins plus the primary lead pin of each cluster so city-overview photo-stack
+    /// clusters prefetch map-safe imagery without starving single pins. Scopes to the padded
+    /// `visibleRegion` before applying `maxBudget` so off-screen cities never starve secondary
+    /// back-card imagery in the active viewport.
+    static func selectPhotoPrefetchCandidates(
+        from groups: [LiveExplorePinGroup],
+        visibleRegion: MKCoordinateRegion? = nil,
+        precomputedSelections: [String: (primary: LiveMapPlace?, secondary: LiveMapPlace?)]? = nil,
+        visualFor: (LiveMapPlace) -> LiveMapPinImageStore.LoadedPinVisual?,
+        maxBudget: Int = LiveMapPinImageStore.maxPrefetchPins
+    ) -> [LiveMapPlace] {
+        guard maxBudget > 0, !groups.isEmpty else { return [] }
+        let regionFilter: ((CLLocationCoordinate2D) -> Bool)? = {
+            guard let region = visibleRegion,
+                  region.center.latitude.isFinite, region.center.longitude.isFinite,
+                  region.span.latitudeDelta.isFinite, region.span.latitudeDelta > 0,
+                  region.span.longitudeDelta.isFinite, region.span.longitudeDelta > 0 else {
+                return nil
+            }
+            let halfLat = (region.span.latitudeDelta * 0.5) * 1.25
+            let halfLon = (region.span.longitudeDelta * 0.5) * 1.25
+            let centerLat = region.center.latitude
+            let centerLon = region.center.longitude
+            return { coord in
+                guard coord.latitude.isFinite, coord.longitude.isFinite else { return false }
+                let diffLon = abs(coord.longitude - centerLon)
+                let dLon = min(diffLon, 360.0 - diffLon)
+                return abs(coord.latitude - centerLat) <= halfLat && dLon <= halfLon
+            }
+        }()
+
+        var primaryPass: [LiveMapPlace] = []
+        var secondaryBackups: [LiveMapPlace] = []
+        primaryPass.reserveCapacity(groups.count)
+        for group in groups {
+            if group.pins.count == 1, let only = group.pins.first {
+                if regionFilter?(only.coordinate) ?? true {
+                    primaryPass.append(only)
+                }
+            } else {
+                let pair = precomputedSelections?[group.id] ?? clusterPhotoSelection(for: group, visualFor: visualFor)
+                if let lead = pair.primary, (regionFilter?(lead.coordinate) ?? true) {
+                    primaryPass.append(lead)
+                }
+                if let second = pair.secondary, (regionFilter?(second.coordinate) ?? true) {
+                    secondaryBackups.append(second)
+                }
+            }
+        }
+        guard primaryPass.count < maxBudget, !secondaryBackups.isEmpty else {
+            return primaryPass
+        }
+        var seen = Set(primaryPass.map(\.place.id))
+        var result = primaryPass
+        for candidate in secondaryBackups where result.count < maxBudget {
+            if seen.insert(candidate.place.id).inserted {
+                result.append(candidate)
+            }
+        }
+        return result
+    }
+
     private func buildGroupDescriptors(
-        from groups: [RenderablePinGroup],
+        from groups: [LiveExplorePinGroup],
+        precomputedSelections: [String: (primary: LiveMapPlace?, secondary: LiveMapPlace?)],
         topicPins: Set<String>
     ) -> [LiveLoupeGroupDescriptor] {
         var result: [LiveLoupeGroupDescriptor] = []
-        for entry in groups where entry.group.pins.count > 1 {
-            let group = entry.group
+        for group in groups where group.pins.count > 1 {
             let hasRecentTopic = group.pins.contains { topicPins.contains($0.id) }
             let symbolName: String = {
                 switch group.origin {
@@ -662,6 +808,9 @@ struct LiveInteractiveMapSurface: View {
                 }
             }()
             let prominent = hasRecentTopic || group.origin == .saved
+            let photoPins = precomputedSelections[group.id] ?? Self.clusterPhotoSelection(for: group) { pinImageStore.visual(for: $0) }
+            let primaryVisual = photoPins.primary.flatMap { pinImageStore.visual(for: $0) }
+            let secondaryVisual = primaryVisual != nil ? photoPins.secondary.flatMap { pinImageStore.visual(for: $0) } : nil
             let clusterLabel: String = {
                 switch group.origin {
                 case .saved:
@@ -684,6 +833,11 @@ struct LiveInteractiveMapSurface: View {
                 symbolName: symbolName,
                 count: group.pins.count,
                 prominent: prominent,
+                hasRecentTopic: hasRecentTopic,
+                primaryVisual: primaryVisual,
+                primaryVisualPinID: primaryVisual != nil ? photoPins.primary?.id : nil,
+                secondaryVisual: secondaryVisual,
+                secondaryVisualPinID: secondaryVisual != nil ? photoPins.secondary?.id : nil,
                 accessibilityID: "live.map.pin.group.\(group.id)",
                 accessibilityLabel: clusterLabel,
                 accessibilityValue: hasRecentTopic ? copy("Includes a recent topic", "包含近期話題店", "包含近期热门店", "最近の話題店を含む", "최근 화제 장소 포함") : "",
@@ -691,6 +845,34 @@ struct LiveInteractiveMapSurface: View {
             ))
         }
         return result
+    }
+
+    private func buildTrendingSpotlightDescriptors(
+        from spotlights: [LiveMapTrendingSpotlight]
+    ) -> [LiveLoupeTrendingSpotlightDescriptor] {
+        let showsDetailsAtRest = Self.shouldShowPinLabel(visibleSpan: visibleSpan, isActive: false)
+        return spotlights.map { item in
+            let isActive = activePinID == item.pin.id
+            let countHint = copy(
+                "\(item.discussionCount) social posts across \(item.platformCount) platforms",
+                "跨 \(item.platformCount) 個平台共 \(item.discussionCount) 則討論",
+                "跨 \(item.platformCount) 个平台共 \(item.discussionCount) 条讨论",
+                "\(item.platformCount)つのSNSで\(item.discussionCount)件の話題",
+                "\(item.platformCount)개 플랫폼 \(item.discussionCount)건 화제"
+            )
+            return LiveLoupeTrendingSpotlightDescriptor(
+                id: item.id,
+                spotlight: item,
+                coordinate: item.coordinate,
+                label: item.label,
+                discussionCount: item.discussionCount,
+                showsDetails: showsDetailsAtRest || isActive,
+                isActive: isActive,
+                accessibilityID: "live.map.trendingSpotlight.\(item.id)",
+                accessibilityLabel: "\(item.label), \(countHint)",
+                accessibilityHint: copy("Opens social consensus and quick save", "查看社群熱議共識並一鍵收藏", "查看社群热议共识并一键收藏", "SNSの評判を表示して保存", "SNS 후기 보기 및 저장")
+            )
+        }
     }
 
     private func buildHeatZoneDescriptors(from zones: [LiveMapHeatZone]) -> [LiveLoupeHeatZoneDescriptor] {
@@ -1417,6 +1599,7 @@ struct LiveLoupeSinglePinDescriptor {
     let coordinate: CLLocationCoordinate2D
     let visual: LiveMapPinImageStore.LoadedPinVisual?
     let categoryIconName: String
+    var categoryStickerLabel: String = ""
     let showsDetails: Bool
     let isActive: Bool
     let isSaved: Bool
@@ -1448,6 +1631,7 @@ struct LiveLoupeSinglePinDescriptor {
         hasher.combine(visual?.version ?? -1)
         hasher.combine(visual?.isPostPreview ?? false)
         hasher.combine(categoryIconName)
+        hasher.combine(categoryStickerLabel)
         hasher.combine(showsDetails)
         hasher.combine(isActive)
         hasher.combine(showsBookmarkBadge)
@@ -1462,9 +1646,13 @@ struct LiveLoupeSinglePinDescriptor {
     }
 
     func renderCacheKey(scale: CGFloat) -> String {
-        let s = Int(max(scale, 2.0))
+        let s = Int(LiveLoupePinRenderer.clampedScale(scale))
         let isPostPreview = visual?.isPostPreview ?? false
         return "pin|\(id)|\(visual?.version ?? -1)|\(isPostPreview ? 1 : 0)|\(categoryIconName)|\(isActive ? 1 : 0)|\(showsBookmarkBadge ? 1 : 0)|\(publicPostCount ?? -1)|\(isRecentTopic ? 1 : 0)|\(isHotSpot ? 1 : 0)|\(isVisited ? 1 : 0)|\(endorsementSourceCount)|\(hasVerifiedBooking ? 1 : 0)|\(s)"
+    }
+
+    func stickerCacheKey(scale: CGFloat) -> String {
+        "stk|\(categoryStickerLabel)|\(renderCacheKey(scale: scale))"
     }
 
     static func makeForSavedPin(
@@ -1484,6 +1672,7 @@ struct LiveLoupeSinglePinDescriptor {
             coordinate: pin.coordinate,
             visual: visual,
             categoryIconName: pin.place.category.iconName,
+            categoryStickerLabel: pin.place.mapStickerLabel(language: .english),
             showsDetails: showsDetails,
             isActive: isActive,
             isSaved: isSaved,
@@ -1510,6 +1699,11 @@ struct LiveLoupeGroupDescriptor {
     let symbolName: String
     let count: Int
     let prominent: Bool
+    var hasRecentTopic: Bool = false
+    var primaryVisual: LiveMapPinImageStore.LoadedPinVisual? = nil
+    var primaryVisualPinID: String? = nil
+    var secondaryVisual: LiveMapPinImageStore.LoadedPinVisual? = nil
+    var secondaryVisualPinID: String? = nil
     let accessibilityID: String
     let accessibilityLabel: String
     let accessibilityValue: String
@@ -1520,8 +1714,19 @@ struct LiveLoupeGroupDescriptor {
         hasher.combine(symbolName)
         hasher.combine(count)
         hasher.combine(prominent)
+        hasher.combine(hasRecentTopic)
+        hasher.combine(primaryVisualPinID)
+        hasher.combine(primaryVisual?.version ?? -1)
+        hasher.combine(secondaryVisualPinID)
+        hasher.combine(secondaryVisual?.version ?? -1)
         hasher.combine(accessibilityValue)
         return hasher.finalize()
+    }
+
+    func renderCacheKey(scale: CGFloat) -> String {
+        let s = Int(LiveLoupePinRenderer.clampedScale(scale))
+        let safeCount = max(1, count)
+        return "grpstack|\(primaryVisualPinID ?? "none")|\(primaryVisual?.version ?? -1)|\(secondaryVisualPinID ?? "none")|\(secondaryVisual?.version ?? -1)|\(safeCount)|\(hasRecentTopic ? 1 : 0)|\(s)"
     }
 }
 
@@ -1539,6 +1744,28 @@ struct LiveLoupeHeatZoneDescriptor {
         var hasher = Hasher()
         hasher.combine(label)
         hasher.combine(discussionCount)
+        return hasher.finalize()
+    }
+}
+
+struct LiveLoupeTrendingSpotlightDescriptor {
+    let id: String
+    let spotlight: LiveMapTrendingSpotlight
+    let coordinate: CLLocationCoordinate2D
+    let label: String
+    let discussionCount: Int
+    let showsDetails: Bool
+    let isActive: Bool
+    let accessibilityID: String
+    let accessibilityLabel: String
+    let accessibilityHint: String
+
+    var visualSignature: Int {
+        var hasher = Hasher()
+        hasher.combine(label)
+        hasher.combine(discussionCount)
+        hasher.combine(showsDetails)
+        hasher.combine(isActive)
         return hasher.finalize()
     }
 }
@@ -1585,6 +1812,20 @@ final class LiveLoupeHeatZoneAnnotation: NSObject, MKAnnotation {
     }
 }
 
+final class LiveLoupeTrendingSpotlightAnnotation: NSObject, MKAnnotation {
+    let id: String
+    nonisolated(unsafe) var descriptor: LiveLoupeTrendingSpotlightDescriptor
+    @objc nonisolated(unsafe) dynamic var coordinate: CLLocationCoordinate2D
+    nonisolated var title: String? { descriptor.label }
+
+    nonisolated init(descriptor: LiveLoupeTrendingSpotlightDescriptor) {
+        self.id = descriptor.id
+        self.descriptor = descriptor
+        self.coordinate = descriptor.coordinate
+        super.init()
+    }
+}
+
 /// Pre-decoded single-texture renderer for circular photo pins, rounded-square post previews,
 /// monochrome category badges, cluster pills, and heat-zone pills.
 /// Every returned `UIImage` passes through `preparingForDisplay()` and is cached in `NSCache`
@@ -1612,8 +1853,12 @@ final class LiveLoupePinRenderer {
         let cornerRadius: CGFloat
     }
 
+    nonisolated static func clampedScale(_ scale: CGFloat) -> CGFloat {
+        (scale.isFinite && scale > 0) ? min(max(scale, 2.0), 4.0) : 2.0
+    }
+
     func singlePinSprite(for descriptor: LiveLoupeSinglePinDescriptor, scale: CGFloat) -> RenderedSprite {
-        let s = max(scale, 2.0)
+        let s = Self.clampedScale(scale)
         let canvasSize = CGSize(width: 52, height: 52)
         let hasPhoto = descriptor.visual != nil
         let isPostPreview = descriptor.visual?.isPostPreview ?? false
@@ -1665,17 +1910,7 @@ final class LiveLoupePinRenderer {
                 cg.addPath(clipPath.cgPath)
                 cg.clip()
 
-                let src = visual.image
-                let srcSize = src.size
-                let fillScale = max(insetRect.width / max(srcSize.width, 1), insetRect.height / max(srcSize.height, 1))
-                let drawW = srcSize.width * fillScale
-                let drawH = srcSize.height * fillScale
-                src.draw(in: CGRect(
-                    x: insetRect.midX - drawW / 2,
-                    y: insetRect.midY - drawH / 2,
-                    width: drawW,
-                    height: drawH
-                ))
+                drawAspectFill(visual.image, in: insetRect)
                 cg.restoreGState()
 
                 cg.setStrokeColor(UIColor.black.withAlphaComponent(0.10).cgColor)
@@ -1784,12 +2019,402 @@ final class LiveLoupePinRenderer {
         return RenderedSprite(image: prepared, coreRect: coreRect, cornerRadius: cornerRadius)
     }
 
+    /// Die-cut vinyl sticker POI sprite: arched bold category header hugging the top dome,
+    /// unified thick white sticker outline, circular venue photo, and a soft teardrop pointer tip.
+    /// Photo center sits at `(42, 46)` inside the `84×80` canvas so crossfading with the compact
+    /// `52×52` coin (`center (26, 26)`) produces zero subpixel position shift at 120Hz.
+    func singlePinStickerSprite(for descriptor: LiveLoupeSinglePinDescriptor, scale: CGFloat) -> RenderedSprite {
+        let s = Self.clampedScale(scale)
+        let canvasSize = CGSize(width: 84, height: 80)
+        let hasPhoto = descriptor.visual != nil
+        let isPostPreview = descriptor.visual?.isPostPreview ?? false
+        let coreDiameter: CGFloat = hasPhoto
+            ? LiveMapLoupePhysics.basePhotoDiameter
+            : LiveMapLoupePhysics.compactIconDiameter
+        let center = CGPoint(x: 42, y: 46)
+        let coreRect = CGRect(
+            x: center.x - coreDiameter / 2,
+            y: center.y - coreDiameter / 2,
+            width: coreDiameter,
+            height: coreDiameter
+        )
+        let cornerRadius: CGFloat = isPostPreview ? 11 : coreDiameter / 2
+        let cacheKey = descriptor.stickerCacheKey(scale: s)
+
+        if let hit = cache.object(forKey: cacheKey as NSString) {
+            return RenderedSprite(image: hit, coreRect: coreRect, cornerRadius: cornerRadius)
+        }
+
+        let labelText = descriptor.categoryStickerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = s
+        format.opaque = false
+        let raw = UIGraphicsImageRenderer(size: canvasSize, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let outerBackingRect = coreRect.insetBy(dx: -1.0, dy: -1.0)
+            let outerBackingRadius = cornerRadius + 1.0
+
+            // 1. Unified pure-white die-cut sticker silhouette: teardrop tip + circle + arched text halo.
+            drawTeardropPointerTip(
+                anchorX: center.x,
+                circleBottomY: outerBackingRect.maxY,
+                fill: .white,
+                cg: cg
+            )
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.addPath(UIBezierPath(roundedRect: outerBackingRect, cornerRadius: outerBackingRadius).cgPath)
+            cg.fillPath()
+
+            if !labelText.isEmpty {
+                drawArchedStickerText(
+                    labelText,
+                    center: center,
+                    arcRadius: coreDiameter / 2 + 2.2,
+                    isWhiteHaloPass: true,
+                    cg: cg
+                )
+            }
+
+            // 2. Crisp active ink ring (when tapped) or clean inner venue photo / monochrome category icon.
+            let borderWidth: CGFloat = descriptor.isActive ? 3.0 : 2.5
+            if descriptor.isActive {
+                cg.setFillColor(inkColor.cgColor)
+                cg.addPath(UIBezierPath(roundedRect: coreRect, cornerRadius: cornerRadius).cgPath)
+                cg.fillPath()
+            }
+
+            if let visual = descriptor.visual {
+                let insetRect = coreRect.insetBy(dx: borderWidth, dy: borderWidth)
+                let innerRadius = max(0, cornerRadius - borderWidth)
+                let clipPath = UIBezierPath(roundedRect: insetRect, cornerRadius: innerRadius)
+                cg.saveGState()
+                cg.addPath(clipPath.cgPath)
+                cg.clip()
+                drawAspectFill(visual.image, in: insetRect)
+                cg.restoreGState()
+
+                cg.setStrokeColor(UIColor.black.withAlphaComponent(0.08).cgColor)
+                cg.setLineWidth(0.5)
+                cg.addPath(UIBezierPath(roundedRect: insetRect, cornerRadius: innerRadius).cgPath)
+                cg.strokePath()
+            } else if descriptor.publicPostCount != nil {
+                let bgColor = descriptor.isRecentTopic ? inkColor : UIColor.white.withAlphaComponent(0.96)
+                let fgColor = descriptor.isRecentTopic ? UIColor.white : inkColor
+                cg.setFillColor(bgColor.cgColor)
+                cg.fillEllipse(in: coreRect.insetBy(dx: 2, dy: 2))
+                drawSymbol(
+                    descriptor.isRecentTopic ? "flame.fill" : "text.bubble.fill",
+                    pointSize: 13,
+                    weight: .semibold,
+                    color: fgColor,
+                    in: coreRect
+                )
+            } else {
+                cg.setFillColor(inkColor.cgColor)
+                cg.fillEllipse(in: coreRect.insetBy(dx: 2, dy: 2))
+                drawSymbol(
+                    descriptor.categoryIconName,
+                    pointSize: 13,
+                    weight: .semibold,
+                    color: .white,
+                    in: coreRect
+                )
+            }
+
+            // 3. Bold monochrome ink arched category text sitting cleanly on top of the white curved crown.
+            if !labelText.isEmpty {
+                drawArchedStickerText(
+                    labelText,
+                    center: center,
+                    arcRadius: coreDiameter / 2 + 2.2,
+                    isWhiteHaloPass: false,
+                    cg: cg
+                )
+            }
+
+            // 4. Compact micro-badges tucked at lower-left/right corners, clear of the arched header.
+            if descriptor.showsBookmarkBadge {
+                drawMicroBadge(
+                    symbol: "bookmark.fill",
+                    tint: .white,
+                    fill: inkColor,
+                    center: CGPoint(x: coreRect.maxX - 1, y: coreRect.maxY - 6),
+                    diameter: 15,
+                    cg: cg
+                )
+            } else if descriptor.isVisited {
+                drawMicroBadge(
+                    symbol: "checkmark",
+                    tint: .white,
+                    fill: inkColor,
+                    center: CGPoint(x: coreRect.maxX - 1, y: coreRect.maxY - 6),
+                    diameter: 14,
+                    cg: cg
+                )
+            }
+            if descriptor.isHotSpot {
+                drawMicroBadge(
+                    symbol: "flame.fill",
+                    tint: flameCoral,
+                    fill: inkColor,
+                    center: CGPoint(x: coreRect.minX + 1, y: coreRect.maxY - 6),
+                    diameter: 15,
+                    cg: cg
+                )
+            }
+        }
+        let prepared = raw.preparingForDisplay() ?? raw
+        cache.setObject(prepared, forKey: cacheKey as NSString, cost: pixelCost(prepared))
+        return RenderedSprite(image: prepared, coreRect: coreRect, cornerRadius: cornerRadius)
+    }
+
+    private func drawTeardropPointerTip(
+        anchorX: CGFloat,
+        circleBottomY: CGFloat,
+        fill: UIColor,
+        cg: CGContext
+    ) {
+        let tipPath = UIBezierPath()
+        let topY = circleBottomY - 2.6
+        let tipY = circleBottomY + 5.6
+        tipPath.move(to: CGPoint(x: anchorX - 6.0, y: topY))
+        tipPath.addQuadCurve(
+            to: CGPoint(x: anchorX, y: tipY),
+            controlPoint: CGPoint(x: anchorX - 2.4, y: circleBottomY + 2.8)
+        )
+        tipPath.addQuadCurve(
+            to: CGPoint(x: anchorX + 6.0, y: topY),
+            controlPoint: CGPoint(x: anchorX + 2.4, y: circleBottomY + 2.8)
+        )
+        tipPath.close()
+        cg.setFillColor(fill.cgColor)
+        cg.addPath(tipPath.cgPath)
+        cg.fillPath()
+    }
+
+    /// Renders bold SF Pro characters along the top circular dome of a die-cut sticker pin.
+    /// Pass 1 (`isWhiteHaloPass = true`) strokes a rounded white halo that fuses with the circular rim;
+    /// Pass 2 (`isWhiteHaloPass = false`) fills crisp `#111111` ink glyphs directly on top.
+    private func drawArchedStickerText(
+        _ text: String,
+        center: CGPoint,
+        arcRadius: CGFloat,
+        isWhiteHaloPass: Bool,
+        cg: CGContext
+    ) {
+        let chars = Array(text)
+        guard !chars.isEmpty, arcRadius.isFinite, arcRadius > 4 else { return }
+        let charCount = chars.count
+        let fontSize: CGFloat = charCount <= 4 ? 12.0 : (charCount <= 7 ? 10.8 : 9.6)
+        let font = UIFont.systemFont(ofSize: fontSize, weight: .heavy)
+        let measureAttrs: [NSAttributedString.Key: Any] = [.font: font]
+        let isCJK = chars.contains { ch in
+            ch.unicodeScalars.contains { $0.value >= 0x2E80 }
+        }
+        let extraTracking: CGFloat = isCJK ? 1.1 : 0.35
+
+        var widths: [CGFloat] = []
+        widths.reserveCapacity(charCount)
+        var totalWidth: CGFloat = 0
+        for ch in chars {
+            let s = String(ch) as NSString
+            let w = max(2.0, s.size(withAttributes: measureAttrs).width)
+            widths.append(w)
+            totalWidth += w + extraTracking
+        }
+        totalWidth = max(1, totalWidth - extraTracking)
+
+        let rawSpanAngle = totalWidth / arcRadius
+        let maxSpanAngle: CGFloat = 1.92
+        let angleScale = rawSpanAngle > maxSpanAngle ? (maxSpanAngle / rawSpanAngle) : 1.0
+        let totalAngle = rawSpanAngle * angleScale
+        var cursorAngle = -CGFloat.pi / 2 - totalAngle / 2
+
+        let drawAttrs: [NSAttributedString.Key: Any] = isWhiteHaloPass
+            ? [
+                .font: font,
+                .foregroundColor: UIColor.white,
+                .strokeColor: UIColor.white,
+                .strokeWidth: -62.0
+            ]
+            : [
+                .font: font,
+                .foregroundColor: inkColor
+            ]
+
+        cg.saveGState()
+        cg.setLineJoin(.round)
+        cg.setLineCap(.round)
+        for (idx, ch) in chars.enumerated() {
+            let glyphStr = String(ch) as NSString
+            let glyphSize = glyphStr.size(withAttributes: measureAttrs)
+            let advance = widths[idx] + (idx < charCount - 1 ? extraTracking : 0)
+            let glyphAngle = (widths[idx] / arcRadius) * angleScale
+            let stepAngle = (advance / arcRadius) * angleScale
+            let midAngle = cursorAngle + glyphAngle / 2
+
+            let x = center.x + arcRadius * cos(midAngle)
+            let y = center.y + arcRadius * sin(midAngle)
+
+            cg.saveGState()
+            cg.translateBy(x: x, y: y)
+            cg.rotate(by: midAngle + CGFloat.pi / 2)
+            glyphStr.draw(
+                at: CGPoint(x: -glyphSize.width / 2, y: -glyphSize.height * 0.72),
+                withAttributes: drawAttrs
+            )
+            cg.restoreGState()
+            cursorAngle += stepAngle
+        }
+        cg.restoreGState()
+    }
+
+    func groupClusterSprite(for descriptor: LiveLoupeGroupDescriptor, scale: CGFloat) -> RenderedSprite {
+        guard let primaryVisual = descriptor.primaryVisual else {
+            let pill = groupPillImage(
+                symbolName: descriptor.symbolName,
+                count: descriptor.count,
+                prominent: descriptor.prominent,
+                scale: scale
+            )
+            return RenderedSprite(
+                image: pill,
+                coreRect: CGRect(origin: .zero, size: pill.size),
+                cornerRadius: pill.size.height / 2
+            )
+        }
+
+        let s = Self.clampedScale(scale)
+        let canvasSize = CGSize(width: 58, height: 58)
+        let coreDiameter: CGFloat = LiveMapLoupePhysics.basePhotoDiameter
+        let coreRect = CGRect(x: 6, y: 8, width: coreDiameter, height: coreDiameter)
+        let cornerRadius = coreDiameter / 2
+        let cacheKey = descriptor.renderCacheKey(scale: s)
+
+        if let hit = cache.object(forKey: cacheKey as NSString) {
+            return RenderedSprite(image: hit, coreRect: coreRect, cornerRadius: cornerRadius)
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = s
+        format.opaque = false
+        let raw = UIGraphicsImageRenderer(size: canvasSize, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let hairlineColor = UIColor.black.withAlphaComponent(0.10).cgColor
+
+            // 0. Die-cut white teardrop pointer tip below primary coin for visual cohesion with sticker pins.
+            drawTeardropPointerTip(
+                anchorX: coreRect.midX,
+                circleBottomY: coreRect.maxY,
+                fill: .white,
+                cg: cg
+            )
+
+            // 1. Secondary stacked photo coin peeking out top-right for clear multi-place depth.
+            let backRect = CGRect(x: 17, y: 4, width: 35, height: 35)
+            let backBorder: CGFloat = 2.0
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fillEllipse(in: backRect)
+
+            let backInset = backRect.insetBy(dx: backBorder, dy: backBorder)
+            cg.saveGState()
+            cg.addEllipse(in: backInset)
+            cg.clip()
+            if let secondary = descriptor.secondaryVisual {
+                drawAspectFill(secondary.image, in: backInset)
+                cg.setFillColor(UIColor.black.withAlphaComponent(0.08).cgColor)
+                cg.fill(backInset)
+            } else {
+                cg.setFillColor(UIColor(red: 239 / 255, green: 236 / 255, blue: 232 / 255, alpha: 1).cgColor)
+                cg.fill(backInset)
+            }
+            cg.restoreGState()
+            cg.setStrokeColor(hairlineColor)
+            cg.setLineWidth(0.5)
+            cg.strokeEllipse(in: backRect.insetBy(dx: 0.25, dy: 0.25))
+
+            // 2. Foreground primary venue photo circle matching single photo pins 1:1.
+            let frontBorder: CGFloat = 2.5
+            cg.setFillColor(UIColor.white.cgColor)
+            cg.fillEllipse(in: coreRect)
+            let frontInset = coreRect.insetBy(dx: frontBorder, dy: frontBorder)
+            cg.saveGState()
+            cg.addEllipse(in: frontInset)
+            cg.clip()
+            drawAspectFill(primaryVisual.image, in: frontInset)
+            cg.restoreGState()
+            cg.setStrokeColor(hairlineColor)
+            cg.setLineWidth(0.5)
+            cg.strokeEllipse(in: coreRect.insetBy(dx: 0.25, dy: 0.25))
+
+            // 3. Bottom-right high-contrast monochrome count capsule (with coral flame if trending).
+            let safeCount = max(1, descriptor.count)
+            let countText = safeCount > 99 ? "99+" : "\(safeCount)"
+            let font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+            let textSize = (countText as NSString).size(withAttributes: attrs)
+            let flameWidth: CGFloat = descriptor.hasRecentTopic ? 11 : 0
+            let pillH: CGFloat = 20
+            let pillW = max(22, ceil(textSize.width + flameWidth + 12))
+            let pillX = min(canvasSize.width - pillW - 1, coreRect.maxX - pillW + 10)
+            let pillY = min(canvasSize.height - pillH - 1, coreRect.maxY - pillH + 4)
+            let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+            let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2)
+
+            cg.setFillColor(inkColor.cgColor)
+            cg.addPath(pillPath.cgPath)
+            cg.fillPath()
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(1.75)
+            cg.addPath(UIBezierPath(roundedRect: pillRect.insetBy(dx: 0.875, dy: 0.875), cornerRadius: pillH / 2).cgPath)
+            cg.strokePath()
+
+            let contentW = flameWidth + textSize.width
+            var x = pillRect.midX - contentW / 2
+            if descriptor.hasRecentTopic {
+                drawSymbol(
+                    "flame.fill",
+                    pointSize: 8.5,
+                    weight: .bold,
+                    color: flameCoral,
+                    in: CGRect(x: x, y: pillRect.midY - 5, width: 9.5, height: 10)
+                )
+                x += flameWidth
+            }
+            (countText as NSString).draw(
+                at: CGPoint(x: x, y: pillRect.midY - textSize.height / 2),
+                withAttributes: attrs
+            )
+        }
+        let prepared = raw.preparingForDisplay() ?? raw
+        cache.setObject(prepared, forKey: cacheKey as NSString, cost: pixelCost(prepared))
+        return RenderedSprite(image: prepared, coreRect: coreRect, cornerRadius: cornerRadius)
+    }
+
+    private func drawAspectFill(_ image: UIImage, in rect: CGRect) {
+        let srcSize = image.size
+        guard srcSize.width.isFinite, srcSize.height.isFinite,
+              srcSize.width > 0, srcSize.height > 0,
+              rect.width.isFinite, rect.height.isFinite,
+              rect.width > 0, rect.height > 0 else { return }
+        let fillScale = max(rect.width / srcSize.width, rect.height / srcSize.height)
+        let drawW = srcSize.width * fillScale
+        let drawH = srcSize.height * fillScale
+        image.draw(in: CGRect(
+            x: rect.midX - drawW / 2,
+            y: rect.midY - drawH / 2,
+            width: drawW,
+            height: drawH
+        ))
+    }
+
     func groupPillImage(symbolName: String, count: Int, prominent: Bool, scale: CGFloat) -> UIImage {
-        let s = max(scale, 2.0)
-        let cacheKey = "grp|\(symbolName)|\(count)|\(prominent ? 1 : 0)|\(Int(s))"
+        let s = Self.clampedScale(scale)
+        let safeCount = max(1, count)
+        let cacheKey = "grp|\(symbolName)|\(safeCount)|\(prominent ? 1 : 0)|\(Int(s))"
         if let hit = cache.object(forKey: cacheKey as NSString) { return hit }
 
-        let countText = "\(count)" as NSString
+        let countText = (safeCount > 99 ? "99+" : "\(safeCount)") as NSString
         let font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
         let textColor = prominent ? UIColor.white : inkColor
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
@@ -1836,7 +2461,7 @@ final class LiveLoupePinRenderer {
     }
 
     func heatZonePillImage(label: String, discussionCount: Int, scale: CGFloat) -> UIImage {
-        let s = max(scale, 2.0)
+        let s = Self.clampedScale(scale)
         let cacheKey = "heat|\(label)|\(discussionCount)|\(Int(s))"
         if let hit = cache.object(forKey: cacheKey as NSString) { return hit }
 
@@ -1877,6 +2502,99 @@ final class LiveLoupePinRenderer {
             )
             x += min(labelSize.width, maxLabelW)
             countStr.draw(at: CGPoint(x: x, y: (height - countSize.height) / 2), withAttributes: countAttrs)
+        }
+        let prepared = raw.preparingForDisplay() ?? raw
+        cache.setObject(prepared, forKey: cacheKey as NSString, cost: pixelCost(prepared))
+        return prepared
+    }
+
+    /// Minimal pure-white Rose-Coral flame coin (`28×28pt`) for unsaved cross-platform buzz spots.
+    /// Zero photography so ownership stays unmistakably distinct from saved venue photo stickers.
+    func trendingSpotlightDotImage(isActive: Bool, scale: CGFloat) -> UIImage {
+        let s = Self.clampedScale(scale)
+        let cacheKey = "trenddot|\(isActive ? 1 : 0)|\(Int(s))"
+        if let hit = cache.object(forKey: cacheKey as NSString) { return hit }
+
+        let size = CGSize(width: 28, height: 28)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = s
+        format.opaque = false
+        let raw = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(origin: .zero, size: size)
+            cg.setFillColor((isActive ? inkColor : UIColor.white).cgColor)
+            cg.fillEllipse(in: rect)
+            cg.setStrokeColor((isActive ? UIColor.white : UIColor.black.withAlphaComponent(0.11)).cgColor)
+            cg.setLineWidth(isActive ? 1.5 : 0.75)
+            cg.strokeEllipse(in: rect.insetBy(dx: isActive ? 0.75 : 0.375, dy: isActive ? 0.75 : 0.375))
+            drawSymbol(
+                "flame.fill",
+                pointSize: 12.5,
+                weight: .bold,
+                color: flameCoral,
+                in: rect
+            )
+        }
+        let prepared = raw.preparingForDisplay() ?? raw
+        cache.setObject(prepared, forKey: cacheKey as NSString, cost: pixelCost(prepared))
+        return prepared
+    }
+
+    /// Editorial white expanded pill (`🔥 店名 · 37`) with subtle teardrop tip revealed when a
+    /// trending spotlight enters the center loupe zone or at street zoom.
+    func trendingSpotlightPillImage(label: String, discussionCount: Int, isActive: Bool, scale: CGFloat) -> UIImage {
+        let s = Self.clampedScale(scale)
+        let safeCount = max(1, discussionCount)
+        let countText = safeCount > 99 ? "99+" : "\(safeCount)"
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayLabel = cleanLabel.count > 10 ? String(cleanLabel.prefix(9)) + "…" : cleanLabel
+        let cacheKey = "trendpill|\(displayLabel)|\(countText)|\(isActive ? 1 : 0)|\(Int(s))"
+        if let hit = cache.object(forKey: cacheKey as NSString) { return hit }
+
+        let labelFont = UIFont.systemFont(ofSize: 11.5, weight: .bold)
+        let countFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        let fgColor = isActive ? UIColor.white : inkColor
+        let countColor = isActive ? UIColor.white.withAlphaComponent(0.82) : UIColor(red: 107 / 255, green: 107 / 255, blue: 107 / 255, alpha: 1)
+        let labelAttrs: [NSAttributedString.Key: Any] = [.font: labelFont, .foregroundColor: fgColor]
+        let countAttrs: [NSAttributedString.Key: Any] = [.font: countFont, .foregroundColor: countColor]
+
+        let labelStr = displayLabel as NSString
+        let dotCountStr = " · \(countText)" as NSString
+        let labelSize = labelStr.size(withAttributes: labelAttrs)
+        let countSize = dotCountStr.size(withAttributes: countAttrs)
+        let pillH: CGFloat = 30
+        let tipH: CGFloat = 6
+        let pillW = min(184, max(72, ceil(10 + 14 + 4 + labelSize.width + countSize.width + 11)))
+        let size = CGSize(width: pillW, height: pillH + tipH)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = s
+        format.opaque = false
+        let raw = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let pillRect = CGRect(x: 0, y: 0, width: pillW, height: pillH)
+            let fill = isActive ? inkColor : UIColor.white
+            drawTeardropPointerTip(anchorX: pillRect.midX, circleBottomY: pillRect.maxY, fill: fill, cg: cg)
+
+            let pillPath = UIBezierPath(roundedRect: pillRect, cornerRadius: pillH / 2)
+            cg.setFillColor(fill.cgColor)
+            cg.addPath(pillPath.cgPath)
+            cg.fillPath()
+            cg.setStrokeColor((isActive ? UIColor.white : UIColor.black.withAlphaComponent(0.10)).cgColor)
+            cg.setLineWidth(isActive ? 1.5 : 0.75)
+            cg.addPath(UIBezierPath(roundedRect: pillRect.insetBy(dx: isActive ? 0.75 : 0.375, dy: isActive ? 0.75 : 0.375), cornerRadius: pillH / 2).cgPath)
+            cg.strokePath()
+
+            var x: CGFloat = 10
+            drawSymbol("flame.fill", pointSize: 11, weight: .bold, color: flameCoral, in: CGRect(x: x, y: (pillH - 13) / 2, width: 13, height: 13))
+            x += 16
+            let maxLabelW = max(24, pillW - x - countSize.width - 10)
+            labelStr.draw(
+                in: CGRect(x: x, y: (pillH - labelSize.height) / 2, width: maxLabelW, height: labelSize.height),
+                withAttributes: labelAttrs
+            )
+            x += min(labelSize.width, maxLabelW)
+            dotCountStr.draw(at: CGPoint(x: x, y: (pillH - countSize.height) / 2), withAttributes: countAttrs)
         }
         let prepared = raw.preparingForDisplay() ?? raw
         cache.setObject(prepared, forKey: cacheKey as NSString, cost: pixelCost(prepared))
@@ -1975,11 +2693,13 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
     static let reuseIdentifier = "live.loupe.pin"
 
     private let spriteLayer = CALayer()
+    private let stickerLayer = CALayer()
     private let pillLabel = UILabel()
     private var activeSignature: Int?
     private var showsDetailsAtRest = false
     private var lastAppliedScale: CGFloat = 1.0
     private var lastAppliedZPosition: CGFloat = 0
+    private var lastAppliedStickerAlpha: Float = 0
     private var lastAppliedLabelAlpha: Float = 0
 
     override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
@@ -1996,6 +2716,7 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
         frame = CGRect(x: 0, y: 0, width: 52, height: 52)
         centerOffset = .zero
         canShowCallout = false
+        clipsToBounds = false
         isOpaque = false
         backgroundColor = .clear
         isAccessibilityElement = true
@@ -2008,6 +2729,16 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
         spriteLayer.shadowRadius = 5
         spriteLayer.shadowOffset = CGSize(width: 0, height: 2)
         layer.addSublayer(spriteLayer)
+
+        // Centered on exact photo center (26, 26) using sticker photo center (42, 46) -> origin (-16, -20).
+        stickerLayer.frame = CGRect(x: -16, y: -20, width: 84, height: 80)
+        stickerLayer.contentsGravity = .resizeAspect
+        stickerLayer.shadowColor = UIColor.black.cgColor
+        stickerLayer.shadowOpacity = 0.24
+        stickerLayer.shadowRadius = 6
+        stickerLayer.shadowOffset = CGSize(width: 0, height: 2.5)
+        stickerLayer.opacity = 0
+        layer.addSublayer(stickerLayer)
 
         pillLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
         pillLabel.textColor = UIColor(red: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
@@ -2029,11 +2760,14 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
         showsDetailsAtRest = false
         lastAppliedScale = 1.0
         lastAppliedZPosition = 0
+        lastAppliedStickerAlpha = 0
         lastAppliedLabelAlpha = 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.transform = CATransform3DIdentity
         layer.zPosition = 0
+        spriteLayer.opacity = 1
+        stickerLayer.opacity = 0
         pillLabel.layer.opacity = 0
         CATransaction.commit()
     }
@@ -2059,18 +2793,34 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
             cornerRadius: sprite.cornerRadius
         ).cgPath
 
+        let sticker = LiveLoupePinRenderer.shared.singlePinStickerSprite(for: descriptor, scale: scale)
+        stickerLayer.contentsScale = scale
+        stickerLayer.contents = sticker.image.cgImage
+        stickerLayer.shadowOpacity = descriptor.isActive ? 0.28 : 0.22
+
         let name = descriptor.pin.place.name
         pillLabel.text = "  \(name)  "
         let fit = pillLabel.sizeThatFits(CGSize(width: 118, height: 19))
         let w = min(118, max(38, ceil(fit.width)))
-        pillLabel.frame = CGRect(x: (bounds.width - w) / 2, y: sprite.coreRect.maxY + 4, width: w, height: 18)
-        let initialAlpha: Float = showsDetailsAtRest ? 1 : 0
-        pillLabel.layer.opacity = initialAlpha
-        lastAppliedLabelAlpha = initialAlpha
+        pillLabel.frame = CGRect(x: (bounds.width - w) / 2, y: sprite.coreRect.maxY + 8, width: w, height: 18)
+        let initialStickerAlpha: Float = showsDetailsAtRest ? 1 : 0
+        let initialLabelAlpha: Float = showsDetailsAtRest ? 1 : 0
+        stickerLayer.opacity = initialStickerAlpha
+        spriteLayer.opacity = initialStickerAlpha >= 0.99 ? 0 : 1
+        pillLabel.layer.opacity = initialLabelAlpha
+        lastAppliedStickerAlpha = initialStickerAlpha
+        lastAppliedLabelAlpha = initialLabelAlpha
     }
 
     func applyLoupe(scale: CGFloat, focusWeight: CGFloat, zPosition: CGFloat) {
-        let targetAlpha: Float = showsDetailsAtRest ? 1 : Float(max(0, min(1, (focusWeight - 0.38) / 0.42)))
+        // Crisp narrow reveal ramp (0.38 -> 0.56) prevents ghostly semi-transparent labels on outer pins
+        // while keeping the underlying coin opaque throughout the 120Hz crossfade.
+        let targetStickerAlpha: Float = showsDetailsAtRest
+            ? 1
+            : Float(max(0, min(1, (focusWeight - 0.38) / 0.18)))
+        let targetLabelAlpha: Float = showsDetailsAtRest
+            ? 1
+            : Float(max(0, min(1, (focusWeight - 0.78) / 0.18)))
         if abs(scale - lastAppliedScale) >= 0.002 {
             layer.transform = CATransform3DMakeScale(scale, scale, 1)
             lastAppliedScale = scale
@@ -2079,9 +2829,14 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
             layer.zPosition = zPosition
             lastAppliedZPosition = zPosition
         }
-        if abs(targetAlpha - lastAppliedLabelAlpha) >= 0.01 {
-            pillLabel.layer.opacity = targetAlpha
-            lastAppliedLabelAlpha = targetAlpha
+        if abs(targetStickerAlpha - lastAppliedStickerAlpha) >= 0.01 {
+            stickerLayer.opacity = targetStickerAlpha
+            spriteLayer.opacity = targetStickerAlpha >= 0.99 ? 0 : 1
+            lastAppliedStickerAlpha = targetStickerAlpha
+        }
+        if abs(targetLabelAlpha - lastAppliedLabelAlpha) >= 0.01 {
+            pillLabel.layer.opacity = targetLabelAlpha
+            lastAppliedLabelAlpha = targetLabelAlpha
         }
     }
 }
@@ -2137,14 +2892,13 @@ private final class LiveLoupeGroupAnnotationView: MKAnnotationView {
         activeSignature = descriptor.visualSignature
 
         let scale = max(traitCollection.displayScale, 2.0)
-        let image = LiveLoupePinRenderer.shared.groupPillImage(
-            symbolName: descriptor.symbolName,
-            count: descriptor.count,
-            prominent: descriptor.prominent,
+        let sprite = LiveLoupePinRenderer.shared.groupClusterSprite(
+            for: descriptor,
             scale: scale
         )
-        let hitW = max(44, image.size.width + 8)
-        let hitH = max(44, image.size.height + 8)
+        let image = sprite.image
+        let hitW = max(44, image.size.width + 6)
+        let hitH = max(44, image.size.height + 6)
         bounds = CGRect(x: 0, y: 0, width: hitW, height: hitH)
         let imgRect = CGRect(
             x: (hitW - image.size.width) / 2,
@@ -2155,7 +2909,11 @@ private final class LiveLoupeGroupAnnotationView: MKAnnotationView {
         spriteLayer.frame = imgRect
         spriteLayer.contentsScale = scale
         spriteLayer.contents = image.cgImage
-        spriteLayer.shadowPath = UIBezierPath(roundedRect: spriteLayer.bounds, cornerRadius: image.size.height / 2).cgPath
+        spriteLayer.shadowOpacity = descriptor.primaryVisual != nil ? 0.20 : 0.16
+        spriteLayer.shadowPath = UIBezierPath(
+            roundedRect: sprite.coreRect,
+            cornerRadius: sprite.cornerRadius
+        ).cgPath
     }
 
     func applyLoupe(scale: CGFloat, zPosition: CGFloat) {
@@ -2241,6 +2999,130 @@ private final class LiveLoupeHeatZoneAnnotationView: MKAnnotationView {
     }
 }
 
+private final class LiveLoupeTrendingSpotlightAnnotationView: MKAnnotationView {
+    static let reuseIdentifier = "live.loupe.trendingSpotlight"
+
+    private let dotLayer = CALayer()
+    private let pillLayer = CALayer()
+    private var activeSignature: Int?
+    private var showsDetailsAtRest = false
+    private var lastAppliedScale: CGFloat = 1.0
+    private var lastAppliedZPosition: CGFloat = 0
+    private var lastAppliedExpandedAlpha: Float = 0
+
+    override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        setup()
+    }
+
+    required init?(coder aDecoder: NSCoder) {
+        super.init(coder: aDecoder)
+        setup()
+    }
+
+    private func setup() {
+        frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        centerOffset = .zero
+        canShowCallout = false
+        clipsToBounds = false
+        isOpaque = false
+        backgroundColor = .clear
+        isAccessibilityElement = true
+        accessibilityTraits = [.button]
+
+        dotLayer.frame = CGRect(x: 8, y: 8, width: 28, height: 28)
+        dotLayer.contentsGravity = .resizeAspect
+        dotLayer.shadowColor = UIColor.black.cgColor
+        dotLayer.shadowOpacity = 0.16
+        dotLayer.shadowRadius = 5
+        dotLayer.shadowOffset = CGSize(width: 0, height: 2)
+        dotLayer.shadowPath = UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: 28, height: 28)).cgPath
+        layer.addSublayer(dotLayer)
+
+        pillLayer.contentsGravity = .resizeAspect
+        pillLayer.shadowColor = UIColor.black.cgColor
+        pillLayer.shadowOpacity = 0.18
+        pillLayer.shadowRadius = 7
+        pillLayer.shadowOffset = CGSize(width: 0, height: 2.5)
+        pillLayer.opacity = 0
+        layer.addSublayer(pillLayer)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        activeSignature = nil
+        showsDetailsAtRest = false
+        lastAppliedScale = 1.0
+        lastAppliedZPosition = 0
+        lastAppliedExpandedAlpha = 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = CATransform3DIdentity
+        layer.zPosition = 0
+        dotLayer.opacity = 1
+        pillLayer.opacity = 0
+        CATransaction.commit()
+    }
+
+    func configure(with descriptor: LiveLoupeTrendingSpotlightDescriptor) {
+        accessibilityIdentifier = descriptor.accessibilityID
+        accessibilityLabel = descriptor.accessibilityLabel
+        accessibilityHint = descriptor.accessibilityHint
+        accessibilityTraits = descriptor.isActive ? [.button, .selected] : [.button]
+        displayPriority = .required
+        showsDetailsAtRest = descriptor.showsDetails || descriptor.isActive
+
+        guard activeSignature != descriptor.visualSignature else { return }
+        activeSignature = descriptor.visualSignature
+
+        let scale = max(traitCollection.displayScale, 2.0)
+        let dotImg = LiveLoupePinRenderer.shared.trendingSpotlightDotImage(
+            isActive: descriptor.isActive,
+            scale: scale
+        )
+        dotLayer.contentsScale = scale
+        dotLayer.contents = dotImg.cgImage
+
+        let pillImg = LiveLoupePinRenderer.shared.trendingSpotlightPillImage(
+            label: descriptor.label,
+            discussionCount: descriptor.discussionCount,
+            isActive: descriptor.isActive,
+            scale: scale
+        )
+        // Center horizontally on (22, 22) with bottom teardrop tip resting cleanly at y = 26.
+        let pw = pillImg.size.width
+        let ph = pillImg.size.height
+        pillLayer.frame = CGRect(x: (bounds.width - pw) / 2, y: 26 - ph, width: pw, height: ph)
+        pillLayer.contentsScale = scale
+        pillLayer.contents = pillImg.cgImage
+
+        let initialExpanded: Float = showsDetailsAtRest ? 1 : 0
+        pillLayer.opacity = initialExpanded
+        dotLayer.opacity = initialExpanded >= 0.99 ? 0 : 1
+        lastAppliedExpandedAlpha = initialExpanded
+    }
+
+    func applyLoupe(scale: CGFloat, focusWeight: CGFloat, zPosition: CGFloat) {
+        let targetExpanded: Float = showsDetailsAtRest
+            ? 1
+            : Float(max(0, min(1, (focusWeight - 0.36) / 0.18)))
+        let clampedScale = min(1.12, max(0.92, scale))
+        if abs(clampedScale - lastAppliedScale) >= 0.002 {
+            layer.transform = CATransform3DMakeScale(clampedScale, clampedScale, 1)
+            lastAppliedScale = clampedScale
+        }
+        if abs(zPosition - lastAppliedZPosition) >= 1.0 {
+            layer.zPosition = zPosition
+            lastAppliedZPosition = zPosition
+        }
+        if abs(targetExpanded - lastAppliedExpandedAlpha) >= 0.01 {
+            pillLayer.opacity = targetExpanded
+            dotLayer.opacity = targetExpanded >= 0.99 ? 0 : 1
+            lastAppliedExpandedAlpha = targetExpanded
+        }
+    }
+}
+
 /// Reconciles external SwiftUI `MapCameraPosition` updates with user-driven `MKMapView`
 /// pan/zoom gestures without snap-back loops or dropped re-centering commands.
 nonisolated struct LiveMapCameraSyncState: Equatable, Sendable {
@@ -2298,6 +3180,7 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
     var groupedPins: [LiveLoupeGroupDescriptor]
     var heatZonePills: [LiveLoupeHeatZoneDescriptor]
     var heatZoneCircles: [LiveMapHeatZone]
+    var trendingSpotlights: [LiveLoupeTrendingSpotlightDescriptor] = []
     var routes: [MKRoute]
     var activePinID: String?
     var isInteractive: Bool
@@ -2314,9 +3197,11 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
         Coordinator(parent: self)
     }
 
+    static let preferredEmphasisStyle: MKStandardMapConfiguration.EmphasisStyle = .muted
+
     func makeUIView(context: Context) -> MKMapView {
         let mapView = MKMapView(frame: .zero)
-        let config = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .default)
+        let config = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: Self.preferredEmphasisStyle)
         config.pointOfInterestFilter = .includingAll
         config.showsTraffic = false
         mapView.preferredConfiguration = config
@@ -2339,6 +3224,10 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
         mapView.register(
             LiveLoupeHeatZoneAnnotationView.self,
             forAnnotationViewWithReuseIdentifier: LiveLoupeHeatZoneAnnotationView.reuseIdentifier
+        )
+        mapView.register(
+            LiveLoupeTrendingSpotlightAnnotationView.self,
+            forAnnotationViewWithReuseIdentifier: LiveLoupeTrendingSpotlightAnnotationView.reuseIdentifier
         )
         context.coordinator.mapView = mapView
         return mapView
@@ -2368,6 +3257,7 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
         private var singleAnnotations: [String: LiveLoupeSinglePinAnnotation] = [:]
         private var groupAnnotations: [String: LiveLoupeGroupAnnotation] = [:]
         private var heatZoneAnnotations: [String: LiveLoupeHeatZoneAnnotation] = [:]
+        private var trendingSpotlightAnnotations: [String: LiveLoupeTrendingSpotlightAnnotation] = [:]
         private var cameraSync = LiveMapCameraSyncState()
         private var lastFeatureDeselectSerial = 0
         private var lastOverlaySignature: Int?
@@ -2518,6 +3408,13 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                 hasher.combine(item.coordinate.longitude)
                 hasher.combine(item.visualSignature)
             }
+            hasher.combine(parent.trendingSpotlights.count)
+            for item in parent.trendingSpotlights {
+                hasher.combine(item.id)
+                hasher.combine(item.coordinate.latitude)
+                hasher.combine(item.coordinate.longitude)
+                hasher.combine(item.visualSignature)
+            }
             return hasher.finalize()
         }
 
@@ -2575,11 +3472,27 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                 }
             )
 
+            // 4. Unsaved cross-platform trending spotlights incremental diff
+            var spotlightByID: [String: LiveLoupeTrendingSpotlightDescriptor] = [:]
+            spotlightByID.reserveCapacity(parent.trendingSpotlights.count)
+            for item in parent.trendingSpotlights where spotlightByID[item.id] == nil {
+                spotlightByID[item.id] = item
+            }
+            let spotlightPlan = LiveMapAnnotationDiff.compute(
+                existing: trendingSpotlightAnnotations.values.map {
+                    .init(id: $0.id, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, visualSignature: $0.descriptor.visualSignature)
+                },
+                desired: parent.trendingSpotlights.map {
+                    .init(id: $0.id, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, visualSignature: $0.visualSignature)
+                }
+            )
+
             // Batch removals
             var toRemove: [MKAnnotation] = []
             for id in singlePlan.removeIDs { if let ann = singleAnnotations.removeValue(forKey: id) { toRemove.append(ann) } }
             for id in groupPlan.removeIDs { if let ann = groupAnnotations.removeValue(forKey: id) { toRemove.append(ann) } }
             for id in heatPlan.removeIDs { if let ann = heatZoneAnnotations.removeValue(forKey: id) { toRemove.append(ann) } }
+            for id in spotlightPlan.removeIDs { if let ann = trendingSpotlightAnnotations.removeValue(forKey: id) { toRemove.append(ann) } }
             if !toRemove.isEmpty { mapView.removeAnnotations(toRemove) }
 
             // In-place updates (zero tear-down!)
@@ -2613,6 +3526,16 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                     view.configure(with: next)
                 }
             }
+            for id in spotlightPlan.updateIDs {
+                guard let ann = trendingSpotlightAnnotations[id], let next = spotlightByID[id] else { continue }
+                ann.descriptor = next
+                if ann.coordinate.latitude != next.coordinate.latitude || ann.coordinate.longitude != next.coordinate.longitude {
+                    ann.coordinate = next.coordinate
+                }
+                if let view = mapView.view(for: ann) as? LiveLoupeTrendingSpotlightAnnotationView {
+                    view.configure(with: next)
+                }
+            }
 
             // Batch additions
             var toAdd: [MKAnnotation] = []
@@ -2632,6 +3555,12 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                 guard let next = heatByID[id] else { continue }
                 let ann = LiveLoupeHeatZoneAnnotation(descriptor: next)
                 heatZoneAnnotations[id] = ann
+                toAdd.append(ann)
+            }
+            for id in spotlightPlan.addIDs {
+                guard let next = spotlightByID[id] else { continue }
+                let ann = LiveLoupeTrendingSpotlightAnnotation(descriptor: next)
+                trendingSpotlightAnnotations[id] = ann
                 toAdd.append(ann)
             }
             if !toAdd.isEmpty { mapView.addAnnotations(toAdd) }
@@ -2683,6 +3612,18 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                         reduceMotion: disableLoupe
                     )
                     view.applyLoupe(scale: min(1.22, eval.scale), zPosition: 90 + eval.focusWeight * 220)
+                } else if let trendAnn = item as? LiveLoupeTrendingSpotlightAnnotation,
+                          let view = mapView.view(for: trendAnn) as? LiveLoupeTrendingSpotlightAnnotationView {
+                    let screenPoint = mapView.convert(trendAnn.coordinate, toPointTo: mapView)
+                    let distance = hypot(screenPoint.x - center.x, screenPoint.y - center.y)
+                    let eval = LiveMapLoupePhysics.evaluate(
+                        distance: distance,
+                        radius: radius,
+                        reduceMotion: disableLoupe
+                    )
+                    // Keep unsaved trending spotlights cleanly layered below saved photo stickers unless active.
+                    let zPos = trendAnn.descriptor.isActive ? 880 : (60 + eval.focusWeight * 160)
+                    view.applyLoupe(scale: eval.scale, focusWeight: eval.focusWeight, zPosition: zPos)
                 }
             }
             CATransaction.commit()
@@ -2744,6 +3685,18 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                 )
                 view.annotation = heatAnn
                 view.configure(with: heatAnn.descriptor)
+                return view
+            }
+            if let trendAnn = annotation as? LiveLoupeTrendingSpotlightAnnotation {
+                let view = mapView.dequeueReusableAnnotationView(
+                    withIdentifier: LiveLoupeTrendingSpotlightAnnotationView.reuseIdentifier,
+                    for: trendAnn
+                ) as? LiveLoupeTrendingSpotlightAnnotationView ?? LiveLoupeTrendingSpotlightAnnotationView(
+                    annotation: trendAnn,
+                    reuseIdentifier: LiveLoupeTrendingSpotlightAnnotationView.reuseIdentifier
+                )
+                view.annotation = trendAnn
+                view.configure(with: trendAnn.descriptor)
                 return view
             }
             return nil
@@ -2846,6 +3799,9 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                 parent.onSelectGroup(groupAnn.descriptor.group)
             } else if let heatAnn = annotation as? LiveLoupeHeatZoneAnnotation {
                 parent.onSelectHeatZone(heatAnn.descriptor.zone)
+            } else if let trendAnn = annotation as? LiveLoupeTrendingSpotlightAnnotation {
+                SaveHaptics.select()
+                parent.onSelectPin(trendAnn.descriptor.spotlight.pin)
             }
         }
 

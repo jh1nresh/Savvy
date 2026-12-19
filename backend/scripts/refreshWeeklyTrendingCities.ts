@@ -6,7 +6,9 @@ import pg from "pg";
 import {
   PgCanonicalSocialPlacesStore,
   parseCanonicalSocialPlacePack,
+  type RegionJurisdiction,
 } from "../src/canonicalSocialPlaces.js";
+import { PgOrganicCrowdTrendingStore } from "../src/organicCrowdTrending.js";
 import {
   createMonidClientFromEnv,
   regionalSocialRouting,
@@ -19,6 +21,7 @@ import {
   COLD_START_SEED_CITIES,
   DEFAULT_MONTHLY_TRENDING_BUDGET_USD,
   HARD_MAX_MONTHLY_TRENDING_BUDGET_USD,
+  normalizeCityIdentity,
   PgTrendingCityDemandStore,
   selectCitiesForAutoRefresh,
   type AutoRefreshSelectionPlan,
@@ -192,9 +195,16 @@ async function main(): Promise<void> {
 
   const pool = databaseUrl ? createPgPool(databaseUrl) : null;
   const demandStore = pool ? new PgTrendingCityDemandStore(pool) : null;
+  const organicStore = pool ? new PgOrganicCrowdTrendingStore(pool) : null;
 
   try {
     const now = new Date();
+    // Run free ($0) Layer 1 organic crowd trending refresh before Layer 2 city selection
+    // so cities already saturated by user saves automatically skip paid Monid scraping.
+    const organicRefreshReceipt =
+      !dryRun && organicStore
+        ? await organicStore.refreshSnapshot(now, { allowMissingTable: true })
+        : null;
     const monthSpentUsd = demandStore
       ? await demandStore.getCurrentMonthSpentUsd(now, { allowMissingTable: dryRun })
       : 0;
@@ -207,6 +217,7 @@ async function main(): Promise<void> {
 
     let selectedEntries: {
       slug: string;
+      jurisdiction?: RegionJurisdiction;
       source: "active_demand" | "cold_start_seed" | "manual";
       priorityScore?: number;
       viewportHits7d?: number;
@@ -228,6 +239,7 @@ async function main(): Promise<void> {
       });
       selectedEntries = autoPlan.selected.map((item) => ({
         slug: item.citySlug,
+        jurisdiction: item.jurisdiction,
         source: item.source,
         priorityScore: item.priorityScore,
         viewportHits7d: item.viewportHits7d,
@@ -247,12 +259,22 @@ async function main(): Promise<void> {
         console.error(`--cities must specify 1..${MAX_CITIES_PER_RUN} valid city slugs`);
         process.exit(2);
       }
-      selectedEntries = cities.map((slug) => ({ slug, source: "manual" as const }));
+      selectedEntries = cities.map((slug) => {
+        const normalized = normalizeCityIdentity(slug);
+        return {
+          slug: normalized?.slug ?? slug,
+          jurisdiction: normalized?.jurisdiction,
+          source: "manual" as const,
+        };
+      });
     }
 
     const presets = selectedEntries.map((entry) => ({
       entry,
-      preset: resolveCityPreset(entry.slug),
+      preset: resolveCityPreset(
+        entry.slug,
+        entry.jurisdiction ? { jurisdiction: entry.jurisdiction } : {},
+      ),
     }));
     const plannedTotalCapUsd = Number(
       Math.min(effectiveRunBudgetUsd, maxBudgetPerCityUsd * presets.length).toFixed(2),
@@ -495,6 +517,7 @@ async function main(): Promise<void> {
         {
           mode: "applied",
           selection_mode: mode,
+          layer1_organic_refresh: organicRefreshReceipt,
           month_spent_before_usd: monthSpentUsd,
           max_monthly_budget_usd: maxMonthlyBudgetUsd,
           cities_total: receipts.length,

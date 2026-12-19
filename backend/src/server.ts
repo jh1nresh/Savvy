@@ -77,6 +77,7 @@ import {
   createCanonicalSocialPlacesStore,
   evaluatePublicCanonicalPlacesRequest,
   isValidSavvyPlaceId,
+  parseBboxString,
   PUBLIC_PACK_POLICY,
   resolveDefaultCanonicalPackPath,
 } from "./canonicalSocialPlaces.js";
@@ -86,6 +87,16 @@ import {
   evaluatePublicStarterPackRequest,
 } from "./starterPack.js";
 import { CityDemandCollector } from "./trendingCityDemand.js";
+import {
+  mergeOrganicTrendingIntoCanonicalList,
+  PgOrganicCrowdTrendingStore,
+} from "./organicCrowdTrending.js";
+import type {
+  BoundingBox,
+  CanonicalPlaceCategory,
+  CanonicalPlaceWithSocialLinks,
+  RegionJurisdiction,
+} from "./canonicalSocialPlaces.js";
 import {
   executeRelatedPlaceSourcesEndpoint,
   hasAccountBearerAuthorization,
@@ -416,6 +427,7 @@ const cityDemandCollector = new CityDemandCollector(
   (sql, params) => pool.query(sql, params as QueryValue[]),
   { flushIntervalMs: 60_000 },
 );
+const organicCrowdTrendingStore = new PgOrganicCrowdTrendingStore(pool);
 
 let verificationKeyPromise: Promise<KeyLike> | undefined;
 const privyUserProvisioner = createPrivyUserProvisioner({
@@ -2024,7 +2036,49 @@ async function handlePublicV0(
       store: canonicalSocialPlacesStore,
     });
     if (resource === "places" && result.statusCode === 200) {
-      const requestedCity = url.searchParams.get("city");
+      const sp = url.searchParams;
+      const isGeneralDiscoveryList =
+        segments.length === 1 &&
+        !sp.get("creator") &&
+        !sp.get("q") &&
+        !sp.get("google_place_id") &&
+        !sp.get("amap_id") &&
+        !sp.get("apple_muid") &&
+        Number(sp.get("offset") ?? "0") === 0 &&
+        Array.isArray(result.body.places);
+      if (isGeneralDiscoveryList) {
+        const rawBbox = sp.get("bbox");
+        let parsedBbox: BoundingBox | undefined;
+        if (rawBbox) {
+          try {
+            parsedBbox = parseBboxString(rawBbox);
+          } catch {
+            parsedBbox = undefined;
+          }
+        }
+        const rawLimit = Number(sp.get("limit") ?? "50");
+        const effectiveLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 50;
+        const organicRows = await organicCrowdTrendingStore.listTrendingForQuery({
+          city: sp.get("city") ?? undefined,
+          jurisdiction: (sp.get("jurisdiction") ?? undefined) as RegionJurisdiction | undefined,
+          category: (sp.get("category") ?? undefined) as CanonicalPlaceCategory | undefined,
+          bbox: parsedBbox,
+          limit: Math.min(50, effectiveLimit),
+        });
+        if (organicRows.length > 0) {
+          const merged = mergeOrganicTrendingIntoCanonicalList({
+            places: result.body.places as CanonicalPlaceWithSocialLinks[],
+            organicRows,
+            limit: effectiveLimit,
+          });
+          result.body.places = merged.places;
+          if (typeof result.body.total === "number") {
+            result.body.total += merged.addedCount;
+          }
+        }
+      }
+
+      const requestedCity = sp.get("city");
       if (requestedCity) {
         cityDemandCollector.recordViewportHit(requestedCity);
       } else if (Array.isArray(result.body.places)) {

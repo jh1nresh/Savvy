@@ -75,6 +75,7 @@ declare
         'place_candidates',
         'place_claims',
         'place_identity_feedback',
+        'place_organic_trending',
         'place_signal_state',
         'place_social_links',
         'place_social_signals',

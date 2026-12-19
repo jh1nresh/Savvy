@@ -7978,15 +7978,22 @@ final class LivePlanningSurfaceTests: XCTestCase {
         )
         XCTAssertEqual(threadsOnlySpotlights.map(\.label), ["新爆紅拉麵"], "Platform source filter must exclude spotlights without matching platform")
 
-        // Discovery-mode deduplication: ordinary non-saved discovery pins matching an active spotlight are removed,
-        // while saved pins are always preserved.
+        // Discovery-mode deduplication: ordinary .publicPost discovery pins matching an active spotlight are removed,
+        // while saved pins AND .search (including pending review:) pins are always preserved.
         let savedPinSample = try XCTUnwrap(LiveMapPlace.saved(consensusHotPlace))
         let dupDiscoveryPin = spotlights[0].pin
+        let searchMapItem = MKMapItem(placemark: MKPlacemark(coordinate: dupDiscoveryPin.coordinate))
+        searchMapItem.name = dupDiscoveryPin.place.name
+        let reviewOrSearchPin = try XCTUnwrap(LiveMapPlace.search(searchMapItem))
         let dedupedPins = LiveInteractiveMapSurface.excludingSpotlightDuplicates(
-            from: [savedPinSample, dupDiscoveryPin],
+            from: [savedPinSample, dupDiscoveryPin, reviewOrSearchPin],
             spotlights: spotlights
         )
-        XCTAssertEqual(dedupedPins.map(\.id), [savedPinSample.id], "Spotlight venues must render only once in discovery mode without dropping saved pins")
+        XCTAssertEqual(
+            dedupedPins.map(\.id),
+            [savedPinSample.id, reviewOrSearchPin.id],
+            "Spotlight deduplication must remove only overlapping .publicPost pins while preserving saved and .search/review pins"
+        )
 
         // Antimeridian de-crowding counterexample (179.99° vs -179.99° = 0.02° apart, must suppress overlapping duplicate).
         let antiWest = try makeConsensusHit(

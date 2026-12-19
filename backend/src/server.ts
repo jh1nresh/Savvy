@@ -85,6 +85,7 @@ import {
   createStarterPackService,
   evaluatePublicStarterPackRequest,
 } from "./starterPack.js";
+import { CityDemandCollector } from "./trendingCityDemand.js";
 import {
   executeRelatedPlaceSourcesEndpoint,
   hasAccountBearerAuthorization,
@@ -411,6 +412,10 @@ const onDemandReviewRefresher = createOnDemandReviewRefresher({
 const starterPackService = createStarterPackService({
   canonicalStore: canonicalSocialPlacesStore,
 });
+const cityDemandCollector = new CityDemandCollector(
+  (sql, params) => pool.query(sql, params as QueryValue[]),
+  { flushIntervalMs: 60_000 },
+);
 
 let verificationKeyPromise: Promise<KeyLike> | undefined;
 const privyUserProvisioner = createPrivyUserProvisioner({
@@ -1572,7 +1577,12 @@ async function handlePlaces(
         if (!canonicalPlace) {
           throw new Error("Friend share insert returned no place");
         }
-        if (created === true) await publicSourceIntake?.afterSave(canonicalPlace);
+        if (created === true) {
+          await publicSourceIntake?.afterSave(canonicalPlace);
+          if (typeof canonicalPlace.city === "string") {
+            cityDemandCollector.recordOrganicSave(canonicalPlace.city);
+          }
+        }
         return sendJson(response, {
           place: formatPlace(canonicalPlace),
           outcome: created === true ? "saved" : "already_saved",
@@ -1622,7 +1632,13 @@ async function handlePlaces(
       // coordinates). Gate actual stored rows, not a raw-request approximation.
       await assertSavedPlaceGrowthAllowed(client, userId, savedPlaceCountBefore);
       await client.query("commit");
-      if (dedup.kind !== "existing_same_id") await publicSourceIntake?.afterSave(asObject(rows[0]));
+      if (dedup.kind !== "existing_same_id") {
+        await publicSourceIntake?.afterSave(asObject(rows[0]));
+        const savedRow = asObject(rows[0]);
+        if (typeof savedRow.city === "string") {
+          cityDemandCollector.recordOrganicSave(savedRow.city);
+        }
+      }
       return sendJson(response, formatPlace(rows[0]), 201);
     } catch (error) {
       await client.query("rollback");
@@ -2007,6 +2023,25 @@ async function handlePublicV0(
       url,
       store: canonicalSocialPlacesStore,
     });
+    if (resource === "places" && result.statusCode === 200) {
+      const requestedCity = url.searchParams.get("city");
+      if (requestedCity) {
+        cityDemandCollector.recordViewportHit(requestedCity);
+      } else if (Array.isArray(result.body.places)) {
+        const seenViewportCities = new Set<string>();
+        for (const item of result.body.places) {
+          if (seenViewportCities.size >= 2) break;
+          const rawCity =
+            item && typeof item === "object" && typeof (item as { city?: unknown }).city === "string"
+              ? (item as { city: string }).city
+              : null;
+          if (rawCity && !seenViewportCities.has(rawCity)) {
+            seenViewportCities.add(rawCity);
+            cityDemandCollector.recordViewportHit(rawCity);
+          }
+        }
+      }
+    }
     return sendJson(response, result.body, result.statusCode);
   }
   if (resource === "starter-pack" && !id) {

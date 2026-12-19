@@ -101,6 +101,8 @@ declare
         'shared_place_links',
         'source_artifacts',
         'subscription_entitlements',
+        'trending_city_demand',
+        'trending_refresh_runs',
         'trip_stops',
         'trips',
         'user_channels',

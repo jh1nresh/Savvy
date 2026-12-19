@@ -105,7 +105,7 @@ struct LivePlanningMapRoot: View {
     @State private var searchRegion = MKCoordinateRegion(center: .init(latitude: 25.04, longitude: 121.54),
                                                        span: .init(latitudeDelta: 0.07, longitudeDelta: 0.07))
     @State private var friendsVisitedOnly = false
-    @State private var showsHeatZones = true
+    @State private var showsHeatZones = LiveMapHeatZoneEngine.defaultEnabled
     @State private var activeMapFieldFilters: Set<LiveMapFieldFilter> = []
     @State private var openNearbyPicker: LiveOpenNearbyPickerState? = nil
     @State private var microRouteDraft: LiveMicroRouteDraft? = nil
@@ -2101,12 +2101,33 @@ struct LivePlanningMapRoot: View {
         return microRoutePlan.routes
     }
 
+    private var unsavedTrendingSpotlights: [LiveMapTrendingSpotlight] {
+        guard usesCanonicalConsensusDiscovery,
+              !isActiveListIsolated,
+              let viewport = discoveryViewport else {
+            return []
+        }
+        let consensusHits = consensusStore.discoveryPlaces(
+            in: (minLat: viewport.south, minLng: viewport.west, maxLat: viewport.north, maxLng: viewport.east),
+            limit: 48
+        )
+        return LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: consensusHits,
+            publicVenues: discovery.page?.venues ?? [],
+            savedPlaces: mapVM.places,
+            visibleRegion: searchRegion,
+            categoryFilter: savedCategory,
+            language: language.language
+        )
+    }
+
     private var realMap: some View {
         LiveInteractiveMapSurface(
             position: $camera, pins: pins, routes: activeMapRoutes, isInteractive: mapCanSelect,
             activePinID: selected?.id ?? openNearbyPicker?.current?.pin.id, friends: [],
             publicVenues: exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) ? (discovery.page?.venues ?? []) : [],
             heatZones: heatZones,
+            trendingSpotlights: unsavedTrendingSpotlights,
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
             onSelect: { _ = selectMapPin($0, fromMapFeature: false) },
@@ -3022,7 +3043,7 @@ struct LivePlanningMapRoot: View {
         (exploreState.savedOnly ? 1 : 0)
             + (statusFilter != nil ? 1 : 0)
             + (savedCategory != nil ? 1 : 0)
-            + (!showsHeatZones ? 1 : 0)
+            + (showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled ? 1 : 0)
             + activeMapFieldFilters.count
     }
 
@@ -3570,7 +3591,7 @@ struct LivePlanningMapRoot: View {
                             statusFilter = nil
                             savedCategory = nil
                             activeMapFieldFilters = []
-                            showsHeatZones = true
+                            showsHeatZones = LiveMapHeatZoneEngine.defaultEnabled
                         },
                         onPasteLinkFromClipboard: handleSavedPasteLinkTap,
                         onCapturePhotoOrManual: {

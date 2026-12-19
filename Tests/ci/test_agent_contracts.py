@@ -914,6 +914,67 @@ class AgentContractLintTests(unittest.TestCase):
             ],
         )
 
+    def test_map_editorial_visual_and_heat_zone_default_contracts(self):
+        map_surface = (ROOT / "Prototypes/DatePlanDemo/Main/LiveInteractiveMapSurface.swift").read_text(encoding="utf-8")
+        map_place = (ROOT / "Prototypes/DatePlanDemo/Main/LiveMapPlace.swift").read_text(encoding="utf-8")
+        map_root = (ROOT / "Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift").read_text(encoding="utf-8")
+        map_library = (ROOT / "Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift").read_text(encoding="utf-8")
+
+        def check_map_visual_contracts(surface_src: str, place_src: str, root_src: str, library_src: str) -> list[str]:
+            errors: list[str] = []
+            if "preferredEmphasisStyle: MKStandardMapConfiguration.EmphasisStyle = .muted" not in surface_src:
+                errors.append("LiveLoupeMapRepresentable must lock preferredEmphasisStyle = .muted")
+            if "emphasisStyle: Self.preferredEmphasisStyle" not in surface_src:
+                errors.append("LiveLoupeMapRepresentable.makeUIView must pass emphasisStyle: Self.preferredEmphasisStyle")
+            if "static let defaultEnabled = false" not in place_src:
+                errors.append("LiveMapHeatZoneEngine.defaultEnabled must be false (opt-in heat zones)")
+            if "showsHeatZones = LiveMapHeatZoneEngine.defaultEnabled" not in root_src:
+                errors.append("LivePlanningMapRoot must initialize & reset showsHeatZones via LiveMapHeatZoneEngine.defaultEnabled")
+            if "showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled" not in root_src:
+                errors.append("LivePlanningMapRoot.activeMapFilterCount must compare against LiveMapHeatZoneEngine.defaultEnabled")
+            if "showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled" not in library_src:
+                errors.append("LiveMapUpwardGlassSheet.hasActiveFilters must compare against LiveMapHeatZoneEngine.defaultEnabled")
+            if re.search(r"(?:maps|places)\.googleapis\.com|GooglePlacesService", surface_src):
+                errors.append("LiveInteractiveMapSurface must never bypass Google G6 map-safe photo sources")
+            return errors
+
+        self.assertEqual(
+            check_map_visual_contracts(map_surface, map_place, map_root, map_library),
+            [],
+            "Map editorial visual (.muted basemap), opt-in heat-zone default, or Google G6 contract violated",
+        )
+        # Negative proofs: synthetic regressions to .default basemap or default-on heat zones must fail.
+        self.assertTrue(
+            check_map_visual_contracts(
+                map_surface.replace("= .muted", "= .default"),
+                map_place,
+                map_root,
+                map_library,
+            )
+        )
+        self.assertTrue(
+            check_map_visual_contracts(
+                map_surface,
+                map_place.replace("defaultEnabled = false", "defaultEnabled = true"),
+                map_root,
+                map_library,
+            )
+        )
+
+    def test_weekly_trending_refresh_workflow_and_budget_contracts(self):
+        workflow_path = ROOT / ".github/workflows/ci.yml"
+        script_path = ROOT / "backend/scripts/refreshWeeklyTrendingCities.ts"
+        self.assertTrue(workflow_path.exists(), "Consolidated ci.yml workflow must exist")
+        self.assertTrue(script_path.exists(), "Weekly trending refresh runner script must exist")
+        workflow_text = workflow_path.read_text(encoding="utf-8")
+        script_text = script_path.read_text(encoding="utf-8")
+        self.assertIn("weekly-trending-refresh:", workflow_text)
+        self.assertIn("cron:", workflow_text)
+        self.assertIn("refreshWeeklyTrendingCities.ts", workflow_text)
+        self.assertIn("--dry-run", workflow_text)
+        self.assertIn("MAX_TOTAL_BUDGET_USD", script_text)
+        self.assertIn("parseCanonicalSocialPlacePack", script_text)
+
 
 if __name__ == "__main__":
     unittest.main()

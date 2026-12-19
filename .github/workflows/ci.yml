@@ -6,7 +6,26 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
+  schedule:
+    # Weekly Monday 02:15 UTC (10:15 AM Taipei time) cross-platform trending refresh for 14-day decay.
+    - cron: "15 2 * * 1"
   workflow_dispatch:
+    inputs:
+      refresh_weekly_trending:
+        description: "Run weekly cross-platform trending refresh instead of standard CI"
+        required: false
+        default: false
+        type: boolean
+      trending_cities:
+        description: "Comma-separated city slugs for trending refresh"
+        required: false
+        default: "taipei,tokyo,seoul,hong_kong,osaka,shanghai"
+        type: string
+      trending_dry_run:
+        description: "Dry run trending refresh (validate presets & budget without spending credits or writing DB)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -19,6 +38,7 @@ concurrency:
 jobs:
   contracts:
     name: contracts
+    if: github.event_name != 'schedule' && inputs.refresh_weekly_trending != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -213,3 +233,44 @@ jobs:
       audit-production: true
       job-key: save-evidence-rubric
       timeout-minutes: 8
+
+  weekly-trending-refresh:
+    name: weekly-trending-refresh
+    if: github.event_name == 'schedule' || inputs.refresh_weekly_trending == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Refresh weekly cross-platform trending places (auto dry-run if secrets unset)
+        working-directory: backend
+        env:
+          MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AMAP_WEB_SERVICE_KEY: ${{ secrets.AMAP_WEB_SERVICE_KEY }}
+          AMAP_INTERNATIONAL_WEB_SERVICE_KEY: ${{ secrets.AMAP_INTERNATIONAL_WEB_SERVICE_KEY }}
+          CITIES_INPUT: ${{ inputs.trending_cities || 'taipei,tokyo,seoul,hong_kong,osaka,shanghai' }}
+          DRY_RUN_INPUT: ${{ inputs.trending_dry_run }}
+        run: |
+          if [ "${DRY_RUN_INPUT}" = "true" ] || [ -z "${MONID_API_KEY}" ] || [ -z "${DATABASE_URL}" ]; then
+            echo "::notice::Running weekly trending refresh in --dry-run mode."
+            npx tsx scripts/refreshWeeklyTrendingCities.ts \
+              --cities "${CITIES_INPUT}" \
+              --max-total-budget-usd 2.5 \
+              --dry-run
+          else
+            npx tsx scripts/refreshWeeklyTrendingCities.ts \
+              --cities "${CITIES_INPUT}" \
+              --max-total-budget-usd 2.5
+          fi

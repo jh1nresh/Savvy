@@ -137,7 +137,7 @@ class TestOfficialLocalesAndMasterFile(unittest.TestCase):
             self.assertTrue(entry["version"]["promotionalText"])
             self.assertTrue(entry["version"]["description"])
             self.assertTrue(entry["version"]["whatsNew"])
-            self.assertIn("15", entry["version"]["description"])
+            self.assertIn("50", entry["version"]["description"])
             self.assertIn("10", entry["version"]["description"])
             self.assertIn("7", entry["version"]["description"])
             self.assertIn("https://savvy.jeezlabs.io/privacy", entry["version"]["description"])
@@ -267,7 +267,7 @@ class TestTranslationAndRetry(unittest.TestCase):
         self.assertEqual(packet["limits"], MOD.FIELD_LIMITS)
         self.assertIn("name: <= 30", packet["userPrompt"])
         self.assertIn("[name] too long", packet["userPrompt"])
-        self.assertIn("15 confirmed saved places", packet["userPrompt"])
+        self.assertIn("50 confirmed saved places", packet["userPrompt"])
 
     def test_live_translate_retries_on_char_limit_violation(self):
         data = MOD.load_metadata(METADATA_PATH)

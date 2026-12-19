@@ -14,7 +14,7 @@ This checklist aligns App Store Connect (ASC) subscription configuration with th
 | Day-1 Purchasing | `purchasingIsAvailable = true` | `ios/SAV-EShared/SAVEProAccessPolicy.swift` |
 | Cold-Launch Paywall | `showsAutomaticLaunchPaywall = false` | `ios/SAV-EShared/SAVEProAccessPolicy.swift` |
 | Post-Onboarding Offer | Dismissible `SavvyPaywallView(trigger: .onboardingOffer)` shown **once** after a newly onboarded, authenticated, non-Pro user confirms their **first real saved place** (`0 -> >= 1`, never cold at 0 saved places, never on replay or returning accounts) | `SaveApp.swift`, `MapViewModel.swift`, `OnboardingView.swift` |
-| Free Saved Places Cap | **15 confirmed places** (16th parks in Review / Unplaced inbox) | `SAVEProAccessPolicy.freeSavedPlaceLimit`, `PendingShareStore` (`ClipListHandoff.freeLimit`), `backend/src/savedPlaceLimit.ts` |
+| Free Saved Places Cap | **50 confirmed places** (51st parks in Review / Unplaced inbox) | `SAVEProAccessPolicy.freeSavedPlaceLimit`, `PendingShareStore` (`ClipListHandoff.freeLimit`), `backend/src/savedPlaceLimit.ts` |
 | Free Daily Savvy AI | **10 requests/day** | `SAVEProAccessPolicy.freeDailyAILimit`, `backend/src/aiQuota.ts` |
 | Entitlement Authority | Server-authoritative StoreKit 2 signed JWS verification + Apple Server Notifications V2 | `SaveStoreKitService.swift`, `SaveEntitlementStore.swift`, backend `/v0/entitlements` |
 
@@ -32,23 +32,23 @@ Create one Auto-Renewable Subscription Group in **App Store Connect → Savvy �
 | `Savvy Pro Annual` | `savvy.pro.annual` | `1 Year` (`P1Y`) | **7-day Free Trial (`P7D`)** — New subscribers | 1 |
 | `Savvy Pro Monthly` | `savvy.pro.monthly` | `1 Month` (`P1M`) | None | 1 |
 
-### StoreKit Metadata Descriptions (Keep Synced with `15` Free Cap)
+### StoreKit Metadata Descriptions (Keep Synced with `50` Free Cap)
 
 - **English (`en-US`):**
   - Display Name: `Savvy Pro`
-  - Description: `Unlimited saved places & Savvy AI. Free plan includes 15 places & 10 AI/day.`
+  - Description: `Unlimited saved places & Savvy AI. Free plan includes 50 places & 10 AI/day.`
 - **Traditional Chinese (`zh-Hant`):**
   - Display Name: `Savvy Pro`
-  - Description: `無限收藏地點與 Savvy AI。免費版可收藏 15 個地點、每日 10 次 AI。`
+  - Description: `無限收藏地點與 Savvy AI。免費版可收藏 50 個地點、每日 10 次 AI。`
 - **Simplified Chinese (`zh-Hans`):**
   - Display Name: `Savvy Pro`
-  - Description: `无限收藏地点与 Savvy AI。免费版可收藏 15 个地点、每日 10 次 AI。`
+  - Description: `无限收藏地点与 Savvy AI。免费版可收藏 50 个地点、每日 10 次 AI。`
 - **Japanese (`ja`):**
   - Display Name: `Savvy Pro`
-  - Description: `保存数と Savvy AI が無制限。無料版は 15 件・1日 10 回まで。`
+  - Description: `保存数と Savvy AI が無制限。無料版は 50 件・1日 10 回まで。`
 - **Korean (`ko`):**
   - Display Name: `Savvy Pro`
-  - Description: `무제한 장소 저장 및 Savvy AI. 무료 플랜은 15곳·하루 AI 10회 포함.`
+  - Description: `무제한 장소 저장 및 Savvy AI. 무료 플랜은 50곳·하루 AI 10회 포함.`
 
 ---
 
@@ -107,14 +107,14 @@ Complete every item before submitting the 12/22 (`2026-12-22T08:00:00Z` / Dec 22
 - [ ] **App Store Server Notifications V2:** Verify Production & Sandbox Server URLs are configured in ASC → **App Information → App Store Server Notifications** and return HTTP 200 to test notifications.
 - [ ] **Guideline 3.1.2(c) Paywall Compliance:**
   - [ ] No paywall auto-presents on cold launch (`SAVEProAccessPolicy.showsAutomaticLaunchPaywall == false`).
-  - [ ] Post-onboarding `SavvyPaywallView(trigger: .onboardingOffer)` waits until the user's **first confirmed saved place** (`savedPlaceCount >= 1`, `previousSavedPlaceCount == 0`, `!isPro`), presents **once**, and is immediately dismissible via both top-right `X` (`savvyPaywall.close`) and `"Continue with Free (15 places)"` (`savvyPaywall.continueFree`).
+  - [ ] Post-onboarding `SavvyPaywallView(trigger: .onboardingOffer)` waits until the user's **first confirmed saved place** (`savedPlaceCount >= 1`, `previousSavedPlaceCount == 0`, `!isPro`), presents **once**, and is immediately dismissible via both top-right `X` (`savvyPaywall.close`) and `"Continue with Free (50 places)"` (`savvyPaywall.continueFree`).
   - [ ] StoreKit 2 intro offer eligibility (`isEligibleForIntroOffer`) is checked live in `LiveSavvyPaywallStoreClient.loadPlans()`; previously trialed Apple Accounts never see trial badges, timeline, reminder toggle, or `"Start 7-day free trial"` CTA.
   - [ ] Auto-renewal disclosure clearly displays trial length (when eligible), billed price, billing period, Apple Account charge statement (`"Payment is charged to your Apple Account."` in all 5 locales: `en`, `zh-Hant`, `zh-Hans`, `ja`, `ko`), and 24-hour cancellation instructions (`Settings`).
   - [ ] Real Day-5 local notification reminder (`savvy.trial.day5.reminder`) requests `.alert, .sound` authorization only when `.notDetermined` after a trial-eligible purchase succeeds with the toggle ON, and cancels cleanly whenever toggled OFF or purchase fails/cancels.
-  - [ ] Sticky bottom action dock keeps the primary CTA, `"Continue with Free (15 places)"`, and working **Restore** (`savvyPaywall.restore`), **Terms** (`https://savvy.jeezlabs.io/terms`), and **Privacy** (`https://savvy.jeezlabs.io/privacy`) links visible without scrolling traps.
+  - [ ] Sticky bottom action dock keeps the primary CTA, `"Continue with Free (50 places)"`, and working **Restore** (`savvyPaywall.restore`), **Terms** (`https://savvy.jeezlabs.io/terms`), and **Privacy** (`https://savvy.jeezlabs.io/privacy`) links visible without scrolling traps.
 - [ ] **End-to-End Sandbox Verification (TestFlight / Sandbox Apple Account):**
   - [ ] Fresh install → complete onboarding → sign in with 0 saved places (NO cold paywall shown) → save 1st real place → dismissible onboarding paywall appears once after save completes → dismiss → never re-shows on relaunch, replay, or returning accounts that already had saved places.
-  - [ ] Purchase `savvy.pro.annual` with Sandbox tester → 7-day trial sheet appears → backend verifies JWS → `SaveEntitlementStore.tier` flips to `.pro` → saving 16th place succeeds.
+  - [ ] Purchase `savvy.pro.annual` with Sandbox tester → 7-day trial sheet appears → backend verifies JWS → `SaveEntitlementStore.tier` flips to `.pro` → saving 51st place succeeds.
   - [ ] Fresh install on same Sandbox tester → tap **Restore** → Pro entitlement restores via server verification.
-  - [ ] Free account with 15 saved places → attempting 16th save parks place in Review inbox (never dropped) and presents `SavvyPaywallView(trigger: .savedPlaceLimit(currentCount: 15))`.
+  - [ ] Free account with 50 saved places → attempting 51st save parks place in Review inbox (never dropped) and presents `SavvyPaywallView(trigger: .savedPlaceLimit(currentCount: 50))`.
 - [ ] **Funnel Telemetry Sanity Check:** Confirm events fire cleanly (`app_first_open` → `onboarding_completed` → `paywall_viewed` → `paywall_dismissed` / `trial_or_purchase_started` → `purchase_completed`) with zero PII.

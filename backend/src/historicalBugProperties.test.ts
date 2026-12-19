@@ -376,14 +376,14 @@ test("property: clipListSave Null-Island non-collision + 200-trial exact parity 
   assert.equal(nullIdentity.latitude, undefined, "null latitude must not become 0");
   assert.equal(nullIdentity.longitude, undefined, "null longitude must not become 0");
 
-  // 15-cap exact boundary checks.
-  assert.equal(FREE_LIST_SAVE_LIMIT, 15);
+  // 50-cap exact boundary checks.
+  assert.equal(FREE_LIST_SAVE_LIMIT, 50);
   const oneNovel = [{ id: "new-1", name: "Novel Spot", latitude: 25.033, longitude: 121.565 }];
   assert.equal(
-    planClipListSave({ items: oneNovel, existingIdentities: [], savedPlaceCount: 14 }).newlySaved,
+    planClipListSave({ items: oneNovel, existingIdentities: [], savedPlaceCount: 49 }).newlySaved,
     1,
   );
-  const atCap = planClipListSave({ items: oneNovel, existingIdentities: [], savedPlaceCount: 15 });
+  const atCap = planClipListSave({ items: oneNovel, existingIdentities: [], savedPlaceCount: 50 });
   assert.equal(atCap.newlySaved, 0);
   assert.equal(atCap.overCap, 1);
   assert.equal(
@@ -754,12 +754,12 @@ test("property: mapsExperienceTools SSRF/stream-cancel + assistantQuery groundin
 });
 
 // ============================================================================
-// 7. savedPlaceLimit 200-Trial Consolidation & 15-Cap + server.ts Bearer 401 Invariant
+// 7. savedPlaceLimit 200-Trial Consolidation & 50-Cap + server.ts Bearer 401 Invariant
 // ============================================================================
 
-test("property: savedPlaceLimit consolidation determinism & 15-cap + server.ts rejects malformed Bearer JWT with 401 (never 500)", async () => {
+test("property: savedPlaceLimit consolidation determinism & 50-cap + server.ts rejects malformed Bearer JWT with 401 (never 500)", async () => {
   const rng = mulberry32(202612047);
-  assert.equal(freeSavedPlaceLimit, 15);
+  assert.equal(freeSavedPlaceLimit, 50);
 
   for (let trial = 0; trial < 200; trial += 1) {
     const count = 4 + Math.floor(rng() * 25);
@@ -793,7 +793,7 @@ test("property: savedPlaceLimit consolidation determinism & 15-cap + server.ts r
     const isNew = trial % 3 !== 0;
     const tier = trial % 5 === 0 ? "pro" : "free";
     const decision = decideSavedPlaceInsert({ tier, savedPlaceCount: currentCount, isNewPlace: isNew });
-    if (!isNew || tier === "pro" || currentCount < 15) {
+    if (!isNew || tier === "pro" || currentCount < 50) {
       assert.equal(decision, "allowed");
     } else {
       assert.equal(decision, "over_free_limit");

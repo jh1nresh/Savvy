@@ -7847,6 +7847,13 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertEqual(makeNamedPlace("Art Space", category: .attraction).mapStickerLabel(language: .english), "Sight")
         XCTAssertEqual(makeNamedPlace("Public Kitchen", category: .food).mapStickerLabel(language: .english), "Food")
         XCTAssertEqual(makeNamedPlace("Prime Steakhouse", category: .food).mapStickerLabel(language: .english), "Steak")
+        // Rule-precedence, mixed CJK+ASCII boundary, and bigram invariants for the O(n) precompiled StickerSubtypeIndex.
+        XCTAssertEqual(makeNamedPlace("台北拉麵配牛肉麵", category: .food).mapStickerLabel(language: .traditionalChinese), "牛肉麵")
+        XCTAssertEqual(makeNamedPlace("Izakaya Ramen Bar", category: .food).mapStickerLabel(language: .english), "Ramen")
+        XCTAssertEqual(makeNamedPlace("台北ramen館", category: .food).mapStickerLabel(language: .traditionalChinese), "拉麵")
+        XCTAssertEqual(makeNamedPlace("Hot Pot House", category: .food).mapStickerLabel(language: .english), "Hotpot")
+        XCTAssertEqual(makeNamedPlace("Hot  Pot House", category: .food).mapStickerLabel(language: .english), "Food")
+        XCTAssertEqual(makeNamedPlace("Taipei 1914 Park", category: .attraction).mapStickerLabel(language: .traditionalChinese), "展覽")
 
         // 8. Unsaved cross-platform trending spotlights: strict saved exclusion, 14-day time-decay ranking,
         // antimeridian spatial de-crowding, hostile inputs, and dot/pill sprite geometry.

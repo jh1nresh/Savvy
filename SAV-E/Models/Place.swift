@@ -1400,63 +1400,185 @@ extension Place {
         .init(keywords: ["飯店", "饭店", "酒店", "hotel", "resort"], english: "Hotel", traditionalChinese: "飯店", simplifiedChinese: "饭店", japanese: "ホテル", korean: "호텔")
     ]
 
+    private struct StickerSubtypeIndex {
+        struct CJKEntry {
+            let tailScalars: [UInt32]
+            let ruleIndex: Int
+        }
+
+        let asciiWordToRule: [String: Int]
+        let asciiBigramToRule: [String: Int]
+        let cjkByFirstScalar: [UInt32: [CJKEntry]]
+
+        init(rules: [StickerSubtypeRule]) {
+            var words: [String: Int] = [:]
+            var bigrams: [String: Int] = [:]
+            var cjk: [UInt32: [CJKEntry]] = [:]
+
+            for (ruleIndex, rule) in rules.enumerated() {
+                for rawKeyword in rule.keywords {
+                    let isASCII = rawKeyword.utf8.allSatisfy { $0 < 0x80 }
+                    if isASCII {
+                        let lowered = rawKeyword.lowercased()
+                        if lowered.utf8.contains(0x20) {
+                            if bigrams[lowered] == nil {
+                                bigrams[lowered] = ruleIndex
+                            }
+                        } else {
+                            if words[lowered] == nil {
+                                words[lowered] = ruleIndex
+                            }
+                        }
+                    } else {
+                        let scalars = rawKeyword.unicodeScalars.map(\.value)
+                        guard let first = scalars.first else { continue }
+                        cjk[first, default: []].append(
+                            CJKEntry(tailScalars: Array(scalars.dropFirst()), ruleIndex: ruleIndex)
+                        )
+                    }
+                }
+            }
+
+            self.asciiWordToRule = words
+            self.asciiBigramToRule = bigrams
+            self.cjkByFirstScalar = cjk
+        }
+
+        @inline(__always)
+        private static func isASCIIWordByte(_ byte: UInt8) -> Bool {
+            (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+        }
+
+        @inline(__always)
+        private static func foldASCIILower(_ byte: UInt8) -> UInt8 {
+            (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 32) : byte
+        }
+
+        func bestRuleIndex(in text: String) -> Int? {
+            guard !text.isEmpty else { return nil }
+            var best = Int.max
+            var hasNonASCII = false
+
+            // Single-pass UTF-8 ASCII word & space-separated bigram scan (zero Foundation ICU calls).
+            var currentWordBytes: [UInt8] = []
+            currentWordBytes.reserveCapacity(16)
+            var previousWord: String?
+            var separatorWasSingleSpace = false
+            var spaceCountSincePrevWord = 0
+
+            @inline(__always)
+            func flushWord() {
+                guard !currentWordBytes.isEmpty else { return }
+                let word = String(decoding: currentWordBytes, as: UTF8.self)
+                currentWordBytes.removeAll(keepingCapacity: true)
+                if let ruleIdx = asciiWordToRule[word], ruleIdx < best {
+                    best = ruleIdx
+                }
+                if separatorWasSingleSpace, let prev = previousWord {
+                    let bigram = "\(prev) \(word)"
+                    if let ruleIdx = asciiBigramToRule[bigram], ruleIdx < best {
+                        best = ruleIdx
+                    }
+                }
+                previousWord = word
+                separatorWasSingleSpace = false
+                spaceCountSincePrevWord = 0
+            }
+
+            for byte in text.utf8 {
+                if byte >= 0x80 {
+                    hasNonASCII = true
+                    flushWord()
+                    previousWord = nil
+                    spaceCountSincePrevWord = 2
+                } else if Self.isASCIIWordByte(byte) {
+                    if currentWordBytes.isEmpty {
+                        separatorWasSingleSpace = (spaceCountSincePrevWord == 1)
+                    }
+                    currentWordBytes.append(Self.foldASCIILower(byte))
+                } else {
+                    flushWord()
+                    if byte == 0x20 {
+                        spaceCountSincePrevWord += 1
+                    } else {
+                        previousWord = nil
+                        spaceCountSincePrevWord = 2
+                    }
+                }
+            }
+            flushWord()
+
+            if hasNonASCII && best > 0 {
+                let scalars = text.unicodeScalars
+                var idx = scalars.startIndex
+                while idx < scalars.endIndex {
+                    let val = scalars[idx].value
+                    if val >= 0x80, let entries = cjkByFirstScalar[val] {
+                        for entry in entries {
+                            if entry.ruleIndex >= best { break }
+                            var cursor = scalars.index(after: idx)
+                            var matched = true
+                            for expected in entry.tailScalars {
+                                guard cursor < scalars.endIndex, scalars[cursor].value == expected else {
+                                    matched = false
+                                    break
+                                }
+                                cursor = scalars.index(after: cursor)
+                            }
+                            if matched {
+                                best = entry.ruleIndex
+                                break
+                            }
+                        }
+                        if best == 0 { break }
+                    }
+                    idx = scalars.index(after: idx)
+                }
+            }
+
+            return best == Int.max ? nil : best
+        }
+    }
+
+    private static let stickerSubtypeIndex = StickerSubtypeIndex(rules: stickerSubtypeRules)
+
     /// Resolves a specific, local-savvy arched sticker label (e.g. `拉麵`, `牛肉麵`, `手沖`, `選物`, `調酒`, `甜點`)
     /// from the venue's name, vibe tags, and signature dishes, falling back to `category.mapStickerLabel`.
     func mapStickerLabel(language: AppLanguage) -> String {
-        let primaryText = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let matched = Self.matchStickerSubtype(in: primaryText) {
-            return matched.label(language: language)
+        if let ruleIndex = Self.stickerSubtypeIndex.bestRuleIndex(in: name) {
+            return Self.stickerSubtypeRules[ruleIndex].label(language: language)
         }
-        var secondaryParts: [String] = []
-        if let vibes = vibeTags, !vibes.isEmpty {
-            secondaryParts.append(contentsOf: vibes)
-        }
-        if let dishes = extractedDishes, !dishes.isEmpty {
-            secondaryParts.append(contentsOf: dishes)
-        }
-        if let recs = recommendedItems, !recs.isEmpty {
-            secondaryParts.append(contentsOf: recs.map(\.name))
-        }
-        if !secondaryParts.isEmpty {
-            let secondaryText = secondaryParts.joined(separator: " ").lowercased()
-            if let matched = Self.matchStickerSubtype(in: secondaryText) {
-                return matched.label(language: language)
+        var bestSecondary = Int.max
+        if let vibes = vibeTags {
+            for tag in vibes {
+                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(in: tag), idx < bestSecondary {
+                    bestSecondary = idx
+                    if bestSecondary == 0 { break }
+                }
             }
+        }
+        if bestSecondary > 0, let dishes = extractedDishes {
+            for dish in dishes {
+                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(in: dish), idx < bestSecondary {
+                    bestSecondary = idx
+                    if bestSecondary == 0 { break }
+                }
+            }
+        }
+        if bestSecondary > 0, let recs = recommendedItems {
+            for rec in recs {
+                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(in: rec.name), idx < bestSecondary {
+                    bestSecondary = idx
+                    if bestSecondary == 0 { break }
+                }
+            }
+        }
+        if bestSecondary < Self.stickerSubtypeRules.count {
+            return Self.stickerSubtypeRules[bestSecondary].label(language: language)
         }
         return category.mapStickerLabel(language: language)
-    }
-
-    private static func matchStickerSubtype(in lowercasedText: String) -> StickerSubtypeRule? {
-        guard !lowercasedText.isEmpty else { return nil }
-        for rule in stickerSubtypeRules {
-            for keyword in rule.keywords where matchesKeyword(keyword, in: lowercasedText) {
-                return rule
-            }
-        }
-        return nil
-    }
-
-    private static func matchesKeyword(_ keyword: String, in text: String) -> Bool {
-        let isASCII = keyword.unicodeScalars.allSatisfy { $0.isASCII }
-        guard isASCII else {
-            return text.contains(keyword)
-        }
-        var searchStart = text.startIndex
-        while let range = text.range(of: keyword, range: searchStart..<text.endIndex) {
-            let beforeOK: Bool = {
-                guard range.lowerBound > text.startIndex else { return true }
-                let prev = text[text.index(before: range.lowerBound)]
-                return !prev.isASCII || !(prev.isLetter || prev.isNumber)
-            }()
-            let afterOK: Bool = {
-                guard range.upperBound < text.endIndex else { return true }
-                let next = text[range.upperBound]
-                return !next.isASCII || !(next.isLetter || next.isNumber)
-            }()
-            if beforeOK && afterOK { return true }
-            searchStart = range.upperBound
-        }
-        return false
     }
 }
 

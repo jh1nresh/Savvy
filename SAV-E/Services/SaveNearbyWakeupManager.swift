@@ -1316,6 +1316,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
     private let languageProvider: () -> AppLanguage
     private let automatedTestProvider: () -> Bool
     private let locationAuthorizationStatusProvider: () -> CLAuthorizationStatus
+    private let onProactivePromptQueued: () -> Void
 
     private var cachedPlacesByID: [UUID: Place] = [:]
     private var cachedGeoPoints: [SaveNearbyWakeupGeoPoint] = []
@@ -1331,6 +1332,10 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
     var hasPendingProactivePrompt: Bool {
         pendingProactivePromptSavedCount != nil
+    }
+
+    var hasPendingOrPresentedProactivePrompt: Bool {
+        isProactivePromptPresented || hasPendingProactivePrompt
     }
 
     var fenceRadiusMeters: CLLocationDistance {
@@ -1380,6 +1385,9 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         },
         locationAuthorizationStatusProvider: @escaping () -> CLAuthorizationStatus = {
             LocationService.shared.authorizationStatus
+        },
+        onProactivePromptQueued: @escaping () -> Void = {
+            SaveAppStoreReviewPrompt.shared.cancelPendingRequest()
         }
     ) {
         self.userDefaults = userDefaults
@@ -1393,6 +1401,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         self.languageProvider = languageProvider
         self.automatedTestProvider = automatedTestProvider
         self.locationAuthorizationStatusProvider = locationAuthorizationStatusProvider
+        self.onProactivePromptQueued = onProactivePromptQueued
         self.isEnabled = userDefaults.bool(forKey: Self.enabledDefaultsKey)
         super.init()
         locationManager?.delegate = self
@@ -1498,6 +1507,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         )
         if decision == .eligible {
             pendingProactivePromptSavedCount = max(pendingProactivePromptSavedCount ?? 0, savedPlacesCount)
+            onProactivePromptQueued()
         }
         return decision
     }

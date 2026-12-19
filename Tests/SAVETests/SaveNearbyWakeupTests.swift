@@ -1197,6 +1197,7 @@ final class SaveNearbyWakeupTests: XCTestCase {
         let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0330, longitude: 121.5654))
         let scheduler = FakeWakeupNotificationScheduler()
         scheduler.authStatus = .authorized
+        var queuedCallbackCount = 0
 
         let manager = SaveNearbyWakeupManager(
             userDefaults: defaults,
@@ -1204,14 +1205,20 @@ final class SaveNearbyWakeupTests: XCTestCase {
             monitor: monitor,
             notificationScheduler: scheduler,
             automatedTestProvider: { false },
-            locationAuthorizationStatusProvider: { .authorizedWhenInUse }
+            locationAuthorizationStatusProvider: { .authorizedWhenInUse },
+            onProactivePromptQueued: { queuedCallbackCount += 1 }
         )
 
+        XCTAssertFalse(manager.hasPendingOrPresentedProactivePrompt)
         XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 2), .ineligibleBelowMilestone(requiredPlaces: 3))
         XCTAssertFalse(manager.hasPendingProactivePrompt)
+        XCTAssertFalse(manager.hasPendingOrPresentedProactivePrompt)
+        XCTAssertEqual(queuedCallbackCount, 0)
 
         XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 3), .eligible)
         XCTAssertTrue(manager.hasPendingProactivePrompt)
+        XCTAssertTrue(manager.hasPendingOrPresentedProactivePrompt)
+        XCTAssertEqual(queuedCallbackCount, 1)
 
         // While a sheet/modal is active, defer without losing the queued prompt.
         let deferred = await manager.presentPendingProactivePromptIfReady(
@@ -1220,6 +1227,7 @@ final class SaveNearbyWakeupTests: XCTestCase {
         )
         XCTAssertEqual(deferred, .deferredUntilChromeClears)
         XCTAssertTrue(manager.hasPendingProactivePrompt)
+        XCTAssertTrue(manager.hasPendingOrPresentedProactivePrompt)
         XCTAssertFalse(manager.isProactivePromptPresented)
 
         // Once chrome clears, present the native alert.
@@ -1230,10 +1238,12 @@ final class SaveNearbyWakeupTests: XCTestCase {
         XCTAssertEqual(presented, .eligible)
         XCTAssertTrue(manager.isProactivePromptPresented)
         XCTAssertFalse(manager.hasPendingProactivePrompt)
+        XCTAssertTrue(manager.hasPendingOrPresentedProactivePrompt)
 
         // Tapping "Not Now" persists responded state so it never prompts again.
         manager.dismissProactivePrompt()
         XCTAssertFalse(manager.isProactivePromptPresented)
+        XCTAssertFalse(manager.hasPendingOrPresentedProactivePrompt)
         XCTAssertTrue(manager.hasRespondedToProactivePrompt)
         XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 4), .ineligibleAlreadyResponded)
     }

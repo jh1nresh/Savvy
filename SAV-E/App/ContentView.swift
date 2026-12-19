@@ -669,7 +669,7 @@ struct ContentView: View {
             isProductionScope: isProductionNearbyWakeupScope,
             ownerID: nearbyWakeupOwnerID,
             authGeneration: nearbyWakeupAuthGeneration,
-            places: mapVM.places,
+            placesProvider: { mapVM.places },
             language: languageSettings.language,
             syncFailedPlaceName: mapVM.syncFailedPlaceName,
             canPresentChrome: canPresentNearbyWakeupPromptChrome
@@ -3212,7 +3212,7 @@ private struct NearbyWakeupProactivePromptModifier: ViewModifier {
     let isProductionScope: Bool
     let ownerID: String?
     let authGeneration: Int?
-    let places: [Place]
+    let placesProvider: () -> [Place]
     let language: AppLanguage
     let syncFailedPlaceName: String?
     let canPresentChrome: () -> Bool
@@ -3291,7 +3291,7 @@ private struct NearbyWakeupProactivePromptModifier: ViewModifier {
                 }
                 Button(SaveNearbyWakeupCopy.proactivePromptEnableButton(language: language)) {
                     SaveHaptics.tap()
-                    let snapshotPlaces = places
+                    let snapshotPlaces = placesProvider()
                     let snapshotOwnerID = ownerID
                     Task {
                         _ = await nearbyWakeupManager.acceptProactivePrompt(
@@ -3314,7 +3314,7 @@ private struct NearbyWakeupProactivePromptModifier: ViewModifier {
             }
             guard !Task.isCancelled else { return }
             _ = await nearbyWakeupManager.presentPendingProactivePromptIfReady(
-                savedPlacesCount: places.count,
+                savedPlacesCount: placesProvider().count,
                 isReviewerDemo: false,
                 canPresentNow: { canPresentNow }
             )

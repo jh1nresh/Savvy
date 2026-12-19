@@ -380,8 +380,10 @@ struct LiveExplorePinGroup: Identifiable {
         let cellLon: Double
         if let span, span.latitudeDelta.isFinite, span.longitudeDelta.isFinite,
            span.latitudeDelta > 0, span.longitudeDelta > 0 {
-            cellLat = max(0.00012, min(span.latitudeDelta, 180.0) * 0.11)
-            cellLon = max(0.00012, min(span.longitudeDelta, 360.0) * 0.11)
+            // Tight collision-only clustering (~4.8% viewport ≈ 40pt circular pin width) so city overviews
+            // bloom into a rich constellation of individual photo pins and only cluster true overlaps.
+            cellLat = max(0.00012, min(span.latitudeDelta, 180.0) * 0.048)
+            cellLon = max(0.00012, min(span.longitudeDelta, 360.0) * 0.048)
         } else {
             cellLat = 0.00005
             cellLon = 0.00005
@@ -981,6 +983,7 @@ struct LiveMapHeatZone: Identifiable, Equatable, Sendable {
 /// or dense saved neighborhood clusters (>= 2 saved spots in the same ~650m cell), honestly
 /// marked `isSocialBacked = false`.
 enum LiveMapHeatZoneEngine {
+    static let defaultEnabled = false
     static let cellMeters: Double = 650.0
     static let maxZones = 5
     static let minRadiusMeters: CLLocationDistance = 320.0
@@ -1391,6 +1394,301 @@ enum LiveMapHeatZoneEngine {
     private static func isValidNonZeroCoordinate(latitude: Double, longitude: Double) -> Bool {
         ChinaCoordinateTransform.isValid(latitude: latitude, longitude: longitude)
             && (latitude != 0 || longitude != 0)
+    }
+}
+
+/// High-discussion, cross-platform trending venue that the user has NOT saved yet.
+/// Rendered on the map as a minimal white Rose-Coral flame dot (expanding in the center loupe
+/// into `🔥 Venue · N`) so ownership stays unmistakably distinct from saved photo stickers.
+struct LiveMapTrendingSpotlight: Identifiable, Equatable, Sendable {
+    let id: String
+    let pin: LiveMapPlace
+    let label: String
+    let discussionCount: Int
+    let platformCount: Int
+    let buzzScore: Double
+    let isRecentBuzz: Bool
+
+    var coordinate: CLLocationCoordinate2D { pin.coordinate }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+            && lhs.label == rhs.label
+            && lhs.discussionCount == rhs.discussionCount
+            && lhs.platformCount == rhs.platformCount
+            && lhs.isRecentBuzz == rhs.isRecentBuzz
+            && lhs.pin.coordinate.latitude == rhs.pin.coordinate.latitude
+            && lhs.pin.coordinate.longitude == rhs.pin.coordinate.longitude
+    }
+}
+
+/// Pure O(n log n) selector for unsaved cross-platform high-traffic / high-discussion hotspots
+/// with 14-day exponential time decay and greedy spatial de-crowding against saved photo pins.
+enum LiveMapTrendingSpotlightEngine {
+    static let maxVisibleSpotlights = 7
+    static let minSourceCount = 3
+    static let recencyHalfLifeDays: Double = 14.0
+    static let freshWindowDays: Double = 30.0
+
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoBasic: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let ymdFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    static func parseDate(_ raw: String?) -> Date? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return isoFractional.date(from: trimmed)
+            ?? isoBasic.date(from: trimmed)
+            ?? ymdFormatter.date(from: String(trimmed.prefix(10)))
+    }
+
+    /// Exponential 14-day half-life time-decay multiplier so weekly/biweekly viral venues
+    /// outrank stale evergreen listings while smoothly falling back when a city awaits its next crawl.
+    static func recencyMultiplier(latestActivityDate: Date?, referenceDate: Date) -> (multiplier: Double, isRecent: Bool) {
+        guard let latestActivityDate else { return (0.45, false) }
+        let ageDays = max(0.0, referenceDate.timeIntervalSince(latestActivityDate) / 86_400.0)
+        if ageDays <= recencyHalfLifeDays {
+            let boost = 1.0 + 1.5 * exp(-0.69314718056 * ageDays / recencyHalfLifeDays)
+            return (boost, true)
+        }
+        if ageDays <= freshWindowDays {
+            let t = (freshWindowDays - ageDays) / (freshWindowDays - recencyHalfLifeDays)
+            return (0.65 + 0.35 * t, false)
+        }
+        let decayed = max(0.25, 0.65 * exp(-0.02 * (ageDays - freshWindowDays)))
+        return (decayed, false)
+    }
+
+    static func buzzScore(
+        sourceCount: Int,
+        creatorCount: Int,
+        platformCount: Int,
+        engagementSum: Double,
+        latestActivityDate: Date?,
+        referenceDate: Date
+    ) -> (score: Double, isRecent: Bool) {
+        let volume = Double(max(0, sourceCount)) + Double(max(0, creatorCount)) * 0.75
+        guard volume > 0 else { return (0, false) }
+        let crossPlatformMultiplier: Double = platformCount >= 3 ? 1.55 : (platformCount == 2 ? 1.30 : 1.0)
+        let safeEngagement = (engagementSum.isFinite && engagementSum > 0) ? engagementSum : 0
+        let trafficBoost = 1.0 + min(1.5, log1p(safeEngagement) * 0.25)
+        let recency = recencyMultiplier(latestActivityDate: latestActivityDate, referenceDate: referenceDate)
+        return (volume * crossPlatformMultiplier * trafficBoost * recency.multiplier, recency.isRecent)
+    }
+
+    static func compute(
+        consensusHits: [ResolvedPlaceConsensus],
+        publicVenues: [LivePublicDiscoveryVenue] = [],
+        savedPlaces: [Place],
+        visibleRegion: MKCoordinateRegion,
+        categoryFilter: PlaceCategory? = nil,
+        sourceFilter: LiveExploreSourceFilter = .all,
+        language: AppLanguage = .traditionalChinese,
+        referenceDate: Date = Date(),
+        limit: Int = maxVisibleSpotlights
+    ) -> [LiveMapTrendingSpotlight] {
+        guard limit > 0,
+              sourceFilter != .friends,
+              visibleRegion.center.latitude.isFinite, visibleRegion.center.longitude.isFinite,
+              visibleRegion.span.latitudeDelta.isFinite, visibleRegion.span.latitudeDelta > 0,
+              visibleRegion.span.longitudeDelta.isFinite, visibleRegion.span.longitudeDelta > 0 else {
+            return []
+        }
+
+        let requiredPlatformKey = sourceFilter.isSocialPlatform ? sourceFilter.socialPlatformKey : nil
+        let savedIndex = LivePlaceMatchIndex(savedPlaces)
+        let savedVenueKeys = Set(savedPlaces.compactMap { LivePublicDiscoveryVenueKey(savedPlace: $0) })
+        let halfLat = (visibleRegion.span.latitudeDelta * 0.5) * 1.25
+        let halfLon = (visibleRegion.span.longitudeDelta * 0.5) * 1.25
+        func wrappedLonDelta(_ a: Double, _ b: Double) -> Double {
+            let diff = abs(a - b)
+            return min(diff, 360.0 - diff)
+        }
+        // Pre-filter saved coordinates to the padded viewport in O(S) so spatial de-crowding stays O(C * S_visible).
+        let savedCoords: [CLLocationCoordinate2D] = savedPlaces.compactMap { place in
+            guard place.hasValidCoordinate, place.isMapKitMappable else { return nil }
+            let coord = place.mapKitCoordinate
+            guard abs(coord.latitude - visibleRegion.center.latitude) <= halfLat,
+                  wrappedLonDelta(coord.longitude, visibleRegion.center.longitude) <= halfLon else {
+                return nil
+            }
+            return coord
+        }
+
+        var candidates: [LiveMapTrendingSpotlight] = []
+        candidates.reserveCapacity(min(consensusHits.count + publicVenues.count, 96))
+
+        // 1. Live public discovery venues.
+        for venue in publicVenues {
+            guard !venue.posts.isEmpty else { continue }
+            if let venueKey = LivePublicDiscoveryVenueKey(provider: venue.place.provider, id: venue.place.providerPlaceID),
+               savedVenueKeys.contains(venueKey) {
+                continue
+            }
+            guard let pin = LiveMapPlace.discovery(venue) else { continue }
+            if let categoryFilter, pin.place.category != categoryFilter { continue }
+            if savedIndex.containsMatch(for: pin.place) { continue }
+
+            let platforms = Set(venue.posts.map { $0.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+            if let requiredPlatformKey, !platforms.contains(requiredPlatformKey) { continue }
+            let handles = Set(venue.posts.compactMap { post -> String? in
+                let raw = post.authorHandle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                return raw.isEmpty ? nil : raw
+            })
+            let sourceCount = venue.posts.count
+            let creatorCount = max(handles.count, min(sourceCount, 1))
+            guard sourceCount >= minSourceCount || (creatorCount >= 2 && platforms.count >= 2) else { continue }
+
+            let latestDate = venue.posts.compactMap { parseDate($0.publishedAt ?? $0.publishedOn) }.max()
+            let scored = buzzScore(
+                sourceCount: sourceCount,
+                creatorCount: creatorCount,
+                platformCount: platforms.count,
+                engagementSum: 0,
+                latestActivityDate: latestDate,
+                referenceDate: referenceDate
+            )
+            guard scored.score > 0 else { continue }
+
+            candidates.append(LiveMapTrendingSpotlight(
+                id: "trending:\(pin.id)",
+                pin: pin,
+                label: pin.place.name,
+                discussionCount: sourceCount,
+                platformCount: max(1, platforms.count),
+                buzzScore: scored.score,
+                isRecentBuzz: scored.isRecent
+            ))
+        }
+
+        // 2. Canonical cross-platform social consensus (7,167+ places offline + backend-synced).
+        for resolved in consensusHits {
+            let sourceCount = resolved.effectiveSourceCount
+            let creatorCount = resolved.effectiveCreatorCount
+            var platforms = Set<String>()
+            if let breakdown = resolved.consensus.platformBreakdown {
+                for (platform, count) in breakdown where count > 0 {
+                    let norm = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !norm.isEmpty { platforms.insert(norm) }
+                }
+            }
+            for src in resolved.verifiedSources {
+                let norm = src.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !norm.isEmpty { platforms.insert(norm) }
+            }
+            if let requiredPlatformKey, !platforms.contains(requiredPlatformKey) { continue }
+            guard sourceCount >= minSourceCount || (creatorCount >= 2 && platforms.count >= 2) else { continue }
+
+            guard let pin = LiveMapPlace.canonicalDiscovery(resolved, language: language) else { continue }
+            if let categoryFilter, pin.place.category != categoryFilter { continue }
+            if savedIndex.containsMatch(for: pin.place) { continue }
+            if let savedKey = LivePublicDiscoveryVenueKey(savedPlace: pin.place), savedVenueKeys.contains(savedKey) {
+                continue
+            }
+
+            let engagementSum = resolved.verifiedSources.reduce(0.0) { acc, src in
+                var contribution = 0.0
+                if let score = src.viralitySignals?.engagementScore, score.isFinite, score > 0 {
+                    contribution += score
+                }
+                if src.viralitySignals?.isViralThresholdMet == true {
+                    contribution += 50.0
+                }
+                return acc + contribution
+            }
+            let latestSourceDate = resolved.verifiedSources.compactMap { parseDate($0.publishedAt) }.max()
+            let latestDate = latestSourceDate
+                ?? parseDate(resolved.consensus.freshnessUpdatedAt)
+                ?? parseDate(resolved.place.updatedAt)
+            let scored = buzzScore(
+                sourceCount: sourceCount,
+                creatorCount: creatorCount,
+                platformCount: max(1, platforms.count),
+                engagementSum: engagementSum,
+                latestActivityDate: latestDate,
+                referenceDate: referenceDate
+            )
+            guard scored.score > 0 else { continue }
+
+            candidates.append(LiveMapTrendingSpotlight(
+                id: "trending:\(pin.id)",
+                pin: pin,
+                label: pin.place.name,
+                discussionCount: sourceCount,
+                platformCount: max(1, platforms.count),
+                buzzScore: scored.score,
+                isRecentBuzz: scored.isRecent
+            ))
+        }
+
+        // Sort by buzz score BEFORE deduplication so the strongest representation of the same venue always wins,
+        // and distinct branches sharing a name (>120m apart with distinct provider IDs) never suppress each other.
+        candidates.sort { lhs, rhs in
+            if lhs.buzzScore != rhs.buzzScore { return lhs.buzzScore > rhs.buzzScore }
+            if lhs.discussionCount != rhs.discussionCount { return lhs.discussionCount > rhs.discussionCount }
+            return lhs.id < rhs.id
+        }
+
+        // Greedy identity deduplication (provider ID or matching name within 120m) + spatial de-crowding.
+        let minSpotlightLat = max(0.0028, min(visibleRegion.span.latitudeDelta, 180.0) * 0.10)
+        let minSpotlightLon = max(0.0028, min(visibleRegion.span.longitudeDelta, 360.0) * 0.10)
+        let minSavedLat = max(0.0018, min(visibleRegion.span.latitudeDelta, 180.0) * 0.055)
+        let minSavedLon = max(0.0018, min(visibleRegion.span.longitudeDelta, 360.0) * 0.055)
+
+        var seenPinIDs = Set<String>()
+        var seenVenueKeys = Set<LivePublicDiscoveryVenueKey>()
+        var seenCoordsByNameKey: [String: [CLLocationCoordinate2D]] = [:]
+        var selected: [LiveMapTrendingSpotlight] = []
+        selected.reserveCapacity(limit)
+
+        for candidate in candidates {
+            guard seenPinIDs.insert(candidate.pin.id).inserted else { continue }
+            let venueKey = LivePublicDiscoveryVenueKey(savedPlace: candidate.pin.place)
+            if let venueKey, seenVenueKeys.contains(venueKey) { continue }
+            let nameKey = CanonicalSocialConsensusStore.normalizedMatchKey(candidate.pin.place.name)
+            let c = candidate.coordinate
+            if !nameKey.isEmpty, let existingCoords = seenCoordsByNameKey[nameKey] {
+                let candidateLoc = CLLocation(latitude: c.latitude, longitude: c.longitude)
+                let duplicateBranch = existingCoords.contains { existing in
+                    candidateLoc.distance(from: CLLocation(latitude: existing.latitude, longitude: existing.longitude)) <= 120.0
+                }
+                if duplicateBranch { continue }
+            }
+
+            let overlapsSaved = savedCoords.contains { saved in
+                abs(c.latitude - saved.latitude) < minSavedLat
+                    && wrappedLonDelta(c.longitude, saved.longitude) < minSavedLon
+            }
+            if overlapsSaved { continue }
+
+            let overlapsPicked = selected.contains { picked in
+                abs(c.latitude - picked.coordinate.latitude) < minSpotlightLat
+                    && wrappedLonDelta(c.longitude, picked.coordinate.longitude) < minSpotlightLon
+            }
+            if overlapsPicked { continue }
+
+            if let venueKey { seenVenueKeys.insert(venueKey) }
+            if !nameKey.isEmpty { seenCoordsByNameKey[nameKey, default: []].append(c) }
+            selected.append(candidate)
+            if selected.count >= limit { break }
+        }
+        return selected
     }
 }
 

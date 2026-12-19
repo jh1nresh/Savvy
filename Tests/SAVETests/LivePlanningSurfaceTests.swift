@@ -4931,6 +4931,298 @@ final class LivePlanningSurfaceTests: XCTestCase {
         }
     }
 
+    private nonisolated static func makeReferralSummary(
+        code: String,
+        credited: Int,
+        maxInvites: Int = 5,
+        hasRedeemed: Bool = false
+    ) -> SupabaseService.SaveReferralSummary {
+        let bonusPlaces = (credited + (hasRedeemed ? 1 : 0)) * 10
+        let bonusAI = (credited + (hasRedeemed ? 1 : 0)) * 2
+        return SupabaseService.SaveReferralSummary(
+            code: code,
+            invitedCount: credited,
+            creditedInvites: credited,
+            maxInvites: maxInvites,
+            hasRedeemed: hasRedeemed,
+            bonusPlaces: bonusPlaces,
+            bonusDailyAI: bonusAI,
+            effectiveFreePlaceLimit: SAVEProAccessPolicy.freeSavedPlaceLimit + bonusPlaces,
+            effectiveFreeDailyAILimit: SAVEProAccessPolicy.freeDailyAILimit + bonusAI,
+            perInvitePlaces: 10,
+            perInviteDailyAI: 2
+        )
+    }
+
+    @MainActor
+    func testProfileReferralSessionControllerOverlordGriefAndPropertyInvariants() async throws {
+        // Seed 1: Cross-account stale fetch race — Account A's slow fetch resolves AFTER switch to Account B.
+        // Account A's code must never leak into Account B, and Account B must not be blocked by Account A's isLoading.
+        actor FetchGate {
+            var calls = 0
+            private var firstContinuation: CheckedContinuation<SupabaseService.SaveReferralSummary, Error>?
+
+            func fetch() async throws -> SupabaseService.SaveReferralSummary {
+                calls += 1
+                if calls == 1 {
+                    return try await withCheckedThrowingContinuation { cont in
+                        firstContinuation = cont
+                    }
+                }
+                return LivePlanningSurfaceTests.makeReferralSummary(code: "SAVVY-BBBB02", credited: 2)
+            }
+
+            func resolveFirst(with summary: SupabaseService.SaveReferralSummary) {
+                firstContinuation?.resume(returning: summary)
+                firstContinuation = nil
+            }
+        }
+
+        let fetchGate = FetchGate()
+        let raceController = ProfileReferralSessionController(
+            fetchSummary: { try await fetchGate.fetch() },
+            redeemCode: { _ in Self.makeReferralSummary(code: "SAVVY-BBBB02", credited: 2, hasRedeemed: true) },
+            copyResetDurationNs: 80_000_000
+        )
+        raceController.resetForSession(userID: "acct-A")
+        let slowLoadA = Task { await raceController.loadSummary(language: .traditionalChinese) }
+        await Task.yield()
+        XCTAssertTrue(raceController.isLoading)
+
+        // Switch account while Account A fetch is still in flight.
+        raceController.resetForSession(userID: "acct-B")
+        XCTAssertFalse(raceController.isLoading, "Account B must not remain stuck on Account A's in-flight isLoading flag")
+        await raceController.loadSummary(language: .traditionalChinese)
+        XCTAssertEqual(raceController.summary?.code, "SAVVY-BBBB02")
+
+        // Now resolve Account A's stale request; Account B's summary must remain untouched.
+        await fetchGate.resolveFirst(with: Self.makeReferralSummary(code: "SAVVY-AAAA01", credited: 0))
+        await slowLoadA.value
+        XCTAssertEqual(raceController.summary?.code, "SAVVY-BBBB02", "Stale Account A referral response must never overwrite Account B")
+
+        // Seed 2: Cross-account stale redeem race — Account A's in-flight redeem completes after switching to Account B.
+        actor RedeemGate {
+            var receivedCodes: [String] = []
+            private var pending: CheckedContinuation<SupabaseService.SaveReferralSummary, Error>?
+
+            func redeem(_ code: String) async throws -> SupabaseService.SaveReferralSummary {
+                receivedCodes.append(code)
+                return try await withCheckedThrowingContinuation { cont in
+                    pending = cont
+                }
+            }
+
+            func resolve(with summary: SupabaseService.SaveReferralSummary) {
+                pending?.resume(returning: summary)
+                pending = nil
+            }
+        }
+
+        let redeemGate = RedeemGate()
+        let redeemRaceController = ProfileReferralSessionController(
+            fetchSummary: { Self.makeReferralSummary(code: "SAVVY-AAAA01", credited: 0) },
+            redeemCode: { code in try await redeemGate.redeem(code) }
+        )
+        redeemRaceController.resetForSession(userID: "acct-A")
+        redeemRaceController.codeInput = "  savvy-ab12cd \n"
+        let inFlightRedeem = Task { await redeemRaceController.redeem(language: .traditionalChinese) }
+        await Task.yield()
+        XCTAssertTrue(redeemRaceController.isRedeeming)
+
+        // Seed 3a: Double-tap during in-flight redeem must fire strictly 0 extra RPCs.
+        await redeemRaceController.redeem(language: .traditionalChinese)
+        let codesBeforeSwitch = await redeemGate.receivedCodes
+        XCTAssertEqual(codesBeforeSwitch, ["SAVVY-AB12CD"], "Double-tap must normalize uppercase and send at most one RPC")
+
+        // Switch to Account B before Account A's redeem resolves.
+        redeemRaceController.resetForSession(userID: "acct-B")
+        await redeemGate.resolve(with: Self.makeReferralSummary(code: "SAVVY-AAAA01", credited: 1, hasRedeemed: true))
+        await inFlightRedeem.value
+        XCTAssertNil(redeemRaceController.summary, "Stale Account A redeem summary must never leak into Account B")
+        XCTAssertNil(redeemRaceController.feedbackMessage, "Stale Account A redeem feedback must never leak into Account B")
+        XCTAssertFalse(redeemRaceController.isRedeeming)
+
+        // Seed 3b: Hostile empty / whitespace inputs never trigger RPCs.
+        actor Counter {
+            var count = 0
+            func bump() { count += 1 }
+        }
+        let emptyCounter = Counter()
+        let inputController = ProfileReferralSessionController(
+            fetchSummary: { Self.makeReferralSummary(code: "SAVVY-HOST01", credited: 0) },
+            redeemCode: { _ in
+                await emptyCounter.bump()
+                return Self.makeReferralSummary(code: "SAVVY-HOST01", credited: 0, hasRedeemed: true)
+            }
+        )
+        for hostile in ["", " ", "   ", "\n\t  "] {
+            inputController.codeInput = hostile
+            XCTAssertFalse(inputController.canRedeem, "Hostile whitespace input \(hostile.debugDescription) must disable Redeem")
+            await inputController.redeem(language: .english)
+        }
+        let emptyRPCs = await emptyCounter.count
+        XCTAssertEqual(emptyRPCs, 0)
+
+        // Seed 4: Rapid double-tap on Copy cancels the earlier reset timer so `copied` doesn't flicker off early.
+        let copyController = ProfileReferralSessionController(
+            fetchSummary: { Self.makeReferralSummary(code: "SAVVY-COPY01", credited: 0) },
+            redeemCode: { _ in Self.makeReferralSummary(code: "SAVVY-COPY01", credited: 0) },
+            copyResetDurationNs: 120_000_000
+        )
+        copyController.markCopied()
+        XCTAssertTrue(copyController.copied)
+        try await Task.sleep(nanoseconds: 70_000_000)
+        copyController.markCopied() // Resets the 120ms deadline to t=190ms
+        try await Task.sleep(nanoseconds: 70_000_000) // t=140ms: past timer 1 (120ms), before timer 2 (190ms)
+        XCTAssertTrue(copyController.copied, "Second copy tap must cancel the first timer so Copied does not reset prematurely")
+        try await Task.sleep(nanoseconds: 100_000_000) // t=240ms: past timer 2
+        XCTAssertFalse(copyController.copied)
+
+        // Seed 5: Network failure on load surfaces recoverable error and Retry recovers cleanly;
+        // every SaveReferralError variant resets isRedeeming and surfaces localized copy without corrupting summary.
+        actor FlakyBackend {
+            var shouldFailLoad = true
+            var nextError: Error?
+
+            func load() throws -> SupabaseService.SaveReferralSummary {
+                if shouldFailLoad {
+                    shouldFailLoad = false
+                    throw URLError(.notConnectedToInternet)
+                }
+                return LivePlanningSurfaceTests.makeReferralSummary(code: "SAVVY-RECOV1", credited: 1)
+            }
+
+            func setError(_ err: Error?) { nextError = err }
+
+            func redeem() throws -> SupabaseService.SaveReferralSummary {
+                if let err = nextError { throw err }
+                return LivePlanningSurfaceTests.makeReferralSummary(code: "SAVVY-RECOV1", credited: 1, hasRedeemed: true)
+            }
+        }
+        let flaky = FlakyBackend()
+        let errorController = ProfileReferralSessionController(
+            fetchSummary: { try await flaky.load() },
+            redeemCode: { _ in try await flaky.redeem() }
+        )
+        await errorController.loadSummary(language: .traditionalChinese)
+        XCTAssertNil(errorController.summary)
+        XCTAssertNotNil(errorController.loadErrorMessage, "Failed load must surface recoverable error copy")
+        await errorController.loadSummary(force: true, language: .traditionalChinese)
+        XCTAssertNil(errorController.loadErrorMessage)
+        XCTAssertEqual(errorController.summary?.code, "SAVVY-RECOV1")
+
+        let errorCases: [Error] = [
+            SupabaseService.SaveReferralError.invalidCode,
+            SupabaseService.SaveReferralError.selfReferral,
+            SupabaseService.SaveReferralError.alreadyRedeemed,
+            SupabaseService.SaveReferralError.unavailable,
+            URLError(.timedOut)
+        ]
+        for err in errorCases {
+            await flaky.setError(err)
+            errorController.codeInput = "SAVVY-TEST99"
+            await errorController.redeem(language: .traditionalChinese)
+            XCTAssertFalse(errorController.isRedeeming)
+            XCTAssertNotNil(errorController.feedbackMessage)
+            XCTAssertEqual(errorController.summary?.code, "SAVVY-RECOV1", "Failed redeem must never corrupt loaded summary")
+        }
+
+        // Seed 6: Quota conservation property across all invite counts (0...5) and redeemed states.
+        for invites in 0...5 {
+            for redeemed in [false, true] {
+                let summary = Self.makeReferralSummary(code: "SAVVY-Q\(invites)\(redeemed ? 1 : 0)", credited: invites, hasRedeemed: redeemed)
+                let quotaController = ProfileReferralSessionController(
+                    fetchSummary: { summary },
+                    redeemCode: { _ in summary }
+                )
+                XCTAssertEqual(quotaController.effectiveFreePlaceLimit, SAVEProAccessPolicy.freeSavedPlaceLimit)
+                await quotaController.loadSummary(language: .english)
+                XCTAssertGreaterThanOrEqual(quotaController.effectiveFreePlaceLimit, SAVEProAccessPolicy.freeSavedPlaceLimit)
+                XCTAssertEqual(quotaController.effectiveFreePlaceLimit, summary.effectiveFreePlaceLimit)
+            }
+        }
+    }
+
+    @MainActor
+    func testBuild258ProfileRedesignFullAndReferralProof() async throws {
+        let now = Date(timeIntervalSince1970: 1_733_400_000)
+        let spots: [(String, String, String, Double, Double, PlaceCategory, PlaceStatus)] = [
+            ("00000000-0000-4000-8258-000000000101", "興波咖啡 Simple Kaffa", "台北市中正區忠孝東路二段27號", 25.0442, 121.5295, .cafe, .visited),
+            ("00000000-0000-4000-8258-000000000102", "永康牛肉麵", "台北市大安區金山南路二段31巷17號", 25.0327, 121.5284, .food, .visited),
+            ("00000000-0000-4000-8258-000000000103", "富邦美術館", "台北市信義區松高路79號", 25.0389, 121.5681, .attraction, .wantToGo),
+            ("00000000-0000-4000-8258-000000000104", "鼎泰豐 信義店", "台北市大安區信義路二段194號", 25.0334, 121.5300, .food, .visited),
+            ("00000000-0000-4000-8258-000000000105", "安福路咖啡館", "上海市徐匯區安福路193號", 31.2156, 121.4418, .cafe, .visited),
+            ("00000000-0000-4000-8258-000000000106", "靜安餐酒館", "上海市靜安區延平路98號", 31.2279, 121.4426, .bar, .wantToGo)
+        ]
+        let samplePlaces: [Place] = spots.enumerated().map { idx, s in
+            Place(
+                id: UUID(uuidString: s.0)!,
+                name: s.1,
+                address: s.2,
+                latitude: s.3,
+                longitude: s.4,
+                googlePlaceId: nil,
+                category: s.5,
+                status: s.6,
+                rating: nil,
+                note: nil,
+                sourceUrl: nil,
+                sourcePlatform: .threads,
+                coordinateSystem: .wgs84,
+                sourceImageUrl: nil,
+                extractedDishes: nil,
+                priceRange: nil,
+                recommender: nil,
+                googleRating: nil,
+                googlePriceLevel: nil,
+                openingHours: nil,
+                createdAt: now.addingTimeInterval(Double(idx) * 60)
+            )
+        }
+        let cachedPlaces = Array(samplePlaces.prefix(5))
+
+        try await recordComponent(
+            "profile-redesign-full",
+            fullBleed: true,
+            size: CGSize(width: 393, height: 1410)
+        ) {
+            ProfileView(
+                savedPlaces: samplePlaces,
+                opensAccountSettings: true,
+                compactAccountOnly: true,
+                previewOfflineVaultPlaces: cachedPlaces,
+                requestsConnections: .constant(false)
+            )
+        }
+
+        let sampleSummary = SupabaseService.SaveReferralSummary(
+            code: "SAVVY-GVM2LU",
+            invitedCount: 0,
+            creditedInvites: 0,
+            maxInvites: 5,
+            hasRedeemed: false,
+            bonusPlaces: 0,
+            bonusDailyAI: 0,
+            effectiveFreePlaceLimit: 15,
+            effectiveFreeDailyAILimit: 10,
+            perInvitePlaces: 10,
+            perInviteDailyAI: 2
+        )
+        let referralController = ProfileReferralSessionController(
+            fetchSummary: { sampleSummary },
+            redeemCode: { _ in sampleSummary }
+        )
+        await referralController.loadSummary(language: .traditionalChinese)
+
+        try await recordComponent(
+            "profile-referral-sheet",
+            fullBleed: true,
+            size: CGSize(width: 393, height: 580)
+        ) {
+            ProfileReferralSheet(controller: referralController)
+        }
+    }
+
     func testModernCaptureSheetContractNoPasteButtonArtifactAndPreservedIDs() throws {
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -6669,6 +6961,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
     private func recordComponent<Content: View>(
         _ name: String, dynamicTypeSize: DynamicTypeSize = .large,
         fullBleed: Bool = false,
+        size: CGSize = CGSize(width: 393, height: 852),
         beforeCapture: (@MainActor () async throws -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) async throws {
@@ -6688,7 +6981,6 @@ final class LivePlanningSurfaceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "live-planning-proof.\(UUID().uuidString)"))
         let language = AppLanguageSettings(userDefaults: defaults, preferredLanguages: { ["zh-Hant"] })
         XCTAssertEqual(language.language, .traditionalChinese)
-        let size = CGSize(width: 393, height: 852)
 
         for (label, scheme, style) in [
             ("light", ColorScheme.light, UIUserInterfaceStyle.light),
@@ -6726,7 +7018,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             // Yield to UIKit/SwiftUI so TextField and the lazy collection actually mount.
-            let settleDelay: UInt64 = ["map-heat-zones", "map-heat-zones-clean", "map-pins-photos-without-tap"].contains(name)
+            let settleDelay: UInt64 = ["map-heat-zones", "map-heat-zones-clean", "map-pins-photos-without-tap", "map-overview-photo-stack-muted"].contains(name)
                 ? 2_200_000_000
                 : (["place-detail", "place-detail-social-taxi-note", "place-detail-clean-private-note", "friends-map", "saved-grid-and-tab-order", "onboarding-cutout-v2", "signin-cutout", "paywall-edits-v2", "trips-gemini-ai-planner", "unified-profile-sheet"].contains(name) ? 800_000_000 : 150_000_000)
             try await Task.sleep(nanoseconds: settleDelay)
@@ -6748,10 +7040,10 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 complete = host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             }
             XCTAssertTrue(complete, "UIKit reported an incomplete \(name)/\(label) hierarchy draw")
-            try assertVisibleRender(image)
+            try assertVisibleRender(image, expectedSize: size)
             let png = try XCTUnwrap(image.pngData())
             XCTAssertGreaterThan(png.count, 1_024, "A valid component capture must contain image content")
-            let filename = "component-only-\(name)-\(label)-393x852pt-2x.png"
+            let filename = "component-only-\(name)-\(label)-\(Int(size.width))x\(Int(size.height))pt-2x.png"
             try png.write(to: directory.appendingPathComponent(filename), options: .atomic)
             let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
             attachment.name = filename
@@ -6770,10 +7062,10 @@ final class LivePlanningSurfaceTests: XCTestCase {
 #endif
     }
 
-    private func assertVisibleRender(_ image: UIImage) throws {
+    private func assertVisibleRender(_ image: UIImage, expectedSize: CGSize = CGSize(width: 393, height: 852)) throws {
         let cgImage = try XCTUnwrap(image.cgImage)
-        XCTAssertEqual(cgImage.width, 786)
-        XCTAssertEqual(cgImage.height, 1_704)
+        XCTAssertEqual(cgImage.width, Int(expectedSize.width * 2))
+        XCTAssertEqual(cgImage.height, Int(expectedSize.height * 2))
         // A broad content check, not a visual baseline: reject uniform/empty canvases.
         let width = 64, height = 128
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -7696,6 +7988,825 @@ final class LivePlanningSurfaceTests: XCTestCase {
             ),
             .url(shortURL, subject: validPlace.name)
         )
+    }
+
+    func testPhotoStackClusterPinsMutedBasemapAndPrefetchBudget() async throws {
+        // 1. Editorial muted basemap is enforced so venue photography carries visual energy.
+        XCTAssertEqual(LiveLoupeMapRepresentable.preferredEmphasisStyle, .muted)
+
+        // 2. Build realistic Taipei cluster pins (mix of photo-backed & unloaded) and test invariants.
+        func makeSolidImage(_ color: UIColor) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80)).image { ctx in
+                color.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 80, height: 80))
+            }
+        }
+        let imgA = makeSolidImage(.systemOrange)
+        let imgB = makeSolidImage(.systemTeal)
+        let visualA = LiveMapPinImageStore.LoadedPinVisual(image: imgA, isPostPreview: false, version: 0)
+        let visualB = LiveMapPinImageStore.LoadedPinVisual(image: imgB, isPostPreview: false, version: 0)
+
+        let rawPlaces: [Place] = (0..<6).map { idx in
+            Place(
+                id: UUID(uuidString: String(format: "00000000-0000-4000-8319-0000000000%02d", idx))!,
+                name: "台北美食 \(idx)",
+                address: "台北市大安區永康街 \(idx + 1) 號",
+                latitude: 25.0330 + Double(idx) * 0.0002,
+                longitude: 121.5295 + Double(idx) * 0.0002,
+                googlePlaceId: nil, category: .food, status: .wantToGo,
+                rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+                coordinateSystem: .wgs84,
+                sourceImageUrl: idx == 2 ? "https://example.invalid/cover-2.jpg" : nil,
+                extractedDishes: nil, priceRange: nil, recommender: nil,
+                googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            )
+        }
+        let pins = rawPlaces.compactMap(LiveMapPlace.saved)
+        XCTAssertEqual(pins.count, 6)
+
+        let visualsByID: [String: LiveMapPinImageStore.LoadedPinVisual] = [
+            pins[3].id: visualA,
+            pins[5].id: visualB
+        ]
+        let forwardGroup = LiveExplorePinGroup(pins: pins, center: pins[0].coordinate)
+        let reversedGroup = LiveExplorePinGroup(pins: Array(pins.reversed()), center: pins[0].coordinate)
+        let selForward = LiveInteractiveMapSurface.clusterPhotoSelection(for: forwardGroup) { visualsByID[$0.id] }
+        let selReversed = LiveInteractiveMapSurface.clusterPhotoSelection(for: reversedGroup) { visualsByID[$0.id] }
+        XCTAssertEqual(selForward.primary?.id, pins[3].id, "Already-loaded visual must be chosen as primary photo deterministically")
+        XCTAssertEqual(selForward.secondary?.id, pins[5].id, "Second loaded visual must fill the stacked back card")
+        XCTAssertEqual(selForward.primary?.id, selReversed.primary?.id, "Cluster photo selection must be permutation-invariant")
+        XCTAssertEqual(selForward.secondary?.id, selReversed.secondary?.id, "Secondary photo selection must be permutation-invariant")
+
+        // 3. Prefetch candidate budget: single pins + cluster leads are NEVER displaced by secondary back-cards.
+        let singleGroup = LiveExplorePinGroup(pins: [pins[0]], center: pins[0].coordinate)
+        let multiGroup = LiveExplorePinGroup(pins: Array(pins[1...5]), center: pins[1].coordinate)
+        let tightBudget = LiveInteractiveMapSurface.selectPhotoPrefetchCandidates(
+            from: [singleGroup, multiGroup],
+            visualFor: { visualsByID[$0.id] },
+            maxBudget: 2
+        )
+        XCTAssertEqual(tightBudget.map(\.id), [pins[0].id, pins[3].id])
+        let roomyBudget = LiveInteractiveMapSurface.selectPhotoPrefetchCandidates(
+            from: [singleGroup, multiGroup],
+            visualFor: { visualsByID[$0.id] },
+            maxBudget: 4
+        )
+        XCTAssertEqual(roomyBudget.map(\.id), [pins[0].id, pins[3].id, pins[5].id])
+
+        // 4. Visual signature & cache key distinguish different bundled (version == 0) lead pins.
+        let descA = LiveLoupeGroupDescriptor(
+            id: "group:test",
+            group: forwardGroup,
+            coordinate: forwardGroup.center,
+            symbolName: "bookmark.fill",
+            count: 16,
+            prominent: true,
+            hasRecentTopic: false,
+            primaryVisual: visualA,
+            primaryVisualPinID: pins[3].id,
+            secondaryVisual: visualB,
+            secondaryVisualPinID: pins[5].id,
+            accessibilityID: "group.test",
+            accessibilityLabel: "16 saved places",
+            accessibilityValue: "",
+            accessibilityHint: "Zooms in"
+        )
+        let descB = LiveLoupeGroupDescriptor(
+            id: "group:test",
+            group: forwardGroup,
+            coordinate: forwardGroup.center,
+            symbolName: "bookmark.fill",
+            count: 16,
+            prominent: true,
+            hasRecentTopic: false,
+            primaryVisual: visualB,
+            primaryVisualPinID: pins[5].id,
+            secondaryVisual: visualA,
+            secondaryVisualPinID: pins[3].id,
+            accessibilityID: "group.test",
+            accessibilityLabel: "16 saved places",
+            accessibilityValue: "",
+            accessibilityHint: "Zooms in"
+        )
+        XCTAssertNotEqual(descA.visualSignature, descB.visualSignature)
+        XCTAssertNotEqual(descA.renderCacheKey(scale: 3), descB.renderCacheKey(scale: 3))
+
+        // 5. Sprite rendering: photo-stack (58x58 with die-cut teardrop tip) when visual loaded, compact monochrome pill when nil.
+        let photoSprite = LiveLoupePinRenderer.shared.groupClusterSprite(for: descA, scale: 3)
+        XCTAssertEqual(photoSprite.image.size, CGSize(width: 58, height: 58))
+        XCTAssertEqual(photoSprite.coreRect.width, LiveMapLoupePhysics.basePhotoDiameter)
+
+        var hotOverflowDesc = descA
+        hotOverflowDesc.hasRecentTopic = true
+        let hotSprite = LiveLoupePinRenderer.shared.groupClusterSprite(for: hotOverflowDesc, scale: 3)
+        XCTAssertEqual(hotSprite.image.size, CGSize(width: 58, height: 58))
+
+        // 6. Die-cut arched-category vinyl sticker POI sprite across English, zh-Hant, empty, and long labels.
+        for label in ["Cafe", "Bar", "Shop", "美食", "咖啡", "", "SuperLongCategoryNameForFuzzing"] {
+            var singleDesc = LiveLoupeSinglePinDescriptor.makeForSavedPin(pins[0], visual: visualA)
+            singleDesc.categoryStickerLabel = label
+            let sticker = LiveLoupePinRenderer.shared.singlePinStickerSprite(for: singleDesc, scale: 3)
+            XCTAssertEqual(sticker.image.size, CGSize(width: 84, height: 80))
+            XCTAssertEqual(sticker.coreRect.midX, 42, accuracy: 0.5)
+            XCTAssertEqual(sticker.coreRect.midY, 46, accuracy: 0.5)
+        }
+
+        // 7. Fine-grained Place.mapStickerLabel subtype inference + ASCII word-boundary counterexample proofs.
+        func makeNamedPlace(_ name: String, category: PlaceCategory = .food, vibes: [String]? = nil, dishes: [String]? = nil) -> Place {
+            var p = Place(
+                id: UUID(), name: name, address: "台北市", latitude: 25.04, longitude: 121.54,
+                googlePlaceId: nil, category: category, status: .wantToGo,
+                rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+                coordinateSystem: .wgs84, sourceImageUrl: nil,
+                extractedDishes: dishes, priceRange: nil, recommender: nil,
+                googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            )
+            p.vibeTags = vibes
+            return p
+        }
+        XCTAssertEqual(makeNamedPlace("醇一拉麵").mapStickerLabel(language: .traditionalChinese), "拉麵")
+        XCTAssertEqual(makeNamedPlace("醇一拉麵").mapStickerLabel(language: .english), "Ramen")
+        XCTAssertEqual(makeNamedPlace("永康牛肉麵").mapStickerLabel(language: .traditionalChinese), "牛肉麵")
+        XCTAssertEqual(makeNamedPlace("阜杭豆漿").mapStickerLabel(language: .traditionalChinese), "早餐")
+        XCTAssertEqual(makeNamedPlace("東區選物店", category: .shopping).mapStickerLabel(language: .traditionalChinese), "選物")
+        XCTAssertEqual(makeNamedPlace("Draft Land", category: .bar).mapStickerLabel(language: .traditionalChinese), "調酒")
+        XCTAssertEqual(makeNamedPlace("MUME", category: .food, vibes: ["餐酒館"]).mapStickerLabel(language: .traditionalChinese), "餐酒館")
+        XCTAssertEqual(makeNamedPlace("Simple Kaffa", category: .cafe, dishes: ["手沖咖啡"]).mapStickerLabel(language: .traditionalChinese), "手沖")
+        // Word-boundary false-positive counterexamples: "photo" != "pho", "space" != "spa", "public" != "pub", "steak" != "tea".
+        XCTAssertEqual(makeNamedPlace("Photo Studio", category: .attraction).mapStickerLabel(language: .english), "Sight")
+        XCTAssertEqual(makeNamedPlace("Art Space", category: .attraction).mapStickerLabel(language: .english), "Sight")
+        XCTAssertEqual(makeNamedPlace("Public Kitchen", category: .food).mapStickerLabel(language: .english), "Food")
+        XCTAssertEqual(makeNamedPlace("Prime Steakhouse", category: .food).mapStickerLabel(language: .english), "Steak")
+        // Rule-precedence, mixed CJK+ASCII boundary, and bigram invariants for the O(n) precompiled StickerSubtypeIndex.
+        XCTAssertEqual(makeNamedPlace("台北拉麵配牛肉麵", category: .food).mapStickerLabel(language: .traditionalChinese), "牛肉麵")
+        XCTAssertEqual(makeNamedPlace("Izakaya Ramen Bar", category: .food).mapStickerLabel(language: .english), "Ramen")
+        XCTAssertEqual(makeNamedPlace("台北ramen館", category: .food).mapStickerLabel(language: .traditionalChinese), "拉麵")
+        XCTAssertEqual(makeNamedPlace("Hot Pot House", category: .food).mapStickerLabel(language: .english), "Hotpot")
+        XCTAssertEqual(makeNamedPlace("Hot  Pot House", category: .food).mapStickerLabel(language: .english), "Food")
+        XCTAssertEqual(makeNamedPlace("Taipei 1914 Park", category: .attraction).mapStickerLabel(language: .traditionalChinese), "展覽")
+
+        // 8. Unsaved cross-platform trending spotlights: strict saved exclusion, 14-day time-decay ranking,
+        // antimeridian spatial de-crowding, hostile inputs, and dot/pill sprite geometry.
+        var consensusHotPlace = makeNamedPlace("興波咖啡", category: .cafe)
+        consensusHotPlace.googlePlaceId = "g-simple-kaffa"
+        let refNow = ISO8601DateFormatter().date(from: "2026-12-19T12:00:00Z")!
+        func makeConsensusHit(
+            id: String, name: String, lat: Double, lng: Double,
+            sources: Int, creators: Int, platforms: [String: Int], updated: String,
+            googleID: String? = nil
+        ) throws -> ResolvedPlaceConsensus {
+            let platJSON = try String(data: JSONSerialization.data(withJSONObject: platforms), encoding: .utf8)!
+            let gidField = googleID.map { "\"google_place_id\": \"\($0)\"" } ?? ""
+            let raw = """
+            {
+              "savvy_place_id": "\(id)",
+              "canonical_name": "\(name)",
+              "category": "restaurant",
+              "city": "Taipei",
+              "region_jurisdiction": "TW",
+              "canonical_wgs84": { "lat": \(lat), "lng": \(lng) },
+              "coord_precision": "exact",
+              "external_refs": { \(gidField) },
+              "unbiased_consensus": {
+                "summary": "好評",
+                "highlights": ["必吃"],
+                "caveats": [],
+                "anti_ad_badge": { "zero_paid_ads": true, "label_zh": "無業配", "label_en": "Ad-free", "quarantined_count": 0, "verified_source_count": \(sources) },
+                "source_count": \(sources),
+                "creator_count": \(creators),
+                "platform_breakdown": \(platJSON),
+                "freshness_updated_at": "\(updated)"
+              },
+              "pack_version": "test-weekly",
+              "updated_at": "\(updated)"
+            }
+            """
+            let rec = try JSONDecoder().decode(CanonicalPlaceRecord.self, from: Data(raw.utf8))
+            return ResolvedPlaceConsensus(place: rec, verifiedSources: [])
+        }
+
+        let viralRecent = try makeConsensusHit(
+            id: "svp_viral_recent", name: "新爆紅拉麵", lat: 25.0560, lng: 121.5450,
+            sources: 8, creators: 7, platforms: ["threads": 4, "instagram": 2, "youtube": 2],
+            updated: "2026-12-16T08:00:00Z" // 3 days old -> strong 14d boost
+        )
+        let staleEvergreen = try makeConsensusHit(
+            id: "svp_stale_evergreen", name: "老牌經典名店", lat: 25.0220, lng: 121.5550,
+            sources: 12, creators: 9, platforms: ["blog": 12],
+            updated: "2026-08-01T08:00:00Z" // ~140 days old -> decayed
+        )
+        let alreadySavedHit = try makeConsensusHit(
+            id: "svp_already_saved", name: "興波咖啡", lat: 25.0442, lng: 121.5295,
+            sources: 30, creators: 25, platforms: ["threads": 15, "instagram": 15],
+            updated: "2026-12-18T08:00:00Z", googleID: "g-simple-kaffa"
+        )
+        let lowSignalNoise = try makeConsensusHit(
+            id: "svp_low_signal", name: "低討論小店", lat: 25.0700, lng: 121.5500,
+            sources: 1, creators: 1, platforms: ["blog": 1],
+            updated: "2026-12-18T08:00:00Z"
+        )
+        let spotlights = LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: [staleEvergreen, alreadySavedHit, viralRecent, lowSignalNoise],
+            savedPlaces: [consensusHotPlace],
+            visibleRegion: MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.045, longitude: 121.540),
+                span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
+            ),
+            language: .traditionalChinese,
+            referenceDate: refNow
+        )
+        XCTAssertEqual(spotlights.map(\.label), ["新爆紅拉麵", "老牌經典名店"],
+                       "Recent cross-platform viral spot must outrank stale single-platform spot, while saved & low-signal spots are strictly excluded")
+        XCTAssertTrue(spotlights[0].isRecentBuzz)
+        XCTAssertFalse(spotlights[1].isRecentBuzz)
+
+        // Distinct branches sharing a canonical name (>120m apart, distinct provider IDs) must both survive,
+        // and the higher-buzz branch encountered second must still win top rank.
+        let branchWeak = try makeConsensusHit(
+            id: "svp_dtf_branch_a", name: "鼎泰豐", lat: 25.0330, lng: 121.5300,
+            sources: 3, creators: 2, platforms: ["threads": 3], updated: "2026-12-10T08:00:00Z",
+            googleID: "g-dtf-xinyi"
+        )
+        let branchViral = try makeConsensusHit(
+            id: "svp_dtf_branch_b", name: "鼎泰豐", lat: 25.0550, lng: 121.5650,
+            sources: 14, creators: 10, platforms: ["threads": 6, "instagram": 4, "youtube": 4], updated: "2026-12-18T08:00:00Z",
+            googleID: "g-dtf-a4"
+        )
+        let branchSpotlights = LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: [branchWeak, branchViral],
+            savedPlaces: [],
+            visibleRegion: MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.044, longitude: 121.547),
+                span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
+            ),
+            language: .traditionalChinese,
+            referenceDate: refNow
+        )
+        XCTAssertEqual(branchSpotlights.count, 2, "Distinct branches kilometers apart with different provider IDs must not collapse by name alone")
+        XCTAssertEqual(branchSpotlights.first?.pin.place.googlePlaceId, "g-dtf-a4", "Higher-buzz branch must rank first regardless of input order")
+
+        // Source-filter compliance: .friends excludes public spotlights; platform filter retains only matching platform.
+        XCTAssertTrue(LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: [viralRecent, staleEvergreen],
+            savedPlaces: [],
+            visibleRegion: MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.045, longitude: 121.540),
+                span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
+            ),
+            sourceFilter: .friends,
+            referenceDate: refNow
+        ).isEmpty)
+        let threadsOnlySpotlights = LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: [viralRecent, staleEvergreen],
+            savedPlaces: [],
+            visibleRegion: MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 25.045, longitude: 121.540),
+                span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
+            ),
+            sourceFilter: .threads,
+            referenceDate: refNow
+        )
+        XCTAssertEqual(threadsOnlySpotlights.map(\.label), ["新爆紅拉麵"], "Platform source filter must exclude spotlights without matching platform")
+
+        // Discovery-mode deduplication: ordinary non-saved discovery pins matching an active spotlight are removed,
+        // while saved pins are always preserved.
+        let savedPinSample = try XCTUnwrap(LiveMapPlace.saved(consensusHotPlace))
+        let dupDiscoveryPin = spotlights[0].pin
+        let dedupedPins = LiveInteractiveMapSurface.excludingSpotlightDuplicates(
+            from: [savedPinSample, dupDiscoveryPin],
+            spotlights: spotlights
+        )
+        XCTAssertEqual(dedupedPins.map(\.id), [savedPinSample.id], "Spotlight venues must render only once in discovery mode without dropping saved pins")
+
+        // Antimeridian de-crowding counterexample (179.99° vs -179.99° = 0.02° apart, must suppress overlapping duplicate).
+        let antiWest = try makeConsensusHit(
+            id: "svp_anti_west", name: "Fiji West Spot", lat: -16.8, lng: 179.995,
+            sources: 10, creators: 8, platforms: ["threads": 5, "youtube": 5], updated: "2026-12-18T08:00:00Z"
+        )
+        let antiEast = try makeConsensusHit(
+            id: "svp_anti_east", name: "Fiji East Spot", lat: -16.8, lng: -179.995,
+            sources: 9, creators: 7, platforms: ["threads": 5, "youtube": 4], updated: "2026-12-18T08:00:00Z"
+        )
+        let antiSpotlights = LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: [antiWest, antiEast],
+            savedPlaces: [],
+            visibleRegion: MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: -16.8, longitude: 179.99),
+                span: MKCoordinateSpan(latitudeDelta: 0.2, longitudeDelta: 0.2)
+            ),
+            language: .english,
+            referenceDate: refNow
+        )
+        XCTAssertEqual(antiSpotlights.count, 1, "Antimeridian-straddling spotlights 0.01° apart must de-crowd cleanly")
+
+        // Hostile NaN region & hostile dot/pill sprites must never crash.
+        XCTAssertTrue(LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: [viralRecent],
+            savedPlaces: [],
+            visibleRegion: MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: .nan, longitude: 121.5),
+                span: MKCoordinateSpan(latitudeDelta: .infinity, longitudeDelta: 0)
+            )
+        ).isEmpty)
+
+        for hostileScale: CGFloat in [.nan, .infinity, -2, 0, 3] {
+            let dotSprite = LiveLoupePinRenderer.shared.trendingSpotlightDotImage(isActive: false, scale: hostileScale)
+            XCTAssertEqual(dotSprite.size, CGSize(width: 28, height: 28))
+            for hostileLabel in ["", "寧夏夜市", "🔥 Very Long Multilingual Cafe Restaurant Bar Name 12345"] {
+                let pillSprite = LiveLoupePinRenderer.shared.trendingSpotlightPillImage(
+                    label: hostileLabel, discussionCount: hostileScale.isFinite ? 150 : -5, isActive: false, scale: hostileScale
+                )
+                XCTAssertEqual(pillSprite.size.height, 36)
+                XCTAssertLessThanOrEqual(pillSprite.size.width, 184)
+            }
+        }
+
+        var fallbackDesc = descA
+        fallbackDesc.primaryVisual = nil
+        fallbackDesc.primaryVisualPinID = nil
+        fallbackDesc.secondaryVisual = nil
+        fallbackDesc.secondaryVisualPinID = nil
+        let fallbackSprite = LiveLoupePinRenderer.shared.groupClusterSprite(for: fallbackDesc, scale: 3)
+        XCTAssertEqual(fallbackSprite.image.size.height, 32)
+    }
+
+    func testMapOverviewPhotoStackClustersMutedBasemapScreenshot() async throws {
+        // Mirrors Taipei city-overview density (Daan cluster + Zhongzheng cluster + south pair + lone pins)
+        // with default heatZones = [] and muted basemap so visual craft is verified on Simulator.
+        func makeEditorialFoodPhoto(bg: UIColor, accent: UIColor) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 120, height: 120)).image { ctx in
+                bg.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+                accent.setFill()
+                ctx.cgContext.fillEllipse(in: CGRect(x: 20, y: 20, width: 80, height: 80))
+                UIColor.white.withAlphaComponent(0.35).setFill()
+                ctx.cgContext.fillEllipse(in: CGRect(x: 38, y: 36, width: 44, height: 44))
+            }
+        }
+        let urls = (0..<6).map { URL(string: "https://images.unsplash.com/photo-taipei-cluster-\($0).jpg")! }
+        let palette: [(UIColor, UIColor)] = [
+            (UIColor(red: 0.88, green: 0.52, blue: 0.28, alpha: 1), UIColor(red: 0.62, green: 0.24, blue: 0.12, alpha: 1)),
+            (UIColor(red: 0.24, green: 0.36, blue: 0.28, alpha: 1), UIColor(red: 0.86, green: 0.78, blue: 0.56, alpha: 1)),
+            (UIColor(red: 0.72, green: 0.26, blue: 0.22, alpha: 1), UIColor(red: 0.96, green: 0.85, blue: 0.62, alpha: 1)),
+            (UIColor(red: 0.30, green: 0.22, blue: 0.18, alpha: 1), UIColor(red: 0.84, green: 0.66, blue: 0.44, alpha: 1)),
+            (UIColor(red: 0.82, green: 0.68, blue: 0.36, alpha: 1), UIColor(red: 0.46, green: 0.26, blue: 0.16, alpha: 1)),
+            (UIColor(red: 0.22, green: 0.34, blue: 0.44, alpha: 1), UIColor(red: 0.92, green: 0.76, blue: 0.54, alpha: 1))
+        ]
+        let imagesByURL: [URL: UIImage] = Dictionary(
+            uniqueKeysWithValues: zip(urls, palette).map { url, colors in
+                (url, makeEditorialFoodPhoto(bg: colors.0, accent: colors.1))
+            }
+        )
+
+        let coords: [(String, Double, Double, Int, PlaceCategory)] = [
+            // Daan East pocket (3 overlapping spots -> photo-stack cluster + 3 spread nearby)
+            ("東區拉麵 1", 25.0415, 121.5510, 0, .food),
+            ("東區燒肉 2", 25.0417, 121.5513, 1, .food),
+            ("東區咖啡 3", 25.0412, 121.5508, 2, .cafe),
+            ("東區選物店", 25.0445, 121.5565, 3, .shopping),
+            ("大安微醺酒吧", 25.0365, 121.5475, 4, .bar),
+            ("仁愛手沖咖啡", 25.0378, 121.5390, 5, .cafe),
+            // Yongkang / Daan West pocket
+            ("永康牛肉麵", 25.0330, 121.5295, 2, .food),
+            ("永康豆花", 25.0332, 121.5298, 0, .food),
+            ("青田茶館", 25.0285, 121.5335, 1, .cafe),
+            // Zhongzheng / Huashan center focal spots (bloom into die-cut arched-category stickers!)
+            ("阜杭豆漿", 25.0442, 121.5248, 3, .food),
+            ("興波咖啡", 25.0446, 121.5310, 5, .cafe),
+            ("松江小酒吧", 25.0505, 121.5332, 4, .bar),
+            // Zhongshan pocket
+            ("中山赤峰拉麵", 25.0548, 121.5205, 1, .food),
+            ("中山選物咖啡", 25.0551, 121.5209, 4, .cafe),
+            ("中山設計選品", 25.0598, 121.5255, 0, .shopping),
+            // Outer edge pins (stay clean circular photo coins!)
+            ("大稻埕茶行", 25.0568, 121.5105, 2, .attraction),
+            ("民生社區烘焙", 25.0595, 121.5605, 5, .cafe),
+            ("三重滷肉飯", 25.0630, 121.4880, 0, .food),
+            ("士林夜市胡椒餅", 25.0840, 121.5242, 3, .food)
+        ]
+        let savedPlaces: [Place] = coords.enumerated().map { idx, item in
+            var place = Place(
+                id: UUID(uuidString: String(format: "00000000-0000-4000-8320-0000000000%02d", idx))!,
+                name: item.0, address: "台北市大安區", latitude: item.1, longitude: item.2,
+                googlePlaceId: nil, category: item.4, status: .wantToGo,
+                rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .threads,
+                coordinateSystem: .wgs84, sourceImageUrl: nil,
+                extractedDishes: nil, priceRange: nil, recommender: nil,
+                googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            )
+            place.businessPhotoUrls = [urls[item.3].absoluteString]
+            return place
+        }
+        let pins = savedPlaces.compactMap(LiveMapPlace.saved)
+        let store = LiveMapPinImageStore(
+            apiBaseURL: nil,
+            bundledImageLoader: { _ in nil },
+            remoteImageLoader: { url in imagesByURL[url] },
+            mapSafeHydrator: { _ in [] },
+            lookAroundLoader: { _ in nil }
+        )
+        await store.prefetch(pins: pins, publicCoverURLs: [:])
+        XCTAssertEqual(pins.compactMap { store.visual(for: $0) }.count, pins.count, "All overview fixture pins must decode map-safe photos")
+
+        let taipeiOverview = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 25.0520, longitude: 121.5260),
+            span: MKCoordinateSpan(latitudeDelta: 0.088, longitudeDelta: 0.072)
+        )
+        // Realistic unsaved cross-platform Taipei trending spotlights (e.g. 寧夏夜市 / 晶華軒 / 饒河夜市 / 南機場夜市 / 大碗公當歸羊肉)
+        // rendered as minimal white Rose-Coral flame dots -> `🔥 店名 · N` pills in center loupe, strictly distinct from saved photo stickers.
+        let unsavedSpotlightSpecs: [(String, Double, Double, Int, Int)] = [
+            ("寧夏夜市", 25.0565, 121.5153, 37, 4),
+            ("平安喜樂", 25.0525, 121.5355, 17, 2),
+            ("大碗公當歸羊肉", 25.0392, 121.5162, 14, 4),
+            ("南機場夜市", 25.0289, 121.5060, 13, 4),
+            ("晶華軒", 25.0680, 121.5360, 13, 2),
+            ("饒河夜市", 25.0509, 121.5565, 17, 5)
+        ]
+        let unsavedSpotlights: [LiveMapTrendingSpotlight] = unsavedSpotlightSpecs.enumerated().compactMap { idx, spec in
+            let p = Place(
+                id: UUID(uuidString: String(format: "00000000-0000-4000-8321-0000000000%02d", idx))!,
+                name: spec.0, address: "台北市", latitude: spec.1, longitude: spec.2,
+                googlePlaceId: nil, category: .food, status: .wantToGo,
+                rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .threads,
+                coordinateSystem: .wgs84, sourceImageUrl: nil,
+                extractedDishes: nil, priceRange: nil, recommender: nil,
+                googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            )
+            guard let pin = LiveMapPlace.saved(p) else { return nil }
+            return LiveMapTrendingSpotlight(
+                id: "trending:fixture:\(idx)",
+                pin: pin,
+                label: spec.0,
+                discussionCount: spec.3,
+                platformCount: spec.4,
+                buzzScore: Double(spec.3 * spec.4),
+                isRecentBuzz: true
+            )
+        }
+        try await recordComponent("map-overview-photo-stack-muted", fullBleed: true) {
+            LiveInteractiveMapSurface(
+                position: .constant(.region(taipeiOverview)),
+                pins: pins,
+                routes: [],
+                activePinID: nil,
+                friends: [],
+                publicVenues: [],
+                heatZones: [],
+                trendingSpotlights: unsavedSpotlights,
+                ownerSubject: "component-fixture",
+                sessionGeneration: 0,
+                pinImageStore: store,
+                onSelect: { _ in XCTFail("Rendering must not tap any pin") },
+                onCameraSettled: { _, _ in }
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    func testOverlordMapClusterPhotoStackGriefAndMultiCityBudget() throws {
+        // 0. Default heat-zone single source of truth must be disabled.
+        XCTAssertFalse(LiveMapHeatZoneEngine.defaultEnabled)
+
+        // 1. Hostile scale, count, and empty UIImage grief matrix (must never crash or produce non-finite sizes).
+        let validImage = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image { ctx in
+            UIColor.systemBrown.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+        }
+        let emptyImage = UIImage()
+        let basePlace = Place(
+            id: UUID(uuidString: "00000000-0000-4000-8390-000000000001")!,
+            name: "Grief Spot", address: "台北市大安區", latitude: 25.033, longitude: 121.530,
+            googlePlaceId: nil, category: .food, status: .wantToGo,
+            rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+            coordinateSystem: .wgs84, sourceImageUrl: nil,
+            extractedDishes: nil, priceRange: nil, recommender: nil,
+            googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let basePin = try XCTUnwrap(LiveMapPlace.saved(basePlace))
+        let baseGroup = LiveExplorePinGroup(pins: [basePin, basePin], center: basePin.coordinate)
+
+        let hostileScales: [CGFloat] = [.nan, .infinity, -.infinity, -5, 0, 0.5, 2, 3, 12]
+        let hostileCounts: [Int] = [-99, 0, 1, 2, 99, 100, 999_999]
+        for scale in hostileScales {
+            let clamped = LiveLoupePinRenderer.clampedScale(scale)
+            XCTAssertTrue(clamped.isFinite && clamped >= 2.0 && clamped <= 4.0)
+            for count in hostileCounts {
+                let desc = LiveLoupeGroupDescriptor(
+                    id: "grief:\(count)",
+                    group: baseGroup,
+                    coordinate: baseGroup.center,
+                    symbolName: "bookmark.fill",
+                    count: count,
+                    prominent: true,
+                    hasRecentTopic: count % 2 == 0,
+                    primaryVisual: .init(image: count < 0 ? emptyImage : validImage, isPostPreview: false, version: 1),
+                    primaryVisualPinID: basePin.id,
+                    secondaryVisual: .init(image: emptyImage, isPostPreview: false, version: 0),
+                    secondaryVisualPinID: "secondary:\(count)",
+                    accessibilityID: "grief",
+                    accessibilityLabel: "grief",
+                    accessibilityValue: "",
+                    accessibilityHint: ""
+                )
+                let key = desc.renderCacheKey(scale: scale)
+                XCTAssertFalse(key.isEmpty)
+                let sprite = LiveLoupePinRenderer.shared.groupClusterSprite(for: desc, scale: scale)
+                XCTAssertEqual(sprite.image.size, CGSize(width: 58, height: 58))
+                let pill = LiveLoupePinRenderer.shared.groupPillImage(symbolName: "bookmark.fill", count: count, prominent: true, scale: scale)
+                XCTAssertEqual(pill.size.height, 32)
+            }
+            let heat = LiveLoupePinRenderer.shared.heatZonePillImage(label: "大安區", discussionCount: 16, scale: scale)
+            XCTAssertEqual(heat.size.height, 30)
+        }
+
+        // 2. Multi-city 200-pin vault seed: 35 off-screen Tokyo clusters MUST NOT starve 3 Taipei viewport clusters' secondary photos.
+        var multiCityGroups: [LiveExplorePinGroup] = []
+        var nextID = 1
+        func makePin(lat: Double, lon: Double, hasPhoto: Bool) -> LiveMapPlace {
+            defer { nextID += 1 }
+            var place = Place(
+                id: UUID(uuidString: String(format: "00000000-0000-4000-8391-%012d", nextID))!,
+                name: "Venue \(nextID)", address: "Addr \(nextID)", latitude: lat, longitude: lon,
+                googlePlaceId: nil, category: .food, status: .wantToGo,
+                rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+                coordinateSystem: .wgs84, sourceImageUrl: nil,
+                extractedDishes: nil, priceRange: nil, recommender: nil,
+                googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            )
+            if hasPhoto {
+                place.businessPhotoUrls = ["https://images.unsplash.com/photo-\(nextID).jpg"]
+            }
+            return LiveMapPlace.saved(place)!
+        }
+        for i in 0..<35 {
+            let lat = 35.65 + Double(i) * 0.002
+            let lon = 139.70 + Double(i % 5) * 0.002
+            let p1 = makePin(lat: lat, lon: lon, hasPhoto: true)
+            let p2 = makePin(lat: lat + 0.0001, lon: lon + 0.0001, hasPhoto: true)
+            multiCityGroups.append(LiveExplorePinGroup(pins: [p1, p2], center: p1.coordinate))
+        }
+        var taipeiExpectedIDs = Set<String>()
+        for i in 0..<3 {
+            let lat = 25.035 + Double(i) * 0.008
+            let lon = 121.530 + Double(i) * 0.006
+            let p1 = makePin(lat: lat, lon: lon, hasPhoto: true)
+            let p2 = makePin(lat: lat + 0.0002, lon: lon + 0.0002, hasPhoto: true)
+            taipeiExpectedIDs.insert(p1.id)
+            taipeiExpectedIDs.insert(p2.id)
+            multiCityGroups.append(LiveExplorePinGroup(pins: [p1, p2], center: p1.coordinate))
+        }
+        let taipeiViewport = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 25.042, longitude: 121.536),
+            span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
+        )
+        let scopedCandidates = LiveInteractiveMapSurface.selectPhotoPrefetchCandidates(
+            from: multiCityGroups,
+            visibleRegion: taipeiViewport,
+            visualFor: { _ in nil },
+            maxBudget: 24
+        )
+        XCTAssertEqual(Set(scopedCandidates.map(\.id)), taipeiExpectedIDs,
+                       "Off-screen Tokyo clusters must never starve active Taipei cluster secondary photos")
+
+        // 3. 200-trial seeded LCG fuzzer: verify O(k) fast-path clusterPhotoSelection matches full reference sort & permutation invariance.
+        var rng: UInt64 = 0x5A77_1001
+        func nextRand() -> UInt64 {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return rng >> 32
+        }
+        let visualMarker = LiveMapPinImageStore.LoadedPinVisual(image: validImage, isPostPreview: false, version: 1)
+        func referenceSelection(_ pins: [LiveMapPlace], loaded: Set<String>) -> (String?, String?) {
+            func refRank(_ pin: LiveMapPlace) -> (Int, Int, Int, String) {
+                let hasLoaded = loaded.contains(pin.id) ? 0 : 1
+                let sourceRank: Int = {
+                    switch LiveMapPinPhotoSource.resolve(pin.place) {
+                    case .bundled: return 0
+                    case .verifiedBusiness: return 1
+                    case .savedSourceImage: return 2
+                    case .lookAroundEligible: return pin.publicSourceURL != nil ? 2 : 3
+                    case .categoryIcon: return pin.publicSourceURL != nil ? 2 : 4
+                    }
+                }()
+                return (hasLoaded, sourceRank, pin.origin == .saved ? 0 : 1, pin.id)
+            }
+            let sorted = pins.sorted { refRank($0) < refRank($1) }
+            return (sorted.first?.id, sorted.count > 1 ? sorted[1].id : nil)
+        }
+
+        for trial in 0..<200 {
+            let count = Int(nextRand() % 20) + 1
+            var pins: [LiveMapPlace] = []
+            var loaded = Set<String>()
+            for j in 0..<count {
+                let kind = Int(nextRand() % 4)
+                var place = Place(
+                    id: UUID(uuidString: String(format: "00000000-0000-4000-8392-%06d%06d", trial, j))!,
+                    name: "Fuzz \(trial)-\(j)", address: "Taipei", latitude: 25.04, longitude: 121.54,
+                    googlePlaceId: nil, category: .food, status: .wantToGo,
+                    rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+                    coordinateSystem: .wgs84,
+                    sourceImageUrl: kind == 2 ? "https://images.unsplash.com/src-\(trial)-\(j).jpg" : nil,
+                    extractedDishes: nil, priceRange: nil, recommender: nil,
+                    googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+                    createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+                )
+                if kind == 1 {
+                    place.businessPhotoUrls = ["https://images.unsplash.com/biz-\(trial)-\(j).jpg"]
+                }
+                let pin = LiveMapPlace.saved(place)!
+                if nextRand() % 3 == 0 {
+                    loaded.insert(pin.id)
+                }
+                pins.append(pin)
+            }
+            let group = LiveExplorePinGroup(pins: pins, center: pins[0].coordinate)
+            let fast = LiveInteractiveMapSurface.clusterPhotoSelection(for: group) { loaded.contains($0.id) ? visualMarker : nil }
+            let expected = referenceSelection(pins, loaded: loaded)
+            XCTAssertEqual(fast.primary?.id, expected.0, "Seed trial \(trial) primary mismatch")
+            XCTAssertEqual(fast.secondary?.id, expected.1, "Seed trial \(trial) secondary mismatch")
+
+            let revGroup = LiveExplorePinGroup(pins: Array(pins.reversed()), center: pins[0].coordinate)
+            let fastRev = LiveInteractiveMapSurface.clusterPhotoSelection(for: revGroup) { loaded.contains($0.id) ? visualMarker : nil }
+            XCTAssertEqual(fastRev.primary?.id, fast.primary?.id, "Seed trial \(trial) permutation mismatch (primary)")
+            XCTAssertEqual(fastRev.secondary?.id, fast.secondary?.id, "Seed trial \(trial) permutation mismatch (secondary)")
+        }
+
+        // 4. Stress benchmark (500 pins across 25 dense clusters × 4 frames): O(k) fast-path vs old O(k log k) x3.
+        var denseGroups: [LiveExplorePinGroup] = []
+        var denseLoaded = Set<String>()
+        for c in 0..<25 {
+            var clusterPins: [LiveMapPlace] = []
+            for m in 0..<20 {
+                let pin = makePin(lat: 25.03 + Double(c) * 0.002, lon: 121.52 + Double(m) * 0.0001, hasPhoto: true)
+                if m < 3 { denseLoaded.insert(pin.id) }
+                clusterPins.append(pin)
+            }
+            denseGroups.append(LiveExplorePinGroup(pins: clusterPins, center: clusterPins[0].coordinate))
+        }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<4 {
+            for g in denseGroups {
+                _ = referenceSelection(g.pins, loaded: denseLoaded)
+                _ = referenceSelection(g.pins, loaded: denseLoaded)
+                _ = referenceSelection(g.pins, loaded: denseLoaded)
+            }
+        }
+        let baselineMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+
+        let t1 = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<4 {
+            for g in denseGroups {
+                _ = LiveInteractiveMapSurface.clusterPhotoSelection(for: g) { denseLoaded.contains($0.id) ? visualMarker : nil }
+            }
+        }
+        let optimizedMs = (CFAbsoluteTimeGetCurrent() - t1) * 1000.0
+        print(String(format: "OVERLORD_BENCHMARK_500PINS baseline_ms=%.2f optimized_ms=%.2f speedup=%.1fx", baselineMs, optimizedMs, baselineMs / max(optimizedMs, 0.001)))
+        XCTAssertLessThan(optimizedMs * 10.0, baselineMs, "Single-pass O(k) cluster selection must beat 3x O(k log k) baseline by >10x")
+    }
+
+    func testOverlordLiveMKMapViewInPlacePhotoStackUpgradeAndMutedConfig() async throws {
+#if targetEnvironment(simulator)
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+        )
+        let img1 = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { ctx in
+            UIColor.systemOrange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        let img2 = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        let p1 = try XCTUnwrap(LiveMapPlace.saved(Place(
+            id: UUID(uuidString: "00000000-0000-4000-8395-000000000001")!,
+            name: "Live Pin 1", address: "台北市大安區", latitude: 25.0330, longitude: 121.5295,
+            googlePlaceId: nil, category: .food, status: .wantToGo,
+            rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+            coordinateSystem: .wgs84, sourceImageUrl: nil,
+            extractedDishes: nil, priceRange: nil, recommender: nil,
+            googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )))
+        let p2 = try XCTUnwrap(LiveMapPlace.saved(Place(
+            id: UUID(uuidString: "00000000-0000-4000-8395-000000000002")!,
+            name: "Live Pin 2", address: "台北市大安區", latitude: 25.0334, longitude: 121.5298,
+            googlePlaceId: nil, category: .food, status: .wantToGo,
+            rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+            coordinateSystem: .wgs84, sourceImageUrl: nil,
+            extractedDishes: nil, priceRange: nil, recommender: nil,
+            googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )))
+        let group = LiveExplorePinGroup(pins: [p1, p2], center: p1.coordinate)
+        let region = MKCoordinateRegion(
+            center: p1.coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05)
+        )
+
+        final class LiveUpgradeDriver: ObservableObject {
+            @Published var primaryVisual: LiveMapPinImageStore.LoadedPinVisual? = nil
+            @Published var secondaryVisual: LiveMapPinImageStore.LoadedPinVisual? = nil
+        }
+        struct LiveUpgradeHost: View {
+            let group: LiveExplorePinGroup
+            let p1: LiveMapPlace
+            let p2: LiveMapPlace
+            let region: MKCoordinateRegion
+            @ObservedObject var driver: LiveUpgradeDriver
+            var body: some View {
+                let desc = LiveLoupeGroupDescriptor(
+                    id: "group:\(group.id)",
+                    group: group,
+                    coordinate: group.center,
+                    symbolName: "bookmark.fill",
+                    count: group.pins.count,
+                    prominent: true,
+                    hasRecentTopic: false,
+                    primaryVisual: driver.primaryVisual,
+                    primaryVisualPinID: driver.primaryVisual != nil ? p1.id : nil,
+                    secondaryVisual: driver.secondaryVisual,
+                    secondaryVisualPinID: driver.secondaryVisual != nil ? p2.id : nil,
+                    accessibilityID: "live.map.pin.group.\(group.id)",
+                    accessibilityLabel: "2 saved places",
+                    accessibilityValue: "",
+                    accessibilityHint: "Zooms in"
+                )
+                LiveLoupeMapRepresentable(
+                    position: .constant(.region(region)),
+                    singlePins: [],
+                    groupedPins: [desc],
+                    heatZonePills: [],
+                    heatZoneCircles: [],
+                    routes: [],
+                    activePinID: nil,
+                    isInteractive: true,
+                    reduceMotion: true,
+                    featureDeselectSerial: 0,
+                    onSelectPin: { _ in },
+                    onSelectGroup: { _ in },
+                    onSelectHeatZone: { _ in },
+                    onSelectFeatureAnnotation: { _ in },
+                    onDeselectFeatureAnnotation: {},
+                    onCameraSettled: { _, _ in }
+                )
+            }
+        }
+
+        let driver = LiveUpgradeDriver()
+        let host = UIHostingController(rootView: LiveUpgradeHost(group: group, p1: p1, p2: p2, region: region, driver: driver))
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 450_000_000)
+
+        func findMapView(in view: UIView) -> MKMapView? {
+            if let mv = view as? MKMapView { return mv }
+            for sub in view.subviews {
+                if let found = findMapView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let mapView = try XCTUnwrap(findMapView(in: host.view), "Live MKMapView must mount inside UIHostingController")
+        let stdConfig = try XCTUnwrap(mapView.preferredConfiguration as? MKStandardMapConfiguration)
+        XCTAssertEqual(stdConfig.emphasisStyle, .muted, "Live MKMapView must enforce editorial .muted basemap")
+
+        let initialGroupAnn = try XCTUnwrap(mapView.annotations.compactMap { $0 as? LiveLoupeGroupAnnotation }.first)
+        XCTAssertNil(initialGroupAnn.descriptor.primaryVisual)
+        let initialView = try XCTUnwrap(mapView.view(for: initialGroupAnn))
+        XCTAssertEqual(initialView.bounds.height, 44, accuracy: 0.5, "Fallback monochrome pill must preserve >= 44pt hit target")
+
+        // Inject decoded photos -> must upgrade in-place with ZERO annotation tear-down.
+        driver.primaryVisual = .init(image: img1, isPostPreview: false, version: 1)
+        driver.secondaryVisual = .init(image: img2, isPostPreview: false, version: 2)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let upgradedGroupAnn = try XCTUnwrap(mapView.annotations.compactMap { $0 as? LiveLoupeGroupAnnotation }.first)
+        XCTAssertTrue(upgradedGroupAnn === initialGroupAnn, "Photo upgrade must mutate annotation in-place with zero tear-down")
+        XCTAssertNotNil(upgradedGroupAnn.descriptor.primaryVisual)
+        let upgradedView = try XCTUnwrap(mapView.view(for: upgradedGroupAnn))
+        XCTAssertEqual(upgradedView.bounds.width, 64, accuracy: 0.5, "Upgraded photo-stack cluster view must expand cleanly to 58+6pt hit frame")
+        XCTAssertEqual(upgradedView.bounds.height, 64, accuracy: 0.5, "Upgraded photo-stack cluster view must expand cleanly to 58+6pt hit frame")
+#else
+        throw XCTSkip("Live MKMapView verification runs in simulator host")
+#endif
     }
 }
 

@@ -6961,7 +6961,7 @@ struct LiveMapUpwardGlassSheet: View {
     }
 
     private var hasActiveFilters: Bool {
-        savedOnly || selectedStatus != nil || selectedCategory != nil || !activeFieldFilters.isEmpty || !showsHeatZones
+        savedOnly || selectedStatus != nil || selectedCategory != nil || !activeFieldFilters.isEmpty || (showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled)
     }
 
     var body: some View {

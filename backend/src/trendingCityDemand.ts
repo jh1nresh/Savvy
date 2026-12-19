@@ -199,6 +199,7 @@ export interface CityDemandRecord {
   viewportHits7d: number;
   organicSaves7d: number;
   lastRefreshedAt: Date | null;
+  lastFailedAt?: Date | null;
   consecutiveFailures: number;
   updatedAt?: Date | null;
   /** Optional Layer 1 count: cities already saturated by organic saves can skip paid scraping. */
@@ -347,6 +348,12 @@ export function selectCitiesForAutoRefresh(
               : row.lastRefreshedAt
             : (existing.lastRefreshedAt ?? row.lastRefreshedAt),
         consecutiveFailures: Math.max(existing.consecutiveFailures, row.consecutiveFailures || 0),
+        lastFailedAt:
+          existing.lastFailedAt && row.lastFailedAt
+            ? existing.lastFailedAt > row.lastFailedAt
+              ? existing.lastFailedAt
+              : row.lastFailedAt
+            : (existing.lastFailedAt ?? row.lastFailedAt),
         updatedAt: existing.updatedAt ?? row.updatedAt,
         organicTrendingReadyCount: Math.max(
           existing.organicTrendingReadyCount ?? 0,
@@ -382,12 +389,13 @@ export function selectCitiesForAutoRefresh(
       continue;
     }
 
-    // Failure backoff: pause cities that failed 3+ consecutive times for 14 days.
+    // Failure backoff: pause cities that failed 3+ consecutive times for 14 days
+    // measured from the last refresh failure (never from viewport/save activity updates).
     if (row.consecutiveFailures >= MAX_CONSECUTIVE_CITY_FAILURES) {
-      const daysSinceUpdate = row.updatedAt
-        ? (now.getTime() - row.updatedAt.getTime()) / msPerDay
+      const daysSinceFailure = row.lastFailedAt
+        ? (now.getTime() - row.lastFailedAt.getTime()) / msPerDay
         : 0;
-      if (daysSinceUpdate < FAILURE_BACKOFF_COOLDOWN_DAYS) {
+      if (daysSinceFailure < FAILURE_BACKOFF_COOLDOWN_DAYS) {
         skipped.push({ citySlug: row.citySlug, reason: "failure_backoff" });
         continue;
       }
@@ -472,11 +480,17 @@ export interface RefreshRunLogEntry {
   citySlug: string;
   jurisdiction: RegionJurisdiction;
   mode: "auto" | "manual" | "dry_run";
-  status: "applied" | "failed" | "skipped_budget" | "skipped_grounding";
+  status: "reserved" | "applied" | "failed" | "skipped_budget" | "skipped_grounding";
   estimatedUsd: number;
   placesUpserted: number;
   verifiedLinksUpserted: number;
   errorMessage?: string | null;
+}
+
+export interface BudgetReservationResult {
+  reserved: boolean;
+  runId: string | null;
+  monthSpentUsd: number;
 }
 
 export function generateRefreshRunId(citySlug: string): string {
@@ -485,25 +499,147 @@ export function generateRefreshRunId(citySlug: string): string {
 }
 
 export class PgTrendingCityDemandStore {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: Pick<pg.Pool, "query" | "connect">) {}
 
-  async getCurrentMonthSpentUsd(now: Date = new Date()): Promise<number> {
+  async getCurrentMonthSpentUsd(
+    now: Date = new Date(),
+    options: { allowMissingTable?: boolean } = {},
+  ): Promise<number> {
     try {
       const { rows } = await this.pool.query<{ spent: string | number | null }>(
         `select coalesce(sum(estimated_usd), 0) as spent
          from trending_refresh_runs
          where created_at >= date_trunc('month', $1::timestamptz)
-           and status in ('applied', 'failed')`,
+           and status in ('reserved', 'applied', 'failed')`,
         [now.toISOString()],
       );
       const raw = Number(rows[0]?.spent ?? 0);
       return Number.isFinite(raw) && raw > 0 ? roundUsd(raw) : 0;
     } catch (err) {
       if ((err as { code?: string })?.code === "42P01") {
-        // Optional migration not yet applied — fail open to 0 spent in dry/bootstrap checks.
-        return 0;
+        if (options.allowMissingTable) {
+          return 0;
+        }
+        throw new Error(
+          "Live trending refresh failed closed: trending_refresh_runs ledger table is missing (apply backend/sql/trending-city-demand.sql first)",
+        );
       }
       throw err;
+    }
+  }
+
+  /**
+   * Atomically checks the current-month spend under a Postgres transaction advisory lock
+   * and inserts a durable 'reserved' ledger row BEFORE any paid Monid API call begins.
+   * Fails closed if the ledger table is unavailable.
+   */
+  async reserveCityBudgetSlot(input: {
+    citySlug: string;
+    jurisdiction: RegionJurisdiction;
+    mode: "auto" | "manual";
+    cityCapUsd: number;
+    monthlyBudgetUsd: number;
+    now?: Date;
+  }): Promise<BudgetReservationResult> {
+    const now = input.now ?? new Date();
+    const cityCapUsd = roundUsd(Math.max(0, input.cityCapUsd));
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query(
+        "select pg_advisory_xact_lock(hashtextextended('savvy_trending_monthly_budget', 0))",
+      );
+      const { rows } = await client.query<{ spent: string | number | null }>(
+        `select coalesce(sum(estimated_usd), 0) as spent
+         from trending_refresh_runs
+         where created_at >= date_trunc('month', $1::timestamptz)
+           and status in ('reserved', 'applied', 'failed')`,
+        [now.toISOString()],
+      );
+      const rawSpent = Number(rows[0]?.spent ?? 0);
+      const currentSpent = Number.isFinite(rawSpent) && rawSpent > 0 ? roundUsd(rawSpent) : 0;
+      if (roundUsd(currentSpent + cityCapUsd) > input.monthlyBudgetUsd + 1e-6) {
+        await client.query("rollback");
+        return { reserved: false, runId: null, monthSpentUsd: currentSpent };
+      }
+      const runId = generateRefreshRunId(input.citySlug);
+      await client.query(
+        `insert into trending_refresh_runs (
+           run_id, city_slug, region_jurisdiction, mode, status,
+           estimated_usd, places_upserted, verified_links_upserted, error_message
+         ) values ($1, $2, $3, $4, 'reserved', $5, 0, 0, null)`,
+        [runId, input.citySlug, input.jurisdiction, input.mode, cityCapUsd],
+      );
+      await client.query("commit");
+      return {
+        reserved: true,
+        runId,
+        monthSpentUsd: roundUsd(currentSpent + cityCapUsd),
+      };
+    } catch (err) {
+      try {
+        await client.query("rollback");
+      } catch {
+        // Ignore secondary rollback errors.
+      }
+      if ((err as { code?: string })?.code === "42P01") {
+        throw new Error(
+          "Live trending refresh failed closed: trending_refresh_runs ledger table is missing (apply backend/sql/trending-city-demand.sql first)",
+        );
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async finalizeReservedRefreshRun(input: {
+    runId: string;
+    citySlug: string;
+    jurisdiction: RegionJurisdiction;
+    status: "applied" | "failed";
+    placesUpserted: number;
+    verifiedLinksUpserted: number;
+    errorMessage?: string | null;
+  }): Promise<void> {
+    await this.pool.query(
+      `update trending_refresh_runs
+       set status = $2,
+           places_upserted = $3,
+           verified_links_upserted = $4,
+           error_message = $5
+       where run_id = $1`,
+      [
+        input.runId,
+        input.status,
+        Math.max(0, Math.floor(input.placesUpserted)),
+        Math.max(0, Math.floor(input.verifiedLinksUpserted)),
+        input.errorMessage ? input.errorMessage.slice(0, 500) : null,
+      ],
+    );
+    if (input.status === "applied") {
+      await this.pool.query(
+        `insert into trending_city_demand (
+           city_slug, region_jurisdiction, last_refreshed_at, last_failed_at, consecutive_failures, updated_at
+         ) values ($1, $2, now(), null, 0, now())
+         on conflict (city_slug) do update set
+           last_refreshed_at = now(),
+           last_failed_at = null,
+           consecutive_failures = 0,
+           updated_at = now()`,
+        [input.citySlug, input.jurisdiction],
+      );
+    } else {
+      await this.pool.query(
+        `insert into trending_city_demand (
+           city_slug, region_jurisdiction, last_failed_at, consecutive_failures, updated_at
+         ) values ($1, $2, now(), 1, now())
+         on conflict (city_slug) do update set
+           last_failed_at = now(),
+           consecutive_failures = trending_city_demand.consecutive_failures + 1,
+           updated_at = now()`,
+        [input.citySlug, input.jurisdiction],
+      );
     }
   }
 
@@ -519,11 +655,12 @@ export class PgTrendingCityDemandStore {
         organic_saves_7d: number;
         window_started_at: Date;
         last_refreshed_at: Date | null;
+        last_failed_at: Date | null;
         consecutive_failures: number;
         updated_at: Date;
       }>(
         `select city_slug, region_jurisdiction, viewport_hits_7d, organic_saves_7d,
-                window_started_at, last_refreshed_at, consecutive_failures, updated_at
+                window_started_at, last_refreshed_at, last_failed_at, consecutive_failures, updated_at
          from trending_city_demand`,
       );
       const sevenDaysAgo = now.getTime() - 7 * 86_400_000;
@@ -535,6 +672,7 @@ export class PgTrendingCityDemandStore {
           viewportHits7d: windowFresh ? Number(row.viewport_hits_7d) || 0 : 0,
           organicSaves7d: windowFresh ? Number(row.organic_saves_7d) || 0 : 0,
           lastRefreshedAt: row.last_refreshed_at ? new Date(row.last_refreshed_at) : null,
+          lastFailedAt: row.last_failed_at ? new Date(row.last_failed_at) : null,
           consecutiveFailures: Number(row.consecutive_failures) || 0,
           updatedAt: row.updated_at ? new Date(row.updated_at) : null,
         });
@@ -569,6 +707,7 @@ export class PgTrendingCityDemandStore {
             viewportHits7d: 0,
             organicSaves7d: count,
             lastRefreshedAt: null,
+            lastFailedAt: null,
             consecutiveFailures: 0,
           });
         }
@@ -582,51 +721,46 @@ export class PgTrendingCityDemandStore {
 
   async recordRefreshRun(entry: RefreshRunLogEntry): Promise<void> {
     const runId = generateRefreshRunId(entry.citySlug);
-    try {
+    await this.pool.query(
+      `insert into trending_refresh_runs (
+         run_id, city_slug, region_jurisdiction, mode, status,
+         estimated_usd, places_upserted, verified_links_upserted, error_message
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        runId,
+        entry.citySlug,
+        entry.jurisdiction,
+        entry.mode,
+        entry.status,
+        roundUsd(Math.max(0, entry.estimatedUsd)),
+        Math.max(0, Math.floor(entry.placesUpserted)),
+        Math.max(0, Math.floor(entry.verifiedLinksUpserted)),
+        entry.errorMessage ? entry.errorMessage.slice(0, 500) : null,
+      ],
+    );
+    if (entry.status === "applied") {
       await this.pool.query(
-        `insert into trending_refresh_runs (
-           run_id, city_slug, region_jurisdiction, mode, status,
-           estimated_usd, places_upserted, verified_links_upserted, error_message
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [
-          runId,
-          entry.citySlug,
-          entry.jurisdiction,
-          entry.mode,
-          entry.status,
-          roundUsd(Math.max(0, entry.estimatedUsd)),
-          Math.max(0, Math.floor(entry.placesUpserted)),
-          Math.max(0, Math.floor(entry.verifiedLinksUpserted)),
-          entry.errorMessage ? entry.errorMessage.slice(0, 500) : null,
-        ],
+        `insert into trending_city_demand (
+           city_slug, region_jurisdiction, last_refreshed_at, last_failed_at, consecutive_failures, updated_at
+         ) values ($1, $2, now(), null, 0, now())
+         on conflict (city_slug) do update set
+           last_refreshed_at = now(),
+           last_failed_at = null,
+           consecutive_failures = 0,
+           updated_at = now()`,
+        [entry.citySlug, entry.jurisdiction],
       );
-      if (entry.status === "applied") {
-        await this.pool.query(
-          `insert into trending_city_demand (
-             city_slug, region_jurisdiction, last_refreshed_at, consecutive_failures, updated_at
-           ) values ($1, $2, now(), 0, now())
-           on conflict (city_slug) do update set
-             last_refreshed_at = now(),
-             consecutive_failures = 0,
-             updated_at = now()`,
-          [entry.citySlug, entry.jurisdiction],
-        );
-      } else if (entry.status === "failed") {
-        await this.pool.query(
-          `insert into trending_city_demand (
-             city_slug, region_jurisdiction, consecutive_failures, updated_at
-           ) values ($1, $2, 1, now())
-           on conflict (city_slug) do update set
-             consecutive_failures = trending_city_demand.consecutive_failures + 1,
-             updated_at = now()`,
-          [entry.citySlug, entry.jurisdiction],
-        );
-      }
-    } catch (err) {
-      if ((err as { code?: string })?.code === "42P01") {
-        return;
-      }
-      throw err;
+    } else if (entry.status === "failed") {
+      await this.pool.query(
+        `insert into trending_city_demand (
+           city_slug, region_jurisdiction, last_failed_at, consecutive_failures, updated_at
+         ) values ($1, $2, now(), 1, now())
+         on conflict (city_slug) do update set
+           last_failed_at = now(),
+           consecutive_failures = trending_city_demand.consecutive_failures + 1,
+           updated_at = now()`,
+        [entry.citySlug, entry.jurisdiction],
+      );
     }
   }
 }

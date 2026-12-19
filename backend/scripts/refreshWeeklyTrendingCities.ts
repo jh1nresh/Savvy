@@ -195,7 +195,9 @@ async function main(): Promise<void> {
 
   try {
     const now = new Date();
-    const monthSpentUsd = demandStore ? await demandStore.getCurrentMonthSpentUsd(now) : 0;
+    const monthSpentUsd = demandStore
+      ? await demandStore.getCurrentMonthSpentUsd(now, { allowMissingTable: dryRun })
+      : 0;
     const remainingMonthlyBudgetUsd = Number(
       Math.max(0, maxMonthlyBudgetUsd - monthSpentUsd).toFixed(4),
     );
@@ -392,8 +394,40 @@ async function main(): Promise<void> {
         throw new Error("MONID_API_KEY disappeared during run");
       }
 
-      // Reserve the city's budget allocation BEFORE invoking Monid so failed ingestion
-      // or DB import attempts still count against both run and monthly hard caps.
+      // Atomically reserve the city's monthly budget slot in PostgreSQL under an advisory
+      // lock BEFORE making any paid Monid request so overlapping runs or crashes cannot
+      // exceed --max-monthly-budget-usd.
+      const reservation = await demandStore.reserveCityBudgetSlot({
+        citySlug: preset.slug,
+        jurisdiction: preset.jurisdiction,
+        mode,
+        cityCapUsd,
+        monthlyBudgetUsd: maxMonthlyBudgetUsd,
+        now: new Date(),
+      });
+      if (!reservation.reserved || !reservation.runId) {
+        await demandStore.recordRefreshRun({
+          citySlug: preset.slug,
+          jurisdiction: preset.jurisdiction,
+          mode,
+          status: "skipped_budget",
+          estimatedUsd: 0,
+          placesUpserted: 0,
+          verifiedLinksUpserted: 0,
+          errorMessage: `Monthly budget cap ($${maxMonthlyBudgetUsd}) reached (spent=$${reservation.monthSpentUsd})`,
+        });
+        receipts.push({
+          city: preset.slug,
+          jurisdiction: preset.jurisdiction,
+          source: entry.source,
+          status: "skipped_budget",
+          places_ingested: 0,
+          verified_links_ingested: 0,
+          estimated_budget_cap_usd: 0,
+          error: `Monthly budget cap ($${maxMonthlyBudgetUsd}) reached`,
+        });
+        break;
+      }
       remainingBudgetUsd = Number(Math.max(0, remainingBudgetUsd - cityCapUsd).toFixed(4));
 
       try {
@@ -413,12 +447,11 @@ async function main(): Promise<void> {
         totalPlacesUpserted += validatedPack.places.length;
         totalVerifiedLinksUpserted += verifiedLinks;
 
-        await demandStore.recordRefreshRun({
+        await demandStore.finalizeReservedRefreshRun({
+          runId: reservation.runId,
           citySlug: preset.slug,
           jurisdiction: preset.jurisdiction,
-          mode,
           status: "applied",
-          estimatedUsd: cityCapUsd,
           placesUpserted: validatedPack.places.length,
           verifiedLinksUpserted: verifiedLinks,
         });
@@ -433,12 +466,11 @@ async function main(): Promise<void> {
         });
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : String(err);
-        await demandStore.recordRefreshRun({
+        await demandStore.finalizeReservedRefreshRun({
+          runId: reservation.runId,
           citySlug: preset.slug,
           jurisdiction: preset.jurisdiction,
-          mode,
           status: "failed",
-          estimatedUsd: cityCapUsd,
           placesUpserted: 0,
           verifiedLinksUpserted: 0,
           errorMessage,

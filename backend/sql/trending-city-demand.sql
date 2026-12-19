@@ -16,6 +16,7 @@ create table if not exists trending_city_demand (
   window_started_at timestamptz not null default now(),
   last_demand_at timestamptz not null default now(),
   last_refreshed_at timestamptz,
+  last_failed_at timestamptz,
   consecutive_failures integer not null default 0
     check (consecutive_failures >= 0),
   updated_at timestamptz not null default now()
@@ -23,6 +24,8 @@ create table if not exists trending_city_demand (
 
 alter table trending_city_demand enable row level security;
 revoke all privileges on table trending_city_demand from public;
+
+alter table trending_city_demand add column if not exists last_failed_at timestamptz;
 
 create index if not exists idx_trending_city_demand_activity
   on trending_city_demand(last_demand_at desc, last_refreshed_at asc nulls first);
@@ -37,7 +40,7 @@ create table if not exists trending_refresh_runs (
   mode text not null
     check (mode in ('auto', 'manual', 'dry_run')),
   status text not null
-    check (status in ('applied', 'failed', 'skipped_budget', 'skipped_grounding')),
+    check (status in ('reserved', 'applied', 'failed', 'skipped_budget', 'skipped_grounding')),
   estimated_usd double precision not null default 0
     check (estimated_usd >= 0 and estimated_usd <= 10),
   places_upserted integer not null default 0

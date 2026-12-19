@@ -7854,6 +7854,174 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertEqual(makeNamedPlace("Hot Pot House", category: .food).mapStickerLabel(language: .english), "Hotpot")
         XCTAssertEqual(makeNamedPlace("Hot  Pot House", category: .food).mapStickerLabel(language: .english), "Food")
         XCTAssertEqual(makeNamedPlace("Taipei 1914 Park", category: .attraction).mapStickerLabel(language: .traditionalChinese), "展覽")
+        // Category-scoped regression checks on real user venues (zero cross-category mislabels).
+        XCTAssertEqual(makeNamedPlace("人和館 靜安寺店", category: .food).mapStickerLabel(language: .traditionalChinese), "美食")
+        XCTAssertEqual(makeNamedPlace("雅痞書店", category: .food).mapStickerLabel(language: .traditionalChinese), "美食")
+        XCTAssertEqual(makeNamedPlace("COFFEE XOVER 咖啡手搖概念店", category: .cafe).mapStickerLabel(language: .traditionalChinese), "咖啡")
+        XCTAssertEqual(makeNamedPlace("Simple Kaffa 興波咖啡", category: .cafe, dishes: ["焦糖布丁"]).mapStickerLabel(language: .traditionalChinese), "咖啡")
+        XCTAssertEqual(makeNamedPlace("自在天 昆布水つけ麺", category: .food).mapStickerLabel(language: .traditionalChinese), "拉麵")
+        XCTAssertEqual(makeNamedPlace("螺螄福 正宗柳州螺螄粉", category: .food).mapStickerLabel(language: .traditionalChinese), "麵食")
+        XCTAssertEqual(makeNamedPlace("漁品軒海鮮木桶魚餐廳", category: .food).mapStickerLabel(language: .traditionalChinese), "海鮮")
+        XCTAssertEqual(makeNamedPlace("Power Beef 日式烤牛肉飯小酒館", category: .food).mapStickerLabel(language: .traditionalChinese), "餐酒館")
+        XCTAssertEqual(makeNamedPlace("花園大飯店", category: .stay).mapStickerLabel(language: .traditionalChinese), "飯店")
+
+        // 7b. Apple Look Around street-view thumbnails must remain disabled by default on live map pins.
+        XCTAssertFalse(LiveMapPinImageStore.usesLookAroundByDefault)
+
+        // 7c. Close-pin Spiderfy radial fan-out invariants (2..6 pins fan out cleanly without overlap, safe on NaN/antimeridian).
+        let spiderfySpan = MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.008)
+        let spiderPins: [LiveMapPlace] = try (0..<4).map { idx in
+            var p = makeNamedPlace("鄰近小店 \(idx)", category: .food)
+            p.latitude = 25.0330 + Double(idx) * 0.00004
+            p.longitude = 121.5430 + Double(idx) * 0.00004
+            return try XCTUnwrap(LiveMapPlace.saved(p))
+        }
+        let spiderGroups = LiveExplorePinGroup.group(spiderPins, span: spiderfySpan)
+        let closeCluster = try XCTUnwrap(spiderGroups.first(where: { $0.pins.count == 4 }))
+        XCTAssertTrue(LiveMapSpiderfyLayout.canSpiderfy(group: closeCluster, visibleSpan: spiderfySpan, canZoomCloser: true))
+        XCTAssertFalse(LiveMapSpiderfyLayout.canSpiderfy(group: closeCluster, visibleSpan: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.06), canZoomCloser: true))
+        XCTAssertTrue(LiveMapSpiderfyLayout.canSpiderfy(group: closeCluster, visibleSpan: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.06), canZoomCloser: false))
+        let fanned = LiveMapSpiderfyLayout.fanOut(group: closeCluster, visibleSpan: spiderfySpan)
+        XCTAssertEqual(fanned.count, 4)
+        for i in 0..<fanned.count {
+            for j in (i + 1)..<fanned.count {
+                let dLat = fanned[i].displayCoordinate.latitude - fanned[j].displayCoordinate.latitude
+                let dLon = fanned[i].displayCoordinate.longitude - fanned[j].displayCoordinate.longitude
+                XCTAssertGreaterThan(hypot(dLat, dLon), 0.0005, "Spiderfied siblings must stay cleanly separated")
+            }
+        }
+        XCTAssertTrue(LiveMapSpiderfyLayout.fanOut(group: closeCluster, visibleSpan: MKCoordinateSpan(latitudeDelta: .nan, longitudeDelta: 0)).isEmpty)
+        let nanCenterGroup = LiveExplorePinGroup(
+            pins: closeCluster.pins,
+            center: CLLocationCoordinate2D(latitude: .nan, longitude: 121.5430)
+        )
+        XCTAssertTrue(LiveMapSpiderfyLayout.fanOut(group: nanCenterGroup, visibleSpan: spiderfySpan).isEmpty)
+
+        // 7d. Canonical non-Google cover_image wiring: populates saved pins (Wikimedia + Savvy-owned),
+        // strictly blocks Google cover URLs (G6), and keeps default Look Around disabled.
+        let canonicalAPIBase = "https://api.savvy.example"
+        let canonicalWikiURL = try XCTUnwrap(URL(string: "https://upload.wikimedia.org/wikipedia/commons/a/ad/Taipei_Shop.jpg"))
+        let canonicalSavvyURL = try XCTUnwrap(URL(string: "\(canonicalAPIBase)/assets/venues/taipei-shop.jpg"))
+        func makeCanonicalRecordWithCover(
+            id: String, name: String, lat: Double, lng: Double,
+            googleID: String? = nil, coverURL: String, coverSource: String
+        ) throws -> CanonicalPlaceRecord {
+            let gidField = googleID.map { "\"google_place_id\": \"\($0)\"" } ?? ""
+            let raw = """
+            {
+              "savvy_place_id": "\(id)",
+              "canonical_name": "\(name)",
+              "category": "restaurant",
+              "city": "taipei",
+              "region_jurisdiction": "TW",
+              "canonical_wgs84": { "lat": \(lat), "lng": \(lng) },
+              "coord_precision": "exact",
+              "external_refs": { \(gidField) },
+              "unbiased_consensus": {
+                "summary": "好評",
+                "highlights": ["必吃"],
+                "caveats": [],
+                "anti_ad_badge": { "zero_paid_ads": true, "label_zh": "無業配", "label_en": "Ad-free", "quarantined_count": 0, "verified_source_count": 3 },
+                "source_count": 3,
+                "creator_count": 2,
+                "platform_breakdown": { "threads": 3 },
+                "freshness_updated_at": "2026-12-18T00:00:00Z"
+              },
+              "cover_image": {
+                "url": "\(coverURL)",
+                "source": "\(coverSource)",
+                "license": "CC BY-SA 4.0",
+                "attribution": "Savvy Verified"
+              },
+              "pack_version": "test-cover",
+              "updated_at": "2026-12-18T00:00:00Z"
+            }
+            """
+            return try JSONDecoder().decode(CanonicalPlaceRecord.self, from: Data(raw.utf8))
+        }
+        let canonicalCoverStore = CanonicalSocialConsensusStore(
+            bundle: Bundle(for: LivePlanningSurfaceTests.self),
+            apiBaseURL: nil,
+            loadBundledSynchronously: true
+        )
+        canonicalCoverStore.ingest(
+            places: [
+                try makeCanonicalRecordWithCover(
+                    id: "svp_taipei_wiki", name: "永康老麵店", lat: 25.0332, lng: 121.5298,
+                    googleID: "ChIJ_canonical_wiki_1",
+                    coverURL: canonicalWikiURL.absoluteString, coverSource: "wikimedia_commons"
+                ),
+                try makeCanonicalRecordWithCover(
+                    id: "svp_taipei_savvy", name: "大稻埕古早味", lat: 25.0558, lng: 121.5101,
+                    coverURL: "/assets/venues/taipei-shop.jpg", coverSource: "savvy_owned"
+                ),
+                try makeCanonicalRecordWithCover(
+                    id: "svp_taipei_evil_google", name: "違規谷歌圖店", lat: 25.0411, lng: 121.5432,
+                    googleID: "ChIJ_canonical_evil_google",
+                    coverURL: "https://lh3.googleusercontent.com/p/AF1QipForbiddenMapLeak",
+                    coverSource: "wikimedia_commons"
+                )
+            ],
+            links: [],
+            version: "test-cover",
+            overwrite: true
+        )
+        var savedWikiPlace = makeNamedPlace("永康老麵店", category: .food)
+        savedWikiPlace.latitude = 25.0332; savedWikiPlace.longitude = 121.5298
+        savedWikiPlace.googlePlaceId = "ChIJ_canonical_wiki_1"
+        savedWikiPlace.businessPhotoUrls = ["https://maps.googleapis.com/maps/api/place/photo?photoreference=blocked123"]
+        let savedWikiPin = try XCTUnwrap(LiveMapPlace.saved(savedWikiPlace))
+
+        var savedSavvyPlace = makeNamedPlace("大稻埕古早味", category: .food)
+        savedSavvyPlace.latitude = 25.0559; savedSavvyPlace.longitude = 121.5102
+        savedSavvyPlace.businessPhotoUrls = ["https://maps.googleapis.com/maps/api/place/photo?photoreference=blocked456"]
+        let savedSavvyPin = try XCTUnwrap(LiveMapPlace.saved(savedSavvyPlace))
+
+        var savedBlockedGooglePlace = makeNamedPlace("違規谷歌圖店", category: .food)
+        savedBlockedGooglePlace.latitude = 25.0411; savedBlockedGooglePlace.longitude = 121.5432
+        savedBlockedGooglePlace.googlePlaceId = "ChIJ_canonical_evil_google"
+        savedBlockedGooglePlace.businessPhotoUrls = ["https://maps.googleapis.com/maps/api/place/photo?photoreference=blocked789"]
+        let savedBlockedGooglePin = try XCTUnwrap(LiveMapPlace.saved(savedBlockedGooglePlace))
+
+        let canonicalCoverMap = LiveInteractiveMapSurface.buildPublicCoverURLByPlaceID(
+            pins: [savedWikiPin, savedSavvyPin, savedBlockedGooglePin],
+            publicVenues: [],
+            consensusStore: canonicalCoverStore,
+            apiBaseURL: canonicalAPIBase
+        )
+        XCTAssertEqual(canonicalCoverMap[savedWikiPin.place.id], canonicalWikiURL)
+        XCTAssertEqual(canonicalCoverMap[savedSavvyPin.place.id], canonicalSavvyURL)
+        XCTAssertNil(canonicalCoverMap[savedBlockedGooglePin.place.id], "Google cover_image URLs must remain strictly blocked on Apple MapKit")
+
+        var canonicalFetchedURLs: [URL] = []
+        let canonicalPinStore = LiveMapPinImageStore(
+            apiBaseURL: canonicalAPIBase,
+            remoteImageLoader: { url in
+                await MainActor.run { canonicalFetchedURLs.append(url) }
+                if url == canonicalWikiURL { return imgA }
+                if url == canonicalSavvyURL { return imgB }
+                return nil
+            },
+            mapSafeHydrator: { _ in [] }
+        )
+        await canonicalPinStore.prefetch(
+            pins: [savedWikiPin, savedSavvyPin, savedBlockedGooglePin],
+            publicCoverURLs: canonicalCoverMap
+        )
+        let loadedWiki = try XCTUnwrap(canonicalPinStore.visual(for: savedWikiPin))
+        XCTAssertTrue(loadedWiki.image === imgA)
+        XCTAssertFalse(loadedWiki.isPostPreview)
+        let loadedSavvy = try XCTUnwrap(canonicalPinStore.visual(for: savedSavvyPin))
+        XCTAssertTrue(loadedSavvy.image === imgB)
+        XCTAssertFalse(loadedSavvy.isPostPreview)
+        XCTAssertNil(
+            canonicalPinStore.visual(for: savedBlockedGooglePin),
+            "Pin with only Google URLs must stay nil with default Look Around disabled"
+        )
+        XCTAssertEqual(Set(canonicalFetchedURLs), Set([canonicalWikiURL, canonicalSavvyURL]))
+        XCTAssertTrue(canonicalFetchedURLs.allSatisfy {
+            LiveMapPinPhotoSource.isMapKitSafeRemoteURL($0, apiBaseURL: canonicalAPIBase)
+        })
 
         // 8. Unsaved cross-platform trending spotlights: strict saved exclusion, 14-day time-decay ranking,
         // antimeridian spatial de-crowding, hostile inputs, and dot/pill sprite geometry.

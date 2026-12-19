@@ -4,6 +4,7 @@ import SwiftUI
 import ImageIO
 import CoreLocation
 import MapKit
+import Vision
 import Darwin
 
 /// A read-only choice from existing business metadata, not a venue lookup or photo verifier.
@@ -21,7 +22,7 @@ enum LiveBusinessPhotoSource: Equatable {
         }
     }
 
-    static func resolve(_ place: Place) -> Self {
+    static func resolve(_ place: Place, excludedPhotoKeys: Set<String> = []) -> Self {
         let values = (place.businessPhotoUrls ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -44,6 +45,10 @@ enum LiveBusinessPhotoSource: Equatable {
                 continue
             }
             guard value != sourceImage else { continue }
+            if !excludedPhotoKeys.isEmpty,
+               excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: safeURL)) {
+                continue
+            }
             return .available(safeURL)
         }
         return bundled.map(Self.bundled) ?? (hasRestrictedPhoto ? .providerRestricted : .unsupportedMetadata)
@@ -110,9 +115,10 @@ enum LiveSavedPlaceCoverSource: Equatable {
     static func resolveForSavedSurface(
         _ place: Place,
         mapsPlatformAllowed: Bool = GoogleMapsPlatformAvailability.isAllowed(),
-        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL
+        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL,
+        excludedPhotoKeys: Set<String> = []
     ) -> Self {
-        let direct = resolve(place, allowsGooglePhotos: mapsPlatformAllowed)
+        let direct = resolve(place, allowsGooglePhotos: mapsPlatformAllowed, excludedPhotoKeys: excludedPhotoKeys)
         if direct != .missing { return direct }
         guard !mapsPlatformAllowed,
               allowsRailwayProxiedGooglePhotos(
@@ -132,6 +138,10 @@ enum LiveSavedPlaceCoverSource: Equatable {
                   url.user == nil, url.password == nil,
                   GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(url),
                   LiveRailwayPlacePhotoClient.proxyPhotoURL(for: url, apiBaseURL: apiBaseURL) != nil else { continue }
+            if !excludedPhotoKeys.isEmpty,
+               excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url)) {
+                continue
+            }
             return .googleBusiness(url)
         }
         return .missing
@@ -171,15 +181,17 @@ enum LiveSavedPlaceCoverSource: Equatable {
 
     static func resolve(
         _ place: Place,
-        allowsGooglePhotos: Bool = GoogleMapsPlatformAvailability.isAllowed()
+        allowsGooglePhotos: Bool = GoogleMapsPlatformAvailability.isAllowed(),
+        excludedPhotoKeys: Set<String> = []
     ) -> Self {
-        let business = LiveBusinessPhotoSource.resolve(place)
+        let business = LiveBusinessPhotoSource.resolve(place, excludedPhotoKeys: excludedPhotoKeys)
         if business.hasPhoto { return .business(business) }
         let sourceImage = place.sourceImageUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let value = sourceImage,
            let url = URL(string: value), url.scheme?.lowercased() == "https",
            let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
-           let safeURL = GooglePlacesPhotoSourceMarkMetrics.mapSafePhotoURL(url) {
+           let safeURL = GooglePlacesPhotoSourceMarkMetrics.mapSafePhotoURL(url),
+           excludedPhotoKeys.isEmpty || !excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: safeURL)) {
             return .savedSource(safeURL)
         }
         if allowsGooglePhotos {
@@ -193,6 +205,10 @@ enum LiveSavedPlaceCoverSource: Equatable {
                       let host = url.host, !host.isEmpty,
                       url.user == nil, url.password == nil,
                       GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(url) else { continue }
+                if !excludedPhotoKeys.isEmpty,
+                   excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url)) {
+                    continue
+                }
                 return .googleBusiness(url)
             }
         }
@@ -890,6 +906,7 @@ struct LiveAuthenticatedPhotoView: View {
     let fallbackCategory: PlaceCategory
     let accessibilityLabelText: String
     var onFailure: (() -> Void)? = nil
+    var onImageLoaded: ((UIImage) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: UIImage?
     @State private var loadedURL: URL?
@@ -942,6 +959,7 @@ struct LiveAuthenticatedPhotoView: View {
                     image = cached
                     loadedURL = url
                 }
+                onImageLoaded?(cached)
                 return
             }
             let fetched = await Self.loadWithRetry(url: url)
@@ -955,7 +973,9 @@ struct LiveAuthenticatedPhotoView: View {
                     loadedURL = url
                 }
             }
-            if fetched == nil {
+            if let fetched {
+                onImageLoaded?(fetched)
+            } else {
                 onFailure?()
             }
         }
@@ -967,12 +987,59 @@ struct LiveSavedPlaceCover: View {
     let place: Place
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ObservedObject private var hiddenPhotos = LiveHiddenPlacePhotoStore.shared
+    @ObservedObject private var photoRelevance = LivePlacePhotoRelevanceEvaluator.shared
     @State private var hydrated: LiveSavedPlacePhotoHydrator.HydratedCover?
     @State private var failedSourceURL: URL?
     @State private var postPreviewUnavailable = false
 
+    private var excludedPhotoKeys: Set<String> {
+        let _ = hiddenPhotos.revision
+        let _ = photoRelevance.revision
+        return hiddenPhotos.hiddenKeys.union(
+            photoRelevance.rejectedOffTopicKeys(for: place.category)
+        )
+    }
+
     private var directSource: LiveSavedPlaceCoverSource {
-        LiveSavedPlaceCoverSource.resolveForSavedSurface(place)
+        LiveSavedPlaceCoverSource.resolveForSavedSurface(
+            place,
+            excludedPhotoKeys: excludedPhotoKeys
+        )
+    }
+
+    static func promotedHydratedCandidateURL(
+        urls: [URL],
+        excludedPhotoKeys: Set<String>,
+        failedSourceURL: URL?,
+        verdictsByKey: [String: LivePlacePhotoRelevanceScorer.Verdict]
+    ) -> URL? {
+        var effectiveExcluded = excludedPhotoKeys
+        if let failedSourceURL {
+            let failedKey = LiveHiddenPlacePhotoStore.normalizedKey(for: failedSourceURL)
+            if !failedKey.isEmpty {
+                effectiveExcluded.insert(failedKey)
+            }
+        }
+        let eligible = urls.filter { !effectiveExcluded.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: $0)) }
+        guard !eligible.isEmpty else { return nil }
+        let ordered = LivePlacePhotoRelevanceScorer.orderedVisibleIDs(
+            ids: eligible.map(\.absoluteString),
+            keyForID: { LiveHiddenPlacePhotoStore.normalizedKey(for: $0) },
+            verdictsByKey: verdictsByKey,
+            hiddenKeys: effectiveExcluded
+        )
+        return ordered.first.flatMap { URL(string: $0) }
+    }
+
+    private var bestHydratedCandidateURL: URL? {
+        let resolved = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: place)
+        return Self.promotedHydratedCandidateURL(
+            urls: resolved.urls,
+            excludedPhotoKeys: excludedPhotoKeys,
+            failedSourceURL: failedSourceURL,
+            verdictsByKey: photoRelevance.verdictsSnapshot(for: place.category)
+        )
     }
 
     var body: some View {
@@ -993,12 +1060,39 @@ struct LiveSavedPlaceCover: View {
             Group {
                 if !useHydratedFallback {
                     coverContent(for: directSource, size: size)
+                } else if let promotedURL = bestHydratedCandidateURL {
+                    let isGoogle = GooglePlacesPhotoSourceMarkMetrics.isGooglePhotoURL(promotedURL)
+                        || LiveRailwayPlacePhotoClient.isProxyPhotoURL(
+                            promotedURL,
+                            apiBaseURL: LiveRailwayPlacePhotoClient.defaultAPIBaseURL
+                        )
+                    if isGoogle {
+                        fullBleedGooglePhoto(
+                            url: promotedURL,
+                            preferProxy: LiveRailwayPlacePhotoClient.isProxyPhotoURL(
+                                promotedURL,
+                                apiBaseURL: LiveRailwayPlacePhotoClient.defaultAPIBaseURL
+                            ),
+                            size: size
+                        )
+                    } else {
+                        coverContent(for: .business(.available(promotedURL)), size: size)
+                    }
                 } else if let hydrated {
                     switch hydrated {
                     case .source(let source):
-                        coverContent(for: source, size: size)
+                        if let sourceURL = source.url,
+                           excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: sourceURL)) {
+                            LiveBusinessPhoto(place: place)
+                        } else {
+                            coverContent(for: source, size: size)
+                        }
                     case .proxiedGoogle(let url):
-                        fullBleedGooglePhoto(url: url, preferProxy: true, size: size)
+                        if excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url)) {
+                            LiveBusinessPhoto(place: place)
+                        } else {
+                            fullBleedGooglePhoto(url: url, preferProxy: true, size: size)
+                        }
                     case .socialImage(let image):
                         Image(uiImage: image).resizable().scaledToFill()
                             .frame(width: size.width, height: size.height)
@@ -1071,7 +1165,14 @@ struct LiveSavedPlaceCover: View {
             LiveAuthenticatedPhotoView(
                 url: resolvedURL,
                 fallbackCategory: place.category,
-                accessibilityLabelText: voiceOver
+                accessibilityLabelText: voiceOver,
+                onImageLoaded: { uiImage in
+                    photoRelevance.evaluateIfNeeded(
+                        image: uiImage,
+                        photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: resolvedURL),
+                        category: place.category
+                    )
+                }
             )
             .frame(width: size.width, height: size.height)
             .clipped()
@@ -1082,12 +1183,28 @@ struct LiveSavedPlaceCover: View {
                         .frame(width: size.width, height: size.height)
                         .clipped()
                         .accessibilityLabel(voiceOver)
+                        .onAppear {
+                            if let uiImage = CachedImageStore.shared.image(for: resolvedURL) {
+                                photoRelevance.evaluateIfNeeded(
+                                    image: uiImage,
+                                    photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: resolvedURL),
+                                    category: place.category
+                                )
+                            }
+                        }
                 } else if case .failure = phase,
                           let proxied = LiveRailwayPlacePhotoClient.proxyPhotoURL(for: url) {
                     LiveAuthenticatedPhotoView(
                         url: proxied,
                         fallbackCategory: place.category,
-                        accessibilityLabelText: voiceOver
+                        accessibilityLabelText: voiceOver,
+                        onImageLoaded: { uiImage in
+                            photoRelevance.evaluateIfNeeded(
+                                image: uiImage,
+                                photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: proxied),
+                                category: place.category
+                            )
+                        }
                     )
                     .frame(width: size.width, height: size.height)
                     .clipped()
@@ -1274,16 +1391,30 @@ struct LiveSocialPostPhoto<Fallback: View>: View {
 @MainActor
 struct LiveBusinessPhoto: View {
     let place: Place
+    let additionalExcludedPhotoKeys: Set<String>
     @Environment(\.appLanguageSettings) private var language
+    @ObservedObject private var hiddenPhotos = LiveHiddenPlacePhotoStore.shared
+    @ObservedObject private var photoRelevance = LivePlacePhotoRelevanceEvaluator.shared
 
-    init(place: Place) { self.place = place }
+    init(place: Place, excludedPhotoKeys: Set<String> = []) {
+        self.place = place
+        self.additionalExcludedPhotoKeys = excludedPhotoKeys
+    }
+
+    private var effectiveExcludedPhotoKeys: Set<String> {
+        let _ = hiddenPhotos.revision
+        let _ = photoRelevance.revision
+        return additionalExcludedPhotoKeys
+            .union(hiddenPhotos.hiddenKeys)
+            .union(photoRelevance.rejectedOffTopicKeys(for: place.category))
+    }
 
     var body: some View {
         GeometryReader { proxy in
             let safeW = proxy.size.width.isFinite ? max(0, proxy.size.width) : 0
             let safeH = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
             Group {
-                switch LiveBusinessPhotoSource.resolve(place) {
+                switch LiveBusinessPhotoSource.resolve(place, excludedPhotoKeys: effectiveExcludedPhotoKeys) {
                 case .available(let url):
                     CachedAsyncImage(url: url) { phase in
                         switch phase {
@@ -1604,10 +1735,11 @@ enum LiveMapPinPhotoSource: Equatable {
     static func resolve(
         _ place: Place,
         hydratedNonGoogleURLs: [URL] = [],
-        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL
+        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL,
+        excludedPhotoKeys: Set<String> = []
     ) -> Self {
         // Tier 1a & 1b: Verified non-Google bundled or business photo.
-        switch LiveBusinessPhotoSource.resolve(place) {
+        switch LiveBusinessPhotoSource.resolve(place, excludedPhotoKeys: excludedPhotoKeys) {
         case .bundled(let photo):
             return .bundled(photo)
         case .available(let url) where isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL):
@@ -1617,7 +1749,9 @@ enum LiveMapPinPhotoSource: Equatable {
         }
 
         // Tier 1c: Hydrated non-Google business photo (e.g. AMap `store.is.autonavi.com`).
-        for url in hydratedNonGoogleURLs where isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) {
+        for url in hydratedNonGoogleURLs
+            where isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL)
+                && (excludedPhotoKeys.isEmpty || !excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url))) {
             return .verifiedBusiness(url)
         }
 
@@ -1625,7 +1759,8 @@ enum LiveMapPinPhotoSource: Equatable {
         if let raw = place.sourceImageUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty,
            let url = URL(string: raw),
-           isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) {
+           isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL),
+           excludedPhotoKeys.isEmpty || !excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url)) {
             return .savedSourceImage(url)
         }
 
@@ -2148,15 +2283,19 @@ final class LiveMapPinImageStore: ObservableObject {
                 longitude: wgs.longitude
             )
 
+        let excludedMapPhotoKeys = LiveHiddenPlacePhotoStore.shared.hiddenKeys.union(
+            LivePlacePhotoRelevanceEvaluator.shared.rejectedOffTopicKeys(for: place.category)
+        )
+
         // Tier 1a & 1b: Direct non-Google bundled or verified business photo.
-        switch LiveMapPinPhotoSource.resolve(place, apiBaseURL: apiBaseURL) {
+        switch LiveMapPinPhotoSource.resolve(place, apiBaseURL: apiBaseURL, excludedPhotoKeys: excludedMapPhotoKeys) {
         case .bundled(let photo):
             if let image = bundledImageLoader(photo) {
                 cacheAndPublish(image: image, isPostPreview: false, for: placeID, keepIDs: keepIDs)
                 return
             }
         case .verifiedBusiness(let url):
-            if let image = await loadRemoteIfNotRecentlyFailed(url) {
+            if let image = await loadRemoteIfNotRecentlyFailed(url, category: place.category) {
                 guard !Task.isCancelled, resetEpoch == expectedResetEpoch else { return }
                 cacheAndPublish(image: image, isPostPreview: false, for: placeID, keepIDs: keepIDs)
                 return
@@ -2170,7 +2309,7 @@ final class LiveMapPinImageStore: ObservableObject {
         // Tier 1c: Matched publicVenue social cover (both publicVenue pins and saved pins matching a publicVenue).
         if let publicCoverURL,
            LiveMapPinPhotoSource.isMapKitSafeRemoteURL(publicCoverURL, apiBaseURL: apiBaseURL) {
-            if let image = await loadRemoteIfNotRecentlyFailed(publicCoverURL) {
+            if let image = await loadRemoteIfNotRecentlyFailed(publicCoverURL, category: place.category) {
                 guard !Task.isCancelled, resetEpoch == expectedResetEpoch else { return }
                 cacheAndPublish(image: image, isPostPreview: false, for: placeID, keepIDs: keepIDs)
                 return
@@ -2184,7 +2323,7 @@ final class LiveMapPinImageStore: ObservableObject {
                 .filter { LiveMapPinPhotoSource.isMapKitSafeRemoteURL($0, apiBaseURL: apiBaseURL) }
             guard !Task.isCancelled, resetEpoch == expectedResetEpoch else { return }
             for url in hydratedURLs {
-                if let image = await loadRemoteIfNotRecentlyFailed(url) {
+                if let image = await loadRemoteIfNotRecentlyFailed(url, category: place.category) {
                     guard !Task.isCancelled, resetEpoch == expectedResetEpoch else { return }
                     cacheAndPublish(image: image, isPostPreview: false, for: placeID, keepIDs: keepIDs)
                     return
@@ -2198,7 +2337,7 @@ final class LiveMapPinImageStore: ObservableObject {
            !rawSource.isEmpty,
            let sourceURL = URL(string: rawSource),
            LiveMapPinPhotoSource.isMapKitSafeRemoteURL(sourceURL, apiBaseURL: apiBaseURL) {
-            if let image = await loadRemoteIfNotRecentlyFailed(sourceURL) {
+            if let image = await loadRemoteIfNotRecentlyFailed(sourceURL, category: place.category) {
                 guard !Task.isCancelled, resetEpoch == expectedResetEpoch else { return }
                 cacheAndPublish(image: image, isPostPreview: true, for: placeID, keepIDs: keepIDs)
                 return
@@ -2245,7 +2384,7 @@ final class LiveMapPinImageStore: ObservableObject {
                     mapSafeHydrationExpiries[placeID] = nowProvider().addingTimeInterval(emptyTTL)
                 } else {
                     for url in hydratedURLs {
-                        if let image = await loadRemoteIfNotRecentlyFailed(url) {
+                        if let image = await loadRemoteIfNotRecentlyFailed(url, category: place.category) {
                             guard !Task.isCancelled, resetEpoch == expectedResetEpoch else { return }
                             cacheAndPublish(image: image, isPostPreview: false, for: placeID, keepIDs: keepIDs)
                             return
@@ -2267,8 +2406,14 @@ final class LiveMapPinImageStore: ObservableObject {
         }
     }
 
-    private func loadRemoteIfNotRecentlyFailed(_ url: URL) async -> UIImage? {
+    private func loadRemoteIfNotRecentlyFailed(_ url: URL, category: PlaceCategory? = nil) async -> UIImage? {
         guard LiveMapPinPhotoSource.isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) else { return nil }
+        let normalizedKey = LiveHiddenPlacePhotoStore.normalizedKey(for: url)
+        guard !LiveHiddenPlacePhotoStore.shared.isHidden(normalizedKey: normalizedKey) else { return nil }
+        if let category,
+           LivePlacePhotoRelevanceEvaluator.shared.isRejectedOffTopic(photoKey: normalizedKey, category: category) {
+            return nil
+        }
         let key = url.absoluteString
         if let expiry = remoteFailureExpiries[key] {
             if expiry > nowProvider() { return nil }
@@ -2595,6 +2740,522 @@ struct LiveMapPinPhoto: View {
             .background(EditsPalette.ink, in: Circle())
             .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
             .accessibilityHidden(true)
+    }
+}
+
+// MARK: - User-Hidden Photo Store & On-Device Vision Relevance Filter
+
+/// Persists user-hidden irrelevant place photos using canonical photo identity keys so hiding a
+/// Railway-proxied Google photo also hides its direct Google URL (and vice versa across widths).
+@MainActor
+final class LiveHiddenPlacePhotoStore: ObservableObject {
+    static let shared = LiveHiddenPlacePhotoStore()
+    static let storageKey = "savvy.hiddenPlacePhotos.v1"
+    static let maxEntries = 500
+
+    nonisolated private static let sizingQueryKeys: Set<String> = [
+        "maxwidth", "maxheight", "maxwidthpx", "maxheightpx", "key", "w", "width", "h", "height"
+    ]
+
+    @Published private(set) var revision: UInt64 = 0
+    @Published private(set) var offTopicRevision: UInt64 = 0
+    private let defaults: UserDefaults
+    private var orderedKeys: [String]
+    private(set) var hiddenKeys: Set<String>
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = defaults.stringArray(forKey: Self.storageKey) ?? []
+        var unique: [String] = []
+        var seen = Set<String>()
+        for key in saved.suffix(Self.maxEntries) where !key.isEmpty && seen.insert(key).inserted {
+            unique.append(key)
+        }
+        self.orderedKeys = unique
+        self.hiddenKeys = seen
+    }
+
+    nonisolated static func normalizedKey(for url: URL) -> String {
+        normalizedKey(for: url.absoluteString)
+    }
+
+    nonisolated static func normalizedKey(for rawURLString: String) -> String {
+        let trimmed: String
+        if let first = rawURLString.first, let last = rawURLString.last, !first.isWhitespace, !last.isWhitespace {
+            trimmed = rawURLString
+        } else {
+            trimmed = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !trimmed.isEmpty else { return "" }
+        // Fast path for direct Google Places v1 media URLs (avoids Foundation URLComponents allocation on hot paths).
+        if trimmed.hasPrefix("https://places.googleapis.com/v1/") {
+            let afterPrefix = trimmed.dropFirst("https://places.googleapis.com/v1/".count)
+            let pathPart = afterPrefix.prefix { $0 != "?" && $0 != "#" }
+            let cleanPath = pathPart.hasSuffix("/") ? pathPart.dropLast() : pathPart
+            if cleanPath.hasSuffix("/media") {
+                let ref = cleanPath.dropLast("/media".count)
+                if !ref.isEmpty {
+                    return "gphoto:\(ref)"
+                }
+            }
+        }
+        guard let components = URLComponents(string: trimmed) else {
+            return trimmed.lowercased()
+        }
+        let queryItems = components.queryItems ?? []
+        // Collapse Railway proxy `?ref=places/.../photos/...` or `?ref=legacy:<token>`
+        // and legacy `?photo_reference=...` / `?photoreference=...`.
+        if let refItem = queryItems.first(where: { $0.name.lowercased() == "ref" }),
+           let ref = refItem.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ref.isEmpty {
+            if ref.lowercased().hasPrefix("legacy:") {
+                let legacyToken = String(ref.dropFirst("legacy:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !legacyToken.isEmpty {
+                    return "gref:\(legacyToken)"
+                }
+            }
+            return "gphoto:\(ref)"
+        }
+        if let legacyRef = queryItems.first(where: {
+               let lower = $0.name.lowercased()
+               return lower == "photo_reference" || lower == "photoreference"
+           }),
+           let ref = legacyRef.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ref.isEmpty {
+            return "gref:\(ref)"
+        }
+        // Collapse direct Google Places v1 `/v1/places/<id>/photos/<photo>/media` to the exact same `gphoto:` key.
+        let host = (components.host ?? "")
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if host == "places.googleapis.com" {
+            let trimmedPath = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
+            let lowerPath = trimmedPath.lowercased()
+            if lowerPath.hasPrefix("/v1/"), lowerPath.hasSuffix("/media") {
+                let start = trimmedPath.index(trimmedPath.startIndex, offsetBy: 4)
+                let end = trimmedPath.index(trimmedPath.endIndex, offsetBy: -6)
+                if start < end {
+                    let ref = String(trimmedPath[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !ref.isEmpty {
+                        return "gphoto:\(ref)"
+                    }
+                }
+            }
+        }
+        guard !host.isEmpty else { return "" }
+        let scheme = (components.scheme ?? "https").lowercased()
+        let path = components.path
+        let keptQuery = queryItems
+            .filter { !sizingQueryKeys.contains($0.name.lowercased()) }
+            .sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
+            .map { item in
+                if let val = item.value { return "\(item.name)=\(val)" }
+                return item.name
+            }
+            .joined(separator: "&")
+        if keptQuery.isEmpty {
+            return "\(scheme)://\(host)\(path)"
+        }
+        return "\(scheme)://\(host)\(path)?\(keptQuery)"
+    }
+
+    func isHidden(normalizedKey key: String) -> Bool {
+        !key.isEmpty && hiddenKeys.contains(key)
+    }
+
+    func isHidden(url: URL) -> Bool {
+        isHidden(normalizedKey: Self.normalizedKey(for: url))
+    }
+
+    func isHidden(urlString: String) -> Bool {
+        isHidden(normalizedKey: Self.normalizedKey(for: urlString))
+    }
+
+    func hide(url: URL) {
+        hide(urlString: url.absoluteString)
+    }
+
+    func hide(urlString: String) {
+        let key = Self.normalizedKey(for: urlString)
+        guard !key.isEmpty else { return }
+        guard hiddenKeys.insert(key).inserted else { return }
+        orderedKeys.append(key)
+        if orderedKeys.count > Self.maxEntries {
+            let overflow = orderedKeys.count - Self.maxEntries
+            let dropped = orderedKeys.prefix(overflow)
+            orderedKeys.removeFirst(overflow)
+            for item in dropped {
+                hiddenKeys.remove(item)
+            }
+        }
+        defaults.set(orderedKeys, forKey: Self.storageKey)
+        revision &+= 1
+    }
+
+    func unhideAll() {
+        guard !orderedKeys.isEmpty || !hiddenKeys.isEmpty else { return }
+        orderedKeys.removeAll()
+        hiddenKeys.removeAll()
+        defaults.removeObject(forKey: Self.storageKey)
+        revision &+= 1
+    }
+}
+
+/// Pure, deterministic category-aware relevance scoring for Vision image-classification labels.
+/// Protects legitimate venue/food/interior photos with high precision while filtering obvious
+/// Google Maps off-topic photos (clothing racks, parked cars, asphalt roads, receipts).
+enum LivePlacePhotoRelevanceScorer {
+    enum Verdict: Equatable, Sendable {
+        case strongMatch(score: Double)
+        case neutral
+        case offTopic(score: Double, reason: String)
+
+        var isOffTopic: Bool {
+            if case .offTopic = self { return true }
+            return false
+        }
+    }
+
+    private static let foodDrinkPositiveLabels: Set<String> = [
+        "food", "dish", "meal", "cuisine", "seafood", "sushi", "sashimi", "fish", "shellfish",
+        "ramen", "noodle", "soup", "stew", "broth", "hot_pot", "dumpling", "dim_sum",
+        "meat", "steak", "pork", "beef", "chicken", "barbecue", "grill", "roast", "fried_food",
+        "rice", "rice_dish", "pasta", "pizza", "burger", "sandwich", "taco", "salad", "vegetable", "fruit",
+        "dessert", "cake", "pastry", "bakery", "bread", "cookie", "pie", "ice_cream", "chocolate", "pudding", "pancake", "waffle",
+        "coffee", "espresso", "latte", "cappuccino", "tea", "matcha", "beverage", "drink", "juice", "smoothie",
+        "cocktail", "beer", "wine", "alcohol", "liquor", "bar", "pub",
+        "plate", "bowl", "platter", "tableware", "cutlery", "chopsticks", "mug", "cup", "glassware",
+        "restaurant", "cafe", "dining_room", "dining_table", "kitchen", "buffet", "banquet", "bistro"
+    ]
+
+    private static let hotelPositiveLabels: Set<String> = [
+        "bedroom", "bed", "hotel", "resort", "lobby", "living_room", "suite", "interior", "room",
+        "bathroom", "bathtub", "swimming_pool", "pool", "balcony", "terrace", "architecture", "building", "facade", "lounge"
+    ]
+
+    private static let shoppingPositiveLabels: Set<String> = [
+        "shop", "store", "boutique", "mall", "retail", "shelf", "display_case", "clothing", "apparel",
+        "footwear", "shoe", "handbag", "jewelry", "cosmetics", "bookstore", "book", "gift", "interior", "market"
+    ]
+
+    private static let apparelOffTopicLabels: Set<String> = [
+        "clothing", "apparel", "garment", "shirt", "t_shirt", "dress", "pants", "trousers", "jeans",
+        "jacket", "coat", "sweater", "skirt", "pajama", "sleepwear", "lingerie", "underwear", "sock",
+        "shoe", "footwear", "sneaker", "boot", "sandal", "hat", "cap", "handbag", "purse", "luggage", "suitcase",
+        "textile", "fabric", "laundry", "closet", "wardrobe", "mannequin", "costume", "uniform", "boutique", "clothing_rack", "hanger"
+    ]
+
+    private static let vehicleRoadOffTopicLabels: Set<String> = [
+        "car", "automobile", "vehicle", "truck", "van", "bus", "motorcycle", "scooter", "moped", "bicycle",
+        "parking_lot", "parking", "traffic", "road", "highway", "asphalt", "street_sign", "traffic_light",
+        "license_plate", "tire", "wheel", "windshield", "crosswalk"
+    ]
+
+    private static let strictClutterOffTopicLabels: Set<String> = [
+        "receipt", "screenshot", "qr_code", "barcode", "document", "paperwork", "invoice"
+    ]
+
+    private static let foodClutterOffTopicLabels: Set<String> = strictClutterOffTopicLabels.union([
+        "text", "handwriting", "flyer", "poster", "billboard", "map", "chart", "diagram"
+    ])
+
+    static func evaluate(
+        observations: [(identifier: String, confidence: Float)],
+        category: PlaceCategory
+    ) -> Verdict {
+        var maxFood: Float = 0
+        var maxHotel: Float = 0
+        var maxShopping: Float = 0
+        var maxApparel: Float = 0
+        var sumApparel: Float = 0
+        var maxVehicleRoad: Float = 0
+        var sumVehicleRoad: Float = 0
+        var maxStrictClutter: Float = 0
+        var maxFoodClutter: Float = 0
+
+        for (rawID, rawConf) in observations {
+            guard rawConf.isFinite, rawConf > 0 else { continue }
+            let conf = min(Float(1.0), rawConf)
+            let isCleanLowerASCII = !rawID.isEmpty && rawID.utf8.allSatisfy { ($0 >= 97 && $0 <= 122) || $0 == 95 || ($0 >= 48 && $0 <= 57) }
+            let id = isCleanLowerASCII ? rawID : rawID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !id.isEmpty else { continue }
+
+            if foodDrinkPositiveLabels.contains(id) {
+                maxFood = max(maxFood, conf)
+            }
+            if hotelPositiveLabels.contains(id) {
+                maxHotel = max(maxHotel, conf)
+            }
+            if shoppingPositiveLabels.contains(id) {
+                maxShopping = max(maxShopping, conf)
+            }
+            if apparelOffTopicLabels.contains(id) {
+                maxApparel = max(maxApparel, conf)
+                sumApparel += conf
+            }
+            if vehicleRoadOffTopicLabels.contains(id) {
+                maxVehicleRoad = max(maxVehicleRoad, conf)
+                sumVehicleRoad += conf
+            }
+            if strictClutterOffTopicLabels.contains(id) {
+                maxStrictClutter = max(maxStrictClutter, conf)
+            }
+            if foodClutterOffTopicLabels.contains(id) {
+                maxFoodClutter = max(maxFoodClutter, conf)
+            }
+        }
+
+        switch category {
+        case .food, .cafe, .bar:
+            // Hard safety invariant: any credible food/drink/dining signal protects the photo.
+            if maxFood >= 0.25 {
+                return .strongMatch(score: Double(maxFood))
+            }
+            if maxFood >= 0.22 {
+                return .neutral
+            }
+            if maxApparel >= 0.35 || sumApparel >= 0.55 {
+                return .offTopic(score: Double(max(maxApparel, min(1.0, sumApparel))), reason: "apparel")
+            }
+            if maxVehicleRoad >= 0.45 || sumVehicleRoad >= 0.70 {
+                return .offTopic(score: Double(max(maxVehicleRoad, min(1.0, sumVehicleRoad))), reason: "vehicle_road")
+            }
+            if maxFoodClutter >= 0.60 {
+                return .offTopic(score: Double(maxFoodClutter), reason: "clutter")
+            }
+            return .neutral
+
+        case .stay:
+            if maxHotel >= 0.28 {
+                return .strongMatch(score: Double(maxHotel))
+            }
+            if maxHotel >= 0.22 {
+                return .neutral
+            }
+            if maxApparel >= 0.50 || sumApparel >= 0.75 {
+                return .offTopic(score: Double(maxApparel), reason: "apparel")
+            }
+            if maxVehicleRoad >= 0.55 {
+                return .offTopic(score: Double(maxVehicleRoad), reason: "vehicle_road")
+            }
+            if maxStrictClutter >= 0.60 {
+                return .offTopic(score: Double(maxStrictClutter), reason: "clutter")
+            }
+            return .neutral
+
+        case .shopping:
+            // Shopping venues legitimately display clothing/apparel! Never reject apparel here.
+            if maxShopping >= 0.25 {
+                return .strongMatch(score: Double(maxShopping))
+            }
+            if maxShopping >= 0.20 {
+                return .neutral
+            }
+            if maxVehicleRoad >= 0.60 {
+                return .offTopic(score: Double(maxVehicleRoad), reason: "vehicle_road")
+            }
+            if maxStrictClutter >= 0.65 {
+                return .offTopic(score: Double(maxStrictClutter), reason: "clutter")
+            }
+            return .neutral
+
+        case .attraction:
+            // Attractions legitimately include streets, facades, and transport.
+            if maxStrictClutter >= 0.65 {
+                return .offTopic(score: Double(maxStrictClutter), reason: "clutter")
+            }
+            return .neutral
+        }
+    }
+
+    /// Filters out user-hidden and Vision-rejected off-topic photo IDs, then stably promotes
+    /// `.strongMatch` photos ahead of `.neutral` / unclassified photos.
+    static func orderedVisibleIDs(
+        ids: [String],
+        keyForID: (String) -> String,
+        verdictsByKey: [String: Verdict],
+        hiddenKeys: Set<String>,
+        protectedIDs: Set<String> = []
+    ) -> [String] {
+        struct Ranked {
+            let id: String
+            let originalIndex: Int
+            let strongScore: Double?
+        }
+        var kept: [Ranked] = []
+        kept.reserveCapacity(ids.count)
+        for (idx, id) in ids.enumerated() {
+            let key = keyForID(id)
+            if !protectedIDs.contains(id) {
+                if !key.isEmpty && hiddenKeys.contains(key) {
+                    continue
+                }
+                if let verdict = verdictsByKey[key], verdict.isOffTopic {
+                    continue
+                }
+            }
+            let strongScore: Double? = {
+                if case .strongMatch(let score) = verdictsByKey[key] { return score }
+                return nil
+            }()
+            kept.append(Ranked(id: id, originalIndex: idx, strongScore: strongScore))
+        }
+        kept.sort { lhs, rhs in
+            switch (lhs.strongScore, rhs.strongScore) {
+            case let (l?, r?):
+                // Quantize to fixed 5% score buckets so the comparator forms a strict weak ordering.
+                let lBucket = l.isFinite ? Int((l * 20.0).rounded()) : Int.min
+                let rBucket = r.isFinite ? Int((r * 20.0).rounded()) : Int.min
+                if lBucket != rBucket { return lBucket > rBucket }
+                return lhs.originalIndex < rhs.originalIndex
+            case (.some, .none):
+                return true
+            case (.none, .some):
+                return false
+            case (.none, .none):
+                return lhs.originalIndex < rhs.originalIndex
+            }
+        }
+        return kept.map(\.id)
+    }
+}
+
+/// Ephemeral in-memory, on-device Apple Vision (`VNClassifyImageRequest`) relevance evaluator.
+/// Zero network traffic, $0 cost, and never persists Google photo bytes or derived verdicts to disk.
+@MainActor
+final class LivePlacePhotoRelevanceEvaluator: ObservableObject {
+    static let shared = LivePlacePhotoRelevanceEvaluator()
+    static let maxCacheEntries = 300
+    static let maxConcurrent = 2
+
+    @Published private(set) var revision: UInt64 = 0
+    @Published private(set) var offTopicRevision: UInt64 = 0
+
+    private let classifier: @Sendable (CGImage) async -> [(String, Float)]
+    private var verdictsByCacheKey: [String: LivePlacePhotoRelevanceScorer.Verdict] = [:]
+    private var insertionOrder: [String] = []
+    private var inFlightKeys: Set<String> = []
+    private var activeCount = 0
+
+    init(
+        classifier: @escaping @Sendable (CGImage) async -> [(String, Float)] = LivePlacePhotoRelevanceEvaluator.defaultVisionClassify
+    ) {
+        self.classifier = classifier
+    }
+
+    private static func cacheKey(photoKey: String, category: PlaceCategory) -> String {
+        "\(category.rawValue)|\(photoKey)"
+    }
+
+    func verdict(forPhotoKey photoKey: String, category: PlaceCategory) -> LivePlacePhotoRelevanceScorer.Verdict? {
+        guard !photoKey.isEmpty else { return nil }
+        return verdictsByCacheKey[Self.cacheKey(photoKey: photoKey, category: category)]
+    }
+
+    func isRejectedOffTopic(photoKey: String, category: PlaceCategory) -> Bool {
+        verdict(forPhotoKey: photoKey, category: category)?.isOffTopic ?? false
+    }
+
+    func verdictsSnapshot(for category: PlaceCategory) -> [String: LivePlacePhotoRelevanceScorer.Verdict] {
+        let prefix = "\(category.rawValue)|"
+        var result: [String: LivePlacePhotoRelevanceScorer.Verdict] = [:]
+        for (cacheKey, verdict) in verdictsByCacheKey where cacheKey.hasPrefix(prefix) {
+            let photoKey = String(cacheKey.dropFirst(prefix.count))
+            result[photoKey] = verdict
+        }
+        return result
+    }
+
+    func rejectedOffTopicKeys(for category: PlaceCategory) -> Set<String> {
+        let prefix = "\(category.rawValue)|"
+        var rejected = Set<String>()
+        for (cacheKey, verdict) in verdictsByCacheKey where verdict.isOffTopic && cacheKey.hasPrefix(prefix) {
+            rejected.insert(String(cacheKey.dropFirst(prefix.count)))
+        }
+        return rejected
+    }
+
+    func evaluateIfNeeded(image: UIImage, photoKey: String, category: PlaceCategory) {
+        guard !photoKey.isEmpty else { return }
+        let key = Self.cacheKey(photoKey: photoKey, category: category)
+        guard verdictsByCacheKey[key] == nil, !inFlightKeys.contains(key) else { return }
+        guard let cgImage = image.cgImage else { return }
+        inFlightKeys.insert(key)
+        let classify = self.classifier
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.inFlightKeys.remove(key) }
+            while self.activeCount >= Self.maxConcurrent {
+                do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            self.activeCount += 1
+            let observations = await Task.detached(priority: .utility) {
+                await classify(cgImage)
+            }.value
+            self.activeCount = max(0, self.activeCount - 1)
+            let verdict = LivePlacePhotoRelevanceScorer.evaluate(
+                observations: observations,
+                category: category
+            )
+            self.store(verdict: verdict, forCacheKey: key)
+        }
+    }
+
+    @discardableResult
+    func evaluateNow(image: UIImage, photoKey: String, category: PlaceCategory) async -> LivePlacePhotoRelevanceScorer.Verdict {
+        guard !photoKey.isEmpty, let cgImage = image.cgImage else { return .neutral }
+        let key = Self.cacheKey(photoKey: photoKey, category: category)
+        if let cached = verdictsByCacheKey[key] { return cached }
+        let observations = await classifier(cgImage)
+        let verdict = LivePlacePhotoRelevanceScorer.evaluate(observations: observations, category: category)
+        store(verdict: verdict, forCacheKey: key)
+        return verdict
+    }
+
+    func reset() {
+        verdictsByCacheKey.removeAll()
+        insertionOrder.removeAll()
+        inFlightKeys.removeAll()
+        revision &+= 1
+        offTopicRevision &+= 1
+    }
+
+    private func store(verdict: LivePlacePhotoRelevanceScorer.Verdict, forCacheKey key: String) {
+        if verdictsByCacheKey[key] == nil {
+            insertionOrder.append(key)
+        }
+        verdictsByCacheKey[key] = verdict
+        if insertionOrder.count > Self.maxCacheEntries {
+            let overflow = insertionOrder.count - Self.maxCacheEntries
+            let dropped = insertionOrder.prefix(overflow)
+            insertionOrder.removeFirst(overflow)
+            for item in dropped {
+                verdictsByCacheKey.removeValue(forKey: item)
+            }
+        }
+        // Only wake SwiftUI views when the verdict actually reorders or hides a photo.
+        if verdict != .neutral {
+            revision &+= 1
+            if verdict.isOffTopic {
+                offTopicRevision &+= 1
+            }
+        }
+    }
+
+    nonisolated static func defaultVisionClassify(_ cgImage: CGImage) async -> [(String, Float)] {
+        let request = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return []
+        }
+        guard let results = request.results else { return [] }
+        return results
+            .filter { $0.confidence >= 0.15 }
+            .prefix(20)
+            .map { ($0.identifier, $0.confidence) }
     }
 }
 #endif

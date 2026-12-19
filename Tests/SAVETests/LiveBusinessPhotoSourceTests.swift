@@ -1337,6 +1337,294 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
         XCTAssertNotNil(immediate)
         XCTAssertEqual(immediateAttempts, 1)
     }
+    func testHiddenPhotoStoreCanonicalIdentityAndPromotionAcrossGalleryAndSavedCover() throws {
+        let suiteName = "savvy.test.hiddenPhotos.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = LiveHiddenPlacePhotoStore(defaults: defaults)
+
+        let directPajama = try XCTUnwrap(URL(string: "https://places.googleapis.com/v1/places/ChIJZhenHaiWei/photos/PAJAMA_0/media?maxWidthPx=1200&key=SECRET"))
+        let proxiedPajama = try XCTUnwrap(URL(string: "https://save-backend-production.up.railway.app/v0/places/photo?ref=places%2FChIJZhenHaiWei%2Fphotos%2FPAJAMA_0&maxWidth=800"))
+        let fqdnUpperPajama = try XCTUnwrap(URL(string: "https://places.googleapis.com./V1/places/ChIJZhenHaiWei/photos/PAJAMA_0/MEDIA/?maxwidth=400"))
+        let directSashimi = try XCTUnwrap(URL(string: "https://places.googleapis.com/v1/places/ChIJZhenHaiWei/photos/SASHIMI_1/media?maxWidthPx=800"))
+
+        XCTAssertEqual(
+            LiveHiddenPlacePhotoStore.normalizedKey(for: directPajama),
+            LiveHiddenPlacePhotoStore.normalizedKey(for: proxiedPajama)
+        )
+        XCTAssertEqual(
+            LiveHiddenPlacePhotoStore.normalizedKey(for: directPajama),
+            LiveHiddenPlacePhotoStore.normalizedKey(for: fqdnUpperPajama)
+        )
+        // Legacy Google photo_reference, photoreference, and Railway proxy ref=legacy:<token> must unify.
+        let legacyDirect = try XCTUnwrap(URL(string: "https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photo_reference=LEG_TOK_123"))
+        let legacyAltSpelling = try XCTUnwrap(URL(string: "https://maps.googleapis.com/maps/api/place/photo?maxwidth=400&photoreference=LEG_TOK_123"))
+        let legacyProxied = try XCTUnwrap(URL(string: "https://save-backend-production.up.railway.app/v0/places/photo?ref=legacy%3ALEG_TOK_123&maxWidth=800"))
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: legacyDirect), "gref:LEG_TOK_123")
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: legacyAltSpelling), "gref:LEG_TOK_123")
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: legacyProxied), "gref:LEG_TOK_123")
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: "   "), "")
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: "https:///no-host"), "")
+
+        // Hide via Railway proxy URL -> direct Google URL & FQDN variant must also be hidden.
+        store.hide(url: proxiedPajama)
+        XCTAssertTrue(store.isHidden(url: directPajama))
+        XCTAssertTrue(store.isHidden(url: fqdnUpperPajama))
+        XCTAssertFalse(store.isHidden(url: directSashimi))
+
+        // Reload from UserDefaults -> persistence holds.
+        let reloaded = LiveHiddenPlacePhotoStore(defaults: defaults)
+        XCTAssertTrue(reloaded.isHidden(url: directPajama))
+
+        let place = fixture(photos: [directPajama.absoluteString, directSashimi.absoluteString])
+
+        // Saved card cover automatically skips hidden pajama photo and promotes sashimi photo.
+        let cover = LiveSavedPlaceCoverSource.resolveForSavedSurface(
+            place,
+            mapsPlatformAllowed: true,
+            excludedPhotoKeys: reloaded.hiddenKeys
+        )
+        XCTAssertEqual(cover, .googleBusiness(directSashimi))
+
+        // P2 #1 guard: when all non-Google business photos are hidden, fallback resolution must not re-select them.
+        let nonGoogleURL = try XCTUnwrap(URL(string: "https://images.example.invalid/only-business.jpg"))
+        let singleNonGooglePlace = fixture(photos: [nonGoogleURL.absoluteString])
+        let hiddenOnlyKey = Set([LiveHiddenPlacePhotoStore.normalizedKey(for: nonGoogleURL)])
+        XCTAssertEqual(
+            LiveBusinessPhotoSource.resolve(singleNonGooglePlace, excludedPhotoKeys: hiddenOnlyKey),
+            .unsupportedMetadata
+        )
+
+        // P2 #2 guard: failed sourceImageUrl is excluded from promoted hydrated candidates so replacement wins.
+        let failedSource = try XCTUnwrap(URL(string: "https://images.example.invalid/broken-source.jpg"))
+        let hydratedReplacement = try XCTUnwrap(URL(string: "https://images.example.invalid/hydrated-sashimi.jpg"))
+        let promoted = LiveSavedPlaceCover.promotedHydratedCandidateURL(
+            urls: [failedSource, hydratedReplacement],
+            excludedPhotoKeys: [],
+            failedSourceURL: failedSource,
+            verdictsByKey: [:]
+        )
+        XCTAssertEqual(promoted, hydratedReplacement)
+
+        // Map pin source selection skips excluded first business photo and selects second eligible photo.
+        let pinPhoto1 = try XCTUnwrap(URL(string: "https://upload.wikimedia.org/wikipedia/commons/pajama.jpg"))
+        let pinPhoto2 = try XCTUnwrap(URL(string: "https://upload.wikimedia.org/wikipedia/commons/sashimi.jpg"))
+        let multiPinPlace = fixture(photos: [pinPhoto1.absoluteString, pinPhoto2.absoluteString])
+        let excludedFirst = Set([LiveHiddenPlacePhotoStore.normalizedKey(for: pinPhoto1)])
+        XCTAssertEqual(
+            LiveMapPinPhotoSource.resolve(multiPinPlace, excludedPhotoKeys: excludedFirst),
+            .verifiedBusiness(pinPhoto2)
+        )
+
+        // Gallery pre-truncation exclusion allows 7th eligible photo into the 6-photo window when earlier ones are excluded.
+        let sevenPhotos = (0..<7).map { "https://upload.wikimedia.org/wikipedia/commons/photo_\($0).jpg" }
+        let sevenPlace = fixture(photos: sevenPhotos)
+        let excludedFirstTwo = Set(sevenPhotos.prefix(2).map { LiveHiddenPlacePhotoStore.normalizedKey(for: $0) })
+        let preFilteredGallery = LivePlaceDetailGallery.resolveItems(
+            for: sevenPlace,
+            hydrated: nil,
+            hiddenPhotoKeys: excludedFirstTwo
+        )
+        XCTAssertEqual(preFilteredGallery.count, 5)
+        XCTAssertTrue(preFilteredGallery.contains { $0.id == sevenPhotos[6] })
+
+        // Place Detail gallery skips hidden pajama photo across direct AND hydrated `.proxiedGoogle` paths.
+        let gallery = LivePlaceDetailGallery.resolveItems(
+            for: place,
+            hydrated: .proxiedGoogle(proxiedPajama),
+            allowsGooglePhotos: true,
+            platformAllowsGoogle: true,
+            hasDirectGoogleKey: true,
+            hiddenPhotoKeys: reloaded.hiddenKeys
+        )
+        XCTAssertEqual(gallery.count, 1)
+        XCTAssertEqual(gallery.first?.id, directSashimi.absoluteString)
+
+        // Counterexample guard: FIFO eviction respects maxEntries = 500.
+        for i in 0..<(LiveHiddenPlacePhotoStore.maxEntries + 35) {
+            store.hide(urlString: "https://example.com/photo-\(i).jpg")
+        }
+        XCTAssertEqual(store.hiddenKeys.count, LiveHiddenPlacePhotoStore.maxEntries)
+        XCTAssertFalse(store.isHidden(url: directPajama), "Oldest hidden key must evict FIFO past cap")
+        XCTAssertTrue(store.isHidden(urlString: "https://example.com/photo-\(LiveHiddenPlacePhotoStore.maxEntries + 34).jpg"))
+    }
+
+    func testVisionRelevanceScorerFiltersPajamaStallAndPromotesSashimiPlus200SeedOverlordInvariants() async throws {
+        // Real-world regression: 真海味生魚片專門店 (Photo #0 pajama stall, Photo #1 sashimi, Photo #2 interior)
+        let pajamaVerdict = LivePlacePhotoRelevanceScorer.evaluate(
+            observations: [("clothing", 0.74), ("apparel", 0.62), ("textile", 0.41)],
+            category: .food
+        )
+        XCTAssertTrue(pajamaVerdict.isOffTopic, "Apparel/pajama rack on food venue must be rejected")
+
+        let sashimiVerdict = LivePlacePhotoRelevanceScorer.evaluate(
+            observations: [("sushi", 0.89), ("seafood", 0.82), ("food", 0.78)],
+            category: .food
+        )
+        guard case .strongMatch(let sashimiScore) = sashimiVerdict, sashimiScore >= 0.85 else {
+            return XCTFail("Expected strongMatch for sashimi photo, got \(sashimiVerdict)")
+        }
+
+        let interiorVerdict = LivePlacePhotoRelevanceScorer.evaluate(
+            observations: [("interior", 0.55), ("wall", 0.35)],
+            category: .food
+        )
+        XCTAssertEqual(interiorVerdict, .neutral)
+
+        // Ordering: pajama dropped, sashimi promoted ahead of neutral interior, bundled protected.
+        let ordered = LivePlacePhotoRelevanceScorer.orderedVisibleIDs(
+            ids: ["pajama", "interior", "sashimi", "bundled:hero"],
+            keyForID: { $0 },
+            verdictsByKey: [
+                "pajama": pajamaVerdict,
+                "interior": interiorVerdict,
+                "sashimi": sashimiVerdict,
+                "bundled:hero": .offTopic(score: 0.99, reason: "simulated")
+            ],
+            hiddenKeys: [],
+            protectedIDs: ["bundled:hero"]
+        )
+        XCTAssertEqual(ordered, ["sashimi", "interior", "bundled:hero"])
+
+        // Strict weak ordering check: [0.70, 0.74, 0.78] must rank 0.78 first without cycle.
+        let bucketOrdered = LivePlacePhotoRelevanceScorer.orderedVisibleIDs(
+            ids: ["s70", "s74", "s78"],
+            keyForID: { $0 },
+            verdictsByKey: [
+                "s70": .strongMatch(score: 0.70),
+                "s74": .strongMatch(score: 0.74),
+                "s78": .strongMatch(score: 0.78)
+            ],
+            hiddenKeys: []
+        )
+        XCTAssertEqual(bucketOrdered, ["s78", "s74", "s70"])
+
+        // Overlord Grief + 200-seed property invariant sweep.
+        var rng: UInt64 = 0x5A77_2601_CAFE_BEEF
+        func nextRand() -> UInt64 {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return rng
+        }
+        func randFloat() -> Float {
+            Float(nextRand() % 1000) / 1000.0
+        }
+        let foodLabels = ["food", "sushi", "ramen", "coffee", "dessert", "beverage", "restaurant"]
+        let apparelLabels = ["clothing", "apparel", "shirt", "dress", "pajama", "shoe", "clothing_rack"]
+        let roadLabels = ["car", "parking_lot", "asphalt", "highway", "license_plate"]
+        let clutterLabels = ["receipt", "screenshot", "qr_code", "barcode"]
+        let categories = PlaceCategory.allCases
+
+        for seed in 0..<200 {
+            let category = categories[seed % categories.count]
+
+            // Invariant 1: Food/drink signal >= 0.22 on food/cafe/bar NEVER rejects as offTopic even with apparel/car noise.
+            if [.food, .cafe, .bar].contains(category) {
+                let protectedFood = LivePlacePhotoRelevanceScorer.evaluate(
+                    observations: [
+                        (foodLabels[seed % foodLabels.count], 0.22 + randFloat() * 0.78),
+                        (apparelLabels[seed % apparelLabels.count], 0.95),
+                        (roadLabels[seed % roadLabels.count], 0.95),
+                        ("nan_noise", Float.nan),
+                        ("inf_noise", Float.infinity),
+                        ("neg_noise", -0.9)
+                    ],
+                    category: category
+                )
+                XCTAssertFalse(protectedFood.isOffTopic, "Seed \(seed): food signal >=0.22 must never be rejected on \(category)")
+            }
+
+            // Invariant 2: Shopping venues NEVER reject clothing/apparel.
+            let shoppingApparel = LivePlacePhotoRelevanceScorer.evaluate(
+                observations: [
+                    (apparelLabels[seed % apparelLabels.count], 0.5 + randFloat() * 0.5),
+                    ("clothing", 0.92)
+                ],
+                category: .shopping
+            )
+            XCTAssertFalse(shoppingApparel.isOffTopic, "Seed \(seed): shopping must never reject apparel")
+
+            // Invariant 3: Attractions/activities NEVER reject roads/vehicles/buildings.
+            let attractionStreet = LivePlacePhotoRelevanceScorer.evaluate(
+                observations: [
+                    (roadLabels[seed % roadLabels.count], 0.95),
+                    ("building", 0.80)
+                ],
+                category: .attraction
+            )
+            XCTAssertFalse(attractionStreet.isOffTopic, "Seed \(seed): attraction must never reject street/vehicle scenes")
+
+            // Invariant 4: Receipt/screenshot/QR clutter >= 0.70 with no venue signal rejects cleanly.
+            let pureClutter = LivePlacePhotoRelevanceScorer.evaluate(
+                observations: [(clutterLabels[seed % clutterLabels.count], 0.75 + randFloat() * 0.25)],
+                category: category
+            )
+            XCTAssertTrue(pureClutter.isOffTopic, "Seed \(seed): pure clutter must reject on \(category)")
+        }
+
+        // Async evaluator: neutral does NOT bump revision; offTopic DOES bump revision; cache deduplicates.
+        final class AtomicCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func next() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                value += 1
+                return value
+            }
+            var current: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+        let classifyCalls = AtomicCounter()
+        let evaluator = LivePlacePhotoRelevanceEvaluator { _ in
+            let call = classifyCalls.next()
+            return call == 1 ? [("wall", 0.40)] : [("clothing", 0.80), ("apparel", 0.70)]
+        }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
+        let stubImage = renderer.image { ctx in
+            UIColor.gray.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let rev0 = evaluator.revision
+        let v1 = await evaluator.evaluateNow(image: stubImage, photoKey: "k-neutral", category: .food)
+        XCTAssertEqual(v1, .neutral)
+        XCTAssertEqual(evaluator.revision, rev0, "Neutral verdict must not trigger unnecessary SwiftUI re-render")
+        _ = await evaluator.evaluateNow(image: stubImage, photoKey: "k-neutral", category: .food)
+        XCTAssertEqual(classifyCalls.current, 1, "Cached verdict must not re-run classifier")
+
+        let v2 = await evaluator.evaluateNow(image: stubImage, photoKey: "k-pajama", category: .food)
+        XCTAssertTrue(v2.isOffTopic)
+        XCTAssertEqual(evaluator.revision, rev0 + 1, "Actionable offTopic verdict must bump revision")
+
+        // 100x Hot-path throughput benchmark: 200 places x 6 photos = 1,200 evaluations + sort.
+        let sampleObs: [(String, Float)] = [
+            ("sushi", 0.86), ("seafood", 0.79), ("plate", 0.60), ("tableware", 0.44), ("interior", 0.25)
+        ]
+        let ids = ["p0", "p1", "p2", "p3", "p4", "p5"]
+        let start = CFAbsoluteTimeGetCurrent()
+        var acc = 0
+        for i in 0..<200 {
+            var verdicts: [String: LivePlacePhotoRelevanceScorer.Verdict] = [:]
+            for (j, id) in ids.enumerated() {
+                let obs = j == 0 ? [("clothing", Float(0.75)), ("apparel", Float(0.65))] : sampleObs
+                let key = LiveHiddenPlacePhotoStore.normalizedKey(for: "https://places.googleapis.com/v1/places/P\(i)/photos/\(id)/media?maxWidthPx=800")
+                verdicts[key] = LivePlacePhotoRelevanceScorer.evaluate(observations: obs, category: .food)
+            }
+            let out = LivePlacePhotoRelevanceScorer.orderedVisibleIDs(
+                ids: ids,
+                keyForID: { LiveHiddenPlacePhotoStore.normalizedKey(for: "https://places.googleapis.com/v1/places/P\(i)/photos/\($0)/media?maxWidthPx=800") },
+                verdictsByKey: verdicts,
+                hiddenKeys: []
+            )
+            acc += out.count
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        print(String(format: "[100x-photo-bench] 200 places x 6 photos (1200 evals + key norm + sort): %.2f ms (acc=%d)", elapsedMs, acc))
+        XCTAssertEqual(acc, 1000)
+        XCTAssertLessThan(elapsedMs, 50.0, "Photo hygiene hot path must stay well under 50ms for 1200 photos")
+    }
 }
 #endif
 

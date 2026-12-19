@@ -45,6 +45,8 @@ struct LiveInteractiveMapSurface: View {
     let showsQuickScopeFilter: Bool
     let quickScopeBottomInset: CGFloat?
     @StateObject private var pinImageStore = LiveMapPinImageStore()
+    @ObservedObject private var hiddenPhotos = LiveHiddenPlacePhotoStore.shared
+    @ObservedObject private var photoRelevance = LivePlacePhotoRelevanceEvaluator.shared
 
     static func renderableGroupID(group: LiveExplorePinGroup, epoch: Int, visualVersion: Int) -> String {
         let members = group.pins.map(\.id).sorted().joined(separator: ",")
@@ -439,7 +441,7 @@ struct LiveInteractiveMapSurface: View {
             now: now
         )
         let prefetchState = Self.shouldPrefetchPinImages(activePinID: activePinID) ? "ready" : "paused"
-        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(quickScope.rawValue):\(consensusRevision):\(publicCoverURLByPlaceID.count):"
+        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(quickScope.rawValue):\(consensusRevision):\(hiddenPhotos.revision):\(photoRelevance.offTopicRevision):\(publicCoverURLByPlaceID.count):"
             + viewportPrefetchPins.map(\.id).joined(separator: "|")
         let hotPlaceIDs: Set<String> = visibleHeatZones.reduce(into: Set<String>()) { $0.formUnion($1.hotPlaceIDs) }
         let showPinHeatBadge = !visibleHeatZones.isEmpty && !showHeatOverlay
@@ -572,7 +574,7 @@ struct LiveInteractiveMapSurface: View {
             invalidateInteraction()
             pinImageStore.reset()
         }
-        .onChange(of: sessionGeneration) { _, _ in
+        .onChange(of: "\(sessionGeneration):\(hiddenPhotos.revision):\(photoRelevance.offTopicRevision)") { _, _ in
             invalidateInteraction()
             pinImageStore.reset()
         }
@@ -1307,10 +1309,9 @@ private struct LiveInteractivePinButton: View {
     }
 
     /// Plan 1 Apple MapKit legal photo pin (100% Google G6 compliant, prefetched at Map viewport level):
-    /// 1) Verified non-Google business photo / hydrated AMap photo
+    /// 1) Verified non-Google business photo / canonical cover / hydrated AMap photo
     /// 2) User's saved post/social cover (`sourceImageUrl`, distinct rounded-square + `link` badge)
-    /// 3) Native Apple `MKLookAroundSnapshotter` storefront thumbnail (non-Mainland)
-    /// 4) Sleek `30×30pt` (`42×42pt` active) `#111111` monochrome category circle.
+    /// 3) Sleek `30×30pt` (`42×42pt` active) `#111111` monochrome category circle (Apple Look Around disabled).
     private var smartPinCircle: some View {
         LiveMapPinPhoto(
             category: pin.place.category,

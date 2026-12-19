@@ -53,7 +53,8 @@ struct LivePlaceDetail: View {
     @State private var failedSourceImageURL: URL?
     @State private var fallbackHydrationGeneration = 0
     @State private var didTriggerBusinessPhotoFallback = false
-    @State private var lookAroundFallbackImage: UIImage?
+    @ObservedObject private var hiddenPhotos = LiveHiddenPlacePhotoStore.shared
+    @ObservedObject private var photoRelevance = LivePlacePhotoRelevanceEvaluator.shared
     @State private var galleryWidth: CGFloat = GooglePlacesPhotoSourceMarkMetrics.typicalContainerWidth
     @State private var resolvedShareURL: URL?
 
@@ -111,7 +112,6 @@ struct LivePlaceDetail: View {
                 failedSourceImageURL = nil
                 fallbackHydrationGeneration = 0
                 didTriggerBusinessPhotoFallback = false
-                lookAroundFallbackImage = nil
             }
             .onChange(of: pin.place.status) { _, nextStatus in
                 currentStatus = nextStatus
@@ -1154,15 +1154,28 @@ struct LivePlaceDetail: View {
         .accessibilityIdentifier("live.place.directions")
     }
 
+    private var excludedPhotoKeys: Set<String> {
+        let _ = hiddenPhotos.revision
+        let _ = photoRelevance.revision
+        return hiddenPhotos.hiddenKeys.union(
+            photoRelevance.rejectedOffTopicKeys(for: pin.place.category)
+        )
+    }
+
     // Saved and its map detail choose the same cover. Private source imagery is
     // never copied into business metadata or exposed on a public map pin.
     private var displayedPhoto: LiveSavedPlaceCoverSource {
-        if pin.origin != .shared { return LiveSavedPlaceCoverSource.resolve(pin.place) }
-        let business = LiveBusinessPhotoSource.resolve(pin.place)
+        let excluded = excludedPhotoKeys
+        if pin.origin != .shared {
+            return LiveSavedPlaceCoverSource.resolve(pin.place, excludedPhotoKeys: excluded)
+        }
+        let business = LiveBusinessPhotoSource.resolve(pin.place, excludedPhotoKeys: excluded)
         return business.hasPhoto ? .business(business) : .missing
     }
 
     private var galleryItems: [LivePlaceDetailGallery.PhotoItem] {
+        let _ = hiddenPhotos.revision
+        let _ = photoRelevance.revision
         let cachedSet = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: pin.place)
         let cachedExtras = LivePlaceDetailGallery.extraPhotoInputs(from: cachedSet.urls)
         let combinedExtras = hydratedExtraPhotos + cachedExtras
@@ -1185,7 +1198,8 @@ struct LivePlaceDetail: View {
             hydrated: hydratedCover,
             extraPhotoURLs: combinedExtras,
             publicCoverURLs: publicCovers,
-            includeSavedSourceCover: shouldIncludeSourceCover
+            includeSavedSourceCover: shouldIncludeSourceCover,
+            hiddenPhotoKeys: excludedPhotoKeys
         )
     }
 
@@ -1196,8 +1210,24 @@ struct LivePlaceDetail: View {
             in: effectiveWidth,
             dynamicType: dynamicTypeSize
         )
-        let visibleItems = (canRenderGoogle ? items : items.filter { !$0.requiresGoogleAttribution })
+        let eligibleItems = (canRenderGoogle ? items : items.filter { !$0.requiresGoogleAttribution })
             .filter { !failedPhotoItemIDs.contains($0.id) }
+        let itemsByID = Dictionary(uniqueKeysWithValues: eligibleItems.map { ($0.id, $0) })
+        let protectedIDs = Set(eligibleItems.compactMap { item -> String? in
+            if case .bundled = item.kind { return item.id }
+            return nil
+        })
+        let orderedIDs = LivePlacePhotoRelevanceScorer.orderedVisibleIDs(
+            ids: eligibleItems.map(\.id),
+            keyForID: { id in
+                guard let item = itemsByID[id] else { return "" }
+                return Self.normalizedPhotoKey(for: item)
+            },
+            verdictsByKey: photoRelevance.verdictsSnapshot(for: pin.place.category),
+            hiddenKeys: hiddenPhotos.hiddenKeys,
+            protectedIDs: protectedIDs
+        )
+        let visibleItems = orderedIDs.compactMap { itemsByID[$0] }
         let hasGooglePhotos = visibleItems.contains(where: \.requiresGoogleAttribution)
 
         VStack(alignment: .leading, spacing: 6) {
@@ -1230,12 +1260,23 @@ struct LivePlaceDetail: View {
                 } else if case .bundled(let photo) = first.kind, let source = photo.original {
                     Link(photo.credit, destination: source).font(.caption).foregroundStyle(EditsPalette.muted)
                 }
-            } else if case .savedSource(let url) = displayedPhoto, failedSourceImageURL != url {
+            } else if case .savedSource(let url) = displayedPhoto,
+                      failedSourceImageURL != url,
+                      !excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url)) {
                 VStack(alignment: .leading, spacing: 6) {
                     CachedAsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let image):
                             image.resizable().scaledToFill()
+                                .onAppear {
+                                    if let uiImage = CachedImageStore.shared.image(for: url) {
+                                        photoRelevance.evaluateIfNeeded(
+                                            image: uiImage,
+                                            photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: url),
+                                            category: pin.place.category
+                                        )
+                                    }
+                                }
                         case .failure:
                             galleryPlaceholder.onAppear {
                                 if failedSourceImageURL != url {
@@ -1249,6 +1290,12 @@ struct LivePlaceDetail: View {
                     .frame(maxWidth: .infinity).frame(height: 196).clipped()
                     .background(EditsPalette.searchField)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        hidePhotoMenuButton(for: url)
+                    }
+                    .contextMenu {
+                        hidePhotoMenuAction(for: url)
+                    }
                     Label(copy("Saved source image", "收藏來源圖片", "收藏来源图片", "保存した元画像", "저장한 출처 이미지"), systemImage: "link")
                         .font(.caption).foregroundStyle(EditsPalette.muted)
                         .accessibilityIdentifier("live.place.sourcePhotoLabel")
@@ -1262,12 +1309,24 @@ struct LivePlaceDetail: View {
                         .font(.caption).foregroundStyle(EditsPalette.muted)
                         .accessibilityIdentifier("live.place.sourcePhotoLabel")
                 }
-            } else if case .source(.savedSource(let url)) = hydratedCover, pin.origin != .shared, failedSourceImageURL != url {
+            } else if case .source(.savedSource(let url)) = hydratedCover,
+                      pin.origin != .shared,
+                      failedSourceImageURL != url,
+                      !excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url)) {
                 VStack(alignment: .leading, spacing: 6) {
                     CachedAsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let image):
                             image.resizable().scaledToFill()
+                                .onAppear {
+                                    if let uiImage = CachedImageStore.shared.image(for: url) {
+                                        photoRelevance.evaluateIfNeeded(
+                                            image: uiImage,
+                                            photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: url),
+                                            category: pin.place.category
+                                        )
+                                    }
+                                }
                         case .failure:
                             galleryPlaceholder.onAppear {
                                 if failedSourceImageURL != url {
@@ -1281,6 +1340,12 @@ struct LivePlaceDetail: View {
                     .frame(maxWidth: .infinity).frame(height: 196).clipped()
                     .background(EditsPalette.searchField)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        hidePhotoMenuButton(for: url)
+                    }
+                    .contextMenu {
+                        hidePhotoMenuAction(for: url)
+                    }
                     Label(copy("Saved source image", "收藏來源圖片", "收藏来源图片", "保存した元画像", "저장한 출처 이미지"), systemImage: "link")
                         .font(.caption).foregroundStyle(EditsPalette.muted)
                         .accessibilityIdentifier("live.place.sourcePhotoLabel")
@@ -1306,15 +1371,6 @@ struct LivePlaceDetail: View {
                             .font(.caption).foregroundStyle(EditsPalette.muted)
                     }
                 }.accessibilityIdentifier("live.place.businessPhoto")
-            } else if let lookAroundImage = lookAroundFallbackImage {
-                VStack(alignment: .leading, spacing: 6) {
-                    Image(uiImage: lookAroundImage).resizable().scaledToFill()
-                        .frame(maxWidth: .infinity).frame(height: 196).clipped()
-                        .background(EditsPalette.searchField)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    Label(copy("Apple Look Around", "Apple 環視街景", "Apple 环视街景", "Apple Look Around", "Apple 둘러보기"), systemImage: "binoculars")
-                        .font(.caption).foregroundStyle(EditsPalette.muted)
-                }
             } else if isHydratingCover || websitePhoto.isLoading {
                 // Fixed 196pt Reduce-Motion-safe monochrome skeleton prevents vertical layout shift.
                 LivePlacePhotoSkeletonView(reduceMotion: reduceMotion)
@@ -1339,7 +1395,6 @@ struct LivePlaceDetail: View {
             failedSourceImageURL = nil
             fallbackHydrationGeneration = 0
             didTriggerBusinessPhotoFallback = false
-            lookAroundFallbackImage = nil
             let initialSet = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: pin.place)
             hydratedExtraPhotos = LivePlaceDetailGallery.extraPhotoInputs(from: initialSet.urls)
             hydratedCover = LiveSavedPlacePhotoHydrator.shared.cachedCover(for: pin.place.id)
@@ -1363,8 +1418,6 @@ struct LivePlaceDetail: View {
             hydratedExtraPhotos = LivePlaceDetailGallery.extraPhotoInputs(from: updatedSet.urls)
             hydratedCover = LiveSavedPlacePhotoHydrator.shared.cachedCover(for: pin.place.id)
             isHydratingCover = false
-
-            await loadLookAroundFallbackIfNeeded()
         }
         .task(id: "\(failedSourceImageURL?.absoluteString ?? "")#\(fallbackHydrationGeneration)") {
             guard failedSourceImageURL != nil || fallbackHydrationGeneration > 0 else { return }
@@ -1384,8 +1437,6 @@ struct LivePlaceDetail: View {
                     generation: sessionGeneration
                 )
             }
-            guard !Task.isCancelled else { return }
-            await loadLookAroundFallbackIfNeeded()
         }
     }
 
@@ -1405,43 +1456,59 @@ struct LivePlaceDetail: View {
         }
     }
 
-    private func loadLookAroundFallbackIfNeeded() async {
-        let visibleGallery = galleryItems.filter { !failedPhotoItemIDs.contains($0.id) }
-        let hasSavedSourceOrPreviewVisual: Bool = {
-            guard pin.origin != .shared else { return false }
-            switch displayedPhoto {
-            case .savedSource(let url):
-                return failedSourceImageURL != url
-            case .postPreview:
-                return true
-            default:
-                return false
-            }
-        }()
-        let hasHydratedNonGalleryVisual: Bool = {
-            guard pin.origin != .shared else { return false }
-            switch hydratedCover {
-            case .source(.savedSource(let url)):
-                return failedSourceImageURL != url
-            case .socialImage:
-                return true
-            default:
-                return false
-            }
-        }()
-        let stillNoVisual = visibleGallery.isEmpty
-            && !hasSavedSourceOrPreviewVisual
-            && !hasHydratedNonGalleryVisual
-            && websitePhoto.image == nil
-            && lookAroundFallbackImage == nil
-        guard stillNoVisual, LiveMapPinPhotoSource.isLookAroundEligible(pin.place) else { return }
-        let snapshot = await LiveMapLookAroundCache.shared.snapshot(for: pin.place.mapKitCoordinate)
-        guard !Task.isCancelled else { return }
-        lookAroundFallbackImage = snapshot
+    private static func normalizedPhotoKey(for item: LivePlaceDetailGallery.PhotoItem) -> String {
+        switch item.kind {
+        case .bundled:
+            return ""
+        case .remote(let url), .proxied(let url):
+            return LiveHiddenPlacePhotoStore.normalizedKey(for: url)
+        }
+    }
+
+    @ViewBuilder
+    private func hidePhotoMenuAction(for url: URL) -> some View {
+        Button(role: .destructive) {
+            SaveHaptics.tap()
+            hiddenPhotos.hide(url: url)
+        } label: {
+            Label(
+                copy(
+                    "Hide irrelevant photo",
+                    "隱藏這張不相關圖片",
+                    "隐藏这张不相关图片",
+                    "関係のない写真を非表示",
+                    "관련 없는 사진 숨기기"
+                ),
+                systemImage: "eye.slash"
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func hidePhotoMenuButton(for url: URL) -> some View {
+        Menu {
+            hidePhotoMenuAction(for: url)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Color.white)
+                .frame(width: 28, height: 28)
+                .background(Color.black.opacity(0.48), in: Circle())
+                .padding(8)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(copy("Photo options", "照片選項", "照片选项", "写真オプション", "사진 옵션"))
+        .accessibilityIdentifier("live.place.photoMenu")
     }
 
     @ViewBuilder
     private func galleryCard(for item: LivePlaceDetailGallery.PhotoItem, width: CGFloat?, height: CGFloat) -> some View {
+        let hideableURL: URL? = {
+            switch item.kind {
+            case .bundled: return nil
+            case .remote(let url), .proxied(let url): return url
+            }
+        }()
         Group {
             switch item.kind {
             case .bundled(let photo):
@@ -1455,6 +1522,15 @@ struct LivePlaceDetail: View {
                     switch phase {
                     case .success(let image):
                         image.resizable().scaledToFill()
+                            .onAppear {
+                                if let uiImage = CachedImageStore.shared.image(for: url) {
+                                    photoRelevance.evaluateIfNeeded(
+                                        image: uiImage,
+                                        photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: url),
+                                        category: pin.place.category
+                                    )
+                                }
+                            }
                     case .failure:
                         if let proxied = LivePlaceDetailGallery.proxyFallbackURL(for: item) {
                             LiveAuthenticatedPhotoView(
@@ -1463,6 +1539,13 @@ struct LivePlaceDetail: View {
                                 accessibilityLabelText: copy("Place photo", "地點照片", "地点照片", "場所の写真", "장소 사진"),
                                 onFailure: {
                                     recordFailedGalleryItem(item, failedURL: url)
+                                },
+                                onImageLoaded: { uiImage in
+                                    photoRelevance.evaluateIfNeeded(
+                                        image: uiImage,
+                                        photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: proxied),
+                                        category: pin.place.category
+                                    )
                                 }
                             )
                         } else {
@@ -1481,6 +1564,13 @@ struct LivePlaceDetail: View {
                     accessibilityLabelText: copy("Place photo", "地點照片", "地点照片", "場所の写真", "장소 사진"),
                     onFailure: {
                         recordFailedGalleryItem(item, failedURL: url)
+                    },
+                    onImageLoaded: { uiImage in
+                        photoRelevance.evaluateIfNeeded(
+                            image: uiImage,
+                            photoKey: LiveHiddenPlacePhotoStore.normalizedKey(for: url),
+                            category: pin.place.category
+                        )
                     }
                 )
             }
@@ -1490,6 +1580,16 @@ struct LivePlaceDetail: View {
         .clipped()
         .background(EditsPalette.searchField)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            if let hideableURL {
+                hidePhotoMenuButton(for: hideableURL)
+            }
+        }
+        .contextMenu {
+            if let hideableURL {
+                hidePhotoMenuAction(for: hideableURL)
+            }
+        }
     }
 
     private var galleryPlaceholder: some View {
@@ -2912,7 +3012,7 @@ enum LivePlaceDetailGallery {
     static let maxGalleryPhotos = 6
 
     /// Returns `true` when all visible gallery items have failed to load and
-    /// fallback hydration (replacement photo / website / Apple Look Around) has
+    /// fallback hydration (replacement photo / website image) has
     /// not yet been attempted in this detail presentation.
     static func shouldTriggerFallbackHydration(
         items: [PhotoItem],
@@ -2998,7 +3098,8 @@ enum LivePlaceDetailGallery {
         allowsGooglePhotos: Bool? = nil,
         platformAllowsGoogle: Bool = GoogleMapsPlatformAvailability.isAllowed(),
         hasDirectGoogleKey: Bool? = nil,
-        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL
+        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL,
+        hiddenPhotoKeys: Set<String> = []
     ) -> [PhotoItem] {
         let effectiveAllowsGooglePhotos = allowsGooglePhotos ?? allowsGoogleBusinessPhotos(
             for: place,
@@ -3009,11 +3110,16 @@ enum LivePlaceDetailGallery {
         var paidGoogleItems: [PhotoItem] = []
         var seen = Set<String>()
 
+        func isHiddenURL(_ url: URL) -> Bool {
+            !hiddenPhotoKeys.isEmpty && hiddenPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url))
+        }
+
         func isValidHTTPS(_ url: URL) -> Bool {
             url.scheme?.lowercased() == "https"
                 && (url.host?.isEmpty == false)
                 && url.user == nil
                 && url.password == nil
+                && !isHiddenURL(url)
         }
 
         func appendFree(_ item: PhotoItem) {
@@ -3027,7 +3133,7 @@ enum LivePlaceDetailGallery {
         }
 
         func appendDirectOrProxiedGoogle(_ url: URL) {
-            guard effectiveAllowsGooglePhotos else { return }
+            guard effectiveAllowsGooglePhotos, !isHiddenURL(url) else { return }
             let canDirect = allowDirectGoogle && (hasDirectGoogleKey ?? (GooglePlacesService.shared.authorizedPhotoRequest(for: url) != nil))
             if canDirect {
                 appendPaidGoogle(PhotoItem(id: url.absoluteString, kind: .remote(url), requiresGoogleAttribution: true))
@@ -3110,7 +3216,7 @@ enum LivePlaceDetailGallery {
             case .source(.googleBusiness(let url)):
                 appendDirectOrProxiedGoogle(url)
             case .proxiedGoogle(let url):
-                if effectiveAllowsGooglePhotos {
+                if effectiveAllowsGooglePhotos, !isHiddenURL(url) {
                     appendPaidGoogle(PhotoItem(id: url.absoluteString, kind: .proxied(url), requiresGoogleAttribution: true))
                 }
             case .source(.business(.bundled)), .source(.savedSource), .socialImage, .source(.postPreview), .source(.missing), .source(.business), .missing:

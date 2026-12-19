@@ -887,11 +887,11 @@ final class LivePlanningSurfaceTests: XCTestCase {
     }
 
     func testBuild243MonetizationTiersDailyAILimitAndRailwayGoogleMapsListImport() async throws {
-        // 1. Authoritative Day-1 Free Tier boundaries (15 places + 10 AI/day)
-        XCTAssertEqual(SAVEProAccessPolicy.freeSavedPlaceLimit, 15)
+        // 1. Authoritative Day-1 Free Tier boundaries (50 places + 10 AI/day)
+        XCTAssertEqual(SAVEProAccessPolicy.freeSavedPlaceLimit, 50)
         XCTAssertEqual(SAVEProAccessPolicy.freeDailyAILimit, 10)
-        XCTAssertEqual(SavvyClipPolicyConfig.default.freeSavedPlaceLimit, 15)
-        XCTAssertEqual(ClipListSaveCounts.freeLimit, 15)
+        XCTAssertEqual(SavvyClipPolicyConfig.default.freeSavedPlaceLimit, 50)
+        XCTAssertEqual(ClipListSaveCounts.freeLimit, 50)
 
         // 2. HTTP 429 daily_ai_limit_reached detection
         let limitBody = #"{"code":"daily_ai_limit_reached","error":"Daily free Savvy AI limit reached (10/day).","limit":10,"used":10,"resetAt":"2026-12-07T00:00:00.000Z"}"#

@@ -4960,15 +4960,29 @@ final class LivePlanningSurfaceTests: XCTestCase {
         actor FetchGate {
             var calls = 0
             private var firstContinuation: CheckedContinuation<SupabaseService.SaveReferralSummary, Error>?
+            private var firstRegisteredWaiter: CheckedContinuation<Void, Never>?
 
             func fetch() async throws -> SupabaseService.SaveReferralSummary {
                 calls += 1
                 if calls == 1 {
                     return try await withCheckedThrowingContinuation { cont in
                         firstContinuation = cont
+                        firstRegisteredWaiter?.resume()
+                        firstRegisteredWaiter = nil
                     }
                 }
                 return LivePlanningSurfaceTests.makeReferralSummary(code: "SAVVY-BBBB02", credited: 2)
+            }
+
+            func waitUntilFirstRegistered() async {
+                if firstContinuation != nil { return }
+                await withCheckedContinuation { waiter in
+                    if firstContinuation != nil {
+                        waiter.resume()
+                    } else {
+                        firstRegisteredWaiter = waiter
+                    }
+                }
             }
 
             func resolveFirst(with summary: SupabaseService.SaveReferralSummary) {
@@ -4985,7 +4999,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
         )
         raceController.resetForSession(userID: "acct-A")
         let slowLoadA = Task { await raceController.loadSummary(language: .traditionalChinese) }
-        await Task.yield()
+        await fetchGate.waitUntilFirstRegistered()
         XCTAssertTrue(raceController.isLoading)
 
         raceController.resetForSession(userID: "acct-B")
@@ -5001,11 +5015,25 @@ final class LivePlanningSurfaceTests: XCTestCase {
         actor RedeemGate {
             var receivedCodes: [String] = []
             private var pending: CheckedContinuation<SupabaseService.SaveReferralSummary, Error>?
+            private var registeredWaiter: CheckedContinuation<Void, Never>?
 
             func redeem(_ code: String) async throws -> SupabaseService.SaveReferralSummary {
                 receivedCodes.append(code)
                 return try await withCheckedThrowingContinuation { cont in
                     pending = cont
+                    registeredWaiter?.resume()
+                    registeredWaiter = nil
+                }
+            }
+
+            func waitUntilRegistered() async {
+                if pending != nil { return }
+                await withCheckedContinuation { waiter in
+                    if pending != nil {
+                        waiter.resume()
+                    } else {
+                        registeredWaiter = waiter
+                    }
                 }
             }
 
@@ -5023,7 +5051,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
         redeemRaceController.resetForSession(userID: "acct-A")
         redeemRaceController.codeInput = "  savvy-ab12cd \n"
         let inFlightRedeem = Task { await redeemRaceController.redeem(language: .traditionalChinese) }
-        await Task.yield()
+        await redeemGate.waitUntilRegistered()
         XCTAssertTrue(redeemRaceController.isRedeeming)
 
         await redeemRaceController.redeem(language: .traditionalChinese)

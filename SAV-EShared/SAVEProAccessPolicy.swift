@@ -9,21 +9,21 @@ import Foundation
 ///
 /// Launch posture: Day-1 purchasing enabled (`purchasingIsAvailable = true`),
 /// cold-launch paywall off (`showsAutomaticLaunchPaywall = false`), free tier
-/// capped at 15 confirmed Map Stamps + 10 daily Savvy AI assists.
+/// capped at 50 confirmed Map Stamps + 10 daily Savvy AI assists.
 enum SAVEProAccessPolicy {
     /// No paywall may present automatically at launch, ever.
     nonisolated static let showsAutomaticLaunchPaywall = false
 
-    /// Free: 15 places. Pro (`SaveProTier.pro` from the existing entitlement
-    /// check) is unlimited. Existing accounts already over 15 keep every
+    /// Free: 50 places. Pro (`SaveProTier.pro` from the existing entitlement
+    /// check) is unlimited. Existing accounts already over 50 keep every
     /// confirmed Map Stamp; only new saves are gated.
-    nonisolated static let freeSavedPlaceLimit = 15
+    nonisolated static let freeSavedPlaceLimit = 50
 
     /// Free: 10 Savvy AI requests/day (shared across AI chat & Screenshot-as-Prompt).
     /// Pro (`SaveProTier.pro`) is unlimited (still protected by per-minute abuse limits).
     nonisolated static let freeDailyAILimit = 10
 
-    /// The first Map Stamp does not require purchase. Free: 15 places.
+    /// The first Map Stamp does not require purchase. Free: 50 places.
     nonisolated static let firstMapStampRequiresPurchase = false
 
     /// Capture, Review, the private map, notebooks, search, deterministic
@@ -150,7 +150,7 @@ nonisolated enum SavePlaceLimitDecision: Equatable, Sendable {
     case overFreeLimit
 }
 
-/// The 16th free save is not dropped. Callers park it in the Review inbox
+/// The 51st free save is not dropped. Callers park it in the Review inbox
 /// (the existing Unplaced queue) and present `SaveProPaywallView`.
 nonisolated enum SavePlaceLimitError: LocalizedError, Equatable, Sendable {
     case parkedInUnplacedInbox

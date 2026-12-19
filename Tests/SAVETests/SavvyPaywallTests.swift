@@ -2290,10 +2290,10 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertEqual(monthly["displayPrice"] as? String, "6.99")
 
         let rawText = try XCTUnwrap(String(data: data, encoding: .utf8))
-        XCTAssertTrue(rawText.contains("15 places"))
-        XCTAssertTrue(rawText.contains("15 個地點"))
+        XCTAssertTrue(rawText.contains("50 places"))
+        XCTAssertTrue(rawText.contains("50 個地點"))
         XCTAssertFalse(rawText.contains("100 places"))
-        XCTAssertFalse(rawText.contains("50 places"))
+        XCTAssertFalse(rawText.contains("15 places"))
     }
 
     @MainActor
@@ -2663,7 +2663,7 @@ final class SavvyPaywallTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 50)
         SavePlaceLimitHandoff.syncActiveOwner("did:privy:owner-a", defaults: defaults)
         SavePlaceLimitHandoff.syncFreePlaceLimit(
             decoded.effectiveFreePlaceLimit,
@@ -2672,16 +2672,16 @@ final class SavvyPaywallTests: XCTestCase {
         )
         XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 55)
 
-        // Switching accounts must reset cached bonus limit back to the base 15,
+        // Switching accounts must reset cached bonus limit back to the base 50,
         // and stale in-flight syncs for owner-a must not overwrite owner-b's limit.
         SavePlaceLimitHandoff.syncActiveOwner("did:privy:owner-b", defaults: defaults)
-        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 50)
         SavePlaceLimitHandoff.syncFreePlaceLimit(
             decoded.effectiveFreePlaceLimit,
             expectedOwner: "did:privy:owner-a",
             defaults: defaults
         )
-        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 15)
+        XCTAssertEqual(SavePlaceLimitHandoff.effectiveFreePlaceLimit(defaults: defaults), 50)
     }
 
     @MainActor

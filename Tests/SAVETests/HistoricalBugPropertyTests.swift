@@ -4874,8 +4874,8 @@ final class HistoricalBugPropertyTests: XCTestCase {
         XCTAssertFalse(placeDetailSource.contains("私密筆記"))
 
         let storekitSource = try String(contentsOf: rootDir.appendingPathComponent("SAV-E/Resources/SAVEPro.storekit"), encoding: .utf8)
-        XCTAssertTrue(storekitSource.contains("15 places"))
-        XCTAssertTrue(storekitSource.contains("15 個地點"))
+        XCTAssertTrue(storekitSource.contains("50 places"))
+        XCTAssertTrue(storekitSource.contains("50 個地點"))
         XCTAssertFalse(storekitSource.contains("includes 50."))
         XCTAssertFalse(storekitSource.contains("50 個。"))
 

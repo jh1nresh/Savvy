@@ -227,7 +227,7 @@ test("same-name venues within 120m are account duplicates", () => {
 });
 
 test("SL2 fills remaining quota in list order and counts overflow", () => {
-  assert.equal(FREE_LIST_SAVE_LIMIT, 15);
+  assert.equal(FREE_LIST_SAVE_LIMIT, 50);
   const plan = planClipListSave({
     items: [
       cafe("1", "One"),
@@ -236,7 +236,7 @@ test("SL2 fills remaining quota in list order and counts overflow", () => {
       cafe("4", "Four"),
     ],
     existingIdentities: [],
-    savedPlaceCount: 13,
+    savedPlaceCount: 48,
     limit: FREE_LIST_SAVE_LIMIT,
   });
 
@@ -260,7 +260,7 @@ test("one-place Clip save uses the same planner as a list", () => {
   const atCap = planClipListSave({
     items: [cafe("new", "Blue Bottle")],
     existingIdentities: [],
-    savedPlaceCount: 15,
+    savedPlaceCount: 50,
   });
   assert.deepEqual(atCap.toInsert, []);
   assert.equal(atCap.newlySaved, 0);
@@ -272,14 +272,14 @@ test("one-place Clip save uses the same planner as a list", () => {
     clipOnePlaceQuotaDecision(planClipListSave({
       items: [cafe("new")],
       existingIdentities: [],
-      savedPlaceCount: 12,
+      savedPlaceCount: 47,
     })),
     "insert",
   );
   assert.deepEqual(new SavedPlaceLimitError().body, {
     error: "saved_place_limit",
     code: "over_free_limit",
-    limit: 15,
+    limit: 50,
   });
 });
 
@@ -287,7 +287,7 @@ test("SL2 #293 section B: a full account saves none and reports remaining 0", ()
   const plan = planClipListSave({
     items: [cafe("1", "One"), cafe("2", "Two")],
     existingIdentities: [],
-    savedPlaceCount: 15,
+    savedPlaceCount: 50,
   });
 
   assert.deepEqual(plan.toInsert, []);
@@ -302,7 +302,7 @@ test("SL3 response exposes the three real counts", () => {
     items: [owned, cafe("new", "Blue Bottle"), cafe("overflow", "Tsukiji")],
     existingIdentities: clipListPlaceIdentities(owned),
     existingPlaces: [owned],
-    savedPlaceCount: 14,
+    savedPlaceCount: 49,
   });
   const body = clipListSaveResponse(plan);
 
@@ -310,7 +310,7 @@ test("SL3 response exposes the three real counts", () => {
   assert.equal(body.already_saved, 1);
   assert.equal(body.over_cap, 1);
   assert.equal(body.remaining, 0);
-  assert.equal(body.limit, 15);
+  assert.equal(body.limit, 50);
   assert.deepEqual(body.saved, []);
   assert.equal(body.already[0]?.id, "11111111-1111-1111-1111-111111111111");
   assert.equal(body.already[0]?.name, "Onibus Coffee");

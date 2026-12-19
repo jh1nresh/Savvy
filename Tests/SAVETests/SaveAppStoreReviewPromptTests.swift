@@ -27,7 +27,7 @@ final class SaveAppStoreReviewPromptTests: XCTestCase {
     func testConfirmedMapStampRequiresMilestoneBoundary() {
         let baseDate = Date(timeIntervalSince1970: 1_797_000_000)
 
-        for count in [-5, -1, 0, 1, 2] {
+        for count in [-5, -1, 0, 1, 2, 3, 4] {
             let decision = SaveAppStoreReviewPolicy.evaluate(
                 trigger: .confirmedMapStamp(totalConfirmedPlaces: count),
                 currentVersion: "1.0.1",
@@ -42,7 +42,14 @@ final class SaveAppStoreReviewPromptTests: XCTestCase {
             )
         }
 
-        for count in [3, 4, 15, 100] {
+        XCTAssertEqual(SaveAppStoreReviewPolicy.minimumConfirmedPlaces, 5)
+        XCTAssertLessThan(
+            SaveNearbyWakeupPolicy.proactivePromptSavedPlacesCount,
+            SaveAppStoreReviewPolicy.minimumConfirmedPlaces,
+            "3-place nearby wakeup alert must be staggered before the 5-place App Store review prompt"
+        )
+
+        for count in [5, 6, 15, 100] {
             let decision = SaveAppStoreReviewPolicy.evaluate(
                 trigger: .confirmedMapStamp(totalConfirmedPlaces: count),
                 currentVersion: "1.0.1",
@@ -214,5 +221,63 @@ final class SaveAppStoreReviewPromptTests: XCTestCase {
         state.now = state.now.addingTimeInterval(61 * 86_400)
         XCTAssertEqual(prompt.requestImmediatelyIfEligible(for: .visitedStamp), .eligible)
         XCTAssertEqual(state.presentationCount, 2)
+    }
+
+    @MainActor
+    func testCompetingNearbyPromptDefersReviewWithoutBurningPromptSlot() async {
+        let state = CoordinatorTestState()
+        state.canPresent = true
+        var nearbyPromptActive = true
+
+        let prompt = SaveAppStoreReviewPrompt(
+            defaults: defaults,
+            versionProvider: { state.version },
+            nowProvider: { state.now },
+            automatedTestProvider: { false },
+            competingPromptActiveProvider: { nearbyPromptActive },
+            settleDelayNanoseconds: 0,
+            presentReview: {
+                state.presentationCount += 1
+                return true
+            }
+        )
+
+        // Returning user with >= 5 saved places whose save queued the nearby alert
+        // must NOT see both prompts simultaneously, and must NOT burn the review slot.
+        XCTAssertEqual(
+            prompt.requestImmediatelyIfEligible(for: .confirmedMapStamp(totalConfirmedPlaces: 8)),
+            .ineligibleCompetingPromptActive
+        )
+        XCTAssertEqual(state.presentationCount, 0)
+
+        // Even if a delayed review task was already in flight when the nearby prompt queued,
+        // `cancelPendingRequest()` cancels it before presentation.
+        nearbyPromptActive = false
+        let scheduledPrompt = SaveAppStoreReviewPrompt(
+            defaults: defaults,
+            versionProvider: { state.version },
+            nowProvider: { state.now },
+            automatedTestProvider: { false },
+            competingPromptActiveProvider: { nearbyPromptActive },
+            settleDelayNanoseconds: 50_000_000,
+            presentReview: {
+                state.presentationCount += 1
+                return true
+            }
+        )
+        XCTAssertEqual(
+            scheduledPrompt.requestIfEligible(for: .confirmedMapStamp(totalConfirmedPlaces: 8)),
+            .eligible
+        )
+        scheduledPrompt.cancelPendingRequest()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(state.presentationCount, 0)
+
+        // Once the nearby prompt clears, the next eligible save presents the review prompt.
+        XCTAssertEqual(
+            prompt.requestImmediatelyIfEligible(for: .confirmedMapStamp(totalConfirmedPlaces: 9)),
+            .eligible
+        )
+        XCTAssertEqual(state.presentationCount, 1)
     }
 }

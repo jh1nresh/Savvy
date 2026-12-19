@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Primary navigation: Home | Map | + | Friends | Passport.
 /// Capture opens a cover without changing the selected destination.
@@ -662,6 +665,15 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: SaveNearbyWakeupNotification.didTapPlace)) { _ in
             consumePendingNearbyWakeupPlaceIfReady()
         }
+        .modifier(NearbyWakeupProactivePromptModifier(
+            isProductionScope: isProductionNearbyWakeupScope,
+            ownerID: nearbyWakeupOwnerID,
+            authGeneration: nearbyWakeupAuthGeneration,
+            placesProvider: { mapVM.places },
+            language: languageSettings.language,
+            syncFailedPlaceName: mapVM.syncFailedPlaceName,
+            canPresentChrome: canPresentNearbyWakeupPromptChrome
+        ))
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             presentSavedPlaceLimitPaywallIfNeeded()
@@ -740,15 +752,45 @@ struct ContentView: View {
         }
     }
 
-    private func syncNearbyWakeupPlacesIfNeeded(_ places: [Place]) {
-        guard storageScope == .production else { return }
+    private var isProductionNearbyWakeupScope: Bool {
+        guard storageScope == .production else { return false }
 #if SAVVY_MAIN_APP
-        guard !usesLiveReviewFixture else { return }
-        let owner = rootOwner
+        return !usesLiveReviewFixture
 #else
-        let owner: String? = nil
+        return true
 #endif
-        SaveNearbyWakeupManager.shared.syncMonitoredPlaces(places, ownerID: owner)
+    }
+
+    private var nearbyWakeupOwnerID: String? {
+#if SAVVY_MAIN_APP
+        rootOwner
+#else
+        nil
+#endif
+    }
+
+    private var nearbyWakeupAuthGeneration: Int? {
+#if SAVVY_MAIN_APP
+        rootAuthGeneration
+#else
+        nil
+#endif
+    }
+
+    private func canPresentNearbyWakeupPromptChrome() -> Bool {
+        let hasPendingOnboardingCapture = !suppressPendingOnboardingCaptureResume
+            && !pendingOnboardingClue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return !suppressChromeDismissSideEffects
+            && occupyingExclusiveChrome == .none
+            && !presentsClipListConfirmation
+            && !showSavedPlaceLimitPaywall
+            && mapVM.syncFailedPlaceName == nil
+            && !hasPendingOnboardingCapture
+    }
+
+    private func syncNearbyWakeupPlacesIfNeeded(_ places: [Place]) {
+        guard isProductionNearbyWakeupScope else { return }
+        SaveNearbyWakeupManager.shared.syncMonitoredPlaces(places, ownerID: nearbyWakeupOwnerID)
     }
 
     private func consumePendingNearbyWakeupPlaceIfReady() {
@@ -3159,6 +3201,122 @@ struct FriendShareReceiptView: View {
                 "Savvy 无法验证这张分享收据。",
                 "Savvy はこの共有レシートを検証できませんでした。",
                 "Savvy에서 이 공유 영수증을 검증할 수 없습니다."
+            )
+        }
+    }
+}
+
+/// One-time native iOS Alert after the user interactively saves their 3rd place,
+/// inviting them to enable on-device 200m nearby reminders without hunting in Profile.
+private struct NearbyWakeupProactivePromptModifier: ViewModifier {
+    let isProductionScope: Bool
+    let ownerID: String?
+    let authGeneration: Int?
+    let placesProvider: () -> [Place]
+    let language: AppLanguage
+    let syncFailedPlaceName: String?
+    let canPresentChrome: () -> Bool
+
+    @ObservedObject private var nearbyWakeupManager = SaveNearbyWakeupManager.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var settleTask: Task<Void, Never>?
+
+    private var canPresentNow: Bool {
+        isProductionScope
+            && scenePhase == .active
+            && canPresentChrome()
+            && !Self.hasActiveWindowModalPresentation
+    }
+
+    private static var hasActiveWindowModalPresentation: Bool {
+#if canImport(UIKit)
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?
+            .rootViewController?
+            .presentedViewController != nil
+#else
+        false
+#endif
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.didConfirmPlace)) { notification in
+                guard isProductionScope,
+                      let payload = SaveFirstPlaceSavedNotification.payload(from: notification) else {
+                    return
+                }
+                if let authGeneration {
+                    guard payload.ownerSubject == ownerID,
+                          payload.sessionGeneration == authGeneration else {
+                        return
+                    }
+                }
+                let decision = nearbyWakeupManager.queueProactivePromptIfEligible(
+                    savedPlacesCount: payload.savedPlaceCount,
+                    isReviewerDemo: false
+                )
+                if decision == .eligible {
+                    schedulePresentationAttempt(delayNanoseconds: 650_000_000)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.chromeDidClear)) { _ in
+                guard nearbyWakeupManager.hasPendingProactivePrompt else { return }
+                schedulePresentationAttempt(delayNanoseconds: 450_000_000)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, nearbyWakeupManager.hasPendingProactivePrompt else { return }
+                schedulePresentationAttempt(delayNanoseconds: 450_000_000)
+            }
+            .onChange(of: syncFailedPlaceName) { _, newValue in
+                guard newValue == nil, nearbyWakeupManager.hasPendingProactivePrompt else { return }
+                schedulePresentationAttempt(delayNanoseconds: 450_000_000)
+            }
+            .onDisappear {
+                settleTask?.cancel()
+                settleTask = nil
+            }
+            .alert(
+                SaveNearbyWakeupCopy.proactivePromptTitle(language: language),
+                isPresented: Binding(
+                    get: { nearbyWakeupManager.isProactivePromptPresented },
+                    set: { if !$0 { nearbyWakeupManager.dismissProactivePrompt() } }
+                )
+            ) {
+                Button(SaveNearbyWakeupCopy.proactivePromptDismissButton(language: language), role: .cancel) {
+                    nearbyWakeupManager.dismissProactivePrompt()
+                }
+                Button(SaveNearbyWakeupCopy.proactivePromptEnableButton(language: language)) {
+                    SaveHaptics.tap()
+                    let snapshotPlaces = placesProvider()
+                    let snapshotOwnerID = ownerID
+                    Task {
+                        _ = await nearbyWakeupManager.acceptProactivePrompt(
+                            places: snapshotPlaces,
+                            ownerID: snapshotOwnerID,
+                            currentLocation: LocationService.shared.currentLocation
+                        )
+                    }
+                }
+            } message: {
+                Text(SaveNearbyWakeupCopy.proactivePromptMessage(language: language))
+            }
+    }
+
+    private func schedulePresentationAttempt(delayNanoseconds: UInt64) {
+        settleTask?.cancel()
+        settleTask = Task { @MainActor in
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            guard !Task.isCancelled else { return }
+            _ = await nearbyWakeupManager.presentPendingProactivePromptIfReady(
+                savedPlacesCount: placesProvider().count,
+                isReviewerDemo: false,
+                canPresentNow: { canPresentNow }
             )
         }
     }

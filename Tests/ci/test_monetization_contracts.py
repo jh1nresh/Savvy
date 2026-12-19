@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-EXPECTED_FREE_SAVED_PLACE_LIMIT = 15
+EXPECTED_FREE_SAVED_PLACE_LIMIT = 50
 EXPECTED_FREE_DAILY_AI_LIMIT = 10
 EXPECTED_ANNUAL_TRIAL_ISO = "P7D"
 EXPECTED_ANNUAL_TRIAL_DAYS = 7
@@ -132,7 +132,7 @@ def check_storekit_config(raw_json: str) -> list[str]:
             if not desc:
                 violations.append(f"{pid} missing `{locale}` localization description")
                 continue
-            if re.search(r"\b(?:50|500)\b", desc):
+            if re.search(r"\b(?:15|500)\b", desc):
                 violations.append(f"{pid} ({locale}) contains stale cap in description: {desc!r}")
             if str(EXPECTED_FREE_SAVED_PLACE_LIMIT) not in desc:
                 violations.append(
@@ -577,7 +577,7 @@ class MonetizationContractNegativeProofTests(unittest.TestCase):
         self.assertTrue(any("purchasingIsAvailable" in v for v in violations), violations)
         self.assertTrue(any("showsAutomaticLaunchPaywall" in v for v in violations), violations)
 
-    def test_negative_catches_cap_mismatch_50_vs_15_across_surfaces(self):
+    def test_negative_catches_cap_mismatch_15_vs_50_across_surfaces(self):
         policy = (ROOT / "SAV-EShared/SAVEProAccessPolicy.swift").read_text(encoding="utf-8")
         pending = (ROOT / "SAV-E/Models/PendingShareStore.swift").read_text(encoding="utf-8")
         clip_policy = (ROOT / "SAV-EClip/SavvyClipPaywallModels.swift").read_text(encoding="utf-8")
@@ -587,12 +587,12 @@ class MonetizationContractNegativeProofTests(unittest.TestCase):
         backend_ai = (ROOT / "backend/src/aiQuota.ts").read_text(encoding="utf-8")
 
         violations = check_free_cap_parity(
-            policy_swift=policy.replace("freeSavedPlaceLimit = 15", "freeSavedPlaceLimit = 50"),
-            pending_share_swift=pending.replace("SAVEProAccessPolicy.freeSavedPlaceLimit", "50"),
-            clip_policy_swift=clip_policy.replace("freeSavedPlaceLimit: 15", "freeSavedPlaceLimit: 50"),
-            clip_planner_swift=clip_planner.replace("static let freeLimit = 15", "static let freeLimit = 50"),
-            storekit_json=storekit.replace("15 places", "50 places"),
-            backend_limit_ts=backend_limit.replace("freeSavedPlaceLimit = 15;", "freeSavedPlaceLimit = 50;"),
+            policy_swift=policy.replace("freeSavedPlaceLimit = 50", "freeSavedPlaceLimit = 15"),
+            pending_share_swift=pending.replace("SAVEProAccessPolicy.freeSavedPlaceLimit", "15"),
+            clip_policy_swift=clip_policy.replace("freeSavedPlaceLimit: 50", "freeSavedPlaceLimit: 15"),
+            clip_planner_swift=clip_planner.replace("static let freeLimit = 50", "static let freeLimit = 15"),
+            storekit_json=storekit.replace("50 places", "15 places"),
+            backend_limit_ts=backend_limit.replace("freeSavedPlaceLimit = 50;", "freeSavedPlaceLimit = 15;"),
             backend_ai_quota_ts=backend_ai.replace("FREE_DAILY_AI_LIMIT = 10;", "FREE_DAILY_AI_LIMIT = 20;"),
         )
         self.assertGreaterEqual(len(violations), 7, f"Expected >=7 cap/AI mismatches, got: {violations}")

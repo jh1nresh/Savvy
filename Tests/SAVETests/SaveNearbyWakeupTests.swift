@@ -1091,6 +1091,264 @@ final class SaveNearbyWakeupTests: XCTestCase {
             XCTAssertLessThan(optMs, naiveMs, "Optimized planner must beat naive baseline at N=\(count)")
         }
     }
+
+    // MARK: - 13. Proactive 3-Place Alert Prompt Policy & Coordinator Invariants
+
+    func testProactivePromptPolicyMilestoneBoundariesAndFailClosedGuards() {
+        XCTAssertEqual(SaveNearbyWakeupPolicy.proactivePromptSavedPlacesCount, 3)
+
+        for count in [-5, -1, 0, 1, 2] {
+            let decision = SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                savedPlacesCount: count,
+                isEnabled: false,
+                hasResponded: false,
+                notificationAuthorizationStatus: .authorized,
+                locationAuthorizationStatus: .notDetermined
+            )
+            XCTAssertEqual(
+                decision,
+                .ineligibleBelowMilestone(requiredPlaces: 3),
+                "Expected count \(count) to stay below 3-place prompt threshold"
+            )
+        }
+
+        for count in [3, 4, 5, 50] {
+            let decision = SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                savedPlacesCount: count,
+                isEnabled: false,
+                hasResponded: false,
+                notificationAuthorizationStatus: .authorized,
+                locationAuthorizationStatus: .authorizedWhenInUse
+            )
+            XCTAssertEqual(decision, .eligible, "Expected count \(count) to qualify")
+        }
+
+        XCTAssertEqual(
+            SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                savedPlacesCount: 5,
+                isEnabled: false,
+                hasResponded: false,
+                notificationAuthorizationStatus: .authorized,
+                locationAuthorizationStatus: .notDetermined,
+                isReviewerDemo: true
+            ),
+            .ineligibleReviewerDemo
+        )
+        XCTAssertEqual(
+            SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                savedPlacesCount: 5,
+                isEnabled: false,
+                hasResponded: false,
+                notificationAuthorizationStatus: .authorized,
+                locationAuthorizationStatus: .notDetermined,
+                isAutomatedTestRun: true
+            ),
+            .ineligibleAutomatedTest
+        )
+        XCTAssertEqual(
+            SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                savedPlacesCount: 5,
+                isEnabled: true,
+                hasResponded: false,
+                notificationAuthorizationStatus: .authorized,
+                locationAuthorizationStatus: .authorizedAlways
+            ),
+            .ineligibleAlreadyEnabled
+        )
+        XCTAssertEqual(
+            SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                savedPlacesCount: 5,
+                isEnabled: false,
+                hasResponded: true,
+                notificationAuthorizationStatus: .authorized,
+                locationAuthorizationStatus: .notDetermined
+            ),
+            .ineligibleAlreadyResponded
+        )
+        XCTAssertEqual(
+            SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                savedPlacesCount: 5,
+                isEnabled: false,
+                hasResponded: false,
+                notificationAuthorizationStatus: .denied,
+                locationAuthorizationStatus: .notDetermined
+            ),
+            .ineligibleNotificationsDenied
+        )
+        for deniedLocation in [CLAuthorizationStatus.denied, .restricted] {
+            XCTAssertEqual(
+                SaveNearbyWakeupPolicy.evaluateProactivePrompt(
+                    savedPlacesCount: 5,
+                    isEnabled: false,
+                    hasResponded: false,
+                    notificationAuthorizationStatus: .authorized,
+                    locationAuthorizationStatus: deniedLocation
+                ),
+                .ineligibleLocationDenied
+            )
+        }
+    }
+
+    func testProactivePromptDefersWhileModalOpenThenPresentsAndPersistsDismissal() async {
+        let suiteName = "savvy.tests.nearbyPrompt.dismiss.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0330, longitude: 121.5654))
+        let scheduler = FakeWakeupNotificationScheduler()
+        scheduler.authStatus = .authorized
+        var queuedCallbackCount = 0
+
+        let manager = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: InMemorySaveNearbyWakeupStateStore(),
+            monitor: monitor,
+            notificationScheduler: scheduler,
+            automatedTestProvider: { false },
+            locationAuthorizationStatusProvider: { .authorizedWhenInUse },
+            onProactivePromptQueued: { queuedCallbackCount += 1 }
+        )
+
+        XCTAssertFalse(manager.hasPendingOrPresentedProactivePrompt)
+        XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 2), .ineligibleBelowMilestone(requiredPlaces: 3))
+        XCTAssertFalse(manager.hasPendingProactivePrompt)
+        XCTAssertFalse(manager.hasPendingOrPresentedProactivePrompt)
+        XCTAssertEqual(queuedCallbackCount, 0)
+
+        XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 3), .eligible)
+        XCTAssertTrue(manager.hasPendingProactivePrompt)
+        XCTAssertTrue(manager.hasPendingOrPresentedProactivePrompt)
+        XCTAssertEqual(queuedCallbackCount, 1)
+
+        // While a sheet/modal is active, defer without losing the queued prompt.
+        let deferred = await manager.presentPendingProactivePromptIfReady(
+            savedPlacesCount: 3,
+            canPresentNow: { false }
+        )
+        XCTAssertEqual(deferred, .deferredUntilChromeClears)
+        XCTAssertTrue(manager.hasPendingProactivePrompt)
+        XCTAssertTrue(manager.hasPendingOrPresentedProactivePrompt)
+        XCTAssertFalse(manager.isProactivePromptPresented)
+
+        // Once chrome clears, present the native alert.
+        let presented = await manager.presentPendingProactivePromptIfReady(
+            savedPlacesCount: 3,
+            canPresentNow: { true }
+        )
+        XCTAssertEqual(presented, .eligible)
+        XCTAssertTrue(manager.isProactivePromptPresented)
+        XCTAssertFalse(manager.hasPendingProactivePrompt)
+        XCTAssertTrue(manager.hasPendingOrPresentedProactivePrompt)
+
+        // Tapping "Not Now" persists responded state so it never prompts again.
+        manager.dismissProactivePrompt()
+        XCTAssertFalse(manager.isProactivePromptPresented)
+        XCTAssertFalse(manager.hasPendingOrPresentedProactivePrompt)
+        XCTAssertTrue(manager.hasRespondedToProactivePrompt)
+        XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 4), .ineligibleAlreadyResponded)
+    }
+
+    func testProactivePromptAcceptEnablesMonitoringAndBlocksRePrompting() async {
+        let suiteName = "savvy.tests.nearbyPrompt.accept.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let anchor = CLLocation(latitude: 25.0330, longitude: 121.5654)
+        let monitor = FakeGeofenceMonitor(lastKnownLocation: anchor)
+        let scheduler = FakeWakeupNotificationScheduler()
+        scheduler.authStatus = .authorized
+
+        let manager = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: InMemorySaveNearbyWakeupStateStore(),
+            monitor: monitor,
+            notificationScheduler: scheduler,
+            automatedTestProvider: { false },
+            locationAuthorizationStatusProvider: { .authorizedAlways }
+        )
+        let places = makeGridPlaces(count: 3)
+
+        XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 3), .eligible)
+        let decision = await manager.presentPendingProactivePromptIfReady(
+            savedPlacesCount: 3,
+            canPresentNow: { true }
+        )
+        XCTAssertEqual(decision, .eligible)
+        XCTAssertTrue(manager.isProactivePromptPresented)
+
+        let enabled = await manager.acceptProactivePrompt(
+            places: places,
+            ownerID: "user-a",
+            currentLocation: anchor
+        )
+        XCTAssertTrue(enabled)
+        XCTAssertTrue(manager.isEnabled)
+        XCTAssertFalse(manager.isProactivePromptPresented)
+        XCTAssertTrue(manager.hasRespondedToProactivePrompt)
+        XCTAssertEqual(manager.monitoredPlaceCount, 3)
+
+        // Turning it off later must NOT re-trigger the one-time proactive alert.
+        _ = await manager.setEnabled(false, places: places)
+        XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 4), .ineligibleAlreadyResponded)
+    }
+
+    func testProactivePromptCancelsOnDeniedNotificationsRefreshAndAccountSwitch() async {
+        let suiteName = "savvy.tests.nearbyPrompt.cancel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let monitor = FakeGeofenceMonitor(lastKnownLocation: nil)
+        let scheduler = FakeWakeupNotificationScheduler()
+        scheduler.authStatus = .denied
+
+        let manager = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: InMemorySaveNearbyWakeupStateStore(),
+            monitor: monitor,
+            notificationScheduler: scheduler,
+            automatedTestProvider: { false },
+            locationAuthorizationStatusProvider: { .authorizedWhenInUse }
+        )
+
+        // Initially cached status is .notDetermined -> queues, then async refresh catches .denied.
+        XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 3), .eligible)
+        let deniedResult = await manager.presentPendingProactivePromptIfReady(
+            savedPlacesCount: 3,
+            canPresentNow: { true }
+        )
+        XCTAssertEqual(deniedResult, .ineligibleNotificationsDenied)
+        XCTAssertFalse(manager.isProactivePromptPresented)
+        XCTAssertFalse(manager.hasPendingProactivePrompt)
+
+        // Account switch clears any queued prompt so Account A cannot leak to Account B.
+        scheduler.authStatus = .authorized
+        await manager.refreshNotificationAuthorizationStatus()
+        manager.handleAccountChange(currentUserId: "user-a")
+        XCTAssertEqual(manager.queueProactivePromptIfEligible(savedPlacesCount: 3), .eligible)
+        XCTAssertTrue(manager.hasPendingProactivePrompt)
+
+        manager.handleAccountChange(currentUserId: "user-b")
+        XCTAssertFalse(manager.hasPendingProactivePrompt)
+        let afterSwitch = await manager.presentPendingProactivePromptIfReady(
+            savedPlacesCount: 3,
+            canPresentNow: { true }
+        )
+        XCTAssertEqual(afterSwitch, .noPendingPrompt)
+    }
+
+    func testProactivePromptLocalizedCopyCoversAllLanguages() {
+        for language in AppLanguage.allCases {
+            let title = SaveNearbyWakeupCopy.proactivePromptTitle(language: language)
+            let message = SaveNearbyWakeupCopy.proactivePromptMessage(language: language)
+            let enable = SaveNearbyWakeupCopy.proactivePromptEnableButton(language: language)
+            let dismiss = SaveNearbyWakeupCopy.proactivePromptDismissButton(language: language)
+            XCTAssertFalse(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertTrue(message.contains("200m"), "Expected 200m radius in \(language) prompt message")
+            XCTAssertFalse(enable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertFalse(dismiss.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
 }
 
 // MARK: - Test Doubles

@@ -24,20 +24,21 @@ nonisolated enum SaveAppStoreReviewDecision: Equatable, Sendable {
     case ineligibleBelowMilestone(requiredPlaces: Int)
     case ineligibleAlreadyPromptedForVersion(String)
     case ineligibleCooldownActive(remainingSeconds: TimeInterval)
+    case ineligibleCompetingPromptActive
 }
 
 /// Pure, deterministic gating rules for App Store review prompts.
 ///
 /// Invariants:
 /// - Never prompt in Reviewer Demo or automated UI/unit test runs.
-/// - Require a real delight moment: `>= minimumConfirmedPlaces` (default `3`)
+/// - Require a real delight moment: `>= minimumConfirmedPlaces` (default `5`)
 ///   or a real visited stamp.
 /// - Prompt at most once per `CFBundleShortVersionString` **and** respect a
 ///   minimum cross-version cooldown (`cooldownDays`, default `60` days) so rapid
 ///   hotfix releases never nag the same user.
 /// - Fail closed on blank version strings or backwards clock skew (`now < lastPromptedAt`).
 nonisolated enum SaveAppStoreReviewPolicy {
-    static let minimumConfirmedPlaces = 3
+    static let minimumConfirmedPlaces = 5
     static let cooldownDays: TimeInterval = 60
     static let cooldownSeconds: TimeInterval = cooldownDays * 86_400
 
@@ -49,6 +50,7 @@ nonisolated enum SaveAppStoreReviewPolicy {
         now: Date = Date(),
         isReviewerDemo: Bool = false,
         isAutomatedTestRun: Bool = false,
+        isCompetingPromptActive: Bool = false,
         minimumConfirmedPlaces: Int = minimumConfirmedPlaces,
         cooldownSeconds: TimeInterval = cooldownSeconds
     ) -> SaveAppStoreReviewDecision {
@@ -57,6 +59,9 @@ nonisolated enum SaveAppStoreReviewPolicy {
         }
         if isAutomatedTestRun {
             return .ineligibleAutomatedTest
+        }
+        if isCompetingPromptActive {
+            return .ineligibleCompetingPromptActive
         }
 
         let normalizedVersion = (currentVersion ?? "")
@@ -110,6 +115,7 @@ final class SaveAppStoreReviewPrompt {
     private let versionProvider: @MainActor () -> String?
     private let nowProvider: @MainActor () -> Date
     private let automatedTestProvider: @MainActor () -> Bool
+    private let competingPromptActiveProvider: @MainActor () -> Bool
     private let presentReview: @MainActor () -> Bool
     private let settleDelayNanoseconds: UInt64
     private var pendingTask: Task<Void, Never>?
@@ -126,6 +132,9 @@ final class SaveAppStoreReviewPrompt {
             return args.contains(where: { $0.hasPrefix("--uitest") })
                 || env["XCTestConfigurationFilePath"] != nil
         },
+        competingPromptActiveProvider: @escaping @MainActor () -> Bool = {
+            SaveNearbyWakeupManager.shared.hasPendingOrPresentedProactivePrompt
+        },
         settleDelayNanoseconds: UInt64 = 900_000_000,
         presentReview: (@MainActor () -> Bool)? = nil
     ) {
@@ -133,8 +142,14 @@ final class SaveAppStoreReviewPrompt {
         self.versionProvider = versionProvider
         self.nowProvider = nowProvider
         self.automatedTestProvider = automatedTestProvider
+        self.competingPromptActiveProvider = competingPromptActiveProvider
         self.settleDelayNanoseconds = settleDelayNanoseconds
         self.presentReview = presentReview ?? Self.presentInActiveWindowScene
+    }
+
+    func cancelPendingRequest() {
+        pendingTask?.cancel()
+        pendingTask = nil
     }
 
     /// Evaluates eligibility and, if eligible, schedules a single non-blocking
@@ -204,7 +219,8 @@ final class SaveAppStoreReviewPrompt {
             lastPromptedAt: lastDate,
             now: nowProvider(),
             isReviewerDemo: isReviewerDemo,
-            isAutomatedTestRun: automatedTestProvider()
+            isAutomatedTestRun: automatedTestProvider(),
+            isCompetingPromptActive: competingPromptActiveProvider()
         )
     }
 

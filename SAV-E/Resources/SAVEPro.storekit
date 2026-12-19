@@ -31,12 +31,12 @@
           },
           "localizations" : [
             {
-              "description" : "Unlimited saved places & Savvy AI. Free plan includes 15 places & 10 AI/day.",
+              "description" : "Unlimited saved places & Savvy AI. Free plan includes 50 places & 10 AI/day.",
               "displayName" : "Savvy Pro",
               "locale" : "en_US"
             },
             {
-              "description" : "無限收藏地點與 Savvy AI。免費版可收藏 15 個地點、每日 10 次 AI。",
+              "description" : "無限收藏地點與 Savvy AI。免費版可收藏 50 個地點、每日 10 次 AI。",
               "displayName" : "Savvy Pro",
               "locale" : "zh_Hant"
             }
@@ -57,12 +57,12 @@
           "introductoryOffer" : null,
           "localizations" : [
             {
-              "description" : "Unlimited saved places & Savvy AI. Free plan includes 15 places & 10 AI/day.",
+              "description" : "Unlimited saved places & Savvy AI. Free plan includes 50 places & 10 AI/day.",
               "displayName" : "Savvy Pro",
               "locale" : "en_US"
             },
             {
-              "description" : "無限收藏地點與 Savvy AI。免費版可收藏 15 個地點、每日 10 次 AI。",
+              "description" : "無限收藏地點與 Savvy AI。免費版可收藏 50 個地點、每日 10 次 AI。",
               "displayName" : "Savvy Pro",
               "locale" : "zh_Hant"
             }

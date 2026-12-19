@@ -22,20 +22,20 @@ final class ClipListSaveTests: XCTestCase {
         let counts = ClipListSavePlanner.allocate(
             novelCount: 4,
             alreadySaved: 1,
-            savedPlaceCount: 13
+            savedPlaceCount: 48
         )
         XCTAssertEqual(counts.newlySaved, 2)
         XCTAssertEqual(counts.alreadySaved, 1)
         XCTAssertEqual(counts.overCap, 2)
         XCTAssertEqual(counts.remaining, 0)
-        XCTAssertEqual(counts.limit, 15)
+        XCTAssertEqual(counts.limit, 50)
     }
 
     func testSL2FullAccountStopsAtCap() {
         let counts = ClipListSavePlanner.allocate(
             novelCount: 5,
             alreadySaved: 0,
-            savedPlaceCount: 15
+            savedPlaceCount: 50
         )
         XCTAssertEqual(counts.newlySaved, 0)
         XCTAssertEqual(counts.overCap, 5)
@@ -50,11 +50,11 @@ final class ClipListSaveTests: XCTestCase {
                 "newly_saved": 3,
                 "already_saved": 1,
                 "over_cap": 1,
-                "remaining": 12,
-                "limit": 15,
+                "remaining": 47,
+                "limit": 50,
             ]
         )
-        XCTAssertEqual(ok, ClipListSaveCounts(newlySaved: 3, alreadySaved: 1, overCap: 1, remaining: 12, limit: 15))
+        XCTAssertEqual(ok, ClipListSaveCounts(newlySaved: 3, alreadySaved: 1, overCap: 1, remaining: 47, limit: 50))
 
         XCTAssertNil(
             ClipListSavePlanner.parseCounts(status: 201, body: ["outcome": "saved"]),
@@ -79,7 +79,7 @@ final class ClipListSaveTests: XCTestCase {
         let data = Data(#"{"newly_saved":1,"already_saved":2,"over_cap":3,"remaining":0}"#.utf8)
         XCTAssertEqual(
             ClipListSavePlanner.parseOutcome(status: 201, data: data),
-            .success(ClipListSaveCounts(newlySaved: 1, alreadySaved: 2, overCap: 3, remaining: 0, limit: 15))
+            .success(ClipListSaveCounts(newlySaved: 1, alreadySaved: 2, overCap: 3, remaining: 0, limit: 50))
         )
         XCTAssertEqual(ClipListSavePlanner.parseOutcome(status: 500, data: data), .failure(.unconfirmed))
         XCTAssertEqual(ClipListSavePlanner.parseOutcome(status: 200, data: Data("{}".utf8)), .failure(.unconfirmed))

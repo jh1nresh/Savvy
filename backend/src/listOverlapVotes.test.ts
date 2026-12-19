@@ -311,7 +311,7 @@ test("vote idempotency, toggle, and normalizers work cleanly", async () => {
   });
 });
 
-test("clone-to-my-map payload conversion and 15-place free cap enforcement via planClipListSave", () => {
+test("clone-to-my-map payload conversion and 50-place free cap enforcement via planClipListSave", () => {
   assert.deepEqual(normalizeListCloneInput({}), {});
   assert.deepEqual(
     normalizeListCloneInput({
@@ -363,17 +363,17 @@ test("clone-to-my-map payload conversion and 15-place free cap enforcement via p
   assert.equal(candidates[0].google_place_id, "ChIJ_EXISTING");
   assert.equal(candidates[0].recommender, "Bob");
 
-  // Free user at 13/15 saved places: 1 already saved, 2 fit in cap, 1 over_cap
+  // Free user at 48/50 saved places: 1 already saved, 2 fit in cap, 1 over_cap
   const freePlan = planClipListSave({
     items: candidates,
     existingIdentities: ["g:chij_existing"],
-    savedPlaceCount: 13,
+    savedPlaceCount: 48,
   });
   assert.equal(freePlan.alreadySaved, 1);
   assert.equal(freePlan.newlySaved, 2);
   assert.equal(freePlan.overCap, 1);
   assert.equal(freePlan.remaining, 0);
-  assert.equal(freePlan.limit, 15);
+  assert.equal(freePlan.limit, 50);
 
   // Pro user (savedPlaceCount: undefined) imports all 3 novel places with zero over_cap
   const proPlan = planClipListSave({
@@ -578,7 +578,7 @@ test("clone-to-my-map parks over-cap places in caller Review / Unplaced inbox wi
     },
   };
 
-  // Free user at 14/15 clones 3 novel places (1 fits cap, 2 are over_cap) + 1 already-saved
+  // Free user at 49/50 clones 3 novel places (1 fits cap, 2 are over_cap) + 1 already-saved
   const listItems = [
     listItemPayloadToPlaceCandidate({
       title: "Already Saved",
@@ -592,7 +592,7 @@ test("clone-to-my-map parks over-cap places in caller Review / Unplaced inbox wi
       address: "1 Main St",
       latitude: 25.02,
       longitude: 121.52,
-      googlePlaceId: "ChIJ_FITS_15TH",
+      googlePlaceId: "ChIJ_FITS_50TH",
     }),
     listItemPayloadToPlaceCandidate({
       title: "Place Two (Over Cap)",
@@ -618,7 +618,7 @@ test("clone-to-my-map parks over-cap places in caller Review / Unplaced inbox wi
   const plan = planClipListSave({
     items: listItems,
     existingIdentities: ["g:chij_existing"],
-    savedPlaceCount: 14,
+    savedPlaceCount: 49,
   });
   assert.equal(plan.newlySaved, 1);
   assert.equal(plan.alreadySaved, 1);

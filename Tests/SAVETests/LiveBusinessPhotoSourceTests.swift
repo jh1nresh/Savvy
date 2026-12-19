@@ -1356,6 +1356,13 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
             LiveHiddenPlacePhotoStore.normalizedKey(for: directPajama),
             LiveHiddenPlacePhotoStore.normalizedKey(for: fqdnUpperPajama)
         )
+        // Legacy Google photo_reference, photoreference, and Railway proxy ref=legacy:<token> must unify.
+        let legacyDirect = try XCTUnwrap(URL(string: "https://maps.googleapis.com/maps/api/place/photo?maxwidth=800&photo_reference=LEG_TOK_123"))
+        let legacyAltSpelling = try XCTUnwrap(URL(string: "https://maps.googleapis.com/maps/api/place/photo?maxwidth=400&photoreference=LEG_TOK_123"))
+        let legacyProxied = try XCTUnwrap(URL(string: "https://save-backend-production.up.railway.app/v0/places/photo?ref=legacy%3ALEG_TOK_123&maxWidth=800"))
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: legacyDirect), "gref:LEG_TOK_123")
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: legacyAltSpelling), "gref:LEG_TOK_123")
+        XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: legacyProxied), "gref:LEG_TOK_123")
         XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: "   "), "")
         XCTAssertEqual(LiveHiddenPlacePhotoStore.normalizedKey(for: "https:///no-host"), "")
 

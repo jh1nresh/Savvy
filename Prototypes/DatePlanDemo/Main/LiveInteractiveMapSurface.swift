@@ -46,6 +46,7 @@ struct LiveInteractiveMapSurface: View {
     let quickScopeBottomInset: CGFloat?
     @StateObject private var pinImageStore = LiveMapPinImageStore()
     @ObservedObject private var hiddenPhotos = LiveHiddenPlacePhotoStore.shared
+    @ObservedObject private var photoRelevance = LivePlacePhotoRelevanceEvaluator.shared
 
     static func renderableGroupID(group: LiveExplorePinGroup, epoch: Int, visualVersion: Int) -> String {
         let members = group.pins.map(\.id).sorted().joined(separator: ",")
@@ -440,7 +441,7 @@ struct LiveInteractiveMapSurface: View {
             now: now
         )
         let prefetchState = Self.shouldPrefetchPinImages(activePinID: activePinID) ? "ready" : "paused"
-        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(quickScope.rawValue):\(consensusRevision):\(hiddenPhotos.revision):\(publicCoverURLByPlaceID.count):"
+        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(quickScope.rawValue):\(consensusRevision):\(hiddenPhotos.revision):\(photoRelevance.offTopicRevision):\(publicCoverURLByPlaceID.count):"
             + viewportPrefetchPins.map(\.id).joined(separator: "|")
         let hotPlaceIDs: Set<String> = visibleHeatZones.reduce(into: Set<String>()) { $0.formUnion($1.hotPlaceIDs) }
         let showPinHeatBadge = !visibleHeatZones.isEmpty && !showHeatOverlay
@@ -573,7 +574,7 @@ struct LiveInteractiveMapSurface: View {
             invalidateInteraction()
             pinImageStore.reset()
         }
-        .onChange(of: "\(sessionGeneration):\(hiddenPhotos.revision)") { _, _ in
+        .onChange(of: "\(sessionGeneration):\(hiddenPhotos.revision):\(photoRelevance.offTopicRevision)") { _, _ in
             invalidateInteraction()
             pinImageStore.reset()
         }

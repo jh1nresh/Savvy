@@ -2750,6 +2750,7 @@ final class LiveHiddenPlacePhotoStore: ObservableObject {
     ]
 
     @Published private(set) var revision: UInt64 = 0
+    @Published private(set) var offTopicRevision: UInt64 = 0
     private let defaults: UserDefaults
     private var orderedKeys: [String]
     private(set) var hiddenKeys: Set<String>
@@ -2794,13 +2795,23 @@ final class LiveHiddenPlacePhotoStore: ObservableObject {
             return trimmed.lowercased()
         }
         let queryItems = components.queryItems ?? []
-        // Collapse Railway proxy `?ref=places/.../photos/...` and legacy `?photo_reference=...`.
+        // Collapse Railway proxy `?ref=places/.../photos/...` or `?ref=legacy:<token>`
+        // and legacy `?photo_reference=...` / `?photoreference=...`.
         if let refItem = queryItems.first(where: { $0.name.lowercased() == "ref" }),
            let ref = refItem.value?.trimmingCharacters(in: .whitespacesAndNewlines),
            !ref.isEmpty {
+            if ref.lowercased().hasPrefix("legacy:") {
+                let legacyToken = String(ref.dropFirst("legacy:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !legacyToken.isEmpty {
+                    return "gref:\(legacyToken)"
+                }
+            }
             return "gphoto:\(ref)"
         }
-        if let legacyRef = queryItems.first(where: { $0.name.lowercased() == "photo_reference" }),
+        if let legacyRef = queryItems.first(where: {
+               let lower = $0.name.lowercased()
+               return lower == "photo_reference" || lower == "photoreference"
+           }),
            let ref = legacyRef.value?.trimmingCharacters(in: .whitespacesAndNewlines),
            !ref.isEmpty {
             return "gref:\(ref)"
@@ -3107,6 +3118,7 @@ final class LivePlacePhotoRelevanceEvaluator: ObservableObject {
     static let maxConcurrent = 2
 
     @Published private(set) var revision: UInt64 = 0
+    @Published private(set) var offTopicRevision: UInt64 = 0
 
     private let classifier: @Sendable (CGImage) async -> [(String, Float)]
     private var verdictsByCacheKey: [String: LivePlacePhotoRelevanceScorer.Verdict] = [:]
@@ -3195,6 +3207,7 @@ final class LivePlacePhotoRelevanceEvaluator: ObservableObject {
         insertionOrder.removeAll()
         inFlightKeys.removeAll()
         revision &+= 1
+        offTopicRevision &+= 1
     }
 
     private func store(verdict: LivePlacePhotoRelevanceScorer.Verdict, forCacheKey key: String) {
@@ -3213,6 +3226,9 @@ final class LivePlacePhotoRelevanceEvaluator: ObservableObject {
         // Only wake SwiftUI views when the verdict actually reorders or hides a photo.
         if verdict != .neutral {
             revision &+= 1
+            if verdict.isOffTopic {
+                offTopicRevision &+= 1
+            }
         }
     }
 

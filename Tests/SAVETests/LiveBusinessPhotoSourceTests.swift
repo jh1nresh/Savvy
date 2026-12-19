@@ -1379,6 +1379,26 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
         )
         XCTAssertEqual(cover, .googleBusiness(directSashimi))
 
+        // P2 #1 guard: when all non-Google business photos are hidden, fallback resolution must not re-select them.
+        let nonGoogleURL = try XCTUnwrap(URL(string: "https://images.example.invalid/only-business.jpg"))
+        let singleNonGooglePlace = fixture(photos: [nonGoogleURL.absoluteString])
+        let hiddenOnlyKey = Set([LiveHiddenPlacePhotoStore.normalizedKey(for: nonGoogleURL)])
+        XCTAssertEqual(
+            LiveBusinessPhotoSource.resolve(singleNonGooglePlace, excludedPhotoKeys: hiddenOnlyKey),
+            .unsupportedMetadata
+        )
+
+        // P2 #2 guard: failed sourceImageUrl is excluded from promoted hydrated candidates so replacement wins.
+        let failedSource = try XCTUnwrap(URL(string: "https://images.example.invalid/broken-source.jpg"))
+        let hydratedReplacement = try XCTUnwrap(URL(string: "https://images.example.invalid/hydrated-sashimi.jpg"))
+        let promoted = LiveSavedPlaceCover.promotedHydratedCandidateURL(
+            urls: [failedSource, hydratedReplacement],
+            excludedPhotoKeys: [],
+            failedSourceURL: failedSource,
+            verdictsByKey: [:]
+        )
+        XCTAssertEqual(promoted, hydratedReplacement)
+
         // Place Detail gallery skips hidden pajama photo across direct AND hydrated `.proxiedGoogle` paths.
         let gallery = LivePlaceDetailGallery.resolveItems(
             for: place,

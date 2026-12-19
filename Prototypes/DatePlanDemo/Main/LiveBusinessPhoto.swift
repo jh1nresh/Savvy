@@ -1008,18 +1008,38 @@ struct LiveSavedPlaceCover: View {
         )
     }
 
-    private var bestHydratedCandidateURL: URL? {
-        let excluded = excludedPhotoKeys
-        let resolved = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: place)
-        let eligible = resolved.urls.filter { !excluded.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: $0)) }
+    static func promotedHydratedCandidateURL(
+        urls: [URL],
+        excludedPhotoKeys: Set<String>,
+        failedSourceURL: URL?,
+        verdictsByKey: [String: LivePlacePhotoRelevanceScorer.Verdict]
+    ) -> URL? {
+        var effectiveExcluded = excludedPhotoKeys
+        if let failedSourceURL {
+            let failedKey = LiveHiddenPlacePhotoStore.normalizedKey(for: failedSourceURL)
+            if !failedKey.isEmpty {
+                effectiveExcluded.insert(failedKey)
+            }
+        }
+        let eligible = urls.filter { !effectiveExcluded.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: $0)) }
         guard !eligible.isEmpty else { return nil }
         let ordered = LivePlacePhotoRelevanceScorer.orderedVisibleIDs(
             ids: eligible.map(\.absoluteString),
             keyForID: { LiveHiddenPlacePhotoStore.normalizedKey(for: $0) },
-            verdictsByKey: photoRelevance.verdictsSnapshot(for: place.category),
-            hiddenKeys: excluded
+            verdictsByKey: verdictsByKey,
+            hiddenKeys: effectiveExcluded
         )
         return ordered.first.flatMap { URL(string: $0) }
+    }
+
+    private var bestHydratedCandidateURL: URL? {
+        let resolved = LiveSavedPlacePhotoHydrator.shared.resolvedPhotoSet(for: place)
+        return Self.promotedHydratedCandidateURL(
+            urls: resolved.urls,
+            excludedPhotoKeys: excludedPhotoKeys,
+            failedSourceURL: failedSourceURL,
+            verdictsByKey: photoRelevance.verdictsSnapshot(for: place.category)
+        )
     }
 
     var body: some View {
@@ -1371,16 +1391,30 @@ struct LiveSocialPostPhoto<Fallback: View>: View {
 @MainActor
 struct LiveBusinessPhoto: View {
     let place: Place
+    let additionalExcludedPhotoKeys: Set<String>
     @Environment(\.appLanguageSettings) private var language
+    @ObservedObject private var hiddenPhotos = LiveHiddenPlacePhotoStore.shared
+    @ObservedObject private var photoRelevance = LivePlacePhotoRelevanceEvaluator.shared
 
-    init(place: Place) { self.place = place }
+    init(place: Place, excludedPhotoKeys: Set<String> = []) {
+        self.place = place
+        self.additionalExcludedPhotoKeys = excludedPhotoKeys
+    }
+
+    private var effectiveExcludedPhotoKeys: Set<String> {
+        let _ = hiddenPhotos.revision
+        let _ = photoRelevance.revision
+        return additionalExcludedPhotoKeys
+            .union(hiddenPhotos.hiddenKeys)
+            .union(photoRelevance.rejectedOffTopicKeys(for: place.category))
+    }
 
     var body: some View {
         GeometryReader { proxy in
             let safeW = proxy.size.width.isFinite ? max(0, proxy.size.width) : 0
             let safeH = proxy.size.height.isFinite ? max(0, proxy.size.height) : 0
             Group {
-                switch LiveBusinessPhotoSource.resolve(place) {
+                switch LiveBusinessPhotoSource.resolve(place, excludedPhotoKeys: effectiveExcludedPhotoKeys) {
                 case .available(let url):
                     CachedAsyncImage(url: url) { phase in
                         switch phase {

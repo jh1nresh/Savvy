@@ -629,7 +629,7 @@ def build_translation_prompt_packet(
     rules = [
         f"Target locale: {target_locale} ({language_name}).",
         "Keep the brand name 'Savvy' and 'Savvy Pro' unchanged.",
-        "Preserve factual commercial limits: free plan includes 15 confirmed saved places and 10 Savvy AI requests/day; Savvy Pro annual includes a 7-day free trial for eligible new subscribers.",
+        "Preserve factual commercial limits: free plan includes 50 confirmed saved places and 10 Savvy AI requests/day; Savvy Pro annual includes a 7-day free trial for eligible new subscribers.",
         "Preserve all legal/support URLs exactly (https://savvy.jeezlabs.io/privacy, https://savvy.jeezlabs.io/terms, https://savvy.jeezlabs.io/support).",
         "STRICT APPLE CHARACTER LIMITS (hard ceiling, never exceed):",
         f"  - name: <= {FIELD_LIMITS['name']} characters",

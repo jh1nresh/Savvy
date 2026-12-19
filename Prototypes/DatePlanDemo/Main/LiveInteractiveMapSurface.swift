@@ -316,7 +316,9 @@ struct LiveInteractiveMapSurface: View {
             }
         }
         return pins.filter { pin in
-            guard pin.origin != .saved else { return true }
+            // Only deduplicate ordinary public discovery pins; always preserve saved, search,
+            // shared, and pending review: candidate projections so confirmation taps still work.
+            guard pin.origin == .publicPost else { return true }
             if spotlightPinIDs.contains(pin.id) { return false }
             if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place), spotlightVenueKeys.contains(key) {
                 return false

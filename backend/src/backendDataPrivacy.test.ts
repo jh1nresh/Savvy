@@ -92,6 +92,7 @@ const optionalSQL = [
   readFileSync(new URL("../sql/friend-ratings.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../sql/link-place-intelligence.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../sql/canonical-social-places.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../sql/trending-city-demand.sql", import.meta.url), "utf8"),
   legacySavedPlacesFixtureSql,
   legacyReviewsFixtureSql,
   legacyVerifiedVisitsFixtureSql,

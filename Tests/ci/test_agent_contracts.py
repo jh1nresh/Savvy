@@ -971,11 +971,16 @@ class AgentContractLintTests(unittest.TestCase):
         self.assertIn("weekly-trending-refresh:", workflow_text)
         self.assertIn("cron:", workflow_text)
         self.assertIn("GOOGLE_PLACES_API_KEY", workflow_text)
+        self.assertIn("MONTHLY_TRENDING_BUDGET_USD", workflow_text)
+        self.assertIn("--mode auto", workflow_text)
         self.assertIn("refreshWeeklyTrendingCities.ts", workflow_text)
         self.assertIn("--dry-run", workflow_text)
         self.assertIn("MAX_TOTAL_BUDGET_USD", script_text)
+        self.assertIn("HARD_MAX_MONTHLY_TRENDING_BUDGET_USD", script_text)
         self.assertIn("GOOGLE_PLACES_API_KEY", script_text)
         self.assertIn("parseCanonicalSocialPlacePack", script_text)
+        map_surface = (ROOT / "Prototypes/DatePlanDemo/Main/LiveInteractiveMapSurface.swift").read_text(encoding="utf-8")
+        self.assertIn("guard pin.origin == .publicPost else { return true }", map_surface)
 
 
 if __name__ == "__main__":

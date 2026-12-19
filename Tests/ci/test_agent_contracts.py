@@ -987,6 +987,26 @@ class AgentContractLintTests(unittest.TestCase):
         self.assertIn("guard pin.origin == .publicPost else { return true }", map_surface)
         business_photo = (ROOT / "Prototypes/DatePlanDemo/Main/LiveBusinessPhoto.swift").read_text(encoding="utf-8")
         self.assertIn("static let usesLookAroundByDefault = false", business_photo)
+        # Repo-harness gate 1: Apple Look Around must NEVER render in Place Detail or any UI surface.
+        place_detail = (ROOT / "Prototypes/DatePlanDemo/Main/LivePlaceDetail.swift").read_text(encoding="utf-8")
+        for forbidden in ("LiveMapLookAroundCache", "loadLookAroundFallbackIfNeeded", "lookAroundFallbackImage", "Apple Look Around", "MKLookAroundSnapshotter"):
+            self.assertNotIn(forbidden, place_detail, f"Look Around UI fallback must stay removed from LivePlaceDetail.swift: {forbidden}")
+        for scan_dir in ("SAV-E", "Prototypes", "SAV-EClip", "SAV-EShared"):
+            base = ROOT / scan_dir
+            if not base.exists():
+                continue
+            for swift_file in base.rglob("*.swift"):
+                if swift_file.name == "LiveBusinessPhoto.swift":
+                    continue
+                content = swift_file.read_text(encoding="utf-8")
+                self.assertNotIn("MKLookAroundSnapshotter", content, f"Forbidden Look Around snapshotter in {swift_file}")
+                self.assertNotIn("LiveMapLookAroundCache", content, f"Forbidden Look Around cache usage in {swift_file}")
+        # Repo-harness gate 2: On-device Vision evaluator must remain strictly ephemeral in-memory (no disk/UserDefaults caching of Google photos).
+        evaluator_start = business_photo.find("final class LivePlacePhotoRelevanceEvaluator")
+        self.assertNotEqual(evaluator_start, -1, "Missing LivePlacePhotoRelevanceEvaluator")
+        evaluator_section = business_photo[evaluator_start:]
+        for forbidden_persist in ("UserDefaults", "FileManager", "write(to:"):
+            self.assertNotIn(forbidden_persist, evaluator_section, f"LivePlacePhotoRelevanceEvaluator must stay strictly in-memory: {forbidden_persist}")
 
 
 if __name__ == "__main__":

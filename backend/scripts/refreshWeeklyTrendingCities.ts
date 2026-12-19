@@ -64,6 +64,27 @@ async function loadLocalEnvIfPresent(): Promise<void> {
   }
 }
 
+function missingGroundingKeyReason(
+  jurisdiction: string,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  if (jurisdiction === "CN_MAINLAND") {
+    const hasAmap = Boolean(
+      env.AMAP_WEB_SERVICE_KEY?.trim() ||
+        env.AMAP_API_KEY?.trim() ||
+        env.AMAP_INTERNATIONAL_WEB_SERVICE_KEY?.trim() ||
+        env.AMAP_INTERNATIONAL_API_KEY?.trim(),
+    );
+    return hasAmap
+      ? null
+      : "Missing AMAP_WEB_SERVICE_KEY for CN_MAINLAND venue grounding (skipped before spending Monid credits)";
+  }
+  const hasGoogle = Boolean(env.GOOGLE_PLACES_API_KEY?.trim());
+  return hasGoogle
+    ? null
+    : "Missing GOOGLE_PLACES_API_KEY for non-mainland venue grounding (skipped before spending Monid credits)";
+}
+
 interface CityRefreshReceipt {
   city: string;
   jurisdiction: string;
@@ -157,6 +178,13 @@ async function main(): Promise<void> {
           max_total_budget_usd: plannedTotalCapUsd,
           monid_api_key_configured: Boolean(process.env.MONID_API_KEY?.trim()),
           database_url_configured: Boolean(process.env.DATABASE_URL?.trim()),
+          google_places_api_key_configured: Boolean(process.env.GOOGLE_PLACES_API_KEY?.trim()),
+          amap_api_key_configured: Boolean(
+            process.env.AMAP_WEB_SERVICE_KEY?.trim() ||
+              process.env.AMAP_API_KEY?.trim() ||
+              process.env.AMAP_INTERNATIONAL_WEB_SERVICE_KEY?.trim() ||
+              process.env.AMAP_INTERNATIONAL_API_KEY?.trim(),
+          ),
           cities: plan,
         },
         null,
@@ -193,6 +221,20 @@ async function main(): Promise<void> {
   try {
     const store = new PgCanonicalSocialPlacesStore(pool);
     for (const preset of presets) {
+      const groundingError = missingGroundingKeyReason(preset.jurisdiction, process.env);
+      if (groundingError) {
+        receipts.push({
+          city: preset.slug,
+          jurisdiction: preset.jurisdiction,
+          status: "failed",
+          places_ingested: 0,
+          verified_links_ingested: 0,
+          estimated_budget_cap_usd: 0,
+          error: groundingError,
+        });
+        continue;
+      }
+
       const cityCapUsd = Number(Math.min(maxBudgetPerCityUsd, remainingBudgetUsd).toFixed(4));
       if (cityCapUsd <= 0.01) {
         receipts.push({
@@ -214,6 +256,10 @@ async function main(): Promise<void> {
         throw new Error("MONID_API_KEY disappeared during run");
       }
 
+      // Reserve the city's budget allocation BEFORE invoking Monid so failed ingestion
+      // or DB import attempts still count against --max-total-budget-usd.
+      remainingBudgetUsd = Number(Math.max(0, remainingBudgetUsd - cityCapUsd).toFixed(4));
+
       try {
         const { pack } = await ingestCityFromMonid({
           citySlug: preset.slug,
@@ -230,7 +276,6 @@ async function main(): Promise<void> {
         ).length;
         totalPlacesUpserted += validatedPack.places.length;
         totalVerifiedLinksUpserted += verifiedLinks;
-        remainingBudgetUsd = Math.max(0, remainingBudgetUsd - cityCapUsd);
 
         receipts.push({
           city: preset.slug,

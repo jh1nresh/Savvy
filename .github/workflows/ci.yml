@@ -258,6 +258,7 @@ jobs:
         env:
           MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
           AMAP_WEB_SERVICE_KEY: ${{ secrets.AMAP_WEB_SERVICE_KEY }}
           AMAP_INTERNATIONAL_WEB_SERVICE_KEY: ${{ secrets.AMAP_INTERNATIONAL_WEB_SERVICE_KEY }}
           CITIES_INPUT: ${{ inputs.trending_cities || 'taipei,tokyo,seoul,hong_kong,osaka,shanghai' }}

@@ -297,6 +297,41 @@ struct LiveInteractiveMapSurface: View {
         return activePinID == selectedFeaturePinID
     }
 
+    /// Excludes non-saved discovery pins that duplicate an active trending spotlight so each
+    /// spotlight venue renders exactly once (as its Rose-Coral flame marker, never underneath
+    /// a second overlapping ordinary discovery annotation).
+    static func excludingSpotlightDuplicates(
+        from pins: [LiveMapPlace],
+        spotlights: [LiveMapTrendingSpotlight]
+    ) -> [LiveMapPlace] {
+        guard !spotlights.isEmpty else { return pins }
+        let spotlightPinIDs = Set(spotlights.map(\.pin.id))
+        let spotlightVenueKeys = Set(spotlights.compactMap { LivePublicDiscoveryVenueKey(savedPlace: $0.pin.place) })
+        var spotlightCoordsByName: [String: [CLLocationCoordinate2D]] = [:]
+        spotlightCoordsByName.reserveCapacity(spotlights.count)
+        for spotlight in spotlights {
+            let key = CanonicalSocialConsensusStore.normalizedMatchKey(spotlight.pin.place.name)
+            if !key.isEmpty {
+                spotlightCoordsByName[key, default: []].append(spotlight.coordinate)
+            }
+        }
+        return pins.filter { pin in
+            guard pin.origin != .saved else { return true }
+            if spotlightPinIDs.contains(pin.id) { return false }
+            if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place), spotlightVenueKeys.contains(key) {
+                return false
+            }
+            let nameKey = CanonicalSocialConsensusStore.normalizedMatchKey(pin.place.name)
+            if !nameKey.isEmpty, let coords = spotlightCoordsByName[nameKey] {
+                let loc = CLLocation(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude)
+                if coords.contains(where: { loc.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) <= 120.0 }) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
     var body: some View {
         let friendsByPinID = Dictionary(uniqueKeysWithValues: LiveFriendMapPlace.groupedByVenue(friends).compactMap { group in
             group.first.map { ($0.pin.id, group) }
@@ -306,7 +341,11 @@ struct LiveInteractiveMapSurface: View {
         let topicPins = Set(publicByPinID.compactMap { id, venue in
             venue.recentTopicAccountCount(at: now).map { _ in id }
         })
-        let filteredPins = quickScope.filter(pins: pins, heatZones: heatZones, topicPinIDs: topicPins)
+        let activeSpotlights = quickScope == .wantToGo ? [] : trendingSpotlights
+        let filteredPins = Self.excludingSpotlightDuplicates(
+            from: quickScope.filter(pins: pins, heatZones: heatZones, topicPinIDs: topicPins),
+            spotlights: activeSpotlights
+        )
         let visiblePinIDs = Set(filteredPins.map(\.id))
         let visibleHeatZones = quickScope.filterHeatZones(heatZones, visiblePinIDs: visiblePinIDs)
         let showHeatOverlay = !visibleHeatZones.isEmpty && Self.shouldShowHeatZoneOverlay(visibleSpan: visibleSpan)
@@ -354,7 +393,7 @@ struct LiveInteractiveMapSurface: View {
             topicPins: topicPins
         )
         let heatZoneDescriptors = showHeatOverlay ? buildHeatZoneDescriptors(from: visibleHeatZones) : []
-        let spotlightDescriptors = quickScope == .wantToGo ? [] : buildTrendingSpotlightDescriptors(from: trendingSpotlights)
+        let spotlightDescriptors = buildTrendingSpotlightDescriptors(from: activeSpotlights)
 
         return LiveLoupeMapRepresentable(
                 position: $position,

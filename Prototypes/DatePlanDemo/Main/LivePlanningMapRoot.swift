@@ -2102,8 +2102,15 @@ struct LivePlanningMapRoot: View {
     }
 
     private var unsavedTrendingSpotlights: [LiveMapTrendingSpotlight] {
+        // Deliberately rendered as a subtle ambient layer alongside saved POI stickers on the default
+        // overview, while respecting explicit narrowing filters (status, friends, city, field filters,
+        // collaborative list isolation, and specific social platform source filters).
         guard usesCanonicalConsensusDiscovery,
               !isActiveListIsolated,
+              statusFilter == nil,
+              cityFilter == nil,
+              activeMapFieldFilters.isEmpty,
+              exploreState.sourceFilter != .friends,
               let viewport = discoveryViewport else {
             return []
         }
@@ -2117,6 +2124,7 @@ struct LivePlanningMapRoot: View {
             savedPlaces: mapVM.places,
             visibleRegion: searchRegion,
             categoryFilter: savedCategory,
+            sourceFilter: exploreState.sourceFilter,
             language: language.language
         )
     }

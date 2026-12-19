@@ -1498,17 +1498,20 @@ enum LiveMapTrendingSpotlightEngine {
         savedPlaces: [Place],
         visibleRegion: MKCoordinateRegion,
         categoryFilter: PlaceCategory? = nil,
+        sourceFilter: LiveExploreSourceFilter = .all,
         language: AppLanguage = .traditionalChinese,
         referenceDate: Date = Date(),
         limit: Int = maxVisibleSpotlights
     ) -> [LiveMapTrendingSpotlight] {
         guard limit > 0,
+              sourceFilter != .friends,
               visibleRegion.center.latitude.isFinite, visibleRegion.center.longitude.isFinite,
               visibleRegion.span.latitudeDelta.isFinite, visibleRegion.span.latitudeDelta > 0,
               visibleRegion.span.longitudeDelta.isFinite, visibleRegion.span.longitudeDelta > 0 else {
             return []
         }
 
+        let requiredPlatformKey = sourceFilter.isSocialPlatform ? sourceFilter.socialPlatformKey : nil
         let savedIndex = LivePlaceMatchIndex(savedPlaces)
         let savedVenueKeys = Set(savedPlaces.compactMap { LivePublicDiscoveryVenueKey(savedPlace: $0) })
         let halfLat = (visibleRegion.span.latitudeDelta * 0.5) * 1.25
@@ -1530,10 +1533,8 @@ enum LiveMapTrendingSpotlightEngine {
 
         var candidates: [LiveMapTrendingSpotlight] = []
         candidates.reserveCapacity(min(consensusHits.count + publicVenues.count, 96))
-        var seenPinIDs = Set<String>()
-        var seenNameKeys = Set<String>()
 
-        // 1. Live public discovery venues (highest freshness priority when loaded).
+        // 1. Live public discovery venues.
         for venue in publicVenues {
             guard !venue.posts.isEmpty else { continue }
             if let venueKey = LivePublicDiscoveryVenueKey(provider: venue.place.provider, id: venue.place.providerPlaceID),
@@ -1545,6 +1546,7 @@ enum LiveMapTrendingSpotlightEngine {
             if savedIndex.containsMatch(for: pin.place) { continue }
 
             let platforms = Set(venue.posts.map { $0.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+            if let requiredPlatformKey, !platforms.contains(requiredPlatformKey) { continue }
             let handles = Set(venue.posts.compactMap { post -> String? in
                 let raw = post.authorHandle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 return raw.isEmpty ? nil : raw
@@ -1563,9 +1565,6 @@ enum LiveMapTrendingSpotlightEngine {
                 referenceDate: referenceDate
             )
             guard scored.score > 0 else { continue }
-            let nameKey = CanonicalSocialConsensusStore.normalizedMatchKey(pin.place.name)
-            guard seenPinIDs.insert(pin.id).inserted else { continue }
-            if !nameKey.isEmpty { seenNameKeys.insert(nameKey) }
 
             candidates.append(LiveMapTrendingSpotlight(
                 id: "trending:\(pin.id)",
@@ -1593,6 +1592,7 @@ enum LiveMapTrendingSpotlightEngine {
                 let norm = src.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 if !norm.isEmpty { platforms.insert(norm) }
             }
+            if let requiredPlatformKey, !platforms.contains(requiredPlatformKey) { continue }
             guard sourceCount >= minSourceCount || (creatorCount >= 2 && platforms.count >= 2) else { continue }
 
             guard let pin = LiveMapPlace.canonicalDiscovery(resolved, language: language) else { continue }
@@ -1601,9 +1601,6 @@ enum LiveMapTrendingSpotlightEngine {
             if let savedKey = LivePublicDiscoveryVenueKey(savedPlace: pin.place), savedVenueKeys.contains(savedKey) {
                 continue
             }
-            let nameKey = CanonicalSocialConsensusStore.normalizedMatchKey(resolved.place.canonicalName)
-            if !nameKey.isEmpty, seenNameKeys.contains(nameKey) { continue }
-            guard seenPinIDs.insert(pin.id).inserted else { continue }
 
             let engagementSum = resolved.verifiedSources.reduce(0.0) { acc, src in
                 var contribution = 0.0
@@ -1628,7 +1625,6 @@ enum LiveMapTrendingSpotlightEngine {
                 referenceDate: referenceDate
             )
             guard scored.score > 0 else { continue }
-            if !nameKey.isEmpty { seenNameKeys.insert(nameKey) }
 
             candidates.append(LiveMapTrendingSpotlight(
                 id: "trending:\(pin.id)",
@@ -1641,22 +1637,40 @@ enum LiveMapTrendingSpotlightEngine {
             ))
         }
 
+        // Sort by buzz score BEFORE deduplication so the strongest representation of the same venue always wins,
+        // and distinct branches sharing a name (>120m apart with distinct provider IDs) never suppress each other.
         candidates.sort { lhs, rhs in
             if lhs.buzzScore != rhs.buzzScore { return lhs.buzzScore > rhs.buzzScore }
             if lhs.discussionCount != rhs.discussionCount { return lhs.discussionCount > rhs.discussionCount }
             return lhs.id < rhs.id
         }
 
-        // Greedy spatial de-crowding so flame dots stay well-spaced and never cover saved photo pins.
+        // Greedy identity deduplication (provider ID or matching name within 120m) + spatial de-crowding.
         let minSpotlightLat = max(0.0028, min(visibleRegion.span.latitudeDelta, 180.0) * 0.10)
         let minSpotlightLon = max(0.0028, min(visibleRegion.span.longitudeDelta, 360.0) * 0.10)
         let minSavedLat = max(0.0018, min(visibleRegion.span.latitudeDelta, 180.0) * 0.055)
         let minSavedLon = max(0.0018, min(visibleRegion.span.longitudeDelta, 360.0) * 0.055)
 
+        var seenPinIDs = Set<String>()
+        var seenVenueKeys = Set<LivePublicDiscoveryVenueKey>()
+        var seenCoordsByNameKey: [String: [CLLocationCoordinate2D]] = [:]
         var selected: [LiveMapTrendingSpotlight] = []
         selected.reserveCapacity(limit)
+
         for candidate in candidates {
+            guard seenPinIDs.insert(candidate.pin.id).inserted else { continue }
+            let venueKey = LivePublicDiscoveryVenueKey(savedPlace: candidate.pin.place)
+            if let venueKey, seenVenueKeys.contains(venueKey) { continue }
+            let nameKey = CanonicalSocialConsensusStore.normalizedMatchKey(candidate.pin.place.name)
             let c = candidate.coordinate
+            if !nameKey.isEmpty, let existingCoords = seenCoordsByNameKey[nameKey] {
+                let candidateLoc = CLLocation(latitude: c.latitude, longitude: c.longitude)
+                let duplicateBranch = existingCoords.contains { existing in
+                    candidateLoc.distance(from: CLLocation(latitude: existing.latitude, longitude: existing.longitude)) <= 120.0
+                }
+                if duplicateBranch { continue }
+            }
+
             let overlapsSaved = savedCoords.contains { saved in
                 abs(c.latitude - saved.latitude) < minSavedLat
                     && wrappedLonDelta(c.longitude, saved.longitude) < minSavedLon
@@ -1669,6 +1683,8 @@ enum LiveMapTrendingSpotlightEngine {
             }
             if overlapsPicked { continue }
 
+            if let venueKey { seenVenueKeys.insert(venueKey) }
+            if !nameKey.isEmpty { seenCoordsByNameKey[nameKey, default: []].append(c) }
             selected.append(candidate)
             if selected.count >= limit { break }
         }

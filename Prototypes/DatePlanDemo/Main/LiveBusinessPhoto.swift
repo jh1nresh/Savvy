@@ -3103,7 +3103,10 @@ enum LivePlacePhotoRelevanceScorer {
         kept.sort { lhs, rhs in
             switch (lhs.strongScore, rhs.strongScore) {
             case let (l?, r?):
-                if abs(l - r) > 0.05 { return l > r }
+                // Quantize to fixed 5% score buckets so the comparator forms a strict weak ordering.
+                let lBucket = l.isFinite ? Int((l * 20.0).rounded()) : Int.min
+                let rBucket = r.isFinite ? Int((r * 20.0).rounded()) : Int.min
+                if lBucket != rBucket { return lBucket > rBucket }
                 return lhs.originalIndex < rhs.originalIndex
             case (.some, .none):
                 return true

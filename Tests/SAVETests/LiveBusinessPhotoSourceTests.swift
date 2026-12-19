@@ -1486,6 +1486,19 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
         )
         XCTAssertEqual(ordered, ["sashimi", "interior", "bundled:hero"])
 
+        // Strict weak ordering check: [0.70, 0.74, 0.78] must rank 0.78 first without cycle.
+        let bucketOrdered = LivePlacePhotoRelevanceScorer.orderedVisibleIDs(
+            ids: ["s70", "s74", "s78"],
+            keyForID: { $0 },
+            verdictsByKey: [
+                "s70": .strongMatch(score: 0.70),
+                "s74": .strongMatch(score: 0.74),
+                "s78": .strongMatch(score: 0.78)
+            ],
+            hiddenKeys: []
+        )
+        XCTAssertEqual(bucketOrdered, ["s78", "s74", "s70"])
+
         // Overlord Grief + 200-seed property invariant sweep.
         var rng: UInt64 = 0x5A77_2601_CAFE_BEEF
         func nextRand() -> UInt64 {

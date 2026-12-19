@@ -979,6 +979,10 @@ class AgentContractLintTests(unittest.TestCase):
         self.assertIn("HARD_MAX_MONTHLY_TRENDING_BUDGET_USD", script_text)
         self.assertIn("GOOGLE_PLACES_API_KEY", script_text)
         self.assertIn("parseCanonicalSocialPlacePack", script_text)
+        organic_sql = (ROOT / "backend/sql/organic-crowd-trending.sql").read_text(encoding="utf-8")
+        organic_ts = (ROOT / "backend/src/organicCrowdTrending.ts").read_text(encoding="utf-8")
+        self.assertIn("check (distinct_savers_14d >= 3)", organic_sql)
+        self.assertIn("HARD_MIN_K_ANONYMITY_SAVERS = 3", organic_ts)
         map_surface = (ROOT / "Prototypes/DatePlanDemo/Main/LiveInteractiveMapSurface.swift").read_text(encoding="utf-8")
         self.assertIn("guard pin.origin == .publicPost else { return true }", map_surface)
 

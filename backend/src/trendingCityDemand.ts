@@ -716,6 +716,43 @@ export class PgTrendingCityDemandStore {
       if ((err as { code?: string })?.code !== "42P01") throw err;
     }
 
+    // 3. Fold in Layer 1 organic crowd trending counts per city so saturated cities
+    // automatically skip paid Monid scraping.
+    try {
+      const { rows } = await this.pool.query<{ city_slug: string; ready_count: string | number }>(
+        `select city_slug, count(*) as ready_count
+         from place_organic_trending
+         where latest_saved_at >= ($1::timestamptz - interval '14 days')
+           and distinct_savers_14d >= 3
+         group by city_slug`,
+        [now.toISOString()],
+      );
+      for (const row of rows) {
+        const count = Number(row.ready_count) || 0;
+        if (count <= 0) continue;
+        const existing = bySlug.get(row.city_slug);
+        if (existing) {
+          existing.organicTrendingReadyCount = count;
+        } else {
+          const normalized = normalizeCityIdentity(row.city_slug);
+          if (normalized) {
+            bySlug.set(normalized.slug, {
+              citySlug: normalized.slug,
+              jurisdiction: normalized.jurisdiction,
+              viewportHits7d: 0,
+              organicSaves7d: 0,
+              lastRefreshedAt: null,
+              lastFailedAt: null,
+              consecutiveFailures: 0,
+              organicTrendingReadyCount: count,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      if ((err as { code?: string })?.code !== "42P01") throw err;
+    }
+
     return Array.from(bySlug.values());
   }
 

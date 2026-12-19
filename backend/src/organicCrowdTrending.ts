@@ -6,7 +6,7 @@ import type {
   CanonicalPlaceWithSocialLinks,
   RegionJurisdiction,
 } from "./canonicalSocialPlaces.js";
-import { wgs84ToGcj02 } from "./publicDiscovery.js";
+import { gcj02ToWgs84, wgs84ToGcj02 } from "./publicDiscovery.js";
 import { normalizeCityIdentity } from "./trendingCityDemand.js";
 
 export const HARD_MIN_K_ANONYMITY_SAVERS = 3;
@@ -89,9 +89,38 @@ export interface RawOrganicPlaceSignalRow {
   address?: string | null;
   latitude: number;
   longitude: number;
+  coordinateSystem?: string | null;
   sourcePlatform?: string | null;
   savedAt: Date;
   firstVisitedAt?: Date | null;
+}
+
+function bd09ToGcj02(bdLat: number, bdLng: number): { latitude: number; longitude: number } {
+  const xPi = (Math.PI * 3000.0) / 180.0;
+  const x = bdLng - 0.0065;
+  const y = bdLat - 0.006;
+  const z = Math.sqrt(x * x + y * y) - 0.00002 * Math.sin(y * xPi);
+  const theta = Math.atan2(y, x) - 0.000003 * Math.cos(x * xPi);
+  return {
+    latitude: z * Math.sin(theta),
+    longitude: z * Math.cos(theta),
+  };
+}
+
+export function normalizeSignalCoordinateToWgs84(
+  latitude: number,
+  longitude: number,
+  coordinateSystem?: string | null,
+): { latitude: number; longitude: number } {
+  const norm = (coordinateSystem ?? "WGS84").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (norm === "GCJ02") {
+    return gcj02ToWgs84(latitude, longitude);
+  }
+  if (norm === "BD09") {
+    const gcj = bd09ToGcj02(latitude, longitude);
+    return gcj02ToWgs84(gcj.latitude, gcj.longitude);
+  }
+  return { latitude, longitude };
 }
 
 export interface OrganicCrowdTrendingRow {
@@ -191,6 +220,12 @@ export function aggregateOrganicCrowdSignals(
       continue;
     }
     if (!isValidWgs84(row.latitude, row.longitude)) continue;
+    const normalizedCoord = normalizeSignalCoordinateToWgs84(
+      row.latitude,
+      row.longitude,
+      row.coordinateSystem,
+    );
+    if (!isValidWgs84(normalizedCoord.latitude, normalizedCoord.longitude)) continue;
 
     const venueKey = normalizeOrganicVenueKey({
       savvyPlaceId: row.savvyPlaceId,
@@ -247,8 +282,8 @@ export function aggregateOrganicCrowdSignals(
       if (addr) {
         acc.addressCounts.set(addr, (acc.addressCounts.get(addr) ?? 0) + 1);
       }
-      acc.lats.push(row.latitude);
-      acc.lngs.push(row.longitude);
+      acc.lats.push(normalizedCoord.latitude);
+      acc.lngs.push(normalizedCoord.longitude);
     } else {
       if (row.savedAt > existingUser.savedAt) {
         existingUser.savedAt = row.savedAt;
@@ -444,6 +479,8 @@ export function mergeOrganicTrendingIntoCanonicalList(input: {
 
   let addedCount = 0;
   let boostedCount = 0;
+  const unmatchedOrganic: CanonicalPlaceWithSocialLinks[] = [];
+  const seenUnmatchedSavvy = new Set<string>();
 
   for (const row of input.organicRows) {
     const matchIdx =
@@ -467,18 +504,29 @@ export function mergeOrganicTrendingIntoCanonicalList(input: {
       continue;
     }
 
-    if (merged.length >= input.limit) continue;
     const projected = projectOrganicRowToCanonicalPlace(row);
-    const nextIdx = merged.length;
-    merged.push(projected);
-    bySavvyId.set(projected.savvy_place_id, nextIdx);
-    if (projected.external_refs.google_place_id) {
-      byGoogleId.set(projected.external_refs.google_place_id, nextIdx);
+    if (seenUnmatchedSavvy.has(projected.savvy_place_id)) continue;
+    seenUnmatchedSavvy.add(projected.savvy_place_id);
+    unmatchedOrganic.push(projected);
+  }
+
+  if (unmatchedOrganic.length > 0 && input.limit > 0) {
+    const freeSlots = Math.max(0, input.limit - merged.length);
+    // Reserve up to 20% of a full canonical page (capped at 25, min 1) so brand-new global
+    // organic venues always reach clients even when the canonical catalog fills `limit`.
+    const maxReservedTailSlots = Math.max(1, Math.min(25, Math.floor(input.limit * 0.2)));
+    const totalBudgetForOrganic = Math.min(
+      unmatchedOrganic.length,
+      Math.max(freeSlots, maxReservedTailSlots),
+      input.limit,
+    );
+    const toAppend = unmatchedOrganic.slice(0, totalBudgetForOrganic);
+    const tailEvictions = Math.max(0, merged.length + toAppend.length - input.limit);
+    if (tailEvictions > 0) {
+      merged.splice(merged.length - tailEvictions, tailEvictions);
     }
-    if (projected.external_refs.amap_id) {
-      byAmapId.set(projected.external_refs.amap_id, nextIdx);
-    }
-    addedCount += 1;
+    merged.push(...toAppend);
+    addedCount = toAppend.length;
   }
 
   return { places: merged, addedCount, boostedCount };
@@ -516,6 +564,7 @@ export class PgOrganicCrowdTrendingStore {
         address: string | null;
         latitude: number;
         longitude: number;
+        coordinate_system: string | null;
         source_platform: string | null;
         saved_at: Date;
         first_visited_at: Date | null;
@@ -531,6 +580,7 @@ export class PgOrganicCrowdTrendingStore {
            p.address,
            p.latitude,
            p.longitude,
+           p.coordinate_system,
            p.source_platform,
            pss.saved_at,
            pss.first_visited_at
@@ -552,6 +602,7 @@ export class PgOrganicCrowdTrendingStore {
         address: r.address,
         latitude: Number(r.latitude),
         longitude: Number(r.longitude),
+        coordinateSystem: r.coordinate_system,
         sourcePlatform: r.source_platform,
         savedAt: new Date(r.saved_at),
         firstVisitedAt: r.first_visited_at ? new Date(r.first_visited_at) : null,

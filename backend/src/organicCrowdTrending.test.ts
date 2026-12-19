@@ -225,3 +225,75 @@ test("PgOrganicCrowdTrendingStore degrades cleanly on missing table (42P01)", as
   assert.equal(res.tableMissing, true);
   assert.equal(res.upserted, 0);
 });
+
+test("mergeOrganicTrendingIntoCanonicalList reserves tail slots for new organic venues even when canonical page is full", () => {
+  const now = new Date("2026-12-19T12:00:00Z");
+  const fullCanonicalPage = Array.from({ length: 10 }, (_, idx) => {
+    const row = aggregateOrganicCrowdSignals(
+      ["u1", "u2", "u3"].map((u) => ({
+        userId: u,
+        savvyPlaceId: `svp_seed_place_${idx}`,
+        googlePlaceId: `ChIJ_SEED_${idx}`,
+        placeName: `Seed Place ${idx}`,
+        category: "food",
+        rawCity: "Taipei",
+        latitude: 25.03 + idx * 0.001,
+        longitude: 121.54,
+        sourcePlatform: "threads",
+        savedAt: now,
+      })),
+      { now },
+    )[0];
+    return projectOrganicRowToCanonicalPlace(row);
+  });
+
+  const newGlobalSpot = aggregateOrganicCrowdSignals(
+    ["u1", "u2", "u3", "u4"].map((u) => ({
+      userId: u,
+      googlePlaceId: "ChIJ_NEW_KYOTO_SPOT",
+      placeName: "Kyoto New Viral Bakery",
+      category: "cafe",
+      rawCity: "Kyoto",
+      latitude: 35.0116,
+      longitude: 135.7681,
+      sourcePlatform: "instagram",
+      savedAt: now,
+    })),
+    { now },
+  )[0];
+
+  const merged = mergeOrganicTrendingIntoCanonicalList({
+    places: fullCanonicalPage,
+    organicRows: [newGlobalSpot],
+    limit: 10,
+  });
+
+  assert.equal(merged.places.length, 10, "Must respect requested page limit");
+  assert.equal(merged.addedCount, 1);
+  assert.ok(
+    merged.places.some((p) => p.external_refs.google_place_id === "ChIJ_NEW_KYOTO_SPOT"),
+    "Brand-new global organic spot must still reach the client when canonical page is full",
+  );
+});
+
+test("aggregateOrganicCrowdSignals converts GCJ02 and BD09 coordinates to WGS84 before aggregation", () => {
+  const now = new Date("2026-12-19T12:00:00Z");
+  // Shanghai People's Square: WGS84 ~(31.2304, 121.4737), GCJ02 ~(31.2284, 121.4782)
+  const gcjRows: RawOrganicPlaceSignalRow[] = ["u1", "u2", "u3"].map((userId) => ({
+    userId,
+    amapId: "B00155L32A",
+    placeName: "上海必吃本幫菜",
+    category: "food",
+    rawCity: "上海",
+    latitude: 31.2284,
+    longitude: 121.4782,
+    coordinateSystem: "GCJ02",
+    sourcePlatform: "xiaohongshu",
+    savedAt: now,
+  }));
+  const aggregated = aggregateOrganicCrowdSignals(gcjRows, { now });
+  assert.equal(aggregated.length, 1);
+  // Converted WGS84 must differ noticeably from raw GCJ02 input (~0.0045 deg longitude shift)
+  assert.ok(Math.abs(aggregated[0].wgs84Lng - 121.4782) > 0.002);
+  assert.ok(Math.abs(aggregated[0].wgs84Lng - 121.4737) < 0.001);
+});

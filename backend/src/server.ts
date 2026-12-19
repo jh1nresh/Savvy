@@ -2058,13 +2058,19 @@ async function handlePublicV0(
         }
         const rawLimit = Number(sp.get("limit") ?? "50");
         const effectiveLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 50;
-        const organicRows = await organicCrowdTrendingStore.listTrendingForQuery({
-          city: sp.get("city") ?? undefined,
-          jurisdiction: (sp.get("jurisdiction") ?? undefined) as RegionJurisdiction | undefined,
-          category: (sp.get("category") ?? undefined) as CanonicalPlaceCategory | undefined,
-          bbox: parsedBbox,
-          limit: Math.min(50, effectiveLimit),
-        });
+        let organicRows: Awaited<ReturnType<typeof organicCrowdTrendingStore.listTrendingForQuery>> = [];
+        try {
+          organicRows = await organicCrowdTrendingStore.listTrendingForQuery({
+            city: sp.get("city") ?? undefined,
+            jurisdiction: (sp.get("jurisdiction") ?? undefined) as RegionJurisdiction | undefined,
+            category: (sp.get("category") ?? undefined) as CanonicalPlaceCategory | undefined,
+            bbox: parsedBbox,
+            limit: Math.min(50, effectiveLimit),
+          });
+        } catch {
+          // Optional organic enrichment must never break canonical file-backed fallback on DB outage.
+          organicRows = [];
+        }
         if (organicRows.length > 0) {
           const merged = mergeOrganicTrendingIntoCanonicalList({
             places: result.body.places as CanonicalPlaceWithSocialLinks[],

@@ -2072,7 +2072,7 @@ final class SAVEProductionConfigTests: XCTestCase {
     @MainActor
     func testAccountSavedPlacesOnlyCountTowardTheCap() async throws {
         let map = makeCappedMap(tier: .free)
-        map.places = makeCappedPlaces(7, status: .visited) + makeCappedPlaces(7, status: .wantToGo, indexOffset: 7)
+        map.places = makeCappedPlaces(25, status: .visited) + makeCappedPlaces(24, status: .wantToGo, indexOffset: 25)
         map.socialPlaces = [makeSocialPlace(name: "Friend Share Cafe")]
         map.collaborativeLists = [
             SaveCollaborativeList(
@@ -2109,8 +2109,8 @@ final class SAVEProductionConfigTests: XCTestCase {
         )
         XCTAssertEqual(fiftieth.name, "Fiftieth Own Cafe")
         XCTAssertEqual(map.places.count, 50)
-        XCTAssertEqual(map.places.filter { $0.status == .visited }.count, 7)
-        XCTAssertEqual(map.places.filter { $0.status == .wantToGo }.count, 8)
+        XCTAssertEqual(map.places.filter { $0.status == .visited }.count, 25)
+        XCTAssertEqual(map.places.filter { $0.status == .wantToGo }.count, 25)
         XCTAssertEqual(map.socialPlaces.count, 1)
         XCTAssertEqual(map.collaborativeLists.first?.items.count, 12)
         XCTAssertEqual(map.reviewCandidates.count, 1)
@@ -6403,11 +6403,11 @@ final class SAVEProductionConfigTests: XCTestCase {
 
         try await map.deletePlace(displayed)
         XCTAssertTrue(didDelete)
-        XCTAssertEqual(liveRemote.count, 4)
+        XCTAssertEqual(liveRemote.count, 39)
         XCTAssertEqual(
             SavePlaceLimitHandoff.testDefaults?.integer(forKey: "save.cachedSavedPlaceCount"),
-            4,
-            "post-delete refetch must see the other-device deletions (89), not the stale 49 remainder"
+            39,
+            "post-delete refetch must see the other-device deletions (39), not the stale 49 remainder"
         )
         XCTAssertEqual(SavePlaceLimitHandoff.cachedDecision(), .allowed)
     }

@@ -1199,7 +1199,7 @@ struct LivePlaceDetail: View {
             extraPhotoURLs: combinedExtras,
             publicCoverURLs: publicCovers,
             includeSavedSourceCover: shouldIncludeSourceCover,
-            hiddenPhotoKeys: hiddenPhotos.hiddenKeys
+            hiddenPhotoKeys: excludedPhotoKeys
         )
     }
 

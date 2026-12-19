@@ -1406,6 +1406,28 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
         )
         XCTAssertEqual(promoted, hydratedReplacement)
 
+        // Map pin source selection skips excluded first business photo and selects second eligible photo.
+        let pinPhoto1 = try XCTUnwrap(URL(string: "https://upload.wikimedia.org/wikipedia/commons/pajama.jpg"))
+        let pinPhoto2 = try XCTUnwrap(URL(string: "https://upload.wikimedia.org/wikipedia/commons/sashimi.jpg"))
+        let multiPinPlace = fixture(photos: [pinPhoto1.absoluteString, pinPhoto2.absoluteString])
+        let excludedFirst = Set([LiveHiddenPlacePhotoStore.normalizedKey(for: pinPhoto1)])
+        XCTAssertEqual(
+            LiveMapPinPhotoSource.resolve(multiPinPlace, excludedPhotoKeys: excludedFirst),
+            .verifiedBusiness(pinPhoto2)
+        )
+
+        // Gallery pre-truncation exclusion allows 7th eligible photo into the 6-photo window when earlier ones are excluded.
+        let sevenPhotos = (0..<7).map { "https://upload.wikimedia.org/wikipedia/commons/photo_\($0).jpg" }
+        let sevenPlace = fixture(photos: sevenPhotos)
+        let excludedFirstTwo = Set(sevenPhotos.prefix(2).map { LiveHiddenPlacePhotoStore.normalizedKey(for: $0) })
+        let preFilteredGallery = LivePlaceDetailGallery.resolveItems(
+            for: sevenPlace,
+            hydrated: nil,
+            hiddenPhotoKeys: excludedFirstTwo
+        )
+        XCTAssertEqual(preFilteredGallery.count, 5)
+        XCTAssertTrue(preFilteredGallery.contains { $0.id == sevenPhotos[6] })
+
         // Place Detail gallery skips hidden pajama photo across direct AND hydrated `.proxiedGoogle` paths.
         let gallery = LivePlaceDetailGallery.resolveItems(
             for: place,

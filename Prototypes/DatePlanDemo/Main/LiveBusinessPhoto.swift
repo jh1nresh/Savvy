@@ -1735,10 +1735,11 @@ enum LiveMapPinPhotoSource: Equatable {
     static func resolve(
         _ place: Place,
         hydratedNonGoogleURLs: [URL] = [],
-        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL
+        apiBaseURL: String? = LiveRailwayPlacePhotoClient.defaultAPIBaseURL,
+        excludedPhotoKeys: Set<String> = []
     ) -> Self {
         // Tier 1a & 1b: Verified non-Google bundled or business photo.
-        switch LiveBusinessPhotoSource.resolve(place) {
+        switch LiveBusinessPhotoSource.resolve(place, excludedPhotoKeys: excludedPhotoKeys) {
         case .bundled(let photo):
             return .bundled(photo)
         case .available(let url) where isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL):
@@ -1748,7 +1749,9 @@ enum LiveMapPinPhotoSource: Equatable {
         }
 
         // Tier 1c: Hydrated non-Google business photo (e.g. AMap `store.is.autonavi.com`).
-        for url in hydratedNonGoogleURLs where isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) {
+        for url in hydratedNonGoogleURLs
+            where isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL)
+                && (excludedPhotoKeys.isEmpty || !excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url))) {
             return .verifiedBusiness(url)
         }
 
@@ -1756,7 +1759,8 @@ enum LiveMapPinPhotoSource: Equatable {
         if let raw = place.sourceImageUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty,
            let url = URL(string: raw),
-           isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) {
+           isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL),
+           excludedPhotoKeys.isEmpty || !excludedPhotoKeys.contains(LiveHiddenPlacePhotoStore.normalizedKey(for: url)) {
             return .savedSourceImage(url)
         }
 
@@ -2279,8 +2283,12 @@ final class LiveMapPinImageStore: ObservableObject {
                 longitude: wgs.longitude
             )
 
+        let excludedMapPhotoKeys = LiveHiddenPlacePhotoStore.shared.hiddenKeys.union(
+            LivePlacePhotoRelevanceEvaluator.shared.rejectedOffTopicKeys(for: place.category)
+        )
+
         // Tier 1a & 1b: Direct non-Google bundled or verified business photo.
-        switch LiveMapPinPhotoSource.resolve(place, apiBaseURL: apiBaseURL) {
+        switch LiveMapPinPhotoSource.resolve(place, apiBaseURL: apiBaseURL, excludedPhotoKeys: excludedMapPhotoKeys) {
         case .bundled(let photo):
             if let image = bundledImageLoader(photo) {
                 cacheAndPublish(image: image, isPostPreview: false, for: placeID, keepIDs: keepIDs)

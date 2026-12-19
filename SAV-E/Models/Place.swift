@@ -1322,6 +1322,7 @@ enum PlaceCategory: String, Codable, CaseIterable, Hashable {
 
 extension Place {
     private struct StickerSubtypeRule {
+        let allowedCategories: Set<PlaceCategory>
         let keywords: [String]
         let english: String
         let traditionalChinese: String
@@ -1340,64 +1341,78 @@ extension Place {
         }
     }
 
-    private static let stickerSubtypeRules: [StickerSubtypeRule] = [
-        // Food — specific dishes & cuisines first
-        .init(keywords: ["牛肉麵", "牛肉面", "beef noodle"], english: "Noodles", traditionalChinese: "牛肉麵", simplifiedChinese: "牛肉面", japanese: "牛肉麺", korean: "우육면"),
-        .init(keywords: ["拉麵", "拉面", "沾麵", "沾面", "ramen", "tsukemen", "豚骨", "雞白湯", "鸡白汤"], english: "Ramen", traditionalChinese: "拉麵", simplifiedChinese: "拉面", japanese: "ラーメン", korean: "라멘"),
-        .init(keywords: ["小籠包", "小笼包", "飲茶", "饮茶", "港式", "港點", "港点", "dim sum", "dumpling", "水餃", "水饺", "煎餃", "煎饺", "鍋貼", "锅贴"], english: "Dim Sum", traditionalChinese: "點心", simplifiedChinese: "点心", japanese: "点心", korean: "딤섬"),
-        .init(keywords: ["壽司", "寿司", "sushi", "omakase", "板前", "無菜單日料", "刺身", "海鮮丼", "海鲜丼", "生魚片", "生鱼片"], english: "Sushi", traditionalChinese: "壽司", simplifiedChinese: "寿司", japanese: "寿司", korean: "스시"),
-        .init(keywords: ["燒肉", "烧肉", "烤肉", "yakiniku", "和牛", "wagyu", "串燒", "串烧", "yakitori", "燒鳥", "烧鸟", "bbq", "barbecue"], english: "Yakiniku", traditionalChinese: "燒肉", simplifiedChinese: "烧肉", japanese: "焼肉", korean: "야키니쿠"),
-        .init(keywords: ["居酒屋", "izakaya", "深夜食堂", "關東煮", "关东煮", "oden"], english: "Izakaya", traditionalChinese: "居酒屋", simplifiedChinese: "居酒屋", japanese: "居酒屋", korean: "이자카야"),
-        .init(keywords: ["火鍋", "火锅", "麻辣鍋", "麻辣锅", "涮涮鍋", "涮涮锅", "壽喜燒", "寿喜烧", "hotpot", "hot pot", "shabu", "sukiyaki"], english: "Hotpot", traditionalChinese: "火鍋", simplifiedChinese: "火锅", japanese: "鍋", korean: "훠궈"),
-        .init(keywords: ["早午餐", "brunch", "班尼迪克", "舒芙蕾鬆餅", "pancake", "waffle"], english: "Brunch", traditionalChinese: "早午餐", simplifiedChinese: "早午餐", japanese: "ブランチ", korean: "브런치"),
-        .init(keywords: ["豆漿", "豆浆", "蛋餅", "蛋饼", "飯糰", "饭团", "燒餅", "烧饼", "早餐", "早點", "早点", "breakfast"], english: "Breakfast", traditionalChinese: "早餐", simplifiedChinese: "早餐", japanese: "朝食", korean: "아침"),
-        .init(keywords: ["滷肉飯", "卤肉饭", "魯肉飯", "胡椒餅", "胡椒饼", "鹹酥雞", "咸酥鸡", "鹽酥雞", "盐酥鸡", "蚵仔煎", "麵線", "面线", "肉圓", "肉圆", "刈包", "割包", "雞排", "鸡排", "臭豆腐", "夜市", "小吃", "street food"], english: "Street", traditionalChinese: "小吃", simplifiedChinese: "小吃", japanese: "屋台", korean: "로컬"),
-        .init(keywords: ["烘焙", "麵包", "面包", "可頌", "可颂", "貝果", "贝果", "肉桂捲", "肉桂卷", "司康", "scone", "bagel", "croissant", "bakery", "boulangerie", "bakehouse", "bread"], english: "Bakery", traditionalChinese: "烘焙", simplifiedChinese: "烘焙", japanese: "パン", korean: "베이커리"),
-        .init(keywords: ["甜點", "甜点", "甜品", "豆花", "雪花冰", "刨冰", "冰淇淋", "gelato", "ice cream", "蛋糕", "cake", "布丁", "pudding", "泡芙", "舒芙蕾", "souffle", "千層", "可麗餅", "crepe", "patisserie", "dessert"], english: "Dessert", traditionalChinese: "甜點", simplifiedChinese: "甜点", japanese: "スイーツ", korean: "디저트"),
-        .init(keywords: ["餐酒館", "餐酒馆", "餐酒", "bistro", "gastropub", "tapas", "自然酒"], english: "Bistro", traditionalChinese: "餐酒館", simplifiedChinese: "餐酒馆", japanese: "ビストロ", korean: "비스트로"),
-        .init(keywords: ["披薩", "披萨", "比薩", "pizza", "pizzeria"], english: "Pizza", traditionalChinese: "披薩", simplifiedChinese: "披萨", japanese: "ピザ", korean: "피자"),
-        .init(keywords: ["義大利麵", "意大利面", "義式", "意式", "pasta", "trattoria", "osteria", "italian", "risotto"], english: "Italian", traditionalChinese: "義式", simplifiedChinese: "意式", japanese: "イタリアン", korean: "이탈리안"),
-        .init(keywords: ["法式", "法餐", "french", "brasserie", "fine dining"], english: "French", traditionalChinese: "法餐", simplifiedChinese: "法餐", japanese: "フレンチ", korean: "프렌치"),
-        .init(keywords: ["韓式", "韩式", "韓料", "韩料", "部隊鍋", "部队锅", "拌飯", "拌饭", "korean", "bibimbap"], english: "Korean", traditionalChinese: "韓式", simplifiedChinese: "韩式", japanese: "韓国料理", korean: "한식"),
-        .init(keywords: ["泰式", "泰菜", "越式", "越南", "河粉", "pho", "thai", "叻沙", "laksa", "南洋"], english: "Thai", traditionalChinese: "南洋", simplifiedChinese: "南洋", japanese: "エスニック", korean: "아시안"),
-        .init(keywords: ["漢堡", "汉堡", "burger", "三明治", "sandwich", "熱狗", "热狗"], english: "Burger", traditionalChinese: "漢堡", simplifiedChinese: "汉堡", japanese: "バーガー", korean: "버거"),
-        .init(keywords: ["咖哩", "咖喱", "curry"], english: "Curry", traditionalChinese: "咖哩", simplifiedChinese: "咖喱", japanese: "カレー", korean: "카레"),
-        .init(keywords: ["牛排", "鐵板燒", "铁板烧", "steak", "steakhouse", "teppanyaki", "炸豬排", "炸猪排", "tonkatsu"], english: "Steak", traditionalChinese: "牛排", simplifiedChinese: "牛排", japanese: "ステーキ", korean: "스테이크"),
-        .init(keywords: ["台菜", "熱炒", "热炒", "辦桌", "私廚", "私厨"], english: "Local", traditionalChinese: "台菜", simplifiedChinese: "台菜", japanese: "台湾料理", korean: "대만식"),
-        .init(keywords: ["烏龍麵", "乌冬", "蕎麥麵", "荞麦面", "麵館", "面馆", "麵店", "面店", "乾麵", "干面", "意麵", "陽春麵", "udon", "soba", "noodle"], english: "Noodles", traditionalChinese: "麵食", simplifiedChinese: "面食", japanese: "麺", korean: "면요리"),
+    private static let foodAndCafe: Set<PlaceCategory> = [.food, .cafe]
+    private static let foodAndBar: Set<PlaceCategory> = [.food, .bar]
+    private static let foodOnly: Set<PlaceCategory> = [.food]
+    private static let barOnly: Set<PlaceCategory> = [.bar]
+    private static let shoppingOnly: Set<PlaceCategory> = [.shopping]
+    private static let attractionOnly: Set<PlaceCategory> = [.attraction]
+    private static let stayOnly: Set<PlaceCategory> = [.stay]
 
-        // Cafe & Tea
-        .init(keywords: ["抹茶", "matcha"], english: "Matcha", traditionalChinese: "抹茶", simplifiedChinese: "抹茶", japanese: "抹茶", korean: "말차"),
-        .init(keywords: ["手沖", "手冲", "烘豆", "自家烘焙", "pour over", "roastery", "roaster"], english: "Roaster", traditionalChinese: "手沖", simplifiedChinese: "手冲", japanese: "焙煎", korean: "로스터리"),
-        .init(keywords: ["茶館", "茶馆", "茶行", "茶屋", "茶室", "泡茶", "烏龍茶", "珍珠奶茶", "珍奶", "手搖", "boba", "teahouse", "tea house", "tea room", "tea"], english: "Tea", traditionalChinese: "茶館", simplifiedChinese: "茶馆", japanese: "お茶", korean: "티하우스"),
+    private static let explicitCoffeeKeywords: Set<String> = [
+        "coffee", "espresso", "latte", "cafe", "roastery", "roaster", "cappuccino", "americano"
+    ]
+    private static let explicitCoffeeCJKTerms: [String] = ["咖啡", "珈琲", "手沖", "手冲", "烘豆"]
+
+    private static let stickerSubtypeRules: [StickerSubtypeRule] = [
+        // Food — specific dishes & cuisines (strictly scoped so `.food` never collides with Attraction/Shopping/Stay)
+        .init(allowedCategories: foodOnly, keywords: ["牛肉麵", "牛肉面", "beef noodle"], english: "Noodles", traditionalChinese: "牛肉麵", simplifiedChinese: "牛肉面", japanese: "牛肉麺", korean: "우육면"),
+        .init(allowedCategories: foodOnly, keywords: ["拉麵", "拉面", "沾麵", "沾面", "つけ麺", "つけめん", "ramen", "tsukemen", "豚骨", "雞白湯", "鸡白汤"], english: "Ramen", traditionalChinese: "拉麵", simplifiedChinese: "拉面", japanese: "ラーメン", korean: "라멘"),
+        .init(allowedCategories: foodOnly, keywords: ["小籠包", "小笼包", "飲茶", "饮茶", "港式", "港點", "港点", "dim sum", "dumpling", "水餃", "水饺", "煎餃", "煎饺", "鍋貼", "锅贴"], english: "Dim Sum", traditionalChinese: "點心", simplifiedChinese: "点心", japanese: "点心", korean: "딤섬"),
+        .init(allowedCategories: foodOnly, keywords: ["壽司", "寿司", "sushi", "omakase", "板前", "無菜單日料", "刺身", "海鮮丼", "海鲜丼", "生魚片", "生鱼片"], english: "Sushi", traditionalChinese: "壽司", simplifiedChinese: "寿司", japanese: "寿司", korean: "스시"),
+        .init(allowedCategories: foodOnly, keywords: ["燒肉", "烧肉", "烤肉", "yakiniku", "和牛", "wagyu", "串燒", "串烧", "yakitori", "燒鳥", "烧鸟", "bbq", "barbecue"], english: "Yakiniku", traditionalChinese: "燒肉", simplifiedChinese: "烧肉", japanese: "焼肉", korean: "야키니쿠"),
+        .init(allowedCategories: foodAndBar, keywords: ["居酒屋", "izakaya", "深夜食堂", "關東煮", "关东煮", "oden"], english: "Izakaya", traditionalChinese: "居酒屋", simplifiedChinese: "居酒屋", japanese: "居酒屋", korean: "이자카야"),
+        .init(allowedCategories: foodOnly, keywords: ["火鍋", "火锅", "麻辣鍋", "麻辣锅", "涮涮鍋", "涮涮锅", "壽喜燒", "寿喜烧", "陶鍋", "陶锅", "雞湯", "鸡汤", "薑母鴨", "羊肉爐", "hotpot", "hot pot", "shabu", "sukiyaki"], english: "Hotpot", traditionalChinese: "火鍋", simplifiedChinese: "火锅", japanese: "鍋", korean: "훠궈"),
+        .init(allowedCategories: foodOnly, keywords: ["海鮮", "海鲜", "木桶魚", "螃蟹", "生蠔", "龍蝦", "seafood"], english: "Seafood", traditionalChinese: "海鮮", simplifiedChinese: "海鲜", japanese: "海鮮", korean: "해산물"),
+        .init(allowedCategories: foodAndCafe, keywords: ["早午餐", "brunch", "班尼迪克", "舒芙蕾鬆餅", "pancake", "waffle"], english: "Brunch", traditionalChinese: "早午餐", simplifiedChinese: "早午餐", japanese: "ブランチ", korean: "브런치"),
+        .init(allowedCategories: foodAndCafe, keywords: ["豆漿", "豆浆", "蛋餅", "蛋饼", "飯糰", "饭团", "燒餅", "烧饼", "早餐", "早點", "早点", "breakfast"], english: "Breakfast", traditionalChinese: "早餐", simplifiedChinese: "早餐", japanese: "朝食", korean: "아침"),
+        .init(allowedCategories: foodOnly, keywords: ["滷肉飯", "卤肉饭", "魯肉飯", "炒飯", "炒饭", "胡椒餅", "胡椒饼", "鹹酥雞", "咸酥鸡", "鹽酥雞", "盐酥鸡", "蚵仔煎", "麵線", "面线", "肉圓", "肉圆", "刈包", "割包", "雞排", "鸡排", "臭豆腐", "滷味", "卤味", "夜市", "小吃", "street food"], english: "Street", traditionalChinese: "小吃", simplifiedChinese: "小吃", japanese: "屋台", korean: "로컬"),
+        .init(allowedCategories: foodAndCafe, keywords: ["烘焙", "麵包", "面包", "可頌", "可颂", "貝果", "贝果", "肉桂捲", "肉桂卷", "司康", "scone", "bagel", "croissant", "bakery", "boulangerie", "bakehouse", "bread"], english: "Bakery", traditionalChinese: "烘焙", simplifiedChinese: "烘焙", japanese: "パン", korean: "베이커리"),
+        .init(allowedCategories: foodAndCafe, keywords: ["甜點", "甜点", "甜品", "豆花", "雪花冰", "刨冰", "冰淇淋", "gelato", "ice cream", "蛋糕", "cake", "布丁", "pudding", "泡芙", "舒芙蕾", "souffle", "千層", "可麗餅", "crepe", "patisserie", "dessert"], english: "Dessert", traditionalChinese: "甜點", simplifiedChinese: "甜点", japanese: "スイーツ", korean: "디저트"),
+        .init(allowedCategories: foodAndBar, keywords: ["餐酒館", "餐酒馆", "小酒館", "小酒馆", "餐酒", "bistro", "gastropub", "tapas", "自然酒"], english: "Bistro", traditionalChinese: "餐酒館", simplifiedChinese: "餐酒馆", japanese: "ビストロ", korean: "비스트로"),
+        .init(allowedCategories: foodOnly, keywords: ["披薩", "披萨", "比薩", "pizza", "pizzeria"], english: "Pizza", traditionalChinese: "披薩", simplifiedChinese: "披萨", japanese: "ピザ", korean: "피자"),
+        .init(allowedCategories: foodOnly, keywords: ["義大利麵", "意大利面", "義式", "意式", "pasta", "trattoria", "osteria", "italian", "risotto"], english: "Italian", traditionalChinese: "義式", simplifiedChinese: "意式", japanese: "イタリアン", korean: "이탈리안"),
+        .init(allowedCategories: foodOnly, keywords: ["牛排", "鐵板燒", "铁板烧", "steak", "steakhouse", "teppanyaki", "炸豬排", "炸猪排", "tonkatsu"], english: "Steak", traditionalChinese: "牛排", simplifiedChinese: "牛排", japanese: "ステーキ", korean: "스테이크"),
+        .init(allowedCategories: foodOnly, keywords: ["法式", "法餐", "french", "brasserie", "fine dining"], english: "French", traditionalChinese: "法餐", simplifiedChinese: "法餐", japanese: "フレンチ", korean: "프렌치"),
+        .init(allowedCategories: foodOnly, keywords: ["韓式", "韩式", "韓料", "韩料", "部隊鍋", "部队锅", "拌飯", "拌饭", "烤頂鷄", "烤頂雞", "korean", "bibimbap"], english: "Korean", traditionalChinese: "韓式", simplifiedChinese: "韩式", japanese: "韓国料理", korean: "한식"),
+        .init(allowedCategories: foodOnly, keywords: ["泰式", "泰菜", "泰北", "越式", "越南", "河粉", "pho", "thai", "叻沙", "laksa", "南洋"], english: "Thai", traditionalChinese: "南洋", simplifiedChinese: "南洋", japanese: "エスニック", korean: "아시안"),
+        .init(allowedCategories: foodOnly, keywords: ["漢堡", "汉堡", "burger", "三明治", "sandwich", "熱狗", "热狗"], english: "Burger", traditionalChinese: "漢堡", simplifiedChinese: "汉堡", japanese: "バーガー", korean: "버거"),
+        .init(allowedCategories: foodOnly, keywords: ["咖哩", "咖喱", "curry"], english: "Curry", traditionalChinese: "咖哩", simplifiedChinese: "咖喱", japanese: "カレー", korean: "카레"),
+        .init(allowedCategories: foodOnly, keywords: ["台菜", "熱炒", "热炒", "辦桌", "私廚", "私厨"], english: "Local", traditionalChinese: "台菜", simplifiedChinese: "台菜", japanese: "台湾料理", korean: "대만식"),
+        .init(allowedCategories: foodOnly, keywords: ["螺螄粉", "螺蛳粉", "烏龍麵", "乌冬", "蕎麥麵", "荞麦面", "麵館", "面馆", "麵店", "面店", "乾麵", "干面", "意麵", "陽春麵", "米粉", "udon", "soba", "noodle"], english: "Noodles", traditionalChinese: "麵食", simplifiedChinese: "面食", japanese: "麺", korean: "면요리"),
+
+        // Cafe & Tea (explicit coffee venues prefer Roaster/Cafe over Tea)
+        .init(allowedCategories: foodAndCafe, keywords: ["手沖", "手冲", "烘豆", "自家烘焙", "pour over", "roastery", "roaster"], english: "Roaster", traditionalChinese: "手沖", simplifiedChinese: "手冲", japanese: "焙煎", korean: "로스터리"),
+        .init(allowedCategories: foodAndCafe, keywords: ["抹茶", "matcha"], english: "Matcha", traditionalChinese: "抹茶", simplifiedChinese: "抹茶", japanese: "抹茶", korean: "말차"),
+        .init(allowedCategories: foodAndCafe, keywords: ["茶館", "茶馆", "茶行", "茶屋", "茶室", "泡茶", "烏龍茶", "珍珠奶茶", "珍奶", "手搖", "boba", "teahouse", "tea house", "tea room", "tea"], english: "Tea", traditionalChinese: "茶館", simplifiedChinese: "茶馆", japanese: "お茶", korean: "티하우스"),
 
         // Bars & Nightlife
-        .init(keywords: ["水煙", "水烟", "shisha", "hookah"], english: "Shisha", traditionalChinese: "水煙", simplifiedChinese: "水烟", japanese: "シーシャ", korean: "시샤"),
-        .init(keywords: ["調酒", "调酒", "cocktail", "speakeasy", "draft land"], english: "Cocktail", traditionalChinese: "調酒", simplifiedChinese: "调酒", japanese: "カクテル", korean: "칵테일"),
-        .init(keywords: ["精釀", "精酿", "啤酒", "craft beer", "brewery", "taproom", "pub"], english: "Beer", traditionalChinese: "精釀", simplifiedChinese: "精酿", japanese: "クラフト", korean: "맥주"),
-        .init(keywords: ["清酒", "sake", "葡萄酒", "紅酒", "wine bar", "wine"], english: "Wine", traditionalChinese: "品酒", simplifiedChinese: "品酒", japanese: "ワイン", korean: "와인"),
+        .init(allowedCategories: barOnly, keywords: ["水煙", "水烟", "shisha", "hookah"], english: "Shisha", traditionalChinese: "水煙", simplifiedChinese: "水烟", japanese: "シーシャ", korean: "시샤"),
+        .init(allowedCategories: barOnly, keywords: ["調酒", "调酒", "cocktail", "speakeasy", "draft land"], english: "Cocktail", traditionalChinese: "調酒", simplifiedChinese: "调酒", japanese: "カクテル", korean: "칵테일"),
+        .init(allowedCategories: foodAndBar, keywords: ["精釀", "精酿", "啤酒", "craft beer", "brewery", "taproom", "pub"], english: "Beer", traditionalChinese: "精釀", simplifiedChinese: "精酿", japanese: "クラフト", korean: "맥주"),
+        .init(allowedCategories: foodAndBar, keywords: ["清酒", "sake", "葡萄酒", "紅酒", "wine bar", "wine"], english: "Wine", traditionalChinese: "品酒", simplifiedChinese: "品酒", japanese: "ワイン", korean: "와인"),
 
-        // Shopping
-        .init(keywords: ["選物", "选物", "選品", "选品", "select shop", "concept store"], english: "Select", traditionalChinese: "選物", simplifiedChinese: "选物", japanese: "セレクト", korean: "편집샵"),
-        .init(keywords: ["書店", "书店", "誠品", "诚品", "bookstore", "bookshop", "books"], english: "Books", traditionalChinese: "書店", simplifiedChinese: "书店", japanese: "本屋", korean: "서점"),
-        .init(keywords: ["古著", "古着", "二手", "vintage", "thrift"], english: "Vintage", traditionalChinese: "古著", simplifiedChinese: "古着", japanese: "古着", korean: "빈티지"),
-        .init(keywords: ["黑膠", "黑胶", "唱片", "vinyl", "record"], english: "Vinyl", traditionalChinese: "唱片", simplifiedChinese: "唱片", japanese: "レコード", korean: "바이닐"),
-        .init(keywords: ["香氛", "香水", "眼鏡", "眼镜", "eyewear", "gentle monster", "服飾", "服饰", "潮流", "sneaker", "boutique", "fashion", "perfume"], english: "Fashion", traditionalChinese: "潮流", simplifiedChinese: "潮流", japanese: "ファッション", korean: "패션"),
-        .init(keywords: ["伴手禮", "伴手礼", "鳳梨酥", "凤梨酥", "太陽餅", "牛軋糖", "souvenir", "gift"], english: "Gifts", traditionalChinese: "伴手禮", simplifiedChinese: "伴手礼", japanese: "お土産", korean: "기념품"),
-        .init(keywords: ["市集", "市場", "市场", "market"], english: "Market", traditionalChinese: "市集", simplifiedChinese: "市集", japanese: "市場", korean: "마켓"),
+        // Shopping (strictly scoped to `.shopping` so restaurants like `雅痞書店` never misclassify as Bookshop)
+        .init(allowedCategories: shoppingOnly, keywords: ["選物", "选物", "選品", "选品", "select shop", "concept store"], english: "Select", traditionalChinese: "選物", simplifiedChinese: "选物", japanese: "セレクト", korean: "편집샵"),
+        .init(allowedCategories: shoppingOnly, keywords: ["書店", "书店", "誠品", "诚品", "bookstore", "bookshop", "books"], english: "Books", traditionalChinese: "書店", simplifiedChinese: "书店", japanese: "本屋", korean: "서점"),
+        .init(allowedCategories: shoppingOnly, keywords: ["古著", "古着", "二手", "vintage", "thrift"], english: "Vintage", traditionalChinese: "古著", simplifiedChinese: "古着", japanese: "古着", korean: "빈티지"),
+        .init(allowedCategories: shoppingOnly, keywords: ["黑膠", "黑胶", "唱片", "vinyl", "record"], english: "Vinyl", traditionalChinese: "唱片", simplifiedChinese: "唱片", japanese: "レコード", korean: "바이닐"),
+        .init(allowedCategories: shoppingOnly, keywords: ["香氛", "香水", "眼鏡", "眼镜", "eyewear", "gentle monster", "服飾", "服饰", "潮流", "sneaker", "boutique", "fashion", "perfume"], english: "Fashion", traditionalChinese: "潮流", simplifiedChinese: "潮流", japanese: "ファッション", korean: "패션"),
+        .init(allowedCategories: shoppingOnly, keywords: ["伴手禮", "伴手礼", "鳳梨酥", "凤梨酥", "太陽餅", "牛軋糖", "souvenir", "gift"], english: "Gifts", traditionalChinese: "伴手禮", simplifiedChinese: "伴手礼", japanese: "お土産", korean: "기념품"),
+        .init(allowedCategories: shoppingOnly, keywords: ["市集", "市場", "市场", "market"], english: "Market", traditionalChinese: "市集", simplifiedChinese: "市集", japanese: "市場", korean: "마켓"),
 
-        // Attractions & Culture
-        .init(keywords: ["美術館", "美术馆", "博物館", "博物馆", "藝廊", "艺廊", "畫廊", "画廊", "museum", "gallery"], english: "Museum", traditionalChinese: "美術館", simplifiedChinese: "美术馆", japanese: "美術館", korean: "미술관"),
-        .init(keywords: ["展覽", "展览", "文創", "文创", "園區", "园区", "1914", "松菸", "exhibition"], english: "Exhibit", traditionalChinese: "展覽", simplifiedChinese: "展览", japanese: "展示", korean: "전시"),
-        .init(keywords: ["老街", "大稻埕", "九份", "古蹟", "古迹", "神社", "寺", "廟", "shrine", "temple"], english: "Historic", traditionalChinese: "老街", simplifiedChinese: "老街", japanese: "名所", korean: "고궁"),
-        .init(keywords: ["夜景", "觀景台", "观景台", "展望台", "observatory", "viewpoint", "rooftop"], english: "View", traditionalChinese: "夜景", simplifiedChinese: "夜景", japanese: "展望", korean: "전망"),
-        .init(keywords: ["公園", "公园", "植物園", "花園", "海灘", "沙灘", "步道", "park", "garden", "beach", "trail"], english: "Park", traditionalChinese: "公園", simplifiedChinese: "公园", japanese: "公園", korean: "공원"),
+        // Attractions & Culture (strictly scoped to `.attraction`; no single-char `"寺"`/`"廟"` traps)
+        .init(allowedCategories: attractionOnly, keywords: ["美術館", "美术馆", "博物館", "博物馆", "藝廊", "艺廊", "畫廊", "画廊", "museum", "gallery"], english: "Museum", traditionalChinese: "美術館", simplifiedChinese: "美术馆", japanese: "美術館", korean: "미술관"),
+        .init(allowedCategories: attractionOnly, keywords: ["展覽", "展览", "文創", "文创", "園區", "园区", "1914", "松菸", "exhibition"], english: "Exhibit", traditionalChinese: "展覽", simplifiedChinese: "展览", japanese: "展示", korean: "전시"),
+        .init(allowedCategories: attractionOnly, keywords: ["老街", "大稻埕", "九份", "古蹟", "古迹", "神社", "寺廟", "寺庙", "古寺", "廟宇", "庙宇", "大樓", "大楼", "shrine", "temple"], english: "Historic", traditionalChinese: "老街", simplifiedChinese: "老街", japanese: "名所", korean: "고궁"),
+        .init(allowedCategories: attractionOnly, keywords: ["夜景", "觀景台", "观景台", "展望台", "observatory", "viewpoint", "rooftop"], english: "View", traditionalChinese: "夜景", simplifiedChinese: "夜景", japanese: "展望", korean: "전망"),
+        .init(allowedCategories: attractionOnly, keywords: ["公園", "公园", "植物園", "花園", "海灘", "沙灘", "步道", "park", "garden", "beach", "trail"], english: "Park", traditionalChinese: "公園", simplifiedChinese: "公园", japanese: "公園", korean: "공원"),
 
-        // Stay & Lifestyle
-        .init(keywords: ["理髮", "理发", "髮廊", "发廊", "barber", "salon", "spa", "按摩", "massage"], english: "Barber", traditionalChinese: "理容", simplifiedChinese: "理容", japanese: "サロン", korean: "살롱"),
-        .init(keywords: ["溫泉", "温泉", "onsen", "ryokan"], english: "Onsen", traditionalChinese: "溫泉", simplifiedChinese: "温泉", japanese: "温泉", korean: "온천"),
-        .init(keywords: ["民宿", "青旅", "旅宿", "hostel", "guesthouse", "bnb"], english: "Inn", traditionalChinese: "民宿", simplifiedChinese: "民宿", japanese: "宿", korean: "숙소"),
-        .init(keywords: ["飯店", "饭店", "酒店", "hotel", "resort"], english: "Hotel", traditionalChinese: "飯店", simplifiedChinese: "饭店", japanese: "ホテル", korean: "호텔")
+        // Stay & Lifestyle (strictly scoped to `.stay` / `.shopping`)
+        .init(allowedCategories: Set([.stay, .shopping]), keywords: ["理髮", "理发", "髮廊", "发廊", "barber", "salon", "spa", "按摩", "massage"], english: "Barber", traditionalChinese: "理容", simplifiedChinese: "理容", japanese: "サロン", korean: "살롱"),
+        .init(allowedCategories: stayOnly, keywords: ["溫泉", "温泉", "onsen", "ryokan"], english: "Onsen", traditionalChinese: "溫泉", simplifiedChinese: "温泉", japanese: "温泉", korean: "온천"),
+        .init(allowedCategories: stayOnly, keywords: ["民宿", "青旅", "旅宿", "hostel", "guesthouse", "bnb"], english: "Inn", traditionalChinese: "民宿", simplifiedChinese: "民宿", japanese: "宿", korean: "숙소"),
+        .init(allowedCategories: stayOnly, keywords: ["飯店", "饭店", "酒店", "hotel", "resort"], english: "Hotel", traditionalChinese: "飯店", simplifiedChinese: "饭店", japanese: "ホテル", korean: "호텔")
     ]
 
     private struct StickerSubtypeIndex {
@@ -1406,13 +1421,15 @@ extension Place {
             let ruleIndex: Int
         }
 
-        let asciiWordToRule: [String: Int]
-        let asciiBigramToRule: [String: Int]
+        let rules: [StickerSubtypeRule]
+        let asciiWordToRules: [String: [Int]]
+        let asciiBigramToRules: [String: [Int]]
         let cjkByFirstScalar: [UInt32: [CJKEntry]]
 
         init(rules: [StickerSubtypeRule]) {
-            var words: [String: Int] = [:]
-            var bigrams: [String: Int] = [:]
+            self.rules = rules
+            var words: [String: [Int]] = [:]
+            var bigrams: [String: [Int]] = [:]
             var cjk: [UInt32: [CJKEntry]] = [:]
 
             for (ruleIndex, rule) in rules.enumerated() {
@@ -1421,13 +1438,9 @@ extension Place {
                     if isASCII {
                         let lowered = rawKeyword.lowercased()
                         if lowered.utf8.contains(0x20) {
-                            if bigrams[lowered] == nil {
-                                bigrams[lowered] = ruleIndex
-                            }
+                            bigrams[lowered, default: []].append(ruleIndex)
                         } else {
-                            if words[lowered] == nil {
-                                words[lowered] = ruleIndex
-                            }
+                            words[lowered, default: []].append(ruleIndex)
                         }
                     } else {
                         let scalars = rawKeyword.unicodeScalars.map(\.value)
@@ -1439,8 +1452,8 @@ extension Place {
                 }
             }
 
-            self.asciiWordToRule = words
-            self.asciiBigramToRule = bigrams
+            self.asciiWordToRules = words
+            self.asciiBigramToRules = bigrams
             self.cjkByFirstScalar = cjk
         }
 
@@ -1456,10 +1469,23 @@ extension Place {
             (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 32) : byte
         }
 
-        func bestRuleIndex(in text: String) -> Int? {
+        func bestRuleIndex(
+            in text: String,
+            for category: PlaceCategory,
+            suppressTeaRule: Bool = false
+        ) -> Int? {
             guard !text.isEmpty else { return nil }
             var best = Int.max
             var hasNonASCII = false
+
+            @inline(__always)
+            func consider(_ ruleIdx: Int) {
+                guard ruleIdx < best else { return }
+                let rule = rules[ruleIdx]
+                guard rule.allowedCategories.contains(category) else { return }
+                if suppressTeaRule && rule.english == "Tea" { return }
+                best = ruleIdx
+            }
 
             // Single-pass UTF-8 ASCII word & space-separated bigram scan (zero Foundation ICU calls).
             var currentWordBytes: [UInt8] = []
@@ -1473,13 +1499,13 @@ extension Place {
                 guard !currentWordBytes.isEmpty else { return }
                 let word = String(decoding: currentWordBytes, as: UTF8.self)
                 currentWordBytes.removeAll(keepingCapacity: true)
-                if let ruleIdx = asciiWordToRule[word], ruleIdx < best {
-                    best = ruleIdx
+                if let indices = asciiWordToRules[word] {
+                    for idx in indices { consider(idx) }
                 }
                 if separatorWasSingleSpace, let prev = previousWord {
                     let bigram = "\(prev) \(word)"
-                    if let ruleIdx = asciiBigramToRule[bigram], ruleIdx < best {
-                        best = ruleIdx
+                    if let indices = asciiBigramToRules[bigram] {
+                        for idx in indices { consider(idx) }
                     }
                 }
                 previousWord = word
@@ -1518,6 +1544,9 @@ extension Place {
                     if val >= 0x80, let entries = cjkByFirstScalar[val] {
                         for entry in entries {
                             if entry.ruleIndex >= best { break }
+                            let rule = rules[entry.ruleIndex]
+                            guard rule.allowedCategories.contains(category) else { continue }
+                            if suppressTeaRule && rule.english == "Tea" { continue }
                             var cursor = scalars.index(after: idx)
                             var matched = true
                             for expected in entry.tailScalars {
@@ -1540,20 +1569,65 @@ extension Place {
 
             return best == Int.max ? nil : best
         }
+
+        static func hasExplicitCoffeeCue(in text: String) -> Bool {
+            guard !text.isEmpty else { return false }
+            var currentWordBytes: [UInt8] = []
+            currentWordBytes.reserveCapacity(16)
+            var hasNonASCII = false
+            for byte in text.utf8 {
+                if byte >= 0x80 {
+                    hasNonASCII = true
+                    if !currentWordBytes.isEmpty {
+                        let w = String(decoding: currentWordBytes, as: UTF8.self)
+                        if Place.explicitCoffeeKeywords.contains(w) { return true }
+                        currentWordBytes.removeAll(keepingCapacity: true)
+                    }
+                } else if isASCIIWordByte(byte) {
+                    currentWordBytes.append(foldASCIILower(byte))
+                } else if !currentWordBytes.isEmpty {
+                    let w = String(decoding: currentWordBytes, as: UTF8.self)
+                    if Place.explicitCoffeeKeywords.contains(w) { return true }
+                    currentWordBytes.removeAll(keepingCapacity: true)
+                }
+            }
+            if !currentWordBytes.isEmpty {
+                let w = String(decoding: currentWordBytes, as: UTF8.self)
+                if Place.explicitCoffeeKeywords.contains(w) { return true }
+            }
+            if hasNonASCII {
+                for term in Place.explicitCoffeeCJKTerms where text.contains(term) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     private static let stickerSubtypeIndex = StickerSubtypeIndex(rules: stickerSubtypeRules)
 
     /// Resolves a specific, local-savvy arched sticker label (e.g. `拉麵`, `牛肉麵`, `手沖`, `選物`, `調酒`, `甜點`)
-    /// from the venue's name, vibe tags, and signature dishes, falling back to `category.mapStickerLabel`.
+    /// strictly constrained by `place.category` so venues never misclassify across primary categories.
     func mapStickerLabel(language: AppLanguage) -> String {
-        if let ruleIndex = Self.stickerSubtypeIndex.bestRuleIndex(in: name) {
+        let isExplicitCoffeeShop = category == .cafe && StickerSubtypeIndex.hasExplicitCoffeeCue(in: name)
+        if let ruleIndex = Self.stickerSubtypeIndex.bestRuleIndex(
+            in: name,
+            for: category,
+            suppressTeaRule: isExplicitCoffeeShop
+        ) {
             return Self.stickerSubtypeRules[ruleIndex].label(language: language)
         }
         var bestSecondary = Int.max
         if let vibes = vibeTags {
             for tag in vibes {
-                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(in: tag), idx < bestSecondary {
+                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(
+                    in: tag,
+                    for: category,
+                    suppressTeaRule: isExplicitCoffeeShop
+                ), idx < bestSecondary {
+                    if isExplicitCoffeeShop && Self.stickerSubtypeRules[idx].english != "Roaster" && Self.stickerSubtypeRules[idx].english != "Matcha" {
+                        continue
+                    }
                     bestSecondary = idx
                     if bestSecondary == 0 { break }
                 }
@@ -1561,7 +1635,14 @@ extension Place {
         }
         if bestSecondary > 0, let dishes = extractedDishes {
             for dish in dishes {
-                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(in: dish), idx < bestSecondary {
+                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(
+                    in: dish,
+                    for: category,
+                    suppressTeaRule: isExplicitCoffeeShop
+                ), idx < bestSecondary {
+                    if isExplicitCoffeeShop && Self.stickerSubtypeRules[idx].english != "Roaster" && Self.stickerSubtypeRules[idx].english != "Matcha" {
+                        continue
+                    }
                     bestSecondary = idx
                     if bestSecondary == 0 { break }
                 }
@@ -1569,7 +1650,14 @@ extension Place {
         }
         if bestSecondary > 0, let recs = recommendedItems {
             for rec in recs {
-                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(in: rec.name), idx < bestSecondary {
+                if let idx = Self.stickerSubtypeIndex.bestRuleIndex(
+                    in: rec.name,
+                    for: category,
+                    suppressTeaRule: isExplicitCoffeeShop
+                ), idx < bestSecondary {
+                    if isExplicitCoffeeShop && Self.stickerSubtypeRules[idx].english != "Roaster" && Self.stickerSubtypeRules[idx].english != "Matcha" {
+                        continue
+                    }
                     bestSecondary = idx
                     if bestSecondary == 0 { break }
                 }

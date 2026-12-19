@@ -458,7 +458,8 @@ enum LiveRailwayPlacePhotoClient {
             ? place.providerPlaceId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             : nil
         let safeSourceURL: String? = mapSafeOnly
-            ? place.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ? (place.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? place.mergedSources?.compactMap { $0.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }.first)
             : nil
         return ResolveRequest(
             name: name,
@@ -1849,12 +1850,16 @@ final class LiveMapLookAroundCache {
 /// proxy URLs are ever fetched or published for MapKit pins.
 @MainActor
 final class LiveMapPinImageStore: ObservableObject {
-    static let maxPrefetchPins = 24
-    static let maxConcurrentFetches = 4
-    static let maxCachedThumbnails = 100
+    static let maxPrefetchPins = 48
+    static let maxConcurrentFetches = 6
+    static let maxCachedThumbnails = 160
+    /// Apple Look Around street-view thumbnails are intentionally disabled by default on map POI pins
+    /// so venues without genuine food/shop photos render clean editorial category coins instead of road imagery.
+    static let usesLookAroundByDefault = false
     nonisolated static let thumbnailMaxPixelSize = 120
     nonisolated static let maximumDownloadBytes = 4 * 1_024 * 1_024
     static let remoteFailureTTL: TimeInterval = 300
+    static let mapSafeTransientRetryTTL: TimeInterval = 15
 
     struct LoadedPinVisual: Equatable {
         let image: UIImage
@@ -1874,10 +1879,12 @@ final class LiveMapPinImageStore: ObservableObject {
         let token: UUID
         let task: Task<Void, Never>
         var generation: Int
-        init(token: UUID, task: Task<Void, Never>, generation: Int) {
+        let hasPublicCover: Bool
+        init(token: UUID, task: Task<Void, Never>, generation: Int, hasPublicCover: Bool) {
             self.token = token
             self.task = task
             self.generation = generation
+            self.hasPublicCover = hasPublicCover
         }
     }
 
@@ -1897,6 +1904,7 @@ final class LiveMapPinImageStore: ObservableObject {
     private let remoteImageLoader: @Sendable (URL) async -> UIImage?
     private let amapHydrator: (@MainActor (Place) async -> [URL])?
     private let mapSafeHydrator: (@MainActor (Place) async -> [URL])?
+    private let mapSafeOutcomeHydrator: (@MainActor (Place) async -> LiveRailwayPlacePhotoClient.ResolveOutcome)?
     private let lookAroundLoader: @MainActor (CLLocationCoordinate2D) async -> UIImage?
     private let nowProvider: () -> Date
     private var mapSafeHydrationExpiries: [UUID: Date] = [:]
@@ -1911,9 +1919,7 @@ final class LiveMapPinImageStore: ObservableObject {
         remoteImageLoader: @escaping @Sendable (URL) async -> UIImage? = LiveMapPinImageStore.defaultRemoteImageLoader,
         amapHydrator: (@MainActor (Place) async -> [URL])? = nil,
         mapSafeHydrator: (@MainActor (Place) async -> [URL])? = nil,
-        lookAroundLoader: @escaping @MainActor (CLLocationCoordinate2D) async -> UIImage? = { coord in
-            await LiveMapLookAroundCache.shared.snapshot(for: coord)
-        },
+        lookAroundLoader: @escaping @MainActor (CLLocationCoordinate2D) async -> UIImage? = { _ in nil },
         nowProvider: @escaping () -> Date = Date.init
     ) {
         self.maxPrefetchPins = max(1, maxPrefetchPins)
@@ -1922,14 +1928,24 @@ final class LiveMapPinImageStore: ObservableObject {
         self.bundledImageLoader = bundledImageLoader
         self.remoteImageLoader = remoteImageLoader
         self.amapHydrator = amapHydrator
-        // Default production path uses the global mapSafeOnly Railway hydrator (AMap + source_og + Wikimedia).
+        // Default production path uses the global mapSafeOnly Railway hydrator (AMap + source_og + Wikimedia),
+        // preserving transient vs confirmed-404 retry TTLs.
         // When a unit test explicitly injects `amapHydrator` alone, preserve its Mainland-only scope.
         if let mapSafeHydrator {
             self.mapSafeHydrator = mapSafeHydrator
+            self.mapSafeOutcomeHydrator = nil
         } else if amapHydrator == nil {
-            self.mapSafeHydrator = LiveMapPinImageStore.defaultMapSafeHydrator
+            self.mapSafeHydrator = nil
+            self.mapSafeOutcomeHydrator = { place in
+                await LiveRailwayPlacePhotoClient.resolvePhotos(
+                    for: place,
+                    mapSafeOnly: true,
+                    apiBaseURL: apiBaseURL
+                )
+            }
         } else {
             self.mapSafeHydrator = nil
+            self.mapSafeOutcomeHydrator = nil
         }
         self.lookAroundLoader = lookAroundLoader
         self.nowProvider = nowProvider
@@ -2050,14 +2066,21 @@ final class LiveMapPinImageStore: ObservableObject {
                 cacheAndPublish(image: image, isPostPreview: false, for: placeID, keepIDs: targetIDs)
                 continue
             }
+            let matchedPublicCover = publicCoverURLs[placeID]
             if let existing = inFlightTasks[placeID], !existing.task.isCancelled {
-                // Claim ownership so an older cancelled prefetch cannot kill a still-visible pin.
-                existing.generation = myGen
-                tasksToAwait.append(existing.task)
-                continue
+                if matchedPublicCover != nil && !existing.hasPublicCover {
+                    // A verified canonical/public cover arrived while a coverless fallback task was running:
+                    // supersede the stale task so the pin upgrades immediately instead of waiting on a miss.
+                    existing.task.cancel()
+                    inFlightTasks.removeValue(forKey: placeID)
+                } else {
+                    // Claim ownership so an older cancelled prefetch cannot kill a still-visible pin.
+                    existing.generation = myGen
+                    tasksToAwait.append(existing.task)
+                    continue
+                }
             }
 
-            let matchedPublicCover = publicCoverURLs[placeID]
             let taskToken = UUID()
             let task = Task<Void, Never> { @MainActor [weak self] in
                 guard let self else { return }
@@ -2079,7 +2102,12 @@ final class LiveMapPinImageStore: ObservableObject {
                     expectedResetEpoch: capturedResetEpoch
                 )
             }
-            let box = PinTaskBox(token: taskToken, task: task, generation: myGen)
+            let box = PinTaskBox(
+                token: taskToken,
+                task: task,
+                generation: myGen,
+                hasPublicCover: matchedPublicCover != nil
+            )
             inFlightTasks[placeID] = box
             tasksToAwait.append(task)
         }
@@ -2179,7 +2207,7 @@ final class LiveMapPinImageStore: ObservableObject {
         }
 
         // Tier 3: Railway `mapSafeOnly: true` hydrator (Mainland AMap + Taipei/Global source_og & Wikimedia).
-        if let mapSafeHydrator {
+        if mapSafeHydrator != nil || mapSafeOutcomeHydrator != nil {
             let shouldAttemptHydration: Bool = {
                 if let expiry = mapSafeHydrationExpiries[placeID] {
                     if expiry > nowProvider() { return false }
@@ -2188,11 +2216,33 @@ final class LiveMapPinImageStore: ObservableObject {
                 return true
             }()
             if shouldAttemptHydration {
-                let hydratedURLs = await mapSafeHydrator(place)
-                    .filter { LiveMapPinPhotoSource.isMapKitSafeRemoteURL($0, apiBaseURL: apiBaseURL) }
+                let hydratedURLs: [URL]
+                let emptyTTL: TimeInterval
+                if let mapSafeHydrator {
+                    hydratedURLs = await mapSafeHydrator(place)
+                        .filter { LiveMapPinPhotoSource.isMapKitSafeRemoteURL($0, apiBaseURL: apiBaseURL) }
+                    emptyTTL = Self.remoteFailureTTL
+                } else if let mapSafeOutcomeHydrator {
+                    switch await mapSafeOutcomeHydrator(place) {
+                    case .resolved(let set) where !set.requiresGoogleAttribution:
+                        hydratedURLs = set.urls.filter {
+                            LiveMapPinPhotoSource.isMapKitSafeRemoteURL($0, apiBaseURL: apiBaseURL)
+                        }
+                        emptyTTL = Self.remoteFailureTTL
+                    case .transientError:
+                        hydratedURLs = []
+                        emptyTTL = Self.mapSafeTransientRetryTTL
+                    case .resolved, .notFound:
+                        hydratedURLs = []
+                        emptyTTL = Self.remoteFailureTTL
+                    }
+                } else {
+                    hydratedURLs = []
+                    emptyTTL = Self.remoteFailureTTL
+                }
                 guard !Task.isCancelled, resetEpoch == expectedResetEpoch else { return }
                 if hydratedURLs.isEmpty {
-                    mapSafeHydrationExpiries[placeID] = nowProvider().addingTimeInterval(Self.remoteFailureTTL)
+                    mapSafeHydrationExpiries[placeID] = nowProvider().addingTimeInterval(emptyTTL)
                 } else {
                     for url in hydratedURLs {
                         if let image = await loadRemoteIfNotRecentlyFailed(url) {
@@ -2334,6 +2384,10 @@ final class LiveMapPinImageStore: ObservableObject {
             request.timeoutInterval = isBlockedHost ? 2.5 : 6.0
             request.cachePolicy = .returnCacheDataElseLoad
             request.setValue("image/*", forHTTPHeaderField: "Accept")
+            if let host = LiveChinaImageProxyPolicy.normalizedHost(url),
+               host == "wikimedia.org" || host.hasSuffix(".wikimedia.org") {
+                request.setValue("SavvyMapPins/1.0 (+https://savvy.app)", forHTTPHeaderField: "User-Agent")
+            }
             do {
                 let (data, response) = try await mapPinSession.data(for: request)
                 if !Task.isCancelled,

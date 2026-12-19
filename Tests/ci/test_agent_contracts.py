@@ -985,6 +985,8 @@ class AgentContractLintTests(unittest.TestCase):
         self.assertIn("HARD_MIN_K_ANONYMITY_SAVERS = 3", organic_ts)
         map_surface = (ROOT / "Prototypes/DatePlanDemo/Main/LiveInteractiveMapSurface.swift").read_text(encoding="utf-8")
         self.assertIn("guard pin.origin == .publicPost else { return true }", map_surface)
+        business_photo = (ROOT / "Prototypes/DatePlanDemo/Main/LiveBusinessPhoto.swift").read_text(encoding="utf-8")
+        self.assertIn("static let usesLookAroundByDefault = false", business_photo)
 
 
 if __name__ == "__main__":

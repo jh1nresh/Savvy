@@ -807,10 +807,11 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
         let decoded = try XCTUnwrap(LiveMapPinImageStore.decodeThumbnail(from: pngData, maxPixelSize: 120))
         XCTAssertLessThanOrEqual(max(decoded.size.width * decoded.scale, decoded.size.height * decoded.scale), 120.5)
 
-        // 30 Taipei pins + 10 Beijing pins; viewport centered on Taipei must select strictly 24 Taipei pins nearest center.
-        let taipeiPins: [LiveMapPlace] = (0..<30).compactMap { i in
+        // 54 Taipei pins (> maxPrefetchPins=48) + 10 Beijing pins; viewport centered on Taipei must select strictly maxPrefetchPins Taipei pins nearest center.
+        let taipeiCount = LiveMapPinImageStore.maxPrefetchPins + 6
+        let taipeiPins: [LiveMapPlace] = (0..<taipeiCount).compactMap { i in
             var p = fixture(id: UUID(), photos: ["https://store.is.autonavi.com/showpic/t-\(i).jpg"])
-            p.latitude = 25.0330 + Double(i) * 0.0008
+            p.latitude = 25.0330 + Double(i) * 0.0005
             p.longitude = 121.5654
             return LiveMapPlace.saved(p)
         }
@@ -832,13 +833,11 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
         XCTAssertEqual(selected.first?.place.id, taipeiPins[0].place.id, "Nearest pin to viewport center must prefetch first")
         XCTAssertTrue(selected.allSatisfy { !ChinaCoordinateTransform.isInsideMainlandChina(latitude: $0.place.latitude, longitude: $0.place.longitude) })
 
-        // Verify concurrency cap <= 4 and prefetch cap <= 24 across 30 pins.
+        // Verify default concurrency cap <= maxConcurrentFetches (6) and prefetch cap <= maxPrefetchPins (48) across 54 pins.
         var active = 0
         var peakConcurrent = 0
         var totalLoads = 0
         let store = LiveMapPinImageStore(
-            maxPrefetchPins: 24,
-            maxConcurrent: 4,
             remoteImageLoader: { _ in
                 await MainActor.run {
                     active += 1
@@ -852,9 +851,9 @@ final class LiveBusinessPhotoSourceTests: XCTestCase {
         )
 
         await store.prefetch(pins: taipeiPins)
-        XCTAssertEqual(totalLoads, 24)
-        XCTAssertEqual(store.loadedImages.count, 24)
-        XCTAssertLessThanOrEqual(peakConcurrent, 4, "Pin thumbnail concurrency must stay bounded at <= 4")
+        XCTAssertEqual(totalLoads, LiveMapPinImageStore.maxPrefetchPins)
+        XCTAssertEqual(store.loadedImages.count, LiveMapPinImageStore.maxPrefetchPins)
+        XCTAssertLessThanOrEqual(peakConcurrent, LiveMapPinImageStore.maxConcurrentFetches, "Pin thumbnail concurrency must stay bounded at <= maxConcurrentFetches")
     }
 
     func testMapPinImageStoreNeverDropsStillVisiblePinAcrossRapidCancelAndReplacementPrefetch() async throws {

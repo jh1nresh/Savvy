@@ -2134,6 +2134,8 @@ struct LivePlanningMapRoot: View {
             position: $camera, pins: pins, routes: activeMapRoutes, isInteractive: mapCanSelect,
             activePinID: selected?.id ?? openNearbyPicker?.current?.pin.id, friends: [],
             publicVenues: exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) ? (discovery.page?.venues ?? []) : [],
+            consensusStore: usesCanonicalConsensusDiscovery ? consensusStore : nil,
+            consensusRevision: usesCanonicalConsensusDiscovery ? consensusStore.revision : 0,
             heatZones: heatZones,
             trendingSpotlights: unsavedTrendingSpotlights,
             savedVenueKeys: savedVenueKeys,

@@ -380,10 +380,10 @@ struct LiveExplorePinGroup: Identifiable {
         let cellLon: Double
         if let span, span.latitudeDelta.isFinite, span.longitudeDelta.isFinite,
            span.latitudeDelta > 0, span.longitudeDelta > 0 {
-            // Tight collision-only clustering (~4.8% viewport ≈ 40pt circular pin width) so city overviews
-            // bloom into a rich constellation of individual photo pins and only cluster true overlaps.
-            cellLat = max(0.00012, min(span.latitudeDelta, 180.0) * 0.048)
-            cellLon = max(0.00012, min(span.longitudeDelta, 360.0) * 0.048)
+            // Calibrated collision-only clustering (~7.8% viewport ≈ 34pt circular pin diameter) so
+            // individual photo coins never half-overlap while nearby venues fold cleanly into photo stacks.
+            cellLat = max(0.00014, min(span.latitudeDelta, 180.0) * 0.078)
+            cellLon = max(0.00014, min(span.longitudeDelta, 360.0) * 0.078)
         } else {
             cellLat = 0.00005
             cellLon = 0.00005
@@ -1689,6 +1689,74 @@ enum LiveMapTrendingSpotlightEngine {
             if selected.count >= limit { break }
         }
         return selected
+    }
+}
+
+/// Pure, deterministic radial spiderfy fan-out layout for tapping close-together clusters (`2...6` pins)
+/// directly on the map instead of interrupting flow with a modal action sheet.
+enum LiveMapSpiderfyLayout {
+    static let maxSpiderfyPins = 6
+    static let maxSpiderfyLatitudeDelta: CLLocationDegrees = 0.022
+
+    struct SpiderfiedPin: Equatable {
+        let pin: LiveMapPlace
+        let anchorCoordinate: CLLocationCoordinate2D
+        let displayCoordinate: CLLocationCoordinate2D
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.pin.id == rhs.pin.id
+                && abs(lhs.displayCoordinate.latitude - rhs.displayCoordinate.latitude) < 1e-7
+                && abs(lhs.displayCoordinate.longitude - rhs.displayCoordinate.longitude) < 1e-7
+        }
+    }
+
+    static func canSpiderfy(
+        group: LiveExplorePinGroup,
+        visibleSpan: MKCoordinateSpan,
+        canZoomCloser: Bool
+    ) -> Bool {
+        guard group.pins.count >= 2, group.pins.count <= maxSpiderfyPins else { return false }
+        guard visibleSpan.latitudeDelta.isFinite, visibleSpan.latitudeDelta > 0,
+              visibleSpan.longitudeDelta.isFinite, visibleSpan.longitudeDelta > 0 else { return false }
+        return !canZoomCloser || visibleSpan.latitudeDelta <= maxSpiderfyLatitudeDelta
+    }
+
+    /// Computes evenly-spaced radial coordinates around `group.center` calibrated to `visibleSpan`
+    /// so every fanned-out pin sits ~56pt clear of its neighbors on a portrait iPhone screen.
+    static func fanOut(
+        group: LiveExplorePinGroup,
+        visibleSpan: MKCoordinateSpan
+    ) -> [SpiderfiedPin] {
+        guard group.pins.count >= 2, group.pins.count <= maxSpiderfyPins,
+              group.center.latitude.isFinite, group.center.longitude.isFinite,
+              visibleSpan.latitudeDelta.isFinite, visibleSpan.latitudeDelta > 0,
+              visibleSpan.longitudeDelta.isFinite, visibleSpan.longitudeDelta > 0 else {
+            return []
+        }
+        let ordered = group.pins.sorted { lhs, rhs in
+            if lhs.place.name != rhs.place.name { return lhs.place.name < rhs.place.name }
+            return lhs.id < rhs.id
+        }
+        let anchor = group.center
+        // Portrait iPhone viewport is ~1:2.05 (width:height), so scale vertical radius proportionally
+        // to latitudeDelta while keeping horizontal spread proportional to longitudeDelta.
+        let countScale = ordered.count >= 5 ? 1.18 : (ordered.count >= 3 ? 1.05 : 0.92)
+        let lonRadius = max(0.00018, min(visibleSpan.longitudeDelta, 360.0) * 0.145 * countScale)
+        let latRadius = max(0.00018, min(visibleSpan.latitudeDelta, 180.0) * 0.072 * countScale)
+        let startAngle: Double = ordered.count == 2 ? 0 : (-.pi / 2.0)
+
+        return ordered.enumerated().map { index, pin in
+            let angle = startAngle + (2.0 * .pi * Double(index)) / Double(ordered.count)
+            let lat = min(89.9999, max(-89.9999, anchor.latitude + sin(angle) * latRadius))
+            var lon = anchor.longitude + cos(angle) * lonRadius
+            if lon > 180 { lon -= 360 }
+            if lon < -180 { lon += 360 }
+            return SpiderfiedPin(
+                pin: pin,
+                anchorCoordinate: anchor,
+                displayCoordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            )
+        }
     }
 }
 

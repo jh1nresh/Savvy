@@ -14,6 +14,8 @@ struct LiveInteractiveMapSurface: View {
     let activePinID: String?
     let friends: [LiveFriendMapPlace]
     let publicVenues: [LivePublicDiscoveryVenue]
+    let consensusStore: CanonicalSocialConsensusStore?
+    let consensusRevision: UInt64
     let heatZones: [LiveMapHeatZone]
     let trendingSpotlights: [LiveMapTrendingSpotlight]
     let savedVenueKeys: Set<LivePublicDiscoveryVenueKey>
@@ -37,6 +39,8 @@ struct LiveInteractiveMapSurface: View {
     @State private var hasError = false
     @State private var isMounted = false
     @State private var pinGroupSelection: LiveExplorePinGroup?
+    @State private var spiderfiedGroupID: String?
+    @State private var spiderfiedAnchorSpan: MKCoordinateSpan?
     @State private var quickScope: LiveMapQuickScope
     let showsQuickScopeFilter: Bool
     let quickScopeBottomInset: CGFloat?
@@ -54,83 +58,122 @@ struct LiveInteractiveMapSurface: View {
     }()
     private static let coverExpiryFallbackFormatter = ISO8601DateFormatter()
 
+    static func buildCanonicalCoverURLByPlaceID(
+        pins: [LiveMapPlace],
+        consensusStore: CanonicalSocialConsensusStore?,
+        apiBaseURL: String? = SAVEProductionConfig.URLConfigValue(for: ["SAVE_API_URL", "WANDERLY_API_URL"])
+    ) -> [UUID: URL] {
+        guard !pins.isEmpty, let consensusStore, !consensusStore.places.isEmpty else { return [:] }
+        var result: [UUID: URL] = [:]
+        for pin in pins where result[pin.place.id] == nil {
+            guard let resolved = consensusStore.resolve(for: pin.place),
+                  let url = resolved.place.resolvedCoverImageURL(apiBaseURL: apiBaseURL),
+                  LiveMapPinPhotoSource.isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) else {
+                continue
+            }
+            result[pin.place.id] = url
+        }
+        return result
+    }
+
     static func buildPublicCoverURLByPlaceID(
         pins: [LiveMapPlace],
         publicVenues: [LivePublicDiscoveryVenue],
+        consensusStore: CanonicalSocialConsensusStore? = nil,
         now: Date = Date(),
         apiBaseURL: String? = SAVEProductionConfig.URLConfigValue(for: ["SAVE_API_URL", "WANDERLY_API_URL"])
     ) -> [UUID: URL] {
-        guard !pins.isEmpty, !publicVenues.isEmpty else { return [:] }
-
-        func safeCoverURL(for venue: LivePublicDiscoveryVenue) -> URL? {
-            for post in venue.postsByHighlight {
-                guard let cover = post.cover else { continue }
-                if let expiry = Self.coverExpiryFormatter.date(from: cover.expiresAt)
-                    ?? Self.coverExpiryFallbackFormatter.date(from: cover.expiresAt),
-                   expiry <= now {
-                    continue
-                }
-                let candidate = LivePublicDiscoveryCover.validatedURL(cover.url, platform: post.platform)
-                    ?? URL(string: cover.url)
-                if let url = candidate,
-                   LiveMapPinPhotoSource.isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) {
-                    return url
-                }
-            }
-            return nil
-        }
-
-        func normalizedName(_ raw: String) -> String {
-            raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }
-
-        var coverByPublicPinID: [String: URL] = [:]
-        var coverByVenueKey: [LivePublicDiscoveryVenueKey: URL] = [:]
-        var coverByNormalizedName: [String: [(coord: CLLocationCoordinate2D, url: URL)]] = [:]
-
-        for venue in publicVenues {
-            guard let url = safeCoverURL(for: venue) else { continue }
-            coverByPublicPinID["public:\(venue.id)"] = url
-            if let key = LivePublicDiscoveryVenueKey(provider: venue.place.provider, id: venue.place.providerPlaceID) {
-                coverByVenueKey[key] = url
-            }
-            let name = normalizedName(venue.place.name)
-            if !name.isEmpty {
-                let wgs = venue.place.wgs84Coordinate
-                let coord = CLLocationCoordinate2D(latitude: wgs.latitude, longitude: wgs.longitude)
-                coverByNormalizedName[name, default: []].append((coord: coord, url: url))
-            }
-        }
-
-        guard !coverByPublicPinID.isEmpty else { return [:] }
+        guard !pins.isEmpty else { return [:] }
 
         var result: [UUID: URL] = [:]
-        for pin in pins {
-            if let direct = coverByPublicPinID[pin.id] {
-                result[pin.place.id] = direct
-                continue
+
+        if !publicVenues.isEmpty {
+            func safeCoverURL(for venue: LivePublicDiscoveryVenue) -> URL? {
+                for post in venue.postsByHighlight {
+                    guard let cover = post.cover else { continue }
+                    if let expiry = Self.coverExpiryFormatter.date(from: cover.expiresAt)
+                        ?? Self.coverExpiryFallbackFormatter.date(from: cover.expiresAt),
+                       expiry <= now {
+                        continue
+                    }
+                    let candidate = LivePublicDiscoveryCover.validatedURL(cover.url, platform: post.platform)
+                        ?? URL(string: cover.url)
+                    if let url = candidate,
+                       LiveMapPinPhotoSource.isMapKitSafeRemoteURL(url, apiBaseURL: apiBaseURL) {
+                        return url
+                    }
+                }
+                return nil
             }
-            if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place),
-               let byKey = coverByVenueKey[key] {
-                result[pin.place.id] = byKey
-                continue
+
+            func normalizedName(_ raw: String) -> String {
+                raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             }
-            let name = normalizedName(pin.place.name)
-            if !name.isEmpty, let candidates = coverByNormalizedName[name] {
-                let pinLocation = CLLocation(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude)
-                if let matched = candidates.first(where: { candidate in
-                    let candidateLocation = CLLocation(latitude: candidate.coord.latitude, longitude: candidate.coord.longitude)
-                    return pinLocation.distance(from: candidateLocation) < 150.0
-                }) {
-                    result[pin.place.id] = matched.url
+
+            var coverByPublicPinID: [String: URL] = [:]
+            var coverByVenueKey: [LivePublicDiscoveryVenueKey: URL] = [:]
+            var coverByNormalizedName: [String: [(coord: CLLocationCoordinate2D, url: URL)]] = [:]
+
+            for venue in publicVenues {
+                guard let url = safeCoverURL(for: venue) else { continue }
+                coverByPublicPinID["public:\(venue.id)"] = url
+                if let key = LivePublicDiscoveryVenueKey(provider: venue.place.provider, id: venue.place.providerPlaceID) {
+                    coverByVenueKey[key] = url
+                }
+                let name = normalizedName(venue.place.name)
+                if !name.isEmpty {
+                    let wgs = venue.place.wgs84Coordinate
+                    let coord = CLLocationCoordinate2D(latitude: wgs.latitude, longitude: wgs.longitude)
+                    coverByNormalizedName[name, default: []].append((coord: coord, url: url))
+                }
+            }
+
+            if !coverByPublicPinID.isEmpty {
+                for pin in pins {
+                    if let direct = coverByPublicPinID[pin.id] {
+                        result[pin.place.id] = direct
+                        continue
+                    }
+                    if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place),
+                       let byKey = coverByVenueKey[key] {
+                        result[pin.place.id] = byKey
+                        continue
+                    }
+                    let name = normalizedName(pin.place.name)
+                    if !name.isEmpty, let candidates = coverByNormalizedName[name] {
+                        let pinLocation = CLLocation(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude)
+                        if let matched = candidates.first(where: { candidate in
+                            let candidateLocation = CLLocation(latitude: candidate.coord.latitude, longitude: candidate.coord.longitude)
+                            return pinLocation.distance(from: candidateLocation) < 150.0
+                        }) {
+                            result[pin.place.id] = matched.url
+                        }
+                    }
                 }
             }
         }
+
+        if let consensusStore, !consensusStore.places.isEmpty {
+            let remaining = pins.filter { result[$0.place.id] == nil }
+            if !remaining.isEmpty {
+                let canonicalCovers = buildCanonicalCoverURLByPlaceID(
+                    pins: remaining,
+                    consensusStore: consensusStore,
+                    apiBaseURL: apiBaseURL
+                )
+                for (placeID, url) in canonicalCovers where result[placeID] == nil {
+                    result[placeID] = url
+                }
+            }
+        }
+
         return result
     }
 
     init(position: Binding<MapCameraPosition>, pins: [LiveMapPlace], routes: [MKRoute], isInteractive: Bool = true,
          activePinID: String?, friends: [LiveFriendMapPlace] = [], publicVenues: [LivePublicDiscoveryVenue] = [],
+         consensusStore: CanonicalSocialConsensusStore? = nil,
+         consensusRevision: UInt64 = 0,
          heatZones: [LiveMapHeatZone] = [],
          trendingSpotlights: [LiveMapTrendingSpotlight] = [],
          savedVenueKeys: Set<LivePublicDiscoveryVenueKey> = [],
@@ -149,6 +192,8 @@ struct LiveInteractiveMapSurface: View {
         self.activePinID = activePinID
         self.friends = friends
         self.publicVenues = publicVenues
+        self.consensusStore = consensusStore
+        self.consensusRevision = consensusRevision
         self.heatZones = heatZones
         self.trendingSpotlights = trendingSpotlights
         self.savedVenueKeys = savedVenueKeys
@@ -355,18 +400,34 @@ struct LiveInteractiveMapSurface: View {
         let visibleGroups = showHeatOverlay
             ? rawGroups.filter { !LiveMapHeatZoneEngine.shouldSuppressClusterPill(group: $0, heatZones: visibleHeatZones) }
             : rawGroups
+        let activeSpiderfiedGroup: LiveExplorePinGroup? = {
+            guard let id = spiderfiedGroupID else { return nil }
+            return visibleGroups.first { $0.id == id && $0.pins.count >= 2 && $0.pins.count <= LiveMapSpiderfyLayout.maxSpiderfyPins }
+        }()
+        let spiderfiedPins: [LiveMapSpiderfyLayout.SpiderfiedPin] = activeSpiderfiedGroup.map {
+            LiveMapSpiderfyLayout.fanOut(group: $0, visibleSpan: spiderfiedAnchorSpan ?? visibleSpan)
+        } ?? []
+        let spiderfySpokes: [(CLLocationCoordinate2D, CLLocationCoordinate2D)] = spiderfiedPins.map {
+            ($0.anchorCoordinate, $0.displayCoordinate)
+        }
+        let nonSpiderfiedGroups = activeSpiderfiedGroup.map { target in
+            visibleGroups.filter { $0.id != target.id }
+        } ?? visibleGroups
         var clusterPhotoSelections: [String: (primary: LiveMapPlace?, secondary: LiveMapPlace?)] = [:]
-        clusterPhotoSelections.reserveCapacity(visibleGroups.count)
-        for group in visibleGroups where group.pins.count > 1 {
+        clusterPhotoSelections.reserveCapacity(nonSpiderfiedGroups.count)
+        for group in nonSpiderfiedGroups where group.pins.count > 1 {
             clusterPhotoSelections[group.id] = Self.clusterPhotoSelection(for: group) { pinImageStore.visual(for: $0) }
         }
-        let prefetchCandidates = Self.selectPhotoPrefetchCandidates(
-            from: visibleGroups,
+        let basePrefetchCandidates = Self.selectPhotoPrefetchCandidates(
+            from: nonSpiderfiedGroups,
             visibleRegion: visibleRegion,
             precomputedSelections: clusterPhotoSelections
         ) {
             pinImageStore.visual(for: $0)
         }
+        let prefetchCandidates = spiderfiedPins.isEmpty
+            ? basePrefetchCandidates
+            : (spiderfiedPins.map(\.pin) + basePrefetchCandidates)
         let viewportPrefetchPins = LiveMapPinImageStore.selectViewportPins(
             from: prefetchCandidates,
             visibleRegion: visibleRegion
@@ -374,15 +435,17 @@ struct LiveInteractiveMapSurface: View {
         let publicCoverURLByPlaceID = Self.buildPublicCoverURLByPlaceID(
             pins: viewportPrefetchPins,
             publicVenues: publicVenues,
+            consensusStore: consensusStore,
             now: now
         )
         let prefetchState = Self.shouldPrefetchPinImages(activePinID: activePinID) ? "ready" : "paused"
-        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(quickScope.rawValue):\(publicCoverURLByPlaceID.count):"
+        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(quickScope.rawValue):\(consensusRevision):\(publicCoverURLByPlaceID.count):"
             + viewportPrefetchPins.map(\.id).joined(separator: "|")
         let hotPlaceIDs: Set<String> = visibleHeatZones.reduce(into: Set<String>()) { $0.formUnion($1.hotPlaceIDs) }
         let showPinHeatBadge = !visibleHeatZones.isEmpty && !showHeatOverlay
         let singleDescriptors = buildSinglePinDescriptors(
-            from: visibleGroups,
+            from: nonSpiderfiedGroups,
+            spiderfiedPins: spiderfiedPins,
             friendsByPinID: friendsByPinID,
             publicByPinID: publicByPinID,
             topicPins: topicPins,
@@ -390,7 +453,7 @@ struct LiveInteractiveMapSurface: View {
             showPinHeatBadge: showPinHeatBadge
         )
         let groupDescriptors = buildGroupDescriptors(
-            from: visibleGroups,
+            from: nonSpiderfiedGroups,
             precomputedSelections: clusterPhotoSelections,
             topicPins: topicPins
         )
@@ -404,6 +467,7 @@ struct LiveInteractiveMapSurface: View {
                 heatZonePills: heatZoneDescriptors,
                 heatZoneCircles: showHeatOverlay ? visibleHeatZones : [],
                 trendingSpotlights: spotlightDescriptors,
+                spiderfySpokes: spiderfySpokes,
                 routes: routes,
                 activePinID: activePinID,
                 isInteractive: isInteractive,
@@ -419,6 +483,8 @@ struct LiveInteractiveMapSurface: View {
                     handleHeatZoneTap(zone)
                 },
                 onSelectFeatureAnnotation: { feature in
+                    spiderfiedGroupID = nil
+                    spiderfiedAnchorSpan = nil
                     selectedFeatureAnnotation = feature
                     resolve(feature)
                 },
@@ -427,8 +493,21 @@ struct LiveInteractiveMapSurface: View {
                     selectedFeaturePinID = nil
                     cancelRequest(clearSelection: false)
                 },
+                onTapEmptyMap: {
+                    if spiderfiedGroupID != nil {
+                        spiderfiedGroupID = nil
+                        spiderfiedAnchorSpan = nil
+                    }
+                },
                 onCameraSettled: { mapCamera, region in
                     guard isMounted else { return }
+                    if let anchor = spiderfiedAnchorSpan {
+                        let ratio = abs(region.span.latitudeDelta - anchor.latitudeDelta) / max(anchor.latitudeDelta, 1e-6)
+                        if ratio > 0.35 {
+                            spiderfiedGroupID = nil
+                            spiderfiedAnchorSpan = nil
+                        }
+                    }
                     visibleSpan = region.span
                     visibleRegion = region
                     guard isInteractive, sessionIsCurrent else { return }
@@ -440,6 +519,12 @@ struct LiveInteractiveMapSurface: View {
         .task(id: prefetchTaskID) {
             guard sessionIsCurrent, Self.shouldPrefetchPinImages(activePinID: activePinID) else { return }
             await pinImageStore.prefetch(pins: viewportPrefetchPins, publicCoverURLs: publicCoverURLByPlaceID)
+        }
+        .onChange(of: activeSpiderfiedGroup?.id) { _, activeID in
+            if activeID == nil && spiderfiedGroupID != nil {
+                spiderfiedGroupID = nil
+                spiderfiedAnchorSpan = nil
+            }
         }
         .onChange(of: position) { _, next in
             if let region = next.region {
@@ -546,6 +631,8 @@ struct LiveInteractiveMapSurface: View {
     private func handleHeatZoneTap(_ zone: LiveMapHeatZone) {
         guard isMounted, isInteractive, sessionIsCurrent else { return }
         SaveHaptics.tap()
+        spiderfiedGroupID = nil
+        spiderfiedAnchorSpan = nil
         cancelRequest(clearSelection: true)
         let nextRegion = Self.heatZoneZoomRegion(for: zone, currentSpan: visibleSpan)
         zoom(to: nextRegion, duration: 0.28)
@@ -555,25 +642,50 @@ struct LiveInteractiveMapSurface: View {
         guard isMounted, isInteractive, sessionIsCurrent else { return }
         SaveHaptics.tap()
         cancelRequest(clearSelection: true)
-        if let nextRegion = Self.clusterZoomRegion(for: group, currentSpan: visibleSpan) {
+        let nextRegion = Self.clusterZoomRegion(for: group, currentSpan: visibleSpan)
+        if LiveMapSpiderfyLayout.canSpiderfy(
+            group: group,
+            visibleSpan: visibleSpan,
+            canZoomCloser: nextRegion != nil
+        ) {
+            if spiderfiedGroupID == group.id {
+                spiderfiedGroupID = nil
+                spiderfiedAnchorSpan = nil
+            } else {
+                spiderfiedGroupID = group.id
+                spiderfiedAnchorSpan = visibleSpan
+            }
+        } else if let nextRegion {
+            spiderfiedGroupID = nil
+            spiderfiedAnchorSpan = nil
             zoom(to: nextRegion, duration: 0.24)
         } else {
+            spiderfiedGroupID = nil
+            spiderfiedAnchorSpan = nil
             pinGroupSelection = group
         }
     }
 
     private func buildSinglePinDescriptors(
         from groups: [LiveExplorePinGroup],
+        spiderfiedPins: [LiveMapSpiderfyLayout.SpiderfiedPin] = [],
         friendsByPinID: [String: [LiveFriendMapPlace]],
         publicByPinID: [String: LivePublicDiscoveryVenue],
         topicPins: Set<String>,
         hotPlaceIDs: Set<String>,
         showPinHeatBadge: Bool
     ) -> [LiveLoupeSinglePinDescriptor] {
-        var result: [LiveLoupeSinglePinDescriptor] = []
-        result.reserveCapacity(groups.count)
+        var entries: [(pin: LiveMapPlace, coordinate: CLLocationCoordinate2D)] = []
+        entries.reserveCapacity(groups.count + spiderfiedPins.count)
         for group in groups where group.pins.count == 1 {
-            let pin = group.pins[0]
+            entries.append((group.pins[0], group.center))
+        }
+        for spiderfied in spiderfiedPins {
+            entries.append((spiderfied.pin, spiderfied.displayCoordinate))
+        }
+        var result: [LiveLoupeSinglePinDescriptor] = []
+        result.reserveCapacity(entries.count)
+        for (pin, displayCoordinate) in entries {
             let isActive = activePinID == pin.id
             let isSaved = isSavedByOwner(pin)
             let friends = friendsByPinID[pin.id] ?? []
@@ -653,7 +765,7 @@ struct LiveInteractiveMapSurface: View {
             result.append(LiveLoupeSinglePinDescriptor(
                 id: "pin:\(pin.id)",
                 pin: pin,
-                coordinate: group.center,
+                coordinate: displayCoordinate,
                 visual: visual,
                 categoryIconName: pin.place.category.iconName,
                 categoryStickerLabel: pin.place.mapStickerLabel(language: language.language),
@@ -943,6 +1055,8 @@ struct LiveInteractiveMapSurface: View {
 
     private func invalidateInteraction() {
         pinGroupSelection = nil
+        spiderfiedGroupID = nil
+        spiderfiedAnchorSpan = nil
         cancelRequest(clearSelection: true)
     }
 
@@ -3183,6 +3297,7 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
     var heatZonePills: [LiveLoupeHeatZoneDescriptor]
     var heatZoneCircles: [LiveMapHeatZone]
     var trendingSpotlights: [LiveLoupeTrendingSpotlightDescriptor] = []
+    var spiderfySpokes: [(CLLocationCoordinate2D, CLLocationCoordinate2D)] = []
     var routes: [MKRoute]
     var activePinID: String?
     var isInteractive: Bool
@@ -3193,6 +3308,7 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
     var onSelectHeatZone: (LiveMapHeatZone) -> Void
     var onSelectFeatureAnnotation: (MKMapFeatureAnnotation) -> Void
     var onDeselectFeatureAnnotation: () -> Void
+    var onTapEmptyMap: (() -> Void)? = nil
     var onCameraSettled: (MapCamera, MKCoordinateRegion) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -3231,6 +3347,10 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
             LiveLoupeTrendingSpotlightAnnotationView.self,
             forAnnotationViewWithReuseIdentifier: LiveLoupeTrendingSpotlightAnnotationView.reuseIdentifier
         )
+        let emptyTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleBackgroundTap(_:)))
+        emptyTap.cancelsTouchesInView = false
+        emptyTap.delegate = context.coordinator
+        mapView.addGestureRecognizer(emptyTap)
         context.coordinator.mapView = mapView
         return mapView
     }
@@ -3252,9 +3372,26 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: LiveLoupeMapRepresentable
         weak var mapView: MKMapView?
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        @objc func handleBackgroundTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, parent.isInteractive, let mapView, !parent.spiderfySpokes.isEmpty else { return }
+            let pt = recognizer.location(in: mapView)
+            // Ignore taps that land inside an annotation view (those route through didSelect).
+            for ann in mapView.annotations {
+                if let view = mapView.view(for: ann),
+                   view.convert(view.bounds, to: mapView).insetBy(dx: -6, dy: -6).contains(pt) {
+                    return
+                }
+            }
+            parent.onTapEmptyMap?()
+        }
 
         private var singleAnnotations: [String: LiveLoupeSinglePinAnnotation] = [:]
         private var groupAnnotations: [String: LiveLoupeGroupAnnotation] = [:]
@@ -3355,6 +3492,13 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                 hasher.combine(route.polyline.pointCount)
                 hasher.combine(route.distance)
             }
+            hasher.combine(parent.spiderfySpokes.count)
+            for (anchor, tip) in parent.spiderfySpokes {
+                hasher.combine(anchor.latitude)
+                hasher.combine(anchor.longitude)
+                hasher.combine(tip.latitude)
+                hasher.combine(tip.longitude)
+            }
             let signature = hasher.finalize()
             guard signature != lastOverlaySignature else { return }
             lastOverlaySignature = signature
@@ -3370,6 +3514,12 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
                 inner.title = "heat.inner"
                 activeOverlays.append(outer)
                 activeOverlays.append(inner)
+            }
+            for (anchor, tip) in parent.spiderfySpokes {
+                var coords = [anchor, tip]
+                let spoke = MKGeodesicPolyline(coordinates: &coords, count: 2)
+                spoke.title = "spiderfy.spoke"
+                activeOverlays.append(spoke)
             }
             for route in parent.routes where route.polyline.pointCount >= 2 {
                 activeOverlays.append(route.polyline)
@@ -3720,10 +3870,17 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
             }
             if let polyline = overlay as? MKPolyline {
                 let renderer = MKPolylineRenderer(polyline: polyline)
-                renderer.strokeColor = UIColor(red: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
-                renderer.lineWidth = 5
-                renderer.lineCap = .round
-                renderer.lineJoin = .round
+                if polyline.title == "spiderfy.spoke" {
+                    renderer.strokeColor = UIColor(white: 0.12, alpha: 0.42)
+                    renderer.lineWidth = 1.75
+                    renderer.lineCap = .round
+                    renderer.lineDashPattern = [3, 3]
+                } else {
+                    renderer.strokeColor = UIColor(red: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
+                    renderer.lineWidth = 5
+                    renderer.lineCap = .round
+                    renderer.lineJoin = .round
+                }
                 return renderer
             }
             return MKOverlayRenderer(overlay: overlay)

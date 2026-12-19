@@ -679,6 +679,41 @@ nonisolated struct CanonicalPlaceInfo: Codable, Equatable, Sendable {
     }
 }
 
+nonisolated struct CanonicalCoverImage: Codable, Equatable, Sendable {
+    let url: String
+    let source: String?
+    let license: String?
+    let attribution: String?
+
+    init(
+        url: String,
+        source: String? = nil,
+        license: String? = nil,
+        attribution: String? = nil
+    ) {
+        self.url = url
+        self.source = source
+        self.license = license
+        self.attribution = attribution
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let rawURL = try? single.decode(String.self) {
+            self.url = rawURL
+            self.source = nil
+            self.license = nil
+            self.attribution = nil
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = try container.decode(String.self, forKey: .url)
+        self.source = try container.decodeIfPresent(String.self, forKey: .source)
+        self.license = try container.decodeIfPresent(String.self, forKey: .license)
+        self.attribution = try container.decodeIfPresent(String.self, forKey: .attribution)
+    }
+}
+
 nonisolated struct CanonicalPlaceRecord: Codable, Equatable, Identifiable, Sendable {
     var id: String { savvyPlaceId }
 
@@ -705,6 +740,8 @@ nonisolated struct CanonicalPlaceRecord: Codable, Equatable, Identifiable, Senda
 
     /// Optional embedded links when returned from a single-place backend endpoint.
     let socialLinks: [PlaceSocialSource]?
+    /// Optional verified non-Google cover image (Wikimedia Commons or Savvy-owned asset).
+    var coverImage: CanonicalCoverImage? = nil
 
     enum CodingKeys: String, CodingKey {
         case savvyPlaceId = "savvy_place_id"
@@ -724,6 +761,22 @@ nonisolated struct CanonicalPlaceRecord: Codable, Equatable, Identifiable, Senda
         case packVersion = "pack_version"
         case updatedAt = "updated_at"
         case socialLinks = "social_links"
+        case coverImage = "cover_image"
+    }
+
+    /// Resolves `coverImage.url` into an absolute URL (resolving Savvy-owned relative `/metro/` or `/assets/`
+    /// paths against `apiBaseURL` when provided). Apple MapKit callers must still gate via
+    /// `LiveMapPinPhotoSource.isMapKitSafeRemoteURL`.
+    func resolvedCoverImageURL(apiBaseURL: String? = nil) -> URL? {
+        guard let raw = coverImage?.url.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        if raw.hasPrefix("/metro/") || raw.hasPrefix("/assets/") {
+            guard let base = apiBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !base.isEmpty else { return nil }
+            let trimmedBase = base.hasSuffix("/") ? String(base.dropLast()) : base
+            return URL(string: trimmedBase + raw)
+        }
+        return URL(string: raw)
     }
 
     private static let englishSpeakingCitySlugs: Set<String> = [

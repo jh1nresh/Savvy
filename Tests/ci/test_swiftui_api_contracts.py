@@ -182,7 +182,7 @@ class SwiftUIApiContractTests(unittest.TestCase):
     def test_shipping_swift_dirs_from_project_yml_are_covered_by_swiftlint(self) -> None:
         """Ensure no shipping Swift source directory in project.yml escapes .swiftlint.yml."""
         project_yml = (ROOT / "project.yml").read_text(encoding="utf-8")
-        shipping_targets = {"SAVE", "SAVEClip", "SAVEShareExtension"}
+        shipping_targets = {"SAVE", "SAVEClip", "SAVEShareExtension", "SAVEActionExtension"}
         in_targets = False
         current_target: str | None = None
         in_sources = False

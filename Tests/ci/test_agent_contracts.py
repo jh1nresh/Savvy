@@ -301,6 +301,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "SAV-E",
             ROOT / "SAV-EClip",
             ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EActionExtension",
             ROOT / "SAV-EShared",
             ROOT / "project.yml",
         ]
@@ -358,6 +359,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "SAV-E/App/ContentView.swift",
             ROOT / "SAV-EClip",
             ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EActionExtension",
         ]
         violations = []
         pattern = re.compile(r"\b(" + "|".join(RETIRED_LEGACY_VIEWS) + r")\b")
@@ -411,6 +413,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "SAV-E/Views/Paywall",
             ROOT / "SAV-EClip",
             ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EActionExtension",
         ]
         token_re = re.compile(r"(?:\bColor)?\.save(?:Cream|Coral|Honey|Paper)\b")
         violations = []
@@ -447,6 +450,7 @@ class AgentContractLintTests(unittest.TestCase):
         targets = [
             ROOT / "SAV-E/App/SaveApp.swift",
             ROOT / "SAV-EShareExtension/ShareViewController.swift",
+            ROOT / "SAV-EActionExtension/ActionViewController.swift",
             ROOT / "SAV-E/Views/Paywall/SavvyPaywallComponents.swift",
         ]
         violations = []
@@ -466,6 +470,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "SAV-E",
             ROOT / "SAV-EClip",
             ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EActionExtension",
             ROOT / "Prototypes/DatePlanDemo/Main",
         ]
         dark_re = re.compile(r"\.preferredColorScheme\(\s*\.dark\s*\)")
@@ -671,6 +676,7 @@ class AgentContractLintTests(unittest.TestCase):
         manifest_paths = (
             ROOT / "SAV-E/Resources/PrivacyInfo.xcprivacy",
             ROOT / "SAV-EShareExtension/PrivacyInfo.xcprivacy",
+            ROOT / "SAV-EActionExtension/PrivacyInfo.xcprivacy",
             ROOT / "SAV-EClip/PrivacyInfo.xcprivacy",
         )
         loaded = {}
@@ -757,6 +763,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "SAV-E/Views/Profile",
             ROOT / "SAV-E/Views/Paywall",
             ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EActionExtension",
             ROOT / "SAV-EClip/ClipContentView.swift",
             ROOT / "SAV-EClip/ClipDoodleTheme.swift",
             ROOT / "Prototypes/DatePlanDemo/Main",
@@ -780,6 +787,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "SAV-E/App",
             ROOT / "SAV-E/Views/Paywall",
             ROOT / "SAV-E/Views/Profile",
+            ROOT / "SAV-EActionExtension",
             ROOT / "SAV-EClip/ClipContentView.swift",
             ROOT / "Prototypes/DatePlanDemo/Main",
         ))
@@ -819,6 +827,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "SAV-E",
             ROOT / "SAV-EClip",
             ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EActionExtension",
             ROOT / "Prototypes/DatePlanDemo/Main",
         ))
         self.assertEqual(
@@ -868,6 +877,7 @@ class AgentContractLintTests(unittest.TestCase):
             ROOT / "Prototypes/DatePlanDemo/Main",
             ROOT / "SAV-EClip",
             ROOT / "SAV-EShareExtension",
+            ROOT / "SAV-EActionExtension",
         ))
         for locked in (
             "SAV-E/Views/Drawer/SaveMapSearchContent.swift",

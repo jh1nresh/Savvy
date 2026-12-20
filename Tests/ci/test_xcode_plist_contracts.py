@@ -160,6 +160,7 @@ class XcodePlistContractTests(unittest.TestCase):
             "SAVE": ROOT / "SAV-E/Info.plist",
             "SAVEClip": ROOT / "SAV-EClip/Info.plist",
             "SAVEShareExtension": ROOT / "SAV-EShareExtension/Info.plist",
+            "SAVEActionExtension": ROOT / "SAV-EActionExtension/Info.plist",
         }
         parsed_plists: dict[str, dict] = {}
         for target, path in info_plists.items():
@@ -182,7 +183,7 @@ class XcodePlistContractTests(unittest.TestCase):
         save_locs = parsed_plists["SAVE"].get("CFBundleLocalizations")
         self.assertIsInstance(save_locs, list)
         self.assertGreaterEqual(len(save_locs), 5)
-        for target in ("SAVEClip", "SAVEShareExtension"):
+        for target in ("SAVEClip", "SAVEShareExtension", "SAVEActionExtension"):
             self.assertEqual(
                 parsed_plists[target].get("CFBundleLocalizations"),
                 save_locs,
@@ -213,11 +214,18 @@ class XcodePlistContractTests(unittest.TestCase):
         self.assertIsInstance(share_ext.get("NSExtension"), dict)
         self.assertEqual(share_ext["NSExtension"].get("NSExtensionPointIdentifier"), "com.apple.share-services")
 
+        # Action Extension Info.plist critical keys.
+        action_ext = parsed_plists["SAVEActionExtension"]
+        self.assertIsInstance(action_ext.get("NSExtension"), dict)
+        self.assertEqual(action_ext["NSExtension"].get("NSExtensionPointIdentifier"), "com.apple.ui-services")
+        self.assertTrue(action_ext.get("CFBundleSymbolName"), "SAVEActionExtension must set CFBundleSymbolName")
+
         # All shipping entitlements parse cleanly and share the canonical App Group.
         for rel in (
             "SAV-E/SAV-E.entitlements",
             "SAV-EClip/SAV-EClip.entitlements",
             "SAV-EShareExtension/SAV-EShareExtension.entitlements",
+            "SAV-EActionExtension/SAV-EActionExtension.entitlements",
         ):
             ent = plistlib.loads((ROOT / rel).read_bytes())
             self.assertEqual(
@@ -231,6 +239,7 @@ class XcodePlistContractTests(unittest.TestCase):
             "SAV-E/Resources/PrivacyInfo.xcprivacy",
             "SAV-EClip/PrivacyInfo.xcprivacy",
             "SAV-EShareExtension/PrivacyInfo.xcprivacy",
+            "SAV-EActionExtension/PrivacyInfo.xcprivacy",
         ):
             manifest = plistlib.loads((ROOT / rel).read_bytes())
             self.assertIsInstance(manifest, dict, f"{rel} must parse to a dict")

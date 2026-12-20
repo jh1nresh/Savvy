@@ -6,8 +6,8 @@ enum SAVEProductionConfig {
     nonisolated static let appGroupSuiteName = "group.com.wanderly.app"
     nonisolated static let currentCustomURLScheme = "savvy"
     nonisolated static let legacyCustomURLScheme = "wanderly"
-    static let pendingPlacesFileName = "pending-places.json"
-    static let pendingReviewCandidatesFileName = "pending-review-candidates.json"
+    nonisolated static let pendingPlacesFileName = "pending-places.json"
+    nonisolated static let pendingReviewCandidatesFileName = "pending-review-candidates.json"
 
     nonisolated static let defaultPlaceShareBaseURL = "https://savvy.jeezlabs.io/p"
     nonisolated static let defaultTripShareBaseURL = "https://savvy.jeezlabs.io/trip"

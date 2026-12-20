@@ -878,59 +878,24 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         return String(folded.filter { $0.isLetter || $0.isNumber })
     }
 
-    /// Picks a smart preview-only default city from `cities` based on locale region first,
-    /// then app language, falling back to Taipei / Tokyo / first available covered city.
-    /// Preview-only: callers must never auto-save places without explicit user confirmation.
-    static func defaultRegionPreset(
-        in cities: [StarterBundleCityPreset],
-        locale: Locale = .current,
-        language: AppLanguage
-    ) -> StarterBundleCityPreset? {
-        guard !cities.isEmpty else { return nil }
-        var byID: [String: StarterBundleCityPreset] = [:]
-        byID.reserveCapacity(cities.count)
-        for city in cities where byID[city.id] == nil {
-            byID[city.id] = city
+    /// A locality name alone is ambiguous. Never substitute a city based on language or region.
+    static func localPreset(for fix: ResolvedCityLocation, in cities: [Self]) -> Self? {
+        guard StarterBundleFilter.isUsableCoordinate(latitude: fix.latitude, longitude: fix.longitude) else { return nil }
+        let primary = String(fix.cityLabel.prefix { $0 != "," })
+        let slug = normalizeCitySlug(primary)
+        let match = cities.first { $0.id == slug } ?? exactCoveredCityMatch(for: primary, in: cities)
+        func distance(_ city: Self) -> Double {
+            CanonicalSocialConsensusStore.metersDistance(
+                lat1: fix.latitude, lng1: fix.longitude, lat2: city.latitude, lng2: city.longitude
+            )
         }
-
-        let regionCode = locale.region?.identifier.uppercased()
-        let regionCandidates: [String]
-        switch regionCode {
-        case "TW":
-            regionCandidates = ["taipei", "tokyo"]
-        case "HK", "MO":
-            regionCandidates = ["hong_kong", "macau", "taipei"]
-        case "CN":
-            regionCandidates = ["shanghai", "beijing", "taipei"]
-        case "JP":
-            regionCandidates = ["tokyo", "osaka", "taipei"]
-        case "KR":
-            regionCandidates = ["seoul", "busan", "taipei"]
-        default:
-            regionCandidates = []
+        if let match, distance(match) <= SavvyStarterBundleService.bundledCoordinateFallbackMaxDistanceMeters {
+            return match
         }
-        for slug in regionCandidates {
-            if let match = byID[slug] { return match }
-        }
-
-        let languageCandidates: [String]
-        switch language {
-        case .traditionalChinese:
-            languageCandidates = ["taipei", "hong_kong", "tokyo"]
-        case .simplifiedChinese:
-            languageCandidates = ["shanghai", "taipei", "tokyo"]
-        case .japanese:
-            languageCandidates = ["tokyo", "osaka", "taipei"]
-        case .korean:
-            languageCandidates = ["seoul", "busan", "taipei"]
-        case .english:
-            languageCandidates = ["taipei", "tokyo"]
-        }
-        for slug in languageCandidates {
-            if let match = byID[slug] { return match }
-        }
-
-        return cities.first
+        // If reverse geocoding failed, only infer a city close to its covered center.
+        guard primary.isEmpty, let nearest = cities.min(by: { distance($0) < distance($1) }),
+              distance(nearest) <= 12_000 else { return nil }
+        return nearest
     }
 
     private static func median(_ values: [Double]) -> Double {
@@ -1288,13 +1253,13 @@ final class StarterBundleCityLocator: NSObject, CLLocationManagerDelegate {
         StarterBundleLocationMode.from(authorizationStatus: authorizationStatus, lastError: lastError)
     }
 
-    func resolveCurrentCity() async -> Result<ResolvedCityLocation, StarterLocationError> {
+    func resolveCurrentCity(language: AppLanguage) async -> Result<ResolvedCityLocation, StarterLocationError> {
         let coordResult = await requestCurrentCoordinate()
         switch coordResult {
         case .failure(let error):
             return .failure(error)
         case .success(let coordinate):
-            let cityLabel = await reverseGeocodeCity(coordinate: coordinate) ?? "Nearby"
+            let cityLabel = await reverseGeocodeCity(coordinate: coordinate, language: language) ?? ""
             return .success(
                 ResolvedCityLocation(
                     cityLabel: cityLabel,
@@ -1305,12 +1270,12 @@ final class StarterBundleCityLocator: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    func resolveCityQuery(_ query: String) async -> Result<ResolvedCityLocation, StarterLocationError> {
+    func resolveCityQuery(_ query: String, language: AppLanguage) async -> Result<ResolvedCityLocation, StarterLocationError> {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .failure(.cityNotFound) }
         let geocoder = CLGeocoder()
         do {
-            let placemarks = try await geocoder.geocodeAddressString(trimmed)
+            let placemarks = try await geocoder.geocodeAddressString(trimmed, in: nil, preferredLocale: Locale(identifier: language.rawValue))
             guard let first = placemarks.first,
                   let location = first.location,
                   StarterBundleFilter.isUsableCoordinate(
@@ -1346,19 +1311,13 @@ final class StarterBundleCityLocator: NSObject, CLLocationManagerDelegate {
                 manager.delegate = self
                 manager.desiredAccuracy = kCLLocationAccuracyKilometer
 
-                timeoutTask?.cancel()
-                timeoutTask = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(8))
-                    self?.finish(.failure(.unavailable))
-                }
-
                 switch manager.authorizationStatus {
                 case .notDetermined:
                     manager.requestWhenInUseAuthorization()
                 case .denied, .restricted:
                     finish(.failure(.permissionDenied))
                 case .authorizedWhenInUse, .authorizedAlways:
-                    manager.requestLocation()
+                    requestFix()
                 @unknown default:
                     finish(.failure(.unavailable))
                 }
@@ -1370,10 +1329,20 @@ final class StarterBundleCityLocator: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func reverseGeocodeCity(coordinate: CLLocationCoordinate2D) async -> String? {
+    private func requestFix() {
+        // Waiting for the permission decision must not consume the location timeout.
+        guard timeoutTask == nil else { return }
+        timeoutTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.finish(.failure(.unavailable))
+        }
+        manager.requestLocation()
+    }
+
+    private func reverseGeocodeCity(coordinate: CLLocationCoordinate2D, language: AppLanguage) async -> String? {
         let geocoder = CLGeocoder()
         let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        guard let placemark = try? await geocoder.reverseGeocodeLocation(location).first else {
+        guard let placemark = try? await geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: language.rawValue)).first else {
             return nil
         }
         return Self.formatPlacemarkCity(placemark)
@@ -1408,7 +1377,7 @@ final class StarterBundleCityLocator: NSObject, CLLocationManagerDelegate {
             guard continuation != nil else { return }
             switch status {
             case .authorizedWhenInUse, .authorizedAlways:
-                self.manager.requestLocation()
+                requestFix()
             case .denied, .restricted:
                 finish(.failure(.permissionDenied))
             case .notDetermined:
@@ -1419,15 +1388,21 @@ final class StarterBundleCityLocator: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    static func isUsableFix(_ fix: CLLocation, now: Date = Date()) -> Bool {
+        let age = now.timeIntervalSince(fix.timestamp)
+        return age >= -5 && age < SaveLocationFreshness.maxAge
+            && (0...10_000).contains(fix.horizontalAccuracy)
+            && StarterBundleFilter.isUsableCoordinate(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
+    }
+
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        let coord = locations.last?.coordinate
+        let fix = locations.last
         Task { @MainActor in
-            guard let coord,
-                  StarterBundleFilter.isUsableCoordinate(latitude: coord.latitude, longitude: coord.longitude) else {
+            guard isAuthorized, let fix, Self.isUsableFix(fix) else {
                 finish(.failure(.unavailable))
                 return
             }
-            finish(.success(coord))
+            finish(.success(fix.coordinate))
         }
     }
 
@@ -1585,6 +1560,7 @@ final class SavvyStarterBundleService {
             latitude: latitude,
             longitude: longitude,
             limit: clampedLimit,
+            language: language,
             focus: focus
         ), !remote.places.isEmpty {
             // Protect against legacy/un-deployed servers that ignore `?focus=food|travel` and return a
@@ -1643,7 +1619,9 @@ final class SavvyStarterBundleService {
         if let lat = latitude, let lng = longitude,
            StarterBundleFilter.isUsableCoordinate(latitude: lat, longitude: lng) {
             let mapKitPlaces = await mapKitPlacesProvider(queryCity, lat, lng, clampedLimit, focus)
-            let filtered = mapKitPlaces.filter { focus.matches(rawCategory: $0.category) }
+            let filtered = mapKitPlaces.filter {
+                focus.matches(rawCategory: $0.category) && Self.isNearby($0.latitude, $0.longitude, lat, lng)
+            }
             let diverse = StarterBundleFilter.selectDiverse(filtered, limit: clampedLimit)
             if !diverse.isEmpty {
                 let result = StarterBundle(
@@ -1658,6 +1636,23 @@ final class SavvyStarterBundleService {
         }
 
         return StarterBundle(cityLabel: resolvedDisplayCity, source: .localFavorites, places: [], focus: focus)
+    }
+
+    private static func isNearby(_ lat: Double, _ lng: Double, _ centerLat: Double, _ centerLng: Double) -> Bool {
+        CanonicalSocialConsensusStore.metersDistance(lat1: lat, lng1: lng, lat2: centerLat, lng2: centerLng)
+            <= bundledCoordinateFallbackMaxDistanceMeters
+    }
+
+    /// Empty Saved previews are local only. The confirmation sheet uses the same records.
+    func preview(for fix: ResolvedCityLocation, cities: [StarterBundleCityPreset],
+                 language: AppLanguage, focus: StarterBundleFocus = .all) -> StarterBundle? {
+        guard let city = StarterBundleCityPreset.localPreset(for: fix, in: cities) else { return nil }
+        let places = buildBundledCanonicalPlaces(
+            city: city.queryCity, latitude: fix.latitude, longitude: fix.longitude,
+            limit: 6, language: language, focus: focus
+        ).filter { Self.isNearby($0.latitude, $0.longitude, fix.latitude, fix.longitude) }
+        guard !places.isEmpty else { return nil }
+        return StarterBundle(cityLabel: city.label(language: language), source: .savvyConsensus, places: places, focus: focus)
     }
 
     private static func contentFingerprint(for records: [CanonicalPlaceRecord]) -> CanonicalIndexFingerprint {
@@ -1919,6 +1914,7 @@ final class SavvyStarterBundleService {
         latitude: Double?,
         longitude: Double?,
         limit: Int,
+        language: AppLanguage,
         focus: StarterBundleFocus = .all
     ) async -> StarterBundle? {
         guard let rawBase = apiBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1931,6 +1927,7 @@ final class SavvyStarterBundleService {
         }
         var items: [URLQueryItem] = [
             URLQueryItem(name: "city", value: city),
+            URLQueryItem(name: "lang", value: language.rawValue),
             URLQueryItem(name: "limit", value: String(limit)),
         ]
         if focus != .all {
@@ -1956,6 +1953,8 @@ final class SavvyStarterBundleService {
         }
 
         let mapped = decoded.places.compactMap { item -> StarterBundlePlace? in
+            if let latitude, let longitude,
+               !Self.isNearby(item.latitude, item.longitude, latitude, longitude) { return nil }
             let normalizedCategory = StarterBundleFilter.normalizeCategory(item.category)
             guard focus.matches(rawCategory: normalizedCategory) else { return nil }
             return StarterBundlePlace(

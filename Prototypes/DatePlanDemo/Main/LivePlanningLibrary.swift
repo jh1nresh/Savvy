@@ -695,6 +695,52 @@ struct LiveSavedRolodexView: View {
     }
 }
 
+/// Deterministic two-tap removal state machine for Saved gallery cards.
+struct LiveSavedGalleryRemovalState: Equatable {
+    enum TapOutcome: Equatable {
+        case ignore
+        case armed(UUID)
+        case beginRemoval(UUID)
+    }
+
+    private(set) var pendingID: UUID?
+    private(set) var removingID: UUID?
+    var removalFailed = false
+
+    func showsTrash(for id: UUID, isVisited: Bool) -> Bool {
+        !isVisited && pendingID == id
+    }
+
+    mutating func tapBadge(for id: UUID, isVisited: Bool) -> TapOutcome {
+        guard !isVisited, removingID == nil else { return .ignore }
+        guard pendingID == id else {
+            pendingID = id
+            return .armed(id)
+        }
+        removingID = id
+        return .beginRemoval(id)
+    }
+
+    mutating func beginDeletionRequest() {
+        pendingID = nil
+    }
+
+    mutating func finishDeletion(failed: Bool, isCancelled: Bool) {
+        removingID = nil
+        if failed && !isCancelled {
+            removalFailed = true
+        }
+    }
+
+    mutating func disarm() {
+        pendingID = nil
+    }
+
+    mutating func disarmIfMatching(_ id: UUID) {
+        if pendingID == id { pendingID = nil }
+    }
+}
+
 struct LivePlanningLibraryView: View {
     let places: [Place]
     let isLoading: Bool
@@ -728,9 +774,7 @@ struct LivePlanningLibraryView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
     @State private var query = ""
-    @State private var pendingRemovalID: UUID?
-    @State private var removingPlaceID: UUID?
-    @State private var removalFailed = false
+    @State private var removal = LiveSavedGalleryRemovalState()
     @State private var pendingBulkConfirmation: LiveReviewBulkConfirmation?
     @State private var activeBulkOperation: LiveReviewBulkOperationKind?
     @State private var bulkOperationTask: Task<Void, Never>?
@@ -910,7 +954,7 @@ struct LivePlanningLibraryView: View {
         .onChange(of: isActive) { _, active in
             if !active {
                 searchFocused = false
-                pendingRemovalID = nil
+                removal.disarm()
             }
         }
         .onChange(of: isSearchBarVisible) { _, visible in
@@ -918,6 +962,7 @@ struct LivePlanningLibraryView: View {
             else if !visible { searchFocused = false }
         }
         .onDisappear {
+            removal.disarm()
             bulkOperationTask?.cancel()
             bulkOperationTask = nil
             activeBulkOperation = nil
@@ -926,7 +971,7 @@ struct LivePlanningLibraryView: View {
                     "暫時無法移除這個地點，請稍後再試。", "暂时无法移除该地点，请稍后再试。",
                     "現在この場所を削除できませんでした。もう一度お試しください。",
                     "지금은 이 장소를 삭제할 수 없어요. 다시 시도해 주세요."),
-               isPresented: $removalFailed) {}
+               isPresented: $removal.removalFailed) {}
         .confirmationDialog(
             bulkDialogTitle,
             isPresented: Binding(
@@ -976,9 +1021,10 @@ struct LivePlanningLibraryView: View {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(collection.matches) { entry in
                     editsPhotoCard(entry)
-                        .scaleEffect(!reduceMotion && removingPlaceID == entry.id ? 0.76 : 1)
-                        .opacity(removingPlaceID == entry.id ? 0 : 1)
-                        .allowsHitTesting(removingPlaceID != entry.id)
+                        .scaleEffect(!reduceMotion && removal.removingID == entry.id ? 0.76 : 1)
+                        .opacity(removal.removingID == entry.id ? 0 : 1)
+                        .allowsHitTesting(removal.removingID != entry.id)
+                        .disabled(removal.removingID == entry.id)
                 }
             }
             .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: places.count)
@@ -1053,7 +1099,7 @@ struct LivePlanningLibraryView: View {
     private func editsPhotoCard(_ entry: LiveLibraryCollection.Entry) -> some View {
         let title = entry.place.name.isEmpty ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소") : entry.place.name
         let isVisited = entry.place.status == .visited
-        let showTrash = !isVisited && pendingRemovalID == entry.id
+        let showTrash = removal.showsTrash(for: entry.id, isVisited: isVisited)
         let coverSource = LiveSavedPlaceCoverSource.resolve(entry.place)
         let sourceImageLabel: String? = if coverSource.isPostPreview {
             copy("Original post preview", "原文預覽圖片", "原帖预览图片", "元投稿のプレビュー画像", "원본 게시물 미리보기")
@@ -1076,7 +1122,7 @@ struct LivePlanningLibraryView: View {
         ))
         return Button {
             SaveHaptics.tap()
-            pendingRemovalID = nil
+            removal.disarm()
             onOpen(entry.place)
         } label: {
             Color.clear
@@ -1143,23 +1189,32 @@ struct LivePlanningLibraryView: View {
                 .padding(8)
             if !isVisited, let onDeletePlace {
                 Button {
-                    guard removingPlaceID == nil else { return }
-                    guard pendingRemovalID == entry.id else {
-                        SaveHaptics.tap()
-                        pendingRemovalID = entry.id
+                    var next = removal
+                    switch next.tapBadge(for: entry.id, isVisited: isVisited) {
+                    case .ignore:
                         return
-                    }
-                    // Finish the exit before the optimistic delete removes this grid cell.
-                    withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
-                        removingPlaceID = entry.id
-                    } completion: {
-                        pendingRemovalID = nil
-                        Task {
-                            defer { removingPlaceID = nil }
-                            do {
-                                try await onDeletePlace(entry.place)
-                            } catch {
-                                removalFailed = true
+                    case .armed:
+                        SaveHaptics.tap()
+                        removal = next
+                    case .beginRemoval:
+                        // Finish the exit before the optimistic delete removes this grid cell.
+                        withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+                            removal = next
+                        } completion: {
+                            removal.beginDeletionRequest()
+                            Task {
+                                var failed = false
+                                var cancelled = false
+                                do {
+                                    try await onDeletePlace(entry.place)
+                                } catch is CancellationError {
+                                    cancelled = true
+                                } catch {
+                                    failed = true
+                                }
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                    removal.finishDeletion(failed: failed, isCancelled: cancelled)
+                                }
                             }
                         }
                     }
@@ -1168,13 +1223,13 @@ struct LivePlanningLibraryView: View {
                         .contentShape(Rectangle())
                 }
                 .savvyPressFeedback()
-                .disabled(removingPlaceID != nil)
+                .disabled(removal.removingID != nil)
                 .accessibilityLabel((showTrash
                     ? copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소")
                     : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시")) + ", " + title)
                 .accessibilityIdentifier("live.library.\(showTrash ? "trash" : "bookmark").\(entry.id.uuidString)")
                 .onDisappear {
-                    if pendingRemovalID == entry.id { pendingRemovalID = nil }
+                    removal.disarmIfMatching(entry.id)
                 }
             } else {
                 badge.accessibilityHidden(true).allowsHitTesting(false)

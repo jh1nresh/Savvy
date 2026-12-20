@@ -2521,6 +2521,101 @@ final class LivePlanningLibraryTests: XCTestCase {
               openingHours: nil, createdAt: Date(timeIntervalSince1970: 1_800_000_000))
     }
 
+    func testSavedGalleryRemovalStateInvariantsAnd200StepFuzz() {
+        let a = UUID()
+        let b = UUID()
+        let visited = UUID()
+        var state = LiveSavedGalleryRemovalState()
+
+        // 1. Visited place can never arm or begin removal.
+        XCTAssertEqual(state.tapBadge(for: visited, isVisited: true), .ignore)
+        XCTAssertFalse(state.showsTrash(for: visited, isVisited: true))
+
+        // 2. First tap arms A; tapping B switches arm to B; tapping A again switches back.
+        XCTAssertEqual(state.tapBadge(for: a, isVisited: false), .armed(a))
+        XCTAssertTrue(state.showsTrash(for: a, isVisited: false))
+        XCTAssertEqual(state.tapBadge(for: b, isVisited: false), .armed(b))
+        XCTAssertFalse(state.showsTrash(for: a, isVisited: false))
+        XCTAssertTrue(state.showsTrash(for: b, isVisited: false))
+
+        // 3. Second tap on armed B begins removal (keeps trash icon during exit fade) and locks out all concurrent taps.
+        XCTAssertEqual(state.tapBadge(for: b, isVisited: false), .beginRemoval(b))
+        XCTAssertEqual(state.removingID, b)
+        XCTAssertTrue(state.showsTrash(for: b, isVisited: false))
+        XCTAssertEqual(state.tapBadge(for: a, isVisited: false), .ignore)
+        XCTAssertEqual(state.tapBadge(for: b, isVisited: false), .ignore)
+
+        // 4. Cancellation clears removingID without surfacing a false-positive error alert.
+        state.beginDeletionRequest()
+        XCTAssertNil(state.pendingID)
+        state.finishDeletion(failed: false, isCancelled: true)
+        XCTAssertNil(state.removingID)
+        XCTAssertFalse(state.removalFailed)
+
+        // 5. Real deletion failure clears removingID and surfaces error alert cleanly.
+        XCTAssertEqual(state.tapBadge(for: a, isVisited: false), .armed(a))
+        XCTAssertEqual(state.tapBadge(for: a, isVisited: false), .beginRemoval(a))
+        state.beginDeletionRequest()
+        state.finishDeletion(failed: true, isCancelled: false)
+        XCTAssertNil(state.removingID)
+        XCTAssertTrue(state.removalFailed)
+
+        // 6. 200-step seeded state-machine fuzz: invariants hold across all interleavings.
+        var rngState: UInt64 = 0x715B_0042
+        func nextInt(_ upperBound: Int) -> Int {
+            rngState &+= 0x9E37_79B9_7F4A_7C15
+            var z = rngState
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((z ^ (z >> 31)) % UInt64(upperBound))
+        }
+        let pool = [a, b, visited, UUID()]
+        state = LiveSavedGalleryRemovalState()
+        for _ in 0..<200 {
+            let target = pool[nextInt(pool.count)]
+            let isVisited = target == visited
+            switch nextInt(6) {
+            case 0, 1:
+                let prevRemoving = state.removingID
+                let prevPending = state.pendingID
+                let outcome = state.tapBadge(for: target, isVisited: isVisited)
+                if isVisited || prevRemoving != nil {
+                    XCTAssertEqual(outcome, .ignore)
+                } else if prevPending == target {
+                    XCTAssertEqual(outcome, .beginRemoval(target))
+                    XCTAssertEqual(state.removingID, target)
+                } else {
+                    XCTAssertEqual(outcome, .armed(target))
+                    XCTAssertEqual(state.pendingID, target)
+                }
+            case 2:
+                state.beginDeletionRequest()
+                XCTAssertNil(state.pendingID)
+            case 3:
+                let cancelled = nextInt(2) == 0
+                let failed = !cancelled && nextInt(2) == 0
+                let beforeFailed = state.removalFailed
+                state.finishDeletion(failed: failed, isCancelled: cancelled)
+                XCTAssertNil(state.removingID)
+                XCTAssertEqual(state.removalFailed, beforeFailed || (failed && !cancelled))
+            case 4:
+                state.disarmIfMatching(target)
+                XCTAssertNotEqual(state.pendingID, target)
+            default:
+                state.disarm()
+                XCTAssertNil(state.pendingID)
+                state.removalFailed = false
+            }
+            // Invariant: visited card NEVER shows trash; at most one card shows trash at any time.
+            XCTAssertFalse(state.showsTrash(for: visited, isVisited: true))
+            let armedCount = pool.filter { state.showsTrash(for: $0, isVisited: $0 == visited) }.count
+            XCTAssertLessThanOrEqual(armedCount, 1)
+            if let removing = state.removingID, let pending = state.pendingID {
+                XCTAssertEqual(pending, removing)
+            }
+        }
+    }
+
     private func candidate(id: UUID = UUID(), name: String = "Fixture clue", address: String = "1 Fixture Street",
                            status: String = "review", age: TimeInterval = 0) -> PlaceReviewCandidate {
         PlaceReviewCandidate(id: id, captureId: nil, name: name, address: address, city: nil,

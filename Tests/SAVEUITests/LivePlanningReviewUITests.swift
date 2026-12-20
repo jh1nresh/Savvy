@@ -197,6 +197,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(agree.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(agree.isHittable)
         verifyCompactPermission(app, primary: agree, secondary: app.buttons["aiConsent.decline"])
+        XCTAssertFalse(field.exists, "Consent replaces the search content in the existing sheet")
         XCTAssertTrue(app.descendants(matching: .any)["aiConsent.privacyLink"].firstMatch.isHittable)
         attach(app, name: "first-ask-consent")
         if declineFirst {

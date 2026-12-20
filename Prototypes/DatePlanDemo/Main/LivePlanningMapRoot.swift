@@ -529,11 +529,11 @@ struct LivePlanningMapRoot: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
                 .presentationBackground(EditsPalette.canvas)
-                .sheet(isPresented: consentPresentation(for: .search)) {
+                .replacingWithAIConsent(when: pendingUnifiedAIQuery?.presenter == .search) {
                     unifiedAIConsentSheet
                 }
             }
-            .sheet(isPresented: consentPresentation(for: .map)) {
+            .sheet(isPresented: mapConsentPresentation) {
                 unifiedAIConsentSheet
             }
             .sheet(isPresented: $assistantPresented, onDismiss: finishAssistantDismissal) {
@@ -552,8 +552,6 @@ struct LivePlanningMapRoot: View {
                     onClose: { assistantPresented = false }
                 )
                 .preferredColorScheme(.light)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
                 .modifier(LivePlaceSheetMaterial())
             }
             .sheet(item: $tripsLaunchPlan, onDismiss: finishTripsLaunchDismissal) { launch in
@@ -3251,13 +3249,12 @@ struct LivePlanningMapRoot: View {
         isUnifiedAISheetPresented ? .search : .map
     }
 
-    // Present from the view that received the ask. A sibling of the open search
-    // sheet cannot present over it. Swiping consent away discards only its request.
-    private func consentPresentation(for presenter: ConsentPresenter) -> Binding<Bool> {
+    // Only map requests need a new sheet. Search uses its own presentation.
+    private var mapConsentPresentation: Binding<Bool> {
         Binding(
-            get: { pendingUnifiedAIQuery?.presenter == presenter },
+            get: { pendingUnifiedAIQuery?.presenter == .map },
             set: { presented in
-                if !presented, pendingUnifiedAIQuery?.presenter == presenter {
+                if !presented, pendingUnifiedAIQuery?.presenter == .map {
                     pendingUnifiedAIQuery = nil
                 }
             }

@@ -900,7 +900,11 @@ struct ShareExtensionView: View {
 
     private let categories = ["food", "cafe", "bar", "attraction", "stay", "shopping"]
 
-    var body: some View {
+    private var showingConsent: Bool {
+        requiresAIConsent && !isParsing && !isSaved && !asyncJobEnqueued
+    }
+
+    private var shareContent: some View {
         NavigationView {
             VStack(spacing: 24) {
                 if isParsing {
@@ -909,12 +913,6 @@ struct ShareExtensionView: View {
                     asyncJobEnqueuedConfirmationView
                 } else if isSaved {
                     savedConfirmationView
-                } else if requiresAIConsent {
-                    if let host = ShareDisplayHost.compactHost(from: sharedURL) {
-                        ShareHostBadge(host: host)
-                            .padding(.top, 32)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                    }
                 } else if let error = parseError {
                     VStack(spacing: 16) {
                         Image(systemName: "link.badge.plus")
@@ -1086,17 +1084,42 @@ struct ShareExtensionView: View {
         .preferredColorScheme(.light)
         .tint(SaveTheme.ink)
         .background(SaveTheme.canvas.ignoresSafeArea())
-        .sheet(isPresented: Binding(
-            get: { requiresAIConsent && !isParsing && !isSaved && !asyncJobEnqueued },
-            set: { presented in
-                // A swipe closes the extension without granting consent or saving a source.
-                if !presented, requiresAIConsent {
-                    requiresAIConsent = false
-                    extensionContext?.completeRequest(returningItems: nil)
+    }
+
+    var body: some View {
+        // iOS already presents the extension. Consent replaces the editor in that same surface.
+        ZStack {
+            if showingConsent {
+                VStack(spacing: 0) {
+                    ZStack(alignment: .trailing) {
+                        if let host = ShareDisplayHost.compactHost(from: sharedURL) {
+                            ShareHostBadge(host: host).frame(maxWidth: .infinity).padding(.horizontal, 48)
+                        }
+                        Button {
+                            extensionContext?.completeRequest(returningItems: nil)
+                        } label: {
+                            Image(systemName: "xmark").font(.body.weight(.medium))
+                                .foregroundStyle(SaveTheme.ink)
+                                .frame(width: 34, height: 34).background(Color.black.opacity(0.06), in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(shareText(english: "Close", traditionalChinese: "關閉", simplifiedChinese: "关闭",
+                                                      japanese: "閉じる", korean: "닫기"))
+                        .accessibilityIdentifier("share.aiConsent.close")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding([.top, .horizontal], 12)
+                    aiConsentPromptView
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            hostViewController?.preferredContentSize = CGSize(width: size.width, height: size.height + 56)
+                        }
+                        .onDisappear { hostViewController?.preferredContentSize = .zero }
+                        .frame(maxHeight: .infinity)
                 }
+                .background(SaveTheme.canvas.ignoresSafeArea())
+            } else {
+                shareContent
             }
-        )) {
-            aiConsentPromptView
         }
         .sheet(item: $activeSafariURL) { item in
             ShareSafariSheet(url: item.url)

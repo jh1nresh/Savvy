@@ -228,6 +228,16 @@ enum SaveAIConsentCopy {
 
 // MARK: - First-Use AI Data Consent Sheet
 
+extension View {
+    /// Swap the content of the current sheet. Its owner keeps the draft and pending action.
+    @ViewBuilder
+    func replacingWithAIConsent(when needed: Bool, @ViewBuilder consent: () -> some View) -> some View {
+        ZStack {
+            if needed { consent() } else { self }
+        }
+    }
+}
+
 struct SaveAIConsentSheet: View {
     @Environment(\.appLanguageSettings) private var languageSettings
 

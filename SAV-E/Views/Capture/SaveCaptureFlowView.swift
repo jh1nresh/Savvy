@@ -110,6 +110,18 @@ struct SaveCaptureFlowView: View {
         .presentationBackground(Appearance.paper)
         .preferredColorScheme(.light)
         .tint(Appearance.ink)
+        .replacingWithAIConsent(when: showAIConsentSheet) {
+            SaveAIConsentSheet(
+                consentStore: aiConsentStore,
+                onAgree: {
+                    showAIConsentSheet = false
+                    analyze()
+                },
+                onDecline: {
+                    showAIConsentSheet = false
+                }
+            )
+        }
         // Keep capture.flow on the cover root. Without `.contain`, the
         // identifier collapses this Group and hides takeout.import.root
         // after the in-sheet swap. Do not remount Postal Import.
@@ -171,18 +183,6 @@ struct SaveCaptureFlowView: View {
                 errorMessage = nil
             }
             onDraftChange(draft)
-        }
-        .sheet(isPresented: $showAIConsentSheet) {
-            SaveAIConsentSheet(
-                consentStore: aiConsentStore,
-                onAgree: {
-                    showAIConsentSheet = false
-                    analyze()
-                },
-                onDecline: {
-                    showAIConsentSheet = false
-                }
-            )
         }
     }
 

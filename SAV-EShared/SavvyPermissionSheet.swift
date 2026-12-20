@@ -92,7 +92,10 @@ struct SavvyPermissionSheet: View {
             .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { contentHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(contentHeight), .large])
+#if !SAVVY_MAIN_APP
+        .frame(maxHeight: contentHeight)
+#endif
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(contentHeight)])
         .presentationBackground(.white)
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(32)

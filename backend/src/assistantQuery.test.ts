@@ -1621,3 +1621,88 @@ test("Build 247: Savvy AI prompt forbids raw Markdown noise, sanitizer strips **
   assert.match(catchBlock, /path: safePath/);
   assert.doesNotMatch(catchBlock, /request\.headers|authorization/i);
 });
+
+test("empty library searches Maps with attribution, never creating saved matches", async () => {
+  const nearby = { latitude: 39.68, longitude: -104.86 };
+  for (const [query, location] of [
+    ["Restaurants near me", nearby], ["台北附近晚餐", { latitude: 25.033, longitude: 121.5654 }],
+  ] as const) {
+    const sent: Record<string, unknown>[] = [];
+    const result = await executeAssistantQuery({
+      query, locale: "en", places: [], supportsGroundingSources: true, nearby,
+    }, {
+      env: { GEMINI_API_KEY: "test-key" },
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return Response.json({ candidates: [{
+          content: { parts: [{ text: JSON.stringify({
+            answer: "Try Cafe East.", matchedPlaceIds: ["fake"], taxiCard: { placeId: "fake" },
+          }) }] },
+          groundingMetadata: { groundingChunks: [
+            { maps: { title: "Cafe East", uri: "https://maps.app.goo.gl/CafeEast1" } },
+          ] },
+        }] });
+      },
+    });
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].toolConfig, { retrievalConfig: { latLng: location } });
+    assert.match(JSON.stringify(sent[0].tools), /googleMaps/);
+    assert.equal(result.statusCode, 200);
+    if (result.statusCode === 200) {
+      assert.equal(result.body.mode, "gemini");
+      assert.equal(result.body.groundingPlaces?.[0].title, "Cafe East");
+      assert.deepEqual(result.body.matchedPlaceIds, []);
+      assert.equal(result.body.taxiCard, null);
+    }
+  }
+});
+
+test("empty library never offers unverified suggestions or retries without Maps", async () => {
+  for (const status of [200, 403]) {
+    const sent: unknown[] = [];
+    const result = await executeAssistantQuery({
+      query: "Restaurants near me", locale: "en", places: [], supportsGroundingSources: true,
+    }, {
+      env: { GEMINI_API_KEY: "test-key" },
+      fetchImpl: async (_, init) => {
+        sent.push(JSON.parse(String(init?.body)).tools);
+        return Response.json({ candidates: [{ content: { parts: [{ text: "Try Fictional Cafe" }] } }] }, { status });
+      },
+    });
+    assert.ok(sent.length > 0 && sent.every(Boolean));
+    assert.equal(result.statusCode, 200);
+    if (result.statusCode === 200) {
+      assert.equal(result.body.mode, "fallback");
+      assert.match(result.body.answer, /neighborhood/i);
+      assert.doesNotMatch(result.body.answer, /Fictional|save a few/i);
+    }
+  }
+});
+
+test("empty library preserves legacy clients and shared link handoff", async () => {
+  let calls = 0;
+  for (const body of [{ query: "Restaurants near me" }, { query: "https://example.com/food", supportsGroundingSources: true }]) {
+    const result = await executeAssistantQuery({ ...body, locale: "en", places: [] }, {
+      env: { GEMINI_API_KEY: "test-key" },
+      fetchImpl: async () => { calls++; throw new Error("unexpected"); },
+    });
+    assert.equal(result.statusCode, 200);
+    if (result.statusCode === 200) {
+      assert.equal(result.body.mode, "fallback");
+      assert.equal(result.body.detectedUrl, body.query.startsWith("https") ? body.query : null);
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+test("nearby location is approximate and restricted to opted-in empty libraries", () => {
+  const body = { query: "nearby", places: [], supportsGroundingSources: true,
+    nearby: { latitude: 39.68123, longitude: -104.86123 } };
+  assert.deepEqual(normalizeAssistantQueryRequest(body).nearby, { latitude: 39.68, longitude: -104.86 });
+  assert.equal(normalizeAssistantQueryRequest({ ...body, supportsGroundingSources: false }).nearby, undefined);
+  assert.equal(normalizeAssistantQueryRequest({ ...body, places: [{ id: "1", name: "A" }] }).nearby, undefined);
+  for (const nearby of [{}, { latitude: 0, longitude: 0 }, { latitude: NaN, longitude: 0 },
+    { latitude: -91, longitude: 20 }, { latitude: 25, longitude: 181 }]) {
+    assert.throws(() => normalizeAssistantQueryRequest({ ...body, nearby }), /nearby/);
+  }
+});

@@ -137,9 +137,7 @@ struct LivePlanningMapRoot: View {
     @State private var showProPaywall = false
     @State private var paywallTrigger: SavvyPaywallTrigger = .passport
     @State private var pendingProPaywallTrigger: SavvyPaywallTrigger? = nil
-    @State private var aiConsentStore = SaveAIConsentStore.shared
-    @State private var showAIConsentSheet = false
-    @State private var pendingUnifiedAIQuery: (query: String, resetConversation: Bool, cityContext: LiveCityFilter?)? = nil
+    @State private var pendingUnifiedAIQuery: LiveAssistantSubmission?
     @State private var newListTitle = ""
     @State private var joinCode = ""
     @State private var isCloningCollaborativeList = false
@@ -520,6 +518,9 @@ struct LivePlanningMapRoot: View {
                         isUnifiedAISheetPresented = false
                     }
                 )
+                .modifier(LiveAssistantPermissions(
+                    pending: $pendingUnifiedAIQuery, emptyLibrary: mapVM.places.isEmpty, send: runUnifiedSavvyAI
+                ))
                 .preferredColorScheme(.light)
                 .environment(\.colorScheme, .light)
                 .environment(\.appLanguageSettings, language)
@@ -528,30 +529,10 @@ struct LivePlanningMapRoot: View {
                 .presentationCornerRadius(32)
                 .presentationBackground(EditsPalette.canvas)
             }
-            .sheet(isPresented: $showAIConsentSheet) {
-                SaveAIConsentSheet(
-                    consentStore: aiConsentStore,
-                    onAgree: {
-                        let pending = pendingUnifiedAIQuery
-                        pendingUnifiedAIQuery = nil
-                        showAIConsentSheet = false
-                        if let pending {
-                            triggerUnifiedSavvyAI(
-                                for: pending.query,
-                                resetConversation: pending.resetConversation,
-                                cityContext: pending.cityContext
-                            )
-                        }
-                    },
-                    onDecline: {
-                        pendingUnifiedAIQuery = nil
-                        showAIConsentSheet = false
-                    }
-                )
-                .environment(\.appLanguageSettings, language)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
+            .modifier(LiveAssistantPermissions(
+                pending: isUnifiedAISheetPresented ? .constant(nil) : $pendingUnifiedAIQuery,
+                emptyLibrary: mapVM.places.isEmpty, send: runUnifiedSavvyAI
+            ))
             .sheet(isPresented: $assistantPresented, onDismiss: finishAssistantDismissal) {
                 LiveGroundedAssistantSheet(
                     places: mapVM.places,
@@ -3266,13 +3247,14 @@ struct LivePlanningMapRoot: View {
     ) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard aiConsentStore.hasConsented else {
-            unifiedSearchFocused = false
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            pendingUnifiedAIQuery = (trimmed, resetConversation, cityContext)
-            showAIConsentSheet = true
-            return
-        }
+        unifiedSearchFocused = false
+        pendingUnifiedAIQuery = LiveAssistantSubmission(query: trimmed, resetConversation: resetConversation, cityContext: cityContext)
+    }
+
+    private func runUnifiedSavvyAI(_ submission: LiveAssistantSubmission, shareLocation: Bool) {
+        let trimmed = submission.query
+        let resetConversation = submission.resetConversation
+        let cityContext = submission.cityContext
         SaveHaptics.tap()
         unifiedSearchFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -3326,7 +3308,10 @@ struct LivePlanningMapRoot: View {
             defer { phaseTask.cancel() }
 
             do {
-                let response = try await SupabaseService.shared.queryAssistant(request)
+                let prepared = try await LiveAssistantSubmission.prepare(request, shareLocation: shareLocation)
+                try Task.checkCancellation()
+                guard sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }
+                let response = try await SupabaseService.shared.queryAssistant(prepared)
                 guard !Task.isCancelled, sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }
                 let reply = LiveUnifiedSearchConversation.sanitizeResponse(
                     response,

@@ -4998,11 +4998,11 @@ struct LiveGroundedPlaceAssistant {
             }
             if totalSavedCount == 0 {
                 return language.localized(
-                    english: "You don’t have any saved places yet. Add a link or screenshot to start.",
-                    traditionalChinese: "你目前還沒有已收藏的地點。先貼上連結或截圖新增第一個線索吧。",
-                    simplifiedChinese: "你目前还没有已收藏的地点。先粘贴链接或截图添加第一个线索吧。",
-                    japanese: "まだ保存済みの場所がありません。リンクやスクショを追加して始めましょう。",
-                    korean: "아직 저장한 장소가 없어요. 링크나 스크린샷을 추가해 첫 단서를 만들어 보세요."
+                    english: "Ask about nearby restaurants or include a neighborhood or landmark.",
+                    traditionalChinese: "可以直接問附近有什麼餐廳，或輸入街區、地標。",
+                    simplifiedChinese: "可以直接问附近有什么餐厅，或输入街区、地标。",
+                    japanese: "近くのレストランや、エリア・ランドマークを指定して質問できます。",
+                    korean: "근처 식당을 물어보거나 동네나 명소를 입력해 보세요."
                 )
             }
             if matches.isEmpty {
@@ -5198,6 +5198,103 @@ struct LiveGroundedAssistantReply: Equatable {
         self.taxiCard = taxiCard
         self.groundingPlaces = groundingPlaces
         self.source = source
+    }
+}
+
+/// One submission only. Never persist a location in the transcript or consent settings.
+struct LiveAssistantSubmission: Equatable {
+    let query: String
+    var resetConversation = false
+    var cityContext: LiveCityFilter? = nil
+
+    var asksNearby: Bool {
+        let text = query.lowercased()
+        guard !text.contains("://") else { return false }
+        return ["near me", "nearby", "around me", "close to me", "near us", "around here",
+                "near my location", "附近", "周邊", "周边", "近く", "근처", "주변"].contains { text.contains($0) }
+    }
+
+    static func approximate(_ location: CLLocation?, now: Date = Date()) -> SaveAssistantQueryRequest.Nearby? {
+        guard let location, !SaveLocationFreshness.shouldRefresh(cached: location, at: now),
+              location.timestamp <= now, (0...3000).contains(location.horizontalAccuracy),
+              CLLocationCoordinate2DIsValid(location.coordinate) else { return nil }
+        let lat = (location.coordinate.latitude * 100).rounded() / 100
+        let lng = (location.coordinate.longitude * 100).rounded() / 100
+        guard lat != 0 || lng != 0 else { return nil }
+        return .init(latitude: lat, longitude: lng)
+    }
+
+    @MainActor
+    static func prepare(_ request: SaveAssistantQueryRequest, shareLocation: Bool) async throws -> SaveAssistantQueryRequest {
+        try Task.checkCancellation()
+        guard shareLocation, request.places.isEmpty, SaveAIConsentStore.shared.hasConsented else { return request }
+        let service = LocationService.shared
+        guard !service.isAuthorizationDenied else { return request }
+        let location = await service.requestCurrentLocation()
+        try Task.checkCancellation()
+        guard service.authorizationStatus == .authorizedWhenInUse || service.authorizationStatus == .authorizedAlways else { return request }
+        var copy = request
+        copy.nearby = approximate(location)
+        return copy
+    }
+}
+
+/// Present on the active sheet, including first use when the AI drawer is already presented.
+struct LiveAssistantPermissions: ViewModifier {
+    @Binding var pending: LiveAssistantSubmission?
+    let emptyLibrary: Bool
+    let send: (LiveAssistantSubmission, Bool) -> Void
+    @Environment(\.appLanguageSettings) private var language
+    @State private var showConsent = false
+    @State private var showLocation = false
+
+    private func proceed() {
+        guard let pending, SaveAIConsentStore.shared.hasConsented else {
+            self.pending = nil
+            return
+        }
+        if emptyLibrary && pending.asksNearby {
+            showLocation = true
+        } else {
+            self.pending = nil
+            send(pending, false)
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let lang = language.language
+        content
+            .onChange(of: pending) { _, next in
+                guard next != nil else { return }
+                if SaveAIConsentStore.shared.hasConsented { proceed() }
+                else { showConsent = true }
+            }
+            .sheet(isPresented: $showConsent, onDismiss: proceed) {
+                SaveAIConsentSheet(onAgree: { showConsent = false }, onDecline: {
+                    pending = nil
+                    showConsent = false
+                })
+                .environment(\.appLanguageSettings, language)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+            .alert(lang.localized(
+                english: "Share your approximate location with Google Gemini for this search?",
+                traditionalChinese: "這次搜尋要與 Google Gemini 分享你的概略位置嗎？",
+                simplifiedChinese: "本次搜索要与 Google Gemini 分享你的大致位置吗？",
+                japanese: "今回の検索で Google Gemini におおよその位置を共有しますか？",
+                korean: "이번 검색에 Google Gemini와 대략적인 위치를 공유할까요?"
+            ), isPresented: $showLocation) {
+                Button(lang.localized(english: "Share once", traditionalChinese: "分享一次", simplifiedChinese: "分享一次", japanese: "今回だけ共有", korean: "한 번만 공유")) {
+                    if let pending { send(pending, true) }
+                    pending = nil
+                }
+                Button(lang.localized(english: "Search without location", traditionalChinese: "不分享，繼續搜尋", simplifiedChinese: "不分享，继续搜索", japanese: "共有せず検索", korean: "공유 없이 검색")) {
+                    if let pending { send(pending, false) }
+                    pending = nil
+                }
+                Button(lang.localized(english: "Cancel", traditionalChinese: "取消", simplifiedChinese: "取消", japanese: "キャンセル", korean: "취소"), role: .cancel) { pending = nil }
+            }
     }
 }
 
@@ -5563,6 +5660,7 @@ enum LiveGroundedAssistantClient {
         language: AppLanguage,
         activeCity: LiveCityFilter,
         history: [SaveAssistantHistoryTurn]? = nil,
+        shareLocation: Bool = false,
         remote: (SaveAssistantQueryRequest) async throws -> SaveAssistantQueryResponse
     ) async throws -> LiveGroundedAssistantReply {
         let local = LiveGroundedPlaceAssistant.evaluate(query: query, in: places)
@@ -5570,7 +5668,8 @@ enum LiveGroundedAssistantClient {
             return fallbackReply(from: local, language: language)
         }
         do {
-            let response = try await remote(request)
+            let prepared = try await LiveAssistantSubmission.prepare(request, shareLocation: shareLocation)
+            let response = try await remote(prepared)
             try Task.checkCancellation()
             return sanitize(response: response, against: places, language: language, fallback: local)
         } catch is CancellationError {
@@ -5601,6 +5700,13 @@ enum LiveAssistantQuickPromptCatalog {
             )
         }
     }
+
+    static let discovery = [
+        PromptChip(id: "nearby-food", en: "Restaurants near me", zh: "附近有什麼好吃的？",
+                   zhHans: "附近有什么好吃的？", ja: "近くのレストラン", ko: "근처 맛집"),
+        PromptChip(id: "nearby-coffee", en: "Quiet cafes nearby", zh: "附近安靜的咖啡廳",
+                   zhHans: "附近安静的咖啡馆", ja: "近くの静かなカフェ", ko: "근처 조용한 카페")
+    ]
 
     static func prompts(for city: LiveCityFilter) -> [PromptChip] {
         switch city {
@@ -5814,9 +5920,7 @@ struct LiveGroundedAssistantSheet: View {
     @State private var inFlightTask: Task<Void, Never>?
     @State private var copiedTaxiAddress = false
     @State private var copyFeedbackTask: Task<Void, Never>?
-    @State private var aiConsentStore = SaveAIConsentStore.shared
-    @State private var showAIConsentSheet = false
-    @State private var pendingConsentedQuery: String?
+    @State private var pendingSubmission: LiveAssistantSubmission?
     @FocusState private var inputFocused: Bool
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.openURL) private var openURL
@@ -5825,7 +5929,7 @@ struct LiveGroundedAssistantSheet: View {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let evaluation = trimmed.isEmpty ? nil : LiveGroundedPlaceAssistant.evaluate(query: trimmed, in: places)
         let activeReply = (remoteReply?.query == trimmed) ? remoteReply : nil
-        let quickPrompts = LiveAssistantQuickPromptCatalog.prompts(for: activeCity)
+        let quickPrompts = places.isEmpty ? LiveAssistantQuickPromptCatalog.discovery : LiveAssistantQuickPromptCatalog.prompts(for: activeCity)
         NavigationStack {
             VStack(spacing: 0) {
                 ScrollView {
@@ -5833,7 +5937,13 @@ struct LiveGroundedAssistantSheet: View {
                         HStack(spacing: 10) {
                             Image(systemName: "sparkles").font(.system(size: 15, weight: .semibold)).foregroundStyle(EditsPalette.ink)
                                 .frame(width: 34, height: 34).background(EditsPalette.activePill, in: Circle())
-                            Text(copy(
+                            Text(places.isEmpty ? copy(
+                                "Ask about nearby restaurants or name an area. Nothing is saved automatically.",
+                                "直接問附近餐廳或指定地區，地點不會自動收藏。",
+                                "直接问附近餐厅或指定地区，地点不会自动收藏。",
+                                "近くのレストランやエリアを指定して質問できます。自動保存はしません。",
+                                "근처 식당이나 지역을 물어보세요. 자동 저장되지 않아요."
+                            ) : copy(
                                 "Grounded in your \(places.count) saved places. Never invents venues or saves automatically.",
                                 "僅依據你的 \(places.count) 個已收藏地點回答，不會虛構不存在的店家或自動寫入收藏。",
                                 "仅依据你的 \(places.count) 个已收藏地点回答，不会虚构不存在的店家或自动写入收藏。",
@@ -5955,7 +6065,7 @@ struct LiveGroundedAssistantSheet: View {
 
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles").font(.system(size: 15, weight: .medium)).foregroundStyle(EditsPalette.ink).accessibilityHidden(true)
-                    TextField(copy("Ask about your saved places or paste a link…", "問你的收藏地點，或貼上連結…", "问你的收藏地点，或粘贴链接…", "保存済みの場所について質問、またはリンクを貼り付け…", "저장한 장소를 물어보거나 링크를 붙여넣으세요…"), text: $prompt)
+                    TextField(places.isEmpty ? copy("Ask about nearby restaurants…", "問問附近的餐廳…", "问问附近的餐厅…", "近くのレストランを質問…", "근처 맛집 물어보기…") : copy("Ask about your saved places or paste a link…", "問你的收藏地點，或貼上連結…", "问你的收藏地点，或粘贴链接…", "保存済みの場所について質問、またはリンクを貼り付け…", "저장한 장소를 물어보거나 링크를 붙여넣으세요…"), text: $prompt)
                         .font(.subheadline).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .focused($inputFocused).submitLabel(.search)
                         .onSubmit { submitQuery() }
@@ -6006,26 +6116,9 @@ struct LiveGroundedAssistantSheet: View {
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
         }
-        .sheet(isPresented: $showAIConsentSheet) {
-            SaveAIConsentSheet(
-                consentStore: aiConsentStore,
-                onAgree: {
-                    let pending = pendingConsentedQuery
-                    pendingConsentedQuery = nil
-                    showAIConsentSheet = false
-                    if let pending {
-                        submitQuery(pending)
-                    }
-                },
-                onDecline: {
-                    pendingConsentedQuery = nil
-                    showAIConsentSheet = false
-                }
-            )
-            .environment(\.appLanguageSettings, language)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
+        .modifier(LiveAssistantPermissions(pending: $pendingSubmission, emptyLibrary: places.isEmpty) { submission, share in
+            runQuery(submission.query, shareLocation: share)
+        })
         .accessibilityElement(children: .contain).accessibilityIdentifier("live.ai.sheet")
     }
 
@@ -6100,14 +6193,11 @@ struct LiveGroundedAssistantSheet: View {
         }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard aiConsentStore.hasConsented else {
-            inputFocused = false
-            pendingConsentedQuery = trimmed
-            showAIConsentSheet = true
-            return
-        }
-
         inputFocused = false
+        pendingSubmission = LiveAssistantSubmission(query: trimmed)
+    }
+
+    private func runQuery(_ trimmed: String, shareLocation: Bool) {
         inFlightTask?.cancel()
         queryRevision &+= 1
         let ticket = queryRevision
@@ -6128,6 +6218,7 @@ struct LiveGroundedAssistantSheet: View {
                     places: snapshotPlaces,
                     language: snapshotLanguage,
                     activeCity: snapshotCity,
+                    shareLocation: shareLocation,
                     remote: remote
                 )
                 guard !Task.isCancelled, queryRevision == ticket else { return }
@@ -7371,6 +7462,9 @@ struct LiveUnifiedSearchResult: Equatable {
 
 enum LiveUnifiedSearchEngine {
     static func quickPrompts(for places: [Place], language: AppLanguage) -> [String] {
+        if places.isEmpty {
+            return LiveAssistantQuickPromptCatalog.discovery.map { $0.title(for: language) }
+        }
         let cities = Set(LiveTripCitySummary.build(from: places).map(\.city))
         let hasShanghai = cities.contains(.shanghai)
         switch language {
@@ -8076,7 +8170,7 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
     private var emptyPromptsContent: some View {
         let basePrompts = LiveUnifiedSearchEngine.quickPrompts(for: places, language: language.language)
         let prompts: [String] = {
-            guard prefersTripPrompts else { return basePrompts }
+            guard prefersTripPrompts, !places.isEmpty else { return basePrompts }
             let topCities = LiveTripCitySummary.build(from: places).prefix(2).map(\.city)
             if let primary = topCities.first {
                 let primaryName = primary.displayName(language: language.language)

@@ -783,6 +783,60 @@ final class LivePlanningLibraryTests: XCTestCase {
     /// 1) Request builder bounds places <= 200, query <= 600, and serializes want_to_go/visited accurately.
     /// 2) Sanitizer NEVER admits any matchedPlaceId or taxiCard.placeId outside the user's real saved places.
     /// 3) Duplicate IDs are deduplicated, matches capped <= 12, non-http(s) URLs rejected, empty answers replaced.
+    func testEmptyLibraryNearbyDiscoveryPreservesAttributionAndDoesNotSave() async throws {
+        let request = try XCTUnwrap(LiveUnifiedSearchConversation.buildAssistantRequest(
+            query: "Restaurants near me", places: [], language: .english, turns: []
+        ))
+        XCTAssertTrue(request.places.isEmpty)
+        XCTAssertEqual(request.supportsGroundingSources, true)
+        XCTAssertEqual(request.locale, "en")
+        let withoutLocation = try await LiveAssistantSubmission.prepare(request, shareLocation: false)
+        XCTAssertNil(withoutLocation.nearby)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(withoutLocation)) as? [String: Any])
+        XCTAssertNil(encoded["nearby"])
+
+        let source = LiveAssistantGroundingPlace(title: "Cafe East", uri: "https://maps.app.goo.gl/CafeEast1")
+        let reply = try await LiveGroundedAssistantClient.resolve(
+            query: request.query, places: [], language: .english, activeCity: .all
+        ) { submitted in
+            XCTAssertEqual(submitted, request)
+            return SaveAssistantQueryResponse(
+                answer: "Try Cafe East.", matchedPlaceIds: [UUID().uuidString], detectedUrl: nil,
+                taxiCard: nil, mode: "gemini", model: nil, groundingPlaces: [source]
+            )
+        }
+        XCTAssertEqual(reply.answer, "Try Cafe East.")
+        XCTAssertEqual(reply.groundingPlaces, [source])
+        XCTAssertTrue(reply.matches.isEmpty)
+        XCTAssertNil(reply.taxiCard)
+    }
+
+    func testNearbyLocationIsOptInApproximateAndFresh() throws {
+        for language in AppLanguage.allCases {
+            let prompts = LiveUnifiedSearchEngine.quickPrompts(for: [], language: language)
+            XCTAssertFalse(prompts.isEmpty)
+            XCTAssertTrue(prompts.allSatisfy { LiveAssistantSubmission(query: $0).asksNearby })
+        }
+        for text in ["Where can I eat NEAR ME?", "附近有什麼好吃的？", "Restaurants nearby"] {
+            XCTAssertTrue(LiveAssistantSubmission(query: text).asksNearby)
+        }
+        for text in ["Dinner in Aurora", "https://example.com/nearby"] {
+            XCTAssertFalse(LiveAssistantSubmission(query: text).asksNearby)
+        }
+        let now = Date()
+        func fix(age: TimeInterval, accuracy: Double) -> CLLocation {
+            CLLocation(coordinate: .init(latitude: 39.68123, longitude: -104.86123), altitude: 0,
+                       horizontalAccuracy: accuracy, verticalAccuracy: 10, timestamp: now.addingTimeInterval(-age))
+        }
+        let rounded = try XCTUnwrap(LiveAssistantSubmission.approximate(fix(age: 30, accuracy: 10), now: now))
+        XCTAssertEqual(rounded.latitude, 39.68)
+        XCTAssertEqual(rounded.longitude, -104.86)
+        for (age, accuracy) in [(300.0, 10.0), (-10, 10), (0, -1), (0, 4000)] {
+            XCTAssertNil(LiveAssistantSubmission.approximate(fix(age: age, accuracy: accuracy), now: now))
+        }
+        XCTAssertNil(LiveAssistantSubmission.approximate(nil, now: now))
+    }
+
     func testAssistantClientGroundingAndBoundingInvariantsAcross200RandomResponses() throws {
         var rng = SeededRNG(state: 0xA157_2026)
 

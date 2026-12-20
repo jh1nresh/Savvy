@@ -824,7 +824,30 @@ final class LivePlanningLibraryTests: XCTestCase {
             XCTAssertFalse(LiveAssistantSubmission(query: text).asksNearby, "Unexpected nearby match for: \(text)")
         }
         // Distinct submissions with identical query text keep distinct IDs so .onChange(of: pending) never drops retries.
-        XCTAssertNotEqual(LiveAssistantSubmission(query: "Restaurants near me"), LiveAssistantSubmission(query: "Restaurants near me"))
+        let chipSubmission = LiveAssistantSubmission(query: "Restaurants near me")
+        XCTAssertNotEqual(chipSubmission, LiveAssistantSubmission(query: "Restaurants near me"))
+        // Selecting a discovery chip updates `prompt` before `.onChange(of: prompt)` fires; matching pending submission must NOT be cancelled.
+        XCTAssertFalse(LiveAssistantSubmission.shouldCancelPending(
+            forNextPrompt: "Restaurants near me",
+            activeQueryText: nil,
+            pendingSubmission: chipSubmission
+        ))
+        XCTAssertFalse(LiveAssistantSubmission.shouldCancelPending(
+            forNextPrompt: "  Restaurants near me  ",
+            activeQueryText: nil,
+            pendingSubmission: chipSubmission
+        ))
+        // Editing or clearing the prompt must still cancel the pending submission.
+        XCTAssertTrue(LiveAssistantSubmission.shouldCancelPending(
+            forNextPrompt: "Sushi in Tokyo",
+            activeQueryText: nil,
+            pendingSubmission: chipSubmission
+        ))
+        XCTAssertTrue(LiveAssistantSubmission.shouldCancelPending(
+            forNextPrompt: "",
+            activeQueryText: nil,
+            pendingSubmission: chipSubmission
+        ))
         let now = Date()
         func fix(age: TimeInterval, accuracy: Double) -> CLLocation {
             CLLocation(coordinate: .init(latitude: 39.68123, longitude: -104.86123), altitude: 0,

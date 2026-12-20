@@ -5353,6 +5353,15 @@ struct LiveAssistantSubmission: Equatable {
         }
     }
 
+    static func shouldCancelPending(
+        forNextPrompt rawPrompt: String,
+        activeQueryText: String?,
+        pendingSubmission: LiveAssistantSubmission?
+    ) -> Bool {
+        let nextTrimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nextTrimmed != activeQueryText && nextTrimmed != pendingSubmission?.query
+    }
+
     @MainActor
     func shouldPromptForNearby(emptyLibrary: Bool) -> Bool {
         emptyLibrary && asksNearby && !LocationService.shared.isAuthorizationDenied
@@ -6256,8 +6265,11 @@ struct LiveGroundedAssistantSheet: View {
             .environment(\.appLanguageSettings, language)
         }
         .onChange(of: prompt) { _, newValue in
-            let nextTrimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if nextTrimmed != activeQueryText {
+            if LiveAssistantSubmission.shouldCancelPending(
+                forNextPrompt: newValue,
+                activeQueryText: activeQueryText,
+                pendingSubmission: pendingNearbySubmission
+            ) {
                 cancelPendingQuery()
             }
         }
@@ -6360,6 +6372,7 @@ struct LiveGroundedAssistantSheet: View {
         }
         let submission = LiveAssistantSubmission(query: trimmed)
         if submission.shouldPromptForNearby(emptyLibrary: places.isEmpty) {
+            cancelPendingQuery()
             pendingNearbySubmission = submission
         } else {
             runQuery(trimmed, shareLocation: false)

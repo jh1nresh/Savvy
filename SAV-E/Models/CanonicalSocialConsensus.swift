@@ -269,40 +269,26 @@ nonisolated struct CanonicalSocialConsensus: Codable, Equatable, Sendable {
     }
 
     func displaySummary(language: AppLanguage) -> String {
-        displaySummary(chinese: language.isChinese)
-    }
-
-    func displaySummary(chinese: Bool) -> String {
-        if !chinese, let en = trimmedNonEmpty(summaryEn) { return en }
-        return trimmedNonEmpty(summary) ?? ""
+        if language.isChinese { return trimmedNonEmpty(summary) ?? "" }
+        return trimmedNonEmpty(summaryEn) ?? (language == .english ? "" : trimmedNonEmpty(summary) ?? "")
     }
 
     func displayHighlights(language: AppLanguage) -> [String] {
-        displayHighlights(chinese: language.isChinese)
-    }
-
-    func displayHighlights(chinese: Bool) -> [String] {
-        if !chinese {
-            let en = trimmedNonEmpty(highlightsEn)
-            if !en.isEmpty { return en }
-        }
-        return trimmedNonEmpty(highlights)
+        displayItems(language: language, original: highlights, english: highlightsEn)
     }
 
     func displayCaveats(language: AppLanguage) -> [String] {
-        displayCaveats(chinese: language.isChinese)
+        displayItems(language: language, original: caveats, english: caveatsEn)
     }
 
-    func displayCaveats(chinese: Bool) -> [String] {
-        if !chinese {
-            let en = trimmedNonEmpty(caveatsEn)
-            if !en.isEmpty { return en }
-        }
-        return trimmedNonEmpty(caveats)
+    private func displayItems(language: AppLanguage, original: [String], english: [String]?) -> [String] {
+        if language.isChinese { return trimmedNonEmpty(original) }
+        let translated = trimmedNonEmpty(english)
+        return language == .english || !translated.isEmpty ? translated : trimmedNonEmpty(original)
     }
 
     var hasSubstantiveContent: Bool {
-        !displaySummary(chinese: true).isEmpty
+        trimmedNonEmpty(summary) != nil
             || hasEnglishConsensus
             || !trimmedNonEmpty(highlights).isEmpty
             || !trimmedNonEmpty(caveats).isEmpty

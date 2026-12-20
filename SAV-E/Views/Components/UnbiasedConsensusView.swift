@@ -134,6 +134,10 @@ struct UnbiasedConsensusSection: View {
 
             if !activeLanguage.isChinese && consensus.hasEnglishConsensus {
                 englishDistillationNote
+            } else if activeLanguage == .english && liveResolved.effectiveSourceCount > 0 {
+                Text("English reviews aren’t available yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(secondaryInk)
             }
 
             if !displaySummaryText.isEmpty {

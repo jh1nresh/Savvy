@@ -424,6 +424,26 @@ final class CanonicalSocialConsensusTests: XCTestCase {
 
     // MARK: - Property Test 4: Backward-Compatible & Malformed Optional JSON Decoding
 
+    func testEnglishConsensusRequiresEachTranslation() {
+        let badge = CanonicalAntiAdBadge(zeroPaidAds: true, labelZh: "無業配", labelEn: "Ad-free",
+                                         quarantinedCount: 0, verifiedSourceCount: 0)
+        for mask in 0..<8 {
+            let review = CanonicalSocialConsensus(
+                summary: "中文摘要", highlights: ["亮點"], caveats: ["提醒"],
+                antiAdBadge: badge, sourceCount: 0, creatorCount: 0, freshnessUpdatedAt: "",
+                summaryEn: mask & 1 != 0 ? " Good " : nil,
+                highlightsEn: mask & 2 != 0 ? [" Fresh ", ""] : [" "],
+                caveatsEn: mask & 4 != 0 ? [" Busy "] : nil
+            )
+            XCTAssertEqual(review.displaySummary(language: .english), mask & 1 != 0 ? "Good" : "")
+            XCTAssertEqual(review.displayHighlights(language: .english), mask & 2 != 0 ? ["Fresh"] : [])
+            XCTAssertEqual(review.displayCaveats(language: .english), mask & 4 != 0 ? ["Busy"] : [])
+            XCTAssertEqual(review.displaySummary(language: .traditionalChinese), "中文摘要")
+            XCTAssertEqual(review.displayHighlights(language: .traditionalChinese), ["亮點"])
+            XCTAssertEqual(review.displayCaveats(language: .traditionalChinese), ["提醒"])
+        }
+    }
+
     func testProperty_OptionalAndMalformedJSONDecoding() throws {
         var rng = SeededRNG(seed: 0x5A771_0004)
         let hugeString = String(repeating: "🍜牛肉麵Beef", count: 2000)
@@ -492,13 +512,15 @@ final class CanonicalSocialConsensusTests: XCTestCase {
 
             if includeEn && !blankEn {
                 XCTAssertTrue(cons.hasEnglishConsensus)
-                XCTAssertEqual(cons.displayHighlights(chinese: false), ["Crispy crust"])
-                XCTAssertEqual(cons.displayCaveats(chinese: false), ["Long line"])
+                XCTAssertEqual(cons.displayHighlights(language: .english), ["Crispy crust"])
+                XCTAssertEqual(cons.displayCaveats(language: .english), ["Long line"])
             } else {
-                // Must gracefully fall back to Chinese when English fields are nil/blank.
-                XCTAssertEqual(cons.displaySummary(chinese: false), "中文摘要 \(trial)")
-                XCTAssertEqual(cons.displayHighlights(chinese: false), ["真實亮點 \(trial)"])
-                XCTAssertEqual(cons.displayCaveats(chinese: false), ["誠實提醒 \(trial)"])
+                XCTAssertEqual(cons.displaySummary(language: .english), "")
+                XCTAssertTrue(cons.displayHighlights(language: .english).isEmpty)
+                XCTAssertTrue(cons.displayCaveats(language: .english).isEmpty)
+                XCTAssertEqual(cons.displaySummary(language: .traditionalChinese), "中文摘要 \(trial)")
+                XCTAssertEqual(cons.displayHighlights(language: .traditionalChinese), ["真實亮點 \(trial)"])
+                XCTAssertEqual(cons.displayCaveats(language: .traditionalChinese), ["誠實提醒 \(trial)"])
             }
 
             if includeMustOrder {

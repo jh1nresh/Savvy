@@ -2685,6 +2685,45 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
+    func testAssistantPOSTRequiresCurrentConsentAndPreservesQuestion() async throws {
+        let suite = "savvy.assistant.consent.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = SaveAIConsentStore(userDefaults: defaults, sharedDefaults: nil, allowUITestPregrant: false)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+            ShareConsentTestURLProtocol.reset()
+        }
+        let service = SupabaseService(
+            apiBaseURL: "https://api.example.test", session: session,
+            accessTokenProvider: { "test-token" }, aiConsentCheck: { store.hasConsented }
+        )
+        let question = SaveAssistantQueryRequest(query: "Where to go in Crested Butte?", locale: "en", city: nil, places: [])
+        ShareConsentTestURLProtocol.reset()
+        ShareConsentTestURLProtocol.customHandler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            let data = ShareConsentTestURLProtocol.bodyData(from: request) ?? Data()
+            XCTAssertEqual(try? JSONDecoder().decode(SaveAssistantQueryRequest.self, from: data), question)
+            return (200, #"{"answer":"Received","matchedPlaceIds":[],"mode":"fallback"}"#)
+        }
+        for (granted, expectedCount) in [(false, 0), (true, 1), (false, 1)] {
+            store.setConsent(granted)
+            do {
+                let response = try await service.queryAssistant(question)
+                XCTAssertTrue(granted)
+                XCTAssertEqual(response.answer, "Received")
+            } catch SaveAIConsentError.consentRequired {
+                XCTAssertFalse(granted)
+            }
+            XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, expectedCount)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.recordedPaths, ["/v0/assistant/query"])
+    }
+
+    @MainActor
     func testAllLocalesDiscloseGoogleGeminiInConsentCopy() {
         for language in AppLanguage.allCases {
             XCTAssertTrue(

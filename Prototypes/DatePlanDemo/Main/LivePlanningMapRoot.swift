@@ -138,8 +138,10 @@ struct LivePlanningMapRoot: View {
     @State private var paywallTrigger: SavvyPaywallTrigger = .passport
     @State private var pendingProPaywallTrigger: SavvyPaywallTrigger? = nil
     @State private var aiConsentStore = SaveAIConsentStore.shared
-    @State private var showAIConsentSheet = false
-    @State private var pendingUnifiedAIQuery: (query: String, resetConversation: Bool, cityContext: LiveCityFilter?)? = nil
+    private enum ConsentPresenter { case map, search }
+    @State private var pendingUnifiedAIQuery: (
+        presenter: ConsentPresenter, query: String, resetConversation: Bool, cityContext: LiveCityFilter?
+    )?
     @State private var newListTitle = ""
     @State private var joinCode = ""
     @State private var isCloningCollaborativeList = false
@@ -527,30 +529,12 @@ struct LivePlanningMapRoot: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
                 .presentationBackground(EditsPalette.canvas)
+                .sheet(isPresented: consentPresentation(for: .search)) {
+                    unifiedAIConsentSheet
+                }
             }
-            .sheet(isPresented: $showAIConsentSheet) {
-                SaveAIConsentSheet(
-                    consentStore: aiConsentStore,
-                    onAgree: {
-                        let pending = pendingUnifiedAIQuery
-                        pendingUnifiedAIQuery = nil
-                        showAIConsentSheet = false
-                        if let pending {
-                            triggerUnifiedSavvyAI(
-                                for: pending.query,
-                                resetConversation: pending.resetConversation,
-                                cityContext: pending.cityContext
-                            )
-                        }
-                    },
-                    onDecline: {
-                        pendingUnifiedAIQuery = nil
-                        showAIConsentSheet = false
-                    }
-                )
-                .environment(\.appLanguageSettings, language)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            .sheet(isPresented: consentPresentation(for: .map)) {
+                unifiedAIConsentSheet
             }
             .sheet(isPresented: $assistantPresented, onDismiss: finishAssistantDismissal) {
                 LiveGroundedAssistantSheet(
@@ -935,6 +919,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleRootDisappear() {
+        pendingUnifiedAIQuery = nil
         clearMapSearch()
         reviewInboxPresented = false
         pendingReviewCandidateID = nil
@@ -966,6 +951,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func resetSessionScopedFilters() {
+        pendingUnifiedAIQuery = nil
         clearMapSearch()
         clearFilters()
         dismissOpenNearbyPicker()
@@ -3106,6 +3092,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func finishUnifiedAISheetDismissal() {
+        if pendingUnifiedAIQuery?.presenter == .search { pendingUnifiedAIQuery = nil }
         unifiedSearchFocused = false
         cancelUnifiedAI()
         isShowingChatHistoryList = false
@@ -3176,6 +3163,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleChatHistoryAccountChange() {
+        pendingUnifiedAIQuery = nil
         cancelUnifiedAI()
         unifiedChatTurns = []
         activeUnifiedChatThreadID = nil
@@ -3259,6 +3247,43 @@ struct LivePlanningMapRoot: View {
         unifiedSearchFocused = true
     }
 
+    private var activeConsentPresenter: ConsentPresenter {
+        isUnifiedAISheetPresented ? .search : .map
+    }
+
+    // Present from the view that received the ask. A sibling of the open search
+    // sheet cannot present over it. Swiping consent away discards only its request.
+    private func consentPresentation(for presenter: ConsentPresenter) -> Binding<Bool> {
+        Binding(
+            get: { pendingUnifiedAIQuery?.presenter == presenter },
+            set: { presented in
+                if !presented, pendingUnifiedAIQuery?.presenter == presenter {
+                    pendingUnifiedAIQuery = nil
+                }
+            }
+        )
+    }
+
+    private var unifiedAIConsentSheet: some View {
+        SaveAIConsentSheet(
+            consentStore: aiConsentStore,
+            onAgree: {
+                guard let pending = pendingUnifiedAIQuery else { return }
+                pendingUnifiedAIQuery = nil
+                guard sessionIsCurrent, pending.presenter == activeConsentPresenter else { return }
+                triggerUnifiedSavvyAI(
+                    for: pending.query,
+                    resetConversation: pending.resetConversation,
+                    cityContext: pending.cityContext
+                )
+            },
+            onDecline: { pendingUnifiedAIQuery = nil }
+        )
+        .environment(\.appLanguageSettings, language)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
     private func triggerUnifiedSavvyAI(
         for rawQuery: String,
         resetConversation: Bool = false,
@@ -3269,8 +3294,7 @@ struct LivePlanningMapRoot: View {
         guard aiConsentStore.hasConsented else {
             unifiedSearchFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            pendingUnifiedAIQuery = (trimmed, resetConversation, cityContext)
-            showAIConsentSheet = true
+            pendingUnifiedAIQuery = (activeConsentPresenter, trimmed, resetConversation, cityContext)
             return
         }
         SaveHaptics.tap()

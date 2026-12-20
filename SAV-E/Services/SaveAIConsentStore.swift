@@ -18,7 +18,22 @@ nonisolated enum SaveAIConsentError: LocalizedError, Equatable, Sendable {
 @MainActor
 @Observable
 final class SaveAIConsentStore {
-    static let shared = SaveAIConsentStore()
+    static let shared: SaveAIConsentStore = {
+#if DEBUG && targetEnvironment(simulator) && SAVVY_MAIN_APP
+        // First-use tests must neither inherit nor grant consent in the real App Group.
+        if usesIsolatedUITestConsent {
+            return SaveAIConsentStore(userDefaults: ReviewDemoStorage.defaults, sharedDefaults: nil)
+        }
+#endif
+        return SaveAIConsentStore()
+    }()
+
+#if DEBUG && targetEnvironment(simulator) && SAVVY_MAIN_APP
+    static var usesIsolatedUITestConsent: Bool {
+        LivePlanningReviewFixture.isRequested
+            && ProcessInfo.processInfo.arguments.contains("--uitest-require-ai-consent")
+    }
+#endif
 
     nonisolated static let consentDefaultsKey = SaveSharedAIConsent.defaultsKey
 

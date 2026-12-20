@@ -12,7 +12,7 @@ final class LivePlanningReviewFixture {
 
     nonisolated static func requestedNamespace(arguments: [String], environment: [String: String]) -> UUID? {
         let allowedTestFlags: Set<String> = ["--uitest-live-review-rail", "--uitest-review-demo-offline",
-            "--uitest-share-five", "--uitest-share-partial-failure", "--uitest-location-denied", "--uitest-force-dark", "--uitest-force-light", "--uitest-reviewed-venue-posts", "--uitest-native-creator-sources", "--uitest-map-search"]
+            "--uitest-require-ai-consent", "--uitest-share-five", "--uitest-share-partial-failure", "--uitest-location-denied", "--uitest-force-dark", "--uitest-force-light", "--uitest-reviewed-venue-posts", "--uitest-native-creator-sources", "--uitest-map-search"]
         guard hasLaunchIntent(arguments: arguments), arguments.contains("--uitest-review-demo-offline"),
               !arguments.contains(where: { $0.hasPrefix("--uitest-") && !allowedTestFlags.contains($0) }),
               let raw = environment["SAVE_UI_TEST_STORAGE_ID"], raw.count == 36 else { return nil }
@@ -295,6 +295,13 @@ private struct LiveNativeCreatorSourceProbe: View {
 
 @MainActor
 private struct LivePlanningReviewFixtureContent: View {
+    // Exercise the real views without requesting OS permissions or changing the user's settings.
+    private enum Permission: String, Identifiable {
+        case nearby, location
+        var id: Self { self }
+    }
+    @State private var permission = ProcessInfo.processInfo.environment["SAVE_UI_TEST_PERMISSION"].flatMap(Permission.init(rawValue:))
+
     let fixture: LivePlanningReviewFixture
     private let language: AppLanguageSettings
     private let colorScheme: ColorScheme?
@@ -315,6 +322,15 @@ private struct LivePlanningReviewFixtureContent: View {
             .environmentObject(PrivyAuthService.shared)
             .environment(\.appLanguageSettings, language).environment(\.locale, Locale(identifier: language.language.rawValue))
             .preferredColorScheme(colorScheme)
+            .sheet(item: $permission) { kind in
+                let close: () -> Void = { permission = nil }
+                switch kind {
+                case .nearby:
+                    NearbyReminderPermissionSheet(language: language.language, enable: close, decline: close)
+                case .location:
+                    LiveMapLocationControl.permissionSheet(language: language, openSettings: close, cancel: close)
+                }
+            }
     }
 }
 

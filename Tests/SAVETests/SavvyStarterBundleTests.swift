@@ -1095,59 +1095,68 @@ final class SavvyStarterBundleTests: XCTestCase {
         XCTAssertTrue(travelKey.hasSuffix(":ftravel"))
     }
 
-    func testSmartRegionDefaultPresetTableAcrossLocalesAndLanguages() {
-        let cities: [StarterBundleCityPreset] = [
-            StarterBundleCityPreset(id: "taipei", englishName: "Taipei", chineseName: "台北", queryCity: "Taipei", latitude: 25.04, longitude: 121.53, placeCount: 100),
-            StarterBundleCityPreset(id: "hong_kong", englishName: "Hong Kong", chineseName: "香港", queryCity: "Hong Kong", latitude: 22.28, longitude: 114.16, placeCount: 50),
-            StarterBundleCityPreset(id: "shanghai", englishName: "Shanghai", chineseName: "上海", queryCity: "Shanghai", latitude: 31.22, longitude: 121.46, placeCount: 90),
-            StarterBundleCityPreset(id: "tokyo", englishName: "Tokyo", chineseName: "東京", queryCity: "Tokyo", latitude: 35.68, longitude: 139.71, placeCount: 120),
-            StarterBundleCityPreset(id: "seoul", englishName: "Seoul", chineseName: "首爾", queryCity: "Seoul", latitude: 37.55, longitude: 126.99, placeCount: 80),
-        ]
-
-        let cases: [(localeID: String, language: AppLanguage, expectedID: String)] = [
-            ("zh_Hant_TW", .traditionalChinese, "taipei"),
-            ("en_TW", .english, "taipei"),
-            ("zh_Hant_HK", .traditionalChinese, "hong_kong"),
-            ("en_HK", .english, "hong_kong"),
-            ("zh_Hant_MO", .traditionalChinese, "hong_kong"),
-            ("zh_Hans_CN", .simplifiedChinese, "shanghai"),
-            ("en_CN", .english, "shanghai"),
-            ("ja_JP", .japanese, "tokyo"),
-            ("en_JP", .english, "tokyo"),
-            ("ko_KR", .korean, "seoul"),
-            ("en_KR", .english, "seoul"),
-            ("en_US", .traditionalChinese, "taipei"),
-            ("en_US", .simplifiedChinese, "shanghai"),
-            ("en_US", .japanese, "tokyo"),
-            ("en_US", .korean, "seoul"),
-            ("en_US", .english, "taipei"),
-            ("en_GB", .english, "taipei"),
-        ]
-
-        for entry in cases {
-            let preset = StarterBundleCityPreset.defaultRegionPreset(
-                in: cities,
-                locale: Locale(identifier: entry.localeID),
-                language: entry.language
-            )
-            XCTAssertEqual(
-                preset?.id,
-                entry.expectedID,
-                "Expected \(entry.expectedID) for locale=\(entry.localeID), lang=\(entry.language.rawValue)"
-            )
+    func testCurrentCityRejectsUnusableAndStaleFixes() {
+        let now = Date()
+        for age in [-10.0, -5.01, -5.0, -2.0, 0, 1, 299.9, 300.0, 301, 3600] {
+            for accuracy in [-1.0, 0, 30, 5000, 10000, 10000.1, 15000] {
+                let fix = CLLocation(coordinate: .init(latitude: 39.7392, longitude: -104.9903),
+                                     altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 0,
+                                     timestamp: now.addingTimeInterval(-age))
+                let expected = age >= -5.0 && age < 300.0 && (0...10000).contains(accuracy)
+                XCTAssertEqual(StarterBundleCityLocator.isUsableFix(fix, now: now), expected,
+                               "age=\(age) accuracy=\(accuracy)")
+            }
         }
+        // Null Island (0, 0) must be rejected even with fresh timestamp and sharp accuracy.
+        let nullIsland = CLLocation(coordinate: .init(latitude: 0, longitude: 0), altitude: 0,
+                                    horizontalAccuracy: 10, verticalAccuracy: 0, timestamp: now)
+        XCTAssertFalse(StarterBundleCityLocator.isUsableFix(nullIsland, now: now))
+    }
 
-        // Fallback to Tokyo when Taipei is absent
-        let withoutTaipei = cities.filter { $0.id != "taipei" }
-        XCTAssertEqual(
-            StarterBundleCityPreset.defaultRegionPreset(
-                in: withoutTaipei,
-                locale: Locale(identifier: "en_US"),
-                language: .english
-            )?.id,
-            "tokyo"
-        )
-        XCTAssertNil(StarterBundleCityPreset.defaultRegionPreset(in: [], locale: Locale(identifier: "en_US"), language: .english))
+    func testStarterPreviewFollowsActualCityIndependentOfLanguage() throws {
+        struct Snapshot: Decodable { let places: [CanonicalPlaceRecord] }
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("SAV-E/Resources/CanonicalSocialPackSnapshot.json")
+        let records = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url)).places
+        let cities = StarterBundleCityPreset.coveredCities(from: records)
+        let service = SavvyStarterBundleService(apiBaseURL: nil, canonicalPlacesProvider: { records },
+                                                 verifiedSourcesProvider: { _ in nil })
+        for (slug, label, lat, lng) in [("denver", "Denver, CO", 39.7392, -104.9903),
+                                        ("taipei", "臺北市", 25.04, 121.54),
+                                        ("austin", "Austin, TX", 30.2672, -97.7431)] {
+            let city = try XCTUnwrap(cities.first { $0.id == slug })
+            let fix = ResolvedCityLocation(cityLabel: label, latitude: lat, longitude: lng)
+            let offline = ResolvedCityLocation(cityLabel: "", latitude: lat, longitude: lng)
+            XCTAssertEqual(StarterBundleCityPreset.localPreset(for: offline, in: cities)?.id, slug)
+            for language in AppLanguage.allCases {
+                let pack = try XCTUnwrap(service.preview(for: fix, cities: cities, language: language))
+                XCTAssertEqual(pack.cityLabel, city.label(language: language))
+                XCTAssertEqual(pack.places.count, 6, slug)
+                XCTAssertEqual(Set(pack.places.map(\.id)).count, 6)
+                XCTAssertEqual(Set(pack.places.map(\.name)).count, 6)
+                for place in pack.places {
+                    let record = try XCTUnwrap(records.first { $0.savvyPlaceId == place.savvyPlaceID })
+                    XCTAssertEqual(record.city, slug)
+                    XCTAssertEqual(place.name, record.displayName(language: language))
+                    XCTAssertEqual(place.toMapCandidate().title, place.name)
+                    XCTAssertLessThanOrEqual(CanonicalSocialConsensusStore.metersDistance(
+                        lat1: lat, lng1: lng, lat2: place.latitude, lng2: place.longitude), 24_000)
+                }
+            }
+        }
+        for (lat, lng) in [(0.0, 0.0), (.nan, 1), (0, -130)] {
+            let fix = ResolvedCityLocation(cityLabel: "", latitude: lat, longitude: lng)
+            XCTAssertNil(service.preview(for: fix, cities: cities, language: .english))
+        }
+    }
+
+    func testDistantProviderResultsNeverBecomeLocalPicks() async {
+        let wrong = makePlace(id: "other", name: "Remote cafe", lat: 31.22, lng: 121.45)
+        let local = makePlace(id: "local", name: "Austin cafe")
+        let service = SavvyStarterBundleService(apiBaseURL: nil, canonicalPlacesProvider: { [] },
+                                                 mapKitPlacesProvider: { _, _, _, _ in [wrong, local] })
+        let pack = await service.fetchStarterBundle(city: "Austin", latitude: 30.26, longitude: -97.74)
+        XCTAssertEqual(pack.places.map(\.id), ["local"])
     }
 
     func testAll81SnapshotCitiesAcrossAllFoodTravelFocusesAndPersistentEntryContracts() async throws {
@@ -1215,7 +1224,10 @@ final class SavvyStarterBundleTests: XCTestCase {
         XCTAssertTrue(librarySource.contains("live.saved.glass.tools.starterBundle"))
         XCTAssertTrue(librarySource.contains("live.trips.starterBundle"))
         XCTAssertTrue(librarySource.contains("live.starterBundle.focus."))
-        XCTAssertTrue(librarySource.contains("defaultRegionPreset"))
+        XCTAssertFalse(librarySource.contains("defaultRegionPreset"))
+        XCTAssertFalse(librarySource.contains("LiveStarterPackCatalog"))
+        XCTAssertTrue(librarySource.contains("starterPreview = SavvyStarterBundleService.shared.preview"))
+        XCTAssertTrue(librarySource.contains("guard locator.isAuthorized"))
 
         let mapRootSource = try String(
             contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"),

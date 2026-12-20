@@ -2685,6 +2685,245 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
+    func testAssistantPOSTRequiresCurrentConsentAndPreservesQuestion() async throws {
+        let suite = "savvy.assistant.consent.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = SaveAIConsentStore(userDefaults: defaults, sharedDefaults: nil, allowUITestPregrant: false)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ShareConsentTestURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer {
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+            ShareConsentTestURLProtocol.reset()
+        }
+        let service = SupabaseService(
+            apiBaseURL: "https://api.example.test", session: session,
+            accessTokenProvider: { "test-token" }, aiConsentCheck: { store.hasConsented }
+        )
+        let question = SaveAssistantQueryRequest(query: "Where to go in Crested Butte?", locale: "en", city: nil, places: [])
+        ShareConsentTestURLProtocol.reset()
+        ShareConsentTestURLProtocol.customHandler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            let data = ShareConsentTestURLProtocol.bodyData(from: request) ?? Data()
+            XCTAssertEqual(try? JSONDecoder().decode(SaveAssistantQueryRequest.self, from: data), question)
+            return (200, #"{"answer":"Received","matchedPlaceIds":[],"mode":"fallback"}"#)
+        }
+        for (granted, expectedCount) in [(false, 0), (true, 1), (false, 1)] {
+            store.setConsent(granted)
+            do {
+                let response = try await service.queryAssistant(question)
+                XCTAssertTrue(granted)
+                XCTAssertEqual(response.answer, "Received")
+            } catch SaveAIConsentError.consentRequired {
+                XCTAssertFalse(granted)
+            }
+            XCTAssertEqual(ShareConsentTestURLProtocol.requestCount, expectedCount)
+        }
+        XCTAssertEqual(ShareConsentTestURLProtocol.recordedPaths, ["/v0/assistant/query"])
+    }
+
+    @MainActor
+    func testUnifiedAIConsentGateGriefVectorsAndSeededPropertyInvariants() {
+        var gate = UnifiedAIConsentGate()
+
+        // Blank/whitespace queries never present consent.
+        XCTAssertFalse(gate.enqueue(rawQuery: "   \n\t ", presenter: .search))
+        XCTAssertNil(gate.pending)
+        XCTAssertFalse(gate.isPresented(for: .search))
+        XCTAssertFalse(gate.isPresented(for: .map))
+
+        // Double-tap Ask overwrites pending with latest trimmed query; only one presenter is active.
+        XCTAssertTrue(gate.enqueue(rawQuery: "  first question  ", presenter: .search, resetConversation: false, cityContext: .all))
+        XCTAssertTrue(gate.enqueue(rawQuery: "  second question ", presenter: .search, resetConversation: true, cityContext: nil))
+        XCTAssertTrue(gate.isPresented(for: .search))
+        XCTAssertFalse(gate.isPresented(for: .map))
+        XCTAssertEqual(gate.pending?.query, "second question")
+
+        // Swipe-dismissing the non-owning presenter (.map) must not discard .search's request.
+        gate.setPresented(false, for: .map)
+        XCTAssertTrue(gate.isPresented(for: .search))
+
+        // Swipe-dismissing the owning presenter discards the pending request cleanly.
+        gate.setPresented(false, for: .search)
+        XCTAssertNil(gate.pending)
+        XCTAssertFalse(gate.isPresented(for: .search))
+
+        // Double-tap Agree resumes the original question at most once.
+        XCTAssertTrue(gate.enqueue(rawQuery: "crested butte spots", presenter: .search))
+        let resumed = gate.consumeOnAgree(activePresenter: .search, sessionIsCurrent: true, hasConsented: true)
+        XCTAssertEqual(resumed?.query, "crested butte spots")
+        XCTAssertNil(gate.pending)
+        XCTAssertNil(gate.consumeOnAgree(activePresenter: .search, sessionIsCurrent: true, hasConsented: true))
+
+        // Presenter switch (.map -> .search or .search -> .map) clears stale consent request.
+        XCTAssertTrue(gate.enqueue(rawQuery: "map ask", presenter: .map))
+        XCTAssertTrue(gate.isPresented(for: .map))
+        gate.syncActivePresenter(.search)
+        XCTAssertNil(gate.pending)
+        XCTAssertFalse(gate.isPresented(for: .map))
+        XCTAssertFalse(gate.isPresented(for: .search))
+
+        // Cross-presenter Agree without sync, stale session, or unconsented store refuses to resume and clears.
+        XCTAssertTrue(gate.enqueue(rawQuery: "stale presenter", presenter: .map))
+        XCTAssertNil(gate.consumeOnAgree(activePresenter: .search, sessionIsCurrent: true, hasConsented: true))
+        XCTAssertNil(gate.pending)
+
+        XCTAssertTrue(gate.enqueue(rawQuery: "stale session", presenter: .search))
+        XCTAssertNil(gate.consumeOnAgree(activePresenter: .search, sessionIsCurrent: false, hasConsented: true))
+        XCTAssertNil(gate.pending)
+
+        XCTAssertTrue(gate.enqueue(rawQuery: "revoked consent", presenter: .search))
+        XCTAssertNil(gate.consumeOnAgree(activePresenter: .search, sessionIsCurrent: true, hasConsented: false))
+        XCTAssertNil(gate.pending)
+
+        // Account change / root disappear / decline clears unconditionally.
+        XCTAssertTrue(gate.enqueue(rawQuery: "mid-consent account switch", presenter: .search))
+        gate.clear()
+        XCTAssertNil(gate.pending)
+
+        // Deterministic seeded state-machine property test (500 steps).
+        var rng: UInt64 = 0x5A77_7200_C0DE_1001
+        func nextInt(_ upperBound: Int) -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 33) % UInt64(upperBound))
+        }
+
+        var activePresenter: UnifiedAIConsentGate.Presenter = .map
+        var sessionIsCurrent = true
+        var hasConsented = false
+        var expectedEnqueuedToken: Int? = nil
+        var resumedTokens = Set<Int>()
+
+        for step in 0..<500 {
+            switch nextInt(10) {
+            case 0, 1:
+                let token = step
+                let raw = nextInt(5) == 0 ? "   " : "query-\(token)"
+                let accepted = gate.enqueue(rawQuery: raw, presenter: activePresenter, resetConversation: step % 2 == 0)
+                if accepted {
+                    expectedEnqueuedToken = token
+                }
+            case 2:
+                let target: UnifiedAIConsentGate.Presenter = nextInt(2) == 0 ? .map : .search
+                let wasTarget = gate.pending?.presenter == target
+                gate.setPresented(false, for: target)
+                if wasTarget { expectedEnqueuedToken = nil }
+            case 3:
+                let target: UnifiedAIConsentGate.Presenter = nextInt(2) == 0 ? .map : .search
+                let wasTarget = gate.pending?.presenter == target
+                gate.dismiss(for: target)
+                if wasTarget { expectedEnqueuedToken = nil }
+            case 4:
+                activePresenter = activePresenter == .map ? .search : .map
+                gate.syncActivePresenter(activePresenter)
+                if gate.pending == nil { expectedEnqueuedToken = nil }
+            case 5:
+                sessionIsCurrent.toggle()
+            case 6:
+                hasConsented.toggle()
+            case 7:
+                let hadPending = gate.pending
+                let result = gate.consumeOnAgree(
+                    activePresenter: activePresenter,
+                    sessionIsCurrent: sessionIsCurrent,
+                    hasConsented: hasConsented
+                )
+                XCTAssertNil(gate.pending, "consumeOnAgree must always clear pending at step \(step)")
+                expectedEnqueuedToken = nil
+                if let result {
+                    XCTAssertTrue(sessionIsCurrent, "Must never resume when session is stale at step \(step)")
+                    XCTAssertTrue(hasConsented, "Must never resume without consent at step \(step)")
+                    XCTAssertEqual(result.presenter, activePresenter, "Must never resume cross-presenter at step \(step)")
+                    XCTAssertEqual(result, hadPending)
+                    let token = Int(result.query.replacingOccurrences(of: "query-", with: ""))!
+                    XCTAssertTrue(resumedTokens.insert(token).inserted, "Query token \(token) resumed more than once")
+                } else if let hadPending {
+                    XCTAssertFalse(
+                        sessionIsCurrent && hasConsented && hadPending.presenter == activePresenter,
+                        "Valid pending request must resume when session, consent, and presenter match at step \(step)"
+                    )
+                }
+            case 8:
+                gate.clear()
+                expectedEnqueuedToken = nil
+            default:
+                // Simulated setPresented(true) from SwiftUI is a no-op.
+                gate.setPresented(true, for: activePresenter)
+            }
+
+            // Global invariants checked after every single step:
+            let mapShown = gate.isPresented(for: .map)
+            let searchShown = gate.isPresented(for: .search)
+            XCTAssertFalse(mapShown && searchShown, "Both presenters cannot be presented simultaneously at step \(step)")
+            if let pending = gate.pending {
+                XCTAssertFalse(pending.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                XCTAssertEqual(mapShown, pending.presenter == .map)
+                XCTAssertEqual(searchShown, pending.presenter == .search)
+                if let expectedEnqueuedToken {
+                    XCTAssertEqual(pending.query, "query-\(expectedEnqueuedToken)")
+                }
+            } else {
+                XCTAssertFalse(mapShown)
+                XCTAssertFalse(searchShown)
+            }
+        }
+    }
+
+    @MainActor
+    func testIsolatedUITestConsentGuardFailsClosed() {
+        #if DEBUG && targetEnvironment(simulator) && SAVVY_MAIN_APP
+        let validID = UUID().uuidString
+        let validArgs = [
+            "--uitest-live-review-rail",
+            "--uitest-review-demo-offline",
+            "--uitest-require-ai-consent",
+        ]
+        let validEnv = ["SAVE_UI_TEST_STORAGE_ID": validID]
+
+        XCTAssertTrue(
+            SaveAIConsentStore.usesIsolatedUITestConsent(
+                arguments: validArgs,
+                environment: validEnv,
+                hasNoActiveIdentity: true
+            )
+        )
+        // Active authenticated session must fail closed.
+        XCTAssertFalse(
+            SaveAIConsentStore.usesIsolatedUITestConsent(
+                arguments: validArgs,
+                environment: validEnv,
+                hasNoActiveIdentity: false
+            )
+        )
+        // Missing --uitest-require-ai-consent must fail closed.
+        XCTAssertFalse(
+            SaveAIConsentStore.usesIsolatedUITestConsent(
+                arguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline"],
+                environment: validEnv,
+                hasNoActiveIdentity: true
+            )
+        )
+        // Missing or malformed storage UUID must fail closed.
+        XCTAssertFalse(
+            SaveAIConsentStore.usesIsolatedUITestConsent(
+                arguments: validArgs,
+                environment: ["SAVE_UI_TEST_STORAGE_ID": "not-a-uuid"],
+                hasNoActiveIdentity: true
+            )
+        )
+        // Unknown --uitest-* flag must fail closed.
+        XCTAssertFalse(
+            SaveAIConsentStore.usesIsolatedUITestConsent(
+                arguments: validArgs + ["--uitest-unknown-flag"],
+                environment: validEnv,
+                hasNoActiveIdentity: true
+            )
+        )
+        #endif
+    }
+
+    @MainActor
     func testAllLocalesDiscloseGoogleGeminiInConsentCopy() {
         for language in AppLanguage.allCases {
             XCTAssertTrue(
@@ -2695,10 +2934,56 @@ final class SavvyPaywallTests: XCTestCase {
                 SaveAIConsentCopy.summary(language: language).contains("Google Gemini"),
                 "Consent summary must explicitly name Google Gemini in \(language)"
             )
-            XCTAssertEqual(SaveAIConsentCopy.sharedDataPoints(language: language).count, 3)
+            let points = SaveAIConsentCopy.sharedDataPoints(language: language)
+            XCTAssertEqual(points.count, 3)
+            let summary = SaveAIConsentCopy.summary(language: language)
+            XCTAssertTrue(points.allSatisfy { !$0.isEmpty && summary.contains($0) })
+            let shared = SaveAIConsentCopy.disclosure(language: language)
+            XCTAssertEqual(shared.language.rawValue, language.rawValue)
+            XCTAssertEqual(shared.summary, summary)
+            XCTAssertFalse(shared.controlNote.isEmpty)
+            XCTAssertFalse(shared.privacyPolicyLinkTitle.isEmpty)
             XCTAssertFalse(SaveAIConsentCopy.agreeButtonTitle(language: language).isEmpty)
             XCTAssertFalse(SaveAIConsentCopy.declineButtonTitle(language: language).isEmpty)
             XCTAssertNotNil(SaveAIConsentCopy.reportContentURL(languageCode: language.rawValue))
+        }
+    }
+
+    @MainActor
+    func testSavvyPermissionSheetHeightClampingAndDisclosureLocaleInvariants() {
+        // Non-finite, zero, and negative heights fall back to defaultHeight (never collapse to 0).
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(0), SavvyPermissionSheet.defaultHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(-42), SavvyPermissionSheet.defaultHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(.nan), SavvyPermissionSheet.defaultHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(.infinity), SavvyPermissionSheet.defaultHeight)
+
+        // Sub-minimum positive height clamps up to minimumHeight.
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(88.2), SavvyPermissionSheet.minimumHeight)
+
+        // Fractional valid heights round up cleanly.
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(381.1), 382)
+
+        // Viewport maxHeight caps tall Accessibility / landscape content while honoring minimumHeight.
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(720, maxHeight: 540.9), 540)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(720, maxHeight: 120), SavvyPermissionSheet.minimumHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(310, maxHeight: 540), 310)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(310, maxHeight: .nan), 310)
+
+        // ShareExtensionLanguage <-> AppLanguage disclosure parity across all locales.
+        for language in AppLanguage.allCases {
+            let sharedLang = ShareExtensionLanguage(rawValue: language.rawValue)
+            XCTAssertNotNil(sharedLang, "Missing ShareExtensionLanguage mapping for \(language.rawValue)")
+            if let sharedLang {
+                let disclosure = SavvyAISharingDisclosure(language: sharedLang)
+                XCTAssertTrue(disclosure.summary.contains("Google Gemini"))
+                XCTAssertTrue(disclosure.leadMessage.contains("Google Gemini"))
+                XCTAssertEqual(disclosure.sharedDataPoints.count, 3)
+                XCTAssertEqual(disclosure.detailItems.count, 3)
+                XCTAssertTrue(disclosure.detailItems.allSatisfy { !$0.title.isEmpty && !$0.detail.isEmpty && !$0.systemImage.isEmpty })
+                XCTAssertFalse(disclosure.controlNote.isEmpty)
+                XCTAssertFalse(disclosure.privacyPolicyLinkTitle.isEmpty)
+                XCTAssertNotNil(SAVEProAccessPolicy.Legal.privacyURL(languageCode: sharedLang.rawValue))
+            }
         }
     }
 

@@ -55,6 +55,7 @@
 		2FBDA5A6599CE51C3A991338 /* TripRouteService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F24ACD7AAB47885921F0920 /* TripRouteService.swift */; };
 		3054213A59809E71046EB46A /* SaveClipJournalLockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A0A3B9AA17E05B128E4005 /* SaveClipJournalLockTests.swift */; };
 		309733B110165972EEF08BBC /* HardeningDeepPass20261208Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 211B7E2DD15D40E334AB2FEE /* HardeningDeepPass20261208Tests.swift */; };
+		3275E3A0961800D665898C22 /* SavvyPermissionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48D1EE951E79C73CED1B3E41 /* SavvyPermissionSheet.swift */; };
 		3396ED577F530F297CF1B146 /* ClipListSaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02D9F9A3E76C3ADE69E42E65 /* ClipListSaveTests.swift */; };
 		359D0CE3E2C0A42E80EF9B3A /* SaveNearbyWakeupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9993E3B06A6E3DFECD61EAB /* SaveNearbyWakeupTests.swift */; };
 		362D688B8CC9DEA7219CBC87 /* SaveSearchModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE718959747F6AEEAE3393B7 /* SaveSearchModels.swift */; };
@@ -101,6 +102,7 @@
 		602BEF52FF07771B88B2A5E8 /* SavvySakugaFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50C8C880E23772EC7FDE0B9 /* SavvySakugaFeedback.swift */; };
 		603A591A6FDE5CA17E9CCCF7 /* ClipDoodleTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C318C1904657554CAC072F0D /* ClipDoodleTheme.swift */; };
 		60EF7529D992954D48573948 /* SaveCollaborativeListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE69ED6357CE024B8F32D332 /* SaveCollaborativeListTests.swift */; };
+		620341333BE6AA102F87C519 /* SavvyPermissionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48D1EE951E79C73CED1B3E41 /* SavvyPermissionSheet.swift */; };
 		620EFD4BCF446FCB18A843DA /* SaveStoreKitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 576B2C6882D03B869EA156FF /* SaveStoreKitService.swift */; };
 		6294F877BF12CEC2104BB329 /* ClipListSavePlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F84443B1E0D15312B354D38 /* ClipListSavePlanner.swift */; };
 		6492BC3735ACA4A6417E1FB0 /* SavvyStarterBundleService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D2B0BFEB3F58DEFE05198F2 /* SavvyStarterBundleService.swift */; };
@@ -451,6 +453,7 @@
 		45DAD0BA5FA9ABEA91FBE732 /* TripPlanningIntentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripPlanningIntentTests.swift; sourceTree = "<group>"; };
 		4632AACBBF4F69E970E97C1B /* ClipAppleAccountStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipAppleAccountStore.swift; sourceTree = "<group>"; };
 		482E0F42191576E75DFAA558 /* SAV-EClip.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "SAV-EClip.entitlements"; sourceTree = "<group>"; };
+		48D1EE951E79C73CED1B3E41 /* SavvyPermissionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavvyPermissionSheet.swift; sourceTree = "<group>"; };
 		48E2307D86CDE51DDAC87AB9 /* VerifiedPlaceClaimsClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerifiedPlaceClaimsClientTests.swift; sourceTree = "<group>"; };
 		4B2E55F1FFD7A5166FE74539 /* LivePublicDiscoveryModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePublicDiscoveryModelTests.swift; sourceTree = "<group>"; };
 		4BD85CA86D7C3E3E73032A7F /* SAVEClipUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SAVEClipUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1057,6 +1060,7 @@
 				6D964548192D231A0809D275 /* SaveMemoryVaultAppender.swift */,
 				B1CF74D6B822E4FE488B22EA /* SAVEProAccessPolicy.swift */,
 				82EECB77D78AB65A9D806D73 /* SAVEProductionConfig.swift */,
+				48D1EE951E79C73CED1B3E41 /* SavvyPermissionSheet.swift */,
 				B5D3A39D848C6B0CA8BD502B /* ShareAnalysisClient.swift */,
 				FA10E49DE5AF08F19B6CB97B /* SharePlaceSelection.swift */,
 				14A521AFF2E80927A76DDB7A /* SocialOCRCandidateHeuristics.swift */,
@@ -1737,6 +1741,7 @@
 				70578CBC1911C1C35349AF47 /* SAVEProAccessPolicy.swift in Sources */,
 				45A0F5062F81897FF13DC0A3 /* SAVEProductionConfig.swift in Sources */,
 				EB237A031AC343356B5BDAEE /* SaveMemoryVaultAppender.swift in Sources */,
+				620341333BE6AA102F87C519 /* SavvyPermissionSheet.swift in Sources */,
 				D504BCACECC502A34B8A3CF8 /* ShareAnalysisClient.swift in Sources */,
 				8F106068AA6E771C3BC36B11 /* SharePlaceSelection.swift in Sources */,
 				A5269FE0607830F038B6AD35 /* ShareViewController.swift in Sources */,
@@ -1899,6 +1904,7 @@
 				EBEBD947A33BC0A87E28A8F1 /* SavvyPaywallComponents.swift in Sources */,
 				93BDD0CFAE7A34657B3F380C /* SavvyPaywallModels.swift in Sources */,
 				E86D2314EA1F44D8845B4606 /* SavvyPaywallView.swift in Sources */,
+				3275E3A0961800D665898C22 /* SavvyPermissionSheet.swift in Sources */,
 				602BEF52FF07771B88B2A5E8 /* SavvySakugaFeedback.swift in Sources */,
 				6492BC3735ACA4A6417E1FB0 /* SavvyStarterBundleService.swift in Sources */,
 				EB49EF7486C2BB8DB9535687 /* ShareAnalysisClient.swift in Sources */,

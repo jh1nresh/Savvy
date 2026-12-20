@@ -88,6 +88,64 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testSavedGalleryBookmarkRequiresSecondTapOnSamePlace() {
+        executionTimeAllowance = 180
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--preview-tab-saved", "-save.appLanguage", "zh-Hant"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_GALLERY_COLLECTION": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"])
+        launch(app)
+        let visitedID = "00000000-0000-4000-8000-000000000001"
+        let wantedID = "00000000-0000-4000-8000-000000000002"
+        let visited = app.buttons["live.library.place.\(visitedID)"]
+        let card = app.buttons["live.library.place.\(wantedID)"]
+        let bookmark = app.buttons["live.library.bookmark.\(wantedID)"]
+        let trash = app.buttons["live.library.trash.\(wantedID)"]
+        let otherID = "00000000-0000-4000-8000-000000000004"
+        let other = app.buttons["live.library.bookmark.\(otherID)"]
+        let close = app.buttons["live.place.close"]
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(bookmark.isHittable)
+        XCTAssertFalse(app.buttons["live.library.bookmark.\(visitedID)"].exists)
+        XCTAssertGreaterThanOrEqual(bookmark.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(bookmark.frame.height, 44)
+
+        bookmark.tap()
+        XCTAssertTrue(trash.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(card.exists)
+        XCTAssertFalse(close.exists)
+        attach(app, name: "saved-bookmark-trash")
+        other.tap()
+        XCTAssertTrue(app.buttons["live.library.trash.\(otherID)"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(bookmark.exists)
+        XCTAssertFalse(trash.exists)
+
+        card.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: stepTimeout))
+        close.tap()
+        XCTAssertTrue(other.waitForExistence(timeout: stepTimeout))
+        bookmark.tap()
+        XCTAssertTrue(trash.waitForExistence(timeout: stepTimeout))
+        let vacatedFrame = card.frame
+        let next = app.buttons["live.library.place.00000000-0000-4000-8000-000000000003"]
+        trash.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertEqual(next.frame.midX, vacatedFrame.midX, accuracy: 2)
+        XCTAssertEqual(next.frame.midY, vacatedFrame.midY, accuracy: 2)
+        XCTAssertFalse(trash.exists)
+        XCTAssertTrue(visited.exists)
+        XCTAssertTrue(other.exists)
+
+        // Reopen the same local vault without seeding the deleted place again.
+        app.launchEnvironment.removeValue(forKey: "SAVE_UI_TEST_GALLERY_COLLECTION")
+        launch(app)
+        XCTAssertTrue(visited.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(other.exists)
+        XCTAssertFalse(card.exists)
+        attach(app, name: "saved-bookmark-after-relaunch")
+    }
+
+    @MainActor
     func testReviewedVenueOriginalsFromSavedAndExplore() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SAVE_UI_TEST_LIVE_VENUE_ORIGINALS"] == "1",
                           "Explicit live test of the publisher frames in an isolated simulator fixture.")
@@ -161,6 +219,100 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["demo.tab.saved"], in: app)
         XCTAssertTrue(saved.waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(saved.label, initialState)
+    }
+
+    @MainActor
+    func testFirstAskConsentResumesOriginalQuestionOnce() {
+        verifyFirstAsk(declineFirst: false)
+    }
+
+    @MainActor
+    func testDecliningFirstAskPreservesDraftAndAllowsRetry() {
+        verifyFirstAsk(declineFirst: true)
+    }
+
+    @MainActor
+    private func verifyFirstAsk(declineFirst: Bool) {
+        executionTimeAllowance = 180
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-require-ai-consent", "--preview-tab-saved", "-save.appLanguage", "en"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_LANGUAGE": declineFirst ? "zh-Hant" : "en"])
+        launch(app)
+        let open = app.buttons["live.ai.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: launchTimeout))
+        tap(open, in: app)
+        let field = app.textFields["live.searchAI.field"]
+        tap(field, in: app)
+        let question = "what are good places to go to crested Butte"
+        typeText(question, into: field)
+        XCTAssertEqual(field.value as? String, question)
+        attach(app, name: "first-ask-search")
+
+        let agree = app.buttons["aiConsent.agree"]
+        let turns = app.descendants(matching: .any).matching(identifier: "live.searchAI.turn.user")
+        tap(app.buttons["live.searchAI.escalateRow"], in: app)
+        XCTAssertTrue(agree.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(agree.isHittable)
+        verifyCompactPermission(app, primary: agree, secondary: app.buttons["aiConsent.decline"])
+        XCTAssertFalse(field.exists, "Consent replaces the search content in the existing sheet")
+        XCTAssertTrue(app.descendants(matching: .any)["aiConsent.privacyLink"].firstMatch.isHittable)
+        attach(app, name: "first-ask-consent")
+        if declineFirst {
+            tap(app.buttons["aiConsent.decline"], in: app)
+            XCTAssertTrue(agree.waitForNonExistence(timeout: stepTimeout))
+            XCTAssertEqual(turns.count, 0)
+            XCTAssertEqual(field.value as? String, question)
+            tap(app.buttons["live.searchAI.ask"], in: app)
+        }
+        tap(agree, in: app)
+        XCTAssertTrue(agree.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.staticTexts["Offline request 1: \(question)"].waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(turns.count, 1)
+        XCTAssertEqual(turns.firstMatch.label, question)
+        attach(app, name: "first-ask-auto-sent")
+        if declineFirst { return }
+
+        tap(field, in: app)
+        typeText("more", into: field)
+        tap(app.buttons["live.searchAI.ask"], in: app)
+        XCTAssertTrue(app.staticTexts["Offline request 2: more"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(agree.exists)
+    }
+
+    @MainActor
+    private func verifyCompactPermission(_ app: XCUIApplication, primary: XCUIElement, secondary: XCUIElement) {
+        XCTAssertTrue(waitUntilHittable(primary))
+        XCTAssertTrue(secondary.isHittable)
+        let scroll = app.scrollViews.containing(.button, identifier: primary.identifier).firstMatch
+        XCTAssertTrue(scroll.exists)
+        XCTAssertGreaterThan(scroll.frame.minY, app.frame.height * 0.30)
+        XCTAssertLessThan(scroll.frame.minY, app.frame.height * 0.72)
+        XCTAssertLessThanOrEqual(secondary.frame.maxY, app.frame.maxY)
+    }
+
+    @MainActor
+    func testCompactNearbyAndLocationPermissionSheets() {
+        executionTimeAllowance = 180
+        for (kind, tab, action, cancel) in [
+            ("nearby", "--preview-tab-saved", "nearby.permission.enable", "nearby.permission.decline"),
+            ("location", "--preview-tab-map", "location.permission.settings", "location.permission.cancel")
+        ] {
+            let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+                "--uitest-reviewed-venue-posts", "--uitest-location-denied", tab], launchEnvironment: [
+                    "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                    "SAVE_UI_TEST_LANGUAGE": "zh-Hant",
+                    "SAVE_UI_TEST_PERMISSION": kind
+                ])
+            launch(app)
+            let dismiss = app.buttons[cancel]
+            XCTAssertTrue(dismiss.waitForExistence(timeout: launchTimeout))
+            verifyCompactPermission(app, primary: app.buttons[action], secondary: dismiss)
+            attach(app, name: "permission-\(kind)")
+            dismiss.tap()
+            XCTAssertTrue(dismiss.waitForNonExistence(timeout: stepTimeout))
+            terminate(app)
+        }
     }
 
     @MainActor

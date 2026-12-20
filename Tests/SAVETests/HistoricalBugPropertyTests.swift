@@ -1248,18 +1248,13 @@ final class HistoricalBugPropertyTests: XCTestCase {
     // MARK: - V1-B Suite 10: Starter Pack, Memory Passport Stamps, & City-Aware AI Quick Prompts
 
     func testStarterPackCatalogPassportStampsAndCityAwareAIPrompts() {
-        // 1. Starter pack catalog invariants (6 curated Taipei + Shanghai spots)
-        let entries = LiveStarterPackCatalog.entries
-        XCTAssertEqual(entries.count, 6)
-        XCTAssertEqual(Set(entries.map(\.id)).count, 6)
-        XCTAssertEqual(Set(entries.map(\.name)).count, 6)
-        XCTAssertEqual(entries.filter { $0.city == .taipei }.count, 3)
-        XCTAssertEqual(entries.filter { $0.city == .shanghai }.count, 3)
-        for entry in entries {
-            XCTAssertTrue(ChinaCoordinateTransform.isValid(latitude: entry.latitude, longitude: entry.longitude))
-            XCTAssertTrue(entry.city.matches(address: entry.address, coordinate: CLLocationCoordinate2D(latitude: entry.latitude, longitude: entry.longitude)))
+        // 1. Never show a default pack for a different location, even with a matching city name.
+        for preset in StarterBundleCityPreset.fallbackDefaults {
+            let here = ResolvedCityLocation(cityLabel: preset.queryCity, latitude: preset.latitude, longitude: preset.longitude)
+            let elsewhere = ResolvedCityLocation(cityLabel: preset.queryCity, latitude: -preset.latitude, longitude: -preset.longitude)
+            XCTAssertEqual(StarterBundleCityPreset.localPreset(for: here, in: [preset]), preset)
+            XCTAssertNil(StarterBundleCityPreset.localPreset(for: elsewhere, in: [preset]))
         }
-        XCTAssertEqual(LiveStarterPackCatalog.candidates.count, 6)
 
         // 2. Memory Passport Stamps grouping (200 seeded trials)
         var rng = SplitMix64(state: 0x9A55_9027)

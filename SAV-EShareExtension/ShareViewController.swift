@@ -276,7 +276,7 @@ nonisolated enum ShareScreenshotCaptureHelper {
     }
 }
 
-private struct ShareSavvyCompanionEyes: View {
+struct ShareSavvyCompanionEyes: View {
     var size: CGFloat = 28
 
     var body: some View {
@@ -900,7 +900,11 @@ struct ShareExtensionView: View {
 
     private let categories = ["food", "cafe", "bar", "attraction", "stay", "shopping"]
 
-    var body: some View {
+    private var showingConsent: Bool {
+        requiresAIConsent && !isParsing && !isSaved && !asyncJobEnqueued
+    }
+
+    private var shareContent: some View {
         NavigationView {
             VStack(spacing: 24) {
                 if isParsing {
@@ -909,8 +913,6 @@ struct ShareExtensionView: View {
                     asyncJobEnqueuedConfirmationView
                 } else if isSaved {
                     savedConfirmationView
-                } else if requiresAIConsent {
-                    aiConsentPromptView
                 } else if let error = parseError {
                     VStack(spacing: 16) {
                         Image(systemName: "link.badge.plus")
@@ -1082,6 +1084,77 @@ struct ShareExtensionView: View {
         .preferredColorScheme(.light)
         .tint(SaveTheme.ink)
         .background(SaveTheme.canvas.ignoresSafeArea())
+    }
+
+    @GestureState private var consentDrag: CGFloat = 0
+
+    private func closeConsent() {
+        guard showingConsent else { return }
+        requiresAIConsent = false
+        extensionContext?.completeRequest(returningItems: nil)
+    }
+
+    // The extension host is transparent. This is the only card above the source app.
+    private var consentSurface: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.32)
+                    .ignoresSafeArea()
+                    .onTapGesture(perform: closeConsent)
+                    .accessibilityHidden(true)
+                aiConsentPromptView(maxCardHeight: max(240, proxy.size.height - 64))
+                    .overlay(alignment: .top) {
+                        Capsule().fill(Color.black.opacity(0.2))
+                            .frame(width: 42, height: 5)
+                            .frame(maxWidth: .infinity, minHeight: 26)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture()
+                                .updating($consentDrag) { value, offset, _ in offset = max(0, value.translation.height) }
+                                .onEnded { value in
+                                    if value.translation.height > 80 { closeConsent() }
+                                })
+                            .accessibilityHidden(true)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if let host = ShareDisplayHost.compactHost(from: sharedURL) {
+                            ShareHostBadge(host: host)
+                                .frame(maxWidth: 112, alignment: .leading)
+                                .padding(.leading, 18).padding(.top, 32)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        Button(action: closeConsent) {
+                            Image(systemName: "xmark").font(.body.weight(.medium))
+                                .foregroundStyle(SaveTheme.ink)
+                                .frame(width: 34, height: 34).background(Color.black.opacity(0.06), in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(shareText(english: "Close", traditionalChinese: "關閉", simplifiedChinese: "关闭",
+                                                      japanese: "閉じる", korean: "닫기"))
+                        .accessibilityIdentifier("share.aiConsent.close")
+                        .padding(.trailing, 12).padding(.top, 22)
+                    }
+                    .padding(.bottom, 12)
+                    .background(SaveTheme.canvas, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                    .offset(y: consentDrag)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                    .accessibilityAction(.escape, closeConsent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+    }
+
+    var body: some View {
+        ZStack {
+            if showingConsent {
+                consentSurface
+            } else {
+                shareContent
+            }
+        }
         .sheet(item: $activeSafariURL) { item in
             ShareSafariSheet(url: item.url)
                 .ignoresSafeArea()
@@ -1156,135 +1229,53 @@ struct ShareExtensionView: View {
         }
     }
 
-    private var aiConsentPromptView: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(SaveTheme.ink)
-                .frame(width: 52, height: 52)
-                .background(SaveTheme.canvas, in: Circle())
-                .overlay(Circle().stroke(SaveTheme.hairline, lineWidth: 0.5))
-                .accessibilityHidden(true)
-
-            Text(shareText(
-                english: "AI Analysis by Google Gemini",
-                traditionalChinese: "使用 Google Gemini 分析地點",
-                simplifiedChinese: "使用 Google Gemini 分析地点",
-                japanese: "Google Gemini による場所解析",
-                korean: "Google Gemini 장소 분석"
-            ))
-                .font(ShareAtlasType.display(20, relativeTo: .title3))
-                .foregroundStyle(SaveTheme.ink)
-                .multilineTextAlignment(.center)
-
-            if let host = ShareDisplayHost.compactHost(from: sharedURL) {
-                ShareHostBadge(host: host)
-            }
-
-            Text(shareText(
-                english: "To extract places from this link, Savvy sends the shared URL, caption, or screenshot text to third-party AI provider Google Gemini. You only need to agree once, and you can turn this off anytime in Profile.",
-                traditionalChinese: "為了從這則分享辨識地點，Savvy 會將分享連結、貼文文字或截圖內容傳送給第三方 AI 服務 Google Gemini。只需同意一次，之後皆可直接使用；隨時可在「個人檔案」關閉。",
-                simplifiedChinese: "为了从这条分享识别地点，Savvy 会将分享链接、帖子文字或截图内容发送给第三方 AI 服务 Google Gemini。只需同意一次，之后均可直接使用；随时可在“个人资料”中关闭。",
-                japanese: "この共有から場所を抽出するため、Savvy は共有リンク・本文・スクリーンショットの文字情報を第三者 AI プロバイダーの Google Gemini に送信します。一度同意すれば次回以降はそのまま利用でき、プロフィール設定からいつでもオフにできます。",
-                korean: "이 공유에서 장소를 추출하기 위해 Savvy는 공유 링크, 게시물 텍스트 또는 스크린샷 내용을 제3자 AI 제공업체인 Google Gemini로 전송합니다. 한 번만 동의하면 이후 바로 사용할 수 있으며, 프로필 설정에서 언제든 끌 수 있습니다."
-            ))
-                .font(ShareAtlasType.body(14))
-                .foregroundStyle(SaveTheme.muted)
-                .multilineTextAlignment(.center)
-                .lineSpacing(3)
-
-            if let privacyURL = SAVEProAccessPolicy.Legal.privacyURL(languageCode: ShareExtensionLanguage.current().rawValue) {
-                Link(destination: privacyURL) {
-                    HStack(spacing: 5) {
-                        Text(shareText(
-                            english: "Read Privacy Policy",
-                            traditionalChinese: "閱讀隱私政策",
-                            simplifiedChinese: "阅读隐私政策",
-                            japanese: "プライバシーポリシーを読む",
-                            korean: "개인정보 처리방침 보기"
-                        ))
-                        .font(.system(size: 13, weight: .semibold))
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(SaveTheme.ink)
-                }
-                .accessibilityIdentifier("share.aiConsent.privacyLink")
-            }
-
-            ShareScrapbookButton(
-                title: shareText(
-                    english: "Agree & Analyze",
-                    traditionalChinese: "同意並開始分析",
-                    simplifiedChinese: "同意并开始分析",
-                    japanese: "同意して解析する",
-                    korean: "동의하고 분석 시작"
-                ),
-                systemImage: "sparkles",
-                isPrimary: true
-            ) {
+    private func aiConsentPromptView(maxCardHeight: CGFloat) -> some View {
+        let disclosure = SavvyAISharingDisclosure(language: .current())
+        let canKeep = isSocialAnalysis || canKeepSharedWebSource
+        let keep = shareText(
+            english: "Keep source without AI", traditionalChinese: "只保存來源，不使用 AI",
+            simplifiedChinese: "只保存来源，不使用 AI", japanese: "AI を使わず元情報を保存", korean: "AI 없이 출처만 보관"
+        )
+        let decline = shareText(
+            english: "Not Now", traditionalChinese: "暫時不要", simplifiedChinese: "暂不开启",
+            japanese: "今はしない", korean: "나중에"
+        )
+        return SavvyPermissionSheet(
+            title: shareText(
+                english: "Find places with Savvy AI", traditionalChinese: "用 Savvy AI 找出地點",
+                simplifiedChinese: "用 Savvy AI 找出地点", japanese: "Savvy AI で場所を探す", korean: "Savvy AI로 장소 찾기"
+            ),
+            message: disclosure.leadMessage,
+            details: disclosure.detailItems,
+            note: disclosure.controlNote,
+            privacy: SAVEProAccessPolicy.Legal.privacyURL(languageCode: disclosure.language.rawValue).map {
+                .init(
+                    title: disclosure.privacyPolicyLinkTitle,
+                    url: $0,
+                    id: "share.aiConsent.privacyLink",
+                    open: presentSafariURL
+                )
+            },
+            primary: .init(title: shareText(
+                english: "Agree & Analyze", traditionalChinese: "同意並開始分析", simplifiedChinese: "同意并开始分析",
+                japanese: "同意して解析する", korean: "동의하고 분석 시작"
+            ), id: "share.aiConsent.agree") {
+                guard requiresAIConsent else { return }
                 SaveSharedAIConsent.setGranted(true)
                 requiresAIConsent = false
                 parseError = nil
                 analysisAttempt += 1
-            }
-            .accessibilityIdentifier("share.aiConsent.agree")
-
-            if isSocialAnalysis {
-                ShareScrapbookButton(
-                    title: shareText(
-                        english: "Keep source without AI",
-                        traditionalChinese: "先保存來源（不使用 AI）",
-                        simplifiedChinese: "先保存来源（不使用 AI）",
-                        japanese: "AI を使わず元情報を保存",
-                        korean: "AI 없이 출처만 보관"
-                    ),
-                    systemImage: "bookmark",
-                    isPrimary: false,
-                    action: keepSocialSource
-                )
-                .accessibilityIdentifier("share.aiConsent.keepSource")
-            } else if canKeepSharedWebSource {
-                ShareScrapbookButton(
-                    title: shareText(
-                        english: "Keep source without AI",
-                        traditionalChinese: "先保存來源（不使用 AI）",
-                        simplifiedChinese: "先保存来源（不使用 AI）",
-                        japanese: "AI を使わず元情報を保存",
-                        korean: "AI 없이 출처만 보관"
-                    ),
-                    systemImage: "bookmark",
-                    isPrimary: false,
-                    action: keepSharedWebSource
-                )
-                .accessibilityIdentifier("share.aiConsent.keepSource")
-            } else {
-                ShareScrapbookButton(
-                    title: shareText(
-                        english: "Not Now",
-                        traditionalChinese: "暫時不要",
-                        simplifiedChinese: "暂不开启",
-                        japanese: "今はしない",
-                        korean: "나중에"
-                    ),
-                    systemImage: "xmark",
-                    isPrimary: false
-                ) {
-                    extensionContext?.completeRequest(returningItems: nil)
-                }
-                .accessibilityIdentifier("share.aiConsent.decline")
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity)
-        .background(SaveTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(SaveTheme.hairline, lineWidth: 0.5)
+            },
+            secondary: .init(title: canKeep ? keep : decline,
+                             id: canKeep ? "share.aiConsent.keepSource" : "share.aiConsent.decline") {
+                guard requiresAIConsent else { return }
+                requiresAIConsent = false
+                if isSocialAnalysis { keepSocialSource() }
+                else if canKeepSharedWebSource { keepSharedWebSource() }
+                else { extensionContext?.completeRequest(returningItems: nil) }
+            },
+            maxCardHeight: maxCardHeight
         )
-        .padding(.horizontal, 18)
-        .frame(maxHeight: .infinity)
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("share.aiConsent.card")
     }
 

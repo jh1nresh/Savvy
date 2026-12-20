@@ -20,6 +20,82 @@ enum LiveJourneySubmode: String, Equatable, CaseIterable {
     case trips
 }
 
+/// Single source of truth for first-ask AI consent presentation & one-shot resume.
+/// Deriving presentation directly from `pending?.presenter` prevents stale sheets,
+/// cross-presenter collisions, and duplicate resumes on rapid double-taps.
+struct UnifiedAIConsentGate: Equatable {
+    enum Presenter: Equatable, CaseIterable {
+        case map
+        case search
+    }
+
+    struct PendingRequest: Equatable {
+        let presenter: Presenter
+        let query: String
+        let resetConversation: Bool
+        let cityContext: LiveCityFilter?
+    }
+
+    private(set) var pending: PendingRequest?
+
+    func isPresented(for presenter: Presenter) -> Bool {
+        pending?.presenter == presenter
+    }
+
+    @discardableResult
+    mutating func enqueue(
+        rawQuery: String,
+        presenter: Presenter,
+        resetConversation: Bool = false,
+        cityContext: LiveCityFilter? = nil
+    ) -> Bool {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        pending = PendingRequest(
+            presenter: presenter,
+            query: trimmed,
+            resetConversation: resetConversation,
+            cityContext: cityContext
+        )
+        return true
+    }
+
+    mutating func setPresented(_ presented: Bool, for presenter: Presenter) {
+        if !presented, pending?.presenter == presenter {
+            pending = nil
+        }
+    }
+
+    mutating func dismiss(for presenter: Presenter) {
+        if pending?.presenter == presenter {
+            pending = nil
+        }
+    }
+
+    mutating func syncActivePresenter(_ presenter: Presenter) {
+        if let pending, pending.presenter != presenter {
+            self.pending = nil
+        }
+    }
+
+    mutating func consumeOnAgree(
+        activePresenter: Presenter,
+        sessionIsCurrent: Bool,
+        hasConsented: Bool
+    ) -> PendingRequest? {
+        guard let request = pending else { return nil }
+        pending = nil
+        guard sessionIsCurrent, hasConsented, request.presenter == activePresenter else {
+            return nil
+        }
+        return request
+    }
+
+    mutating func clear() {
+        pending = nil
+    }
+}
+
 /// A child of the existing verified account root. The parent owns loading and persistence.
 @MainActor
 struct LivePlanningMapRoot: View {
@@ -137,7 +213,9 @@ struct LivePlanningMapRoot: View {
     @State private var showProPaywall = false
     @State private var paywallTrigger: SavvyPaywallTrigger = .passport
     @State private var pendingProPaywallTrigger: SavvyPaywallTrigger? = nil
-    @State private var pendingUnifiedAIQuery: LiveAssistantSubmission?
+    @State private var aiConsentStore = SaveAIConsentStore.shared
+    @State private var unifiedAIConsentGate = UnifiedAIConsentGate()
+    @State private var pendingUnifiedNearbyQuery: LiveAssistantSubmission?
     @State private var newListTitle = ""
     @State private var joinCode = ""
     @State private var isCloningCollaborativeList = false
@@ -518,9 +596,6 @@ struct LivePlanningMapRoot: View {
                         isUnifiedAISheetPresented = false
                     }
                 )
-                .modifier(LiveAssistantPermissions(
-                    pending: $pendingUnifiedAIQuery, emptyLibrary: mapVM.places.isEmpty, send: runUnifiedSavvyAI
-                ))
                 .preferredColorScheme(.light)
                 .environment(\.colorScheme, .light)
                 .environment(\.appLanguageSettings, language)
@@ -528,10 +603,17 @@ struct LivePlanningMapRoot: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
                 .presentationBackground(EditsPalette.canvas)
+                .replacingWithAIConsent(when: unifiedAIConsentGate.isPresented(for: .search)) {
+                    unifiedAIConsentSheet
+                }
+                .modifier(LiveAssistantNearbyPrompt(pending: $pendingUnifiedNearbyQuery, send: runUnifiedSavvyAI))
             }
-            .modifier(LiveAssistantPermissions(
-                pending: isUnifiedAISheetPresented ? .constant(nil) : $pendingUnifiedAIQuery,
-                emptyLibrary: mapVM.places.isEmpty, send: runUnifiedSavvyAI
+            .sheet(isPresented: mapConsentPresentation) {
+                unifiedAIConsentSheet
+            }
+            .modifier(LiveAssistantNearbyPrompt(
+                pending: isUnifiedAISheetPresented ? .constant(nil) : $pendingUnifiedNearbyQuery,
+                send: runUnifiedSavvyAI
             ))
             .sheet(isPresented: $assistantPresented, onDismiss: finishAssistantDismissal) {
                 LiveGroundedAssistantSheet(
@@ -549,8 +631,6 @@ struct LivePlanningMapRoot: View {
                     onClose: { assistantPresented = false }
                 )
                 .preferredColorScheme(.light)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
                 .modifier(LivePlaceSheetMaterial())
             }
             .sheet(item: $tripsLaunchPlan, onDismiss: finishTripsLaunchDismissal) { launch in
@@ -794,6 +874,15 @@ struct LivePlanningMapRoot: View {
             .onChange(of: ownerSubject) { _, _ in resetSessionScopedFilters() }
             .onChange(of: sessionGeneration) { _, _ in resetSessionScopedFilters() }
             .onChange(of: authService.currentUserId) { _, _ in handleChatHistoryAccountChange() }
+            .onChange(of: isUnifiedAISheetPresented) { _, presented in
+                unifiedAIConsentGate.syncActivePresenter(presented ? .search : .map)
+                pendingUnifiedNearbyQuery = nil
+            }
+            .onChange(of: aiConsentStore.hasConsented) { _, consented in
+                if !consented {
+                    cancelUnifiedAI()
+                }
+            }
             .onDisappear(perform: handleRootDisappear)
     }
 
@@ -916,6 +1005,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleRootDisappear() {
+        unifiedAIConsentGate.clear()
         clearMapSearch()
         reviewInboxPresented = false
         pendingReviewCandidateID = nil
@@ -947,6 +1037,8 @@ struct LivePlanningMapRoot: View {
     }
 
     private func resetSessionScopedFilters() {
+        unifiedAIConsentGate.clear()
+        pendingUnifiedNearbyQuery = nil
         clearMapSearch()
         clearFilters()
         dismissOpenNearbyPicker()
@@ -2679,6 +2771,7 @@ struct LivePlanningMapRoot: View {
                 selected = LiveMapPlace.savedDetail(place)
             },
             onCapture: onCapture,
+            onDeletePlace: deleteSavedPlace,
             sharedQuery: $savedQuery,
             isActive: destination == .saved && !reviewInboxPresented && !starterBundlePresented && !assistantPresented && !teamPresented && selected == nil && !isUnifiedAISheetPresented && !showProPaywall,
             isSearchBarVisible: savedSearchVisible,
@@ -3073,6 +3166,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func dismissUnifiedSearchAndKeyboard() {
+        unifiedAIConsentGate.dismiss(for: .search)
         unifiedSearchFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         cancelUnifiedAI()
@@ -3087,6 +3181,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func finishUnifiedAISheetDismissal() {
+        unifiedAIConsentGate.dismiss(for: .search)
         unifiedSearchFocused = false
         cancelUnifiedAI()
         isShowingChatHistoryList = false
@@ -3131,6 +3226,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func cancelUnifiedAI() {
+        pendingUnifiedNearbyQuery = nil
         unifiedAITask?.cancel()
         unifiedAITask = nil
         if unifiedAIState.isThinking {
@@ -3157,6 +3253,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleChatHistoryAccountChange() {
+        unifiedAIConsentGate.clear()
         cancelUnifiedAI()
         unifiedChatTurns = []
         activeUnifiedChatThreadID = nil
@@ -3240,18 +3337,75 @@ struct LivePlanningMapRoot: View {
         unifiedSearchFocused = true
     }
 
+    private var activeConsentPresenter: UnifiedAIConsentGate.Presenter {
+        isUnifiedAISheetPresented ? .search : .map
+    }
+
+    // Only map requests need a new sheet. Search uses its own presentation.
+    private var mapConsentPresentation: Binding<Bool> {
+        Binding(
+            get: { unifiedAIConsentGate.isPresented(for: .map) },
+            set: { presented in
+                unifiedAIConsentGate.setPresented(presented, for: .map)
+            }
+        )
+    }
+
+    private var unifiedAIConsentSheet: some View {
+        SaveAIConsentSheet(
+            consentStore: aiConsentStore,
+            onAgree: {
+                guard let pending = unifiedAIConsentGate.consumeOnAgree(
+                    activePresenter: activeConsentPresenter,
+                    sessionIsCurrent: sessionIsCurrent,
+                    hasConsented: aiConsentStore.hasConsented
+                ) else { return }
+                triggerUnifiedSavvyAI(
+                    for: pending.query,
+                    resetConversation: pending.resetConversation,
+                    cityContext: pending.cityContext
+                )
+            },
+            onDecline: { unifiedAIConsentGate.clear() }
+        )
+        .environment(\.appLanguageSettings, language)
+    }
+
     private func triggerUnifiedSavvyAI(
         for rawQuery: String,
         resetConversation: Bool = false,
         cityContext: LiveCityFilter? = nil
     ) {
+        guard sessionIsCurrent else { return }
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        unifiedSearchFocused = false
-        pendingUnifiedAIQuery = LiveAssistantSubmission(query: trimmed, resetConversation: resetConversation, cityContext: cityContext)
+        guard aiConsentStore.hasConsented else {
+            unifiedSearchFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            unifiedAIConsentGate.enqueue(
+                rawQuery: trimmed,
+                presenter: activeConsentPresenter,
+                resetConversation: resetConversation,
+                cityContext: cityContext
+            )
+            return
+        }
+        let submission = LiveAssistantSubmission(
+            query: trimmed,
+            resetConversation: resetConversation,
+            cityContext: cityContext
+        )
+        if submission.shouldPromptForNearby(emptyLibrary: mapVM.places.isEmpty) {
+            unifiedSearchFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            pendingUnifiedNearbyQuery = submission
+            return
+        }
+        runUnifiedSavvyAI(submission, shareLocation: false)
     }
 
     private func runUnifiedSavvyAI(_ submission: LiveAssistantSubmission, shareLocation: Bool) {
+        guard sessionIsCurrent, aiConsentStore.hasConsented else { return }
         let trimmed = submission.query
         let resetConversation = submission.resetConversation
         let cityContext = submission.cityContext
@@ -3313,6 +3467,12 @@ struct LivePlanningMapRoot: View {
                 guard sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }
                 let response = try await SupabaseService.shared.queryAssistant(prepared)
                 guard !Task.isCancelled, sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }
+                guard aiConsentStore.hasConsented else {
+                    if unifiedAIState.isThinking {
+                        unifiedAIState = .idle
+                    }
+                    return
+                }
                 let reply = LiveUnifiedSearchConversation.sanitizeResponse(
                     response,
                     query: trimmed,
@@ -3341,6 +3501,30 @@ struct LivePlanningMapRoot: View {
                 SaveHaptics.select()
                 persistActiveUnifiedChatThread(turns: unifiedChatTurns, city: effectiveCity)
             } catch is CancellationError {
+                return
+            } catch SaveAIConsentError.consentRequired {
+                guard !Task.isCancelled, sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }
+                aiConsentStore.reloadFromStorage()
+                withAnimation(moseyGlassAnimation) {
+                    if unifiedChatTurns.last?.id == userTurn.id {
+                        unifiedChatTurns.removeLast()
+                    }
+                    if unifiedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        unifiedSearchQuery = trimmed
+                    }
+                    unifiedAIState = .idle
+                }
+                if !unifiedChatTurns.isEmpty {
+                    persistActiveUnifiedChatThread(turns: unifiedChatTurns, city: effectiveCity)
+                }
+                if !aiConsentStore.hasConsented {
+                    unifiedAIConsentGate.enqueue(
+                        rawQuery: trimmed,
+                        presenter: activeConsentPresenter,
+                        resetConversation: resetConversation,
+                        cityContext: cityContext
+                    )
+                }
                 return
             } catch {
                 guard !Task.isCancelled, sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }

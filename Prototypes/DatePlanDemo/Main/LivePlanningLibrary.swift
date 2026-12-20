@@ -695,11 +695,58 @@ struct LiveSavedRolodexView: View {
     }
 }
 
+/// Deterministic two-tap removal state machine for Saved gallery cards.
+struct LiveSavedGalleryRemovalState: Equatable {
+    enum TapOutcome: Equatable {
+        case ignore
+        case armed(UUID)
+        case beginRemoval(UUID)
+    }
+
+    private(set) var pendingID: UUID?
+    private(set) var removingID: UUID?
+    var removalFailed = false
+
+    func showsTrash(for id: UUID, isVisited: Bool) -> Bool {
+        !isVisited && pendingID == id
+    }
+
+    mutating func tapBadge(for id: UUID, isVisited: Bool) -> TapOutcome {
+        guard !isVisited, removingID == nil else { return .ignore }
+        guard pendingID == id else {
+            pendingID = id
+            return .armed(id)
+        }
+        removingID = id
+        return .beginRemoval(id)
+    }
+
+    mutating func beginDeletionRequest() {
+        pendingID = nil
+    }
+
+    mutating func finishDeletion(failed: Bool, isCancelled: Bool) {
+        removingID = nil
+        if failed && !isCancelled {
+            removalFailed = true
+        }
+    }
+
+    mutating func disarm() {
+        pendingID = nil
+    }
+
+    mutating func disarmIfMatching(_ id: UUID) {
+        if pendingID == id { pendingID = nil }
+    }
+}
+
 struct LivePlanningLibraryView: View {
     let places: [Place]
     let isLoading: Bool
     let onOpen: (Place) -> Void
     let onCapture: () -> Void
+    let onDeletePlace: ((Place) async throws -> Void)?
     let reviewCandidates: [PlaceReviewCandidate]
     let reviewBatchIDs: [UUID]?
     let onOpenReview: (UUID) -> Void
@@ -726,7 +773,11 @@ struct LivePlanningLibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var starterPreview: StarterBundle?
+    @State private var starterPreviewLanguage: AppLanguage?
     @State private var query = ""
+    @State private var removal = LiveSavedGalleryRemovalState()
     @State private var pendingBulkConfirmation: LiveReviewBulkConfirmation?
     @State private var activeBulkOperation: LiveReviewBulkOperationKind?
     @State private var bulkOperationTask: Task<Void, Never>?
@@ -735,7 +786,8 @@ struct LivePlanningLibraryView: View {
     @FocusState private var searchFocused: Bool
 
     init(places: [Place], isLoading: Bool, onOpen: @escaping (Place) -> Void,
-         onCapture: @escaping () -> Void, reviewCandidates: [PlaceReviewCandidate] = [],
+         onCapture: @escaping () -> Void, onDeletePlace: ((Place) async throws -> Void)? = nil,
+         reviewCandidates: [PlaceReviewCandidate] = [],
          reviewBatchIDs: [UUID]? = nil, onOpenReview: @escaping (UUID) -> Void = { _ in },
          onClearReviewBatch: @escaping () -> Void = {}, sharedQuery: Binding<String>? = nil,
          reviewOnly: Bool = false, isActive: Bool = true, isSearchBarVisible: Bool = true,
@@ -754,6 +806,7 @@ struct LivePlanningLibraryView: View {
         self.isLoading = isLoading
         self.onOpen = onOpen
         self.onCapture = onCapture
+        self.onDeletePlace = onDeletePlace
         self.reviewCandidates = reviewCandidates
         self.reviewBatchIDs = reviewBatchIDs
         self.onOpenReview = onOpenReview
@@ -868,8 +921,9 @@ struct LivePlanningLibraryView: View {
                         accessibilityText: copy("Loading saved places", "正在載入收藏", "正在加载收藏", "保存済みの場所を読み込み中", "저장한 장소 불러오는 중")
                     )
                 } else if collection.matches.isEmpty {
-                    emptyState.padding(.horizontal, 16)
-                    Spacer(minLength: 0)
+                    ScrollView {
+                        emptyState.padding(.horizontal, 16)
+                    }
                 } else {
                     switch activeViewMode {
                     case .gallery:
@@ -902,17 +956,26 @@ struct LivePlanningLibraryView: View {
         }
         .foregroundStyle(EditsPalette.ink)
         .onChange(of: isActive) { _, active in
-            if !active { searchFocused = false }
+            if !active {
+                searchFocused = false
+                removal.disarm()
+            }
         }
         .onChange(of: isSearchBarVisible) { _, visible in
             if visible && isActive { searchFocused = true }
             else if !visible { searchFocused = false }
         }
         .onDisappear {
+            removal.disarm()
             bulkOperationTask?.cancel()
             bulkOperationTask = nil
             activeBulkOperation = nil
         }
+        .alert(copy("Couldn’t remove this place right now. Please try again.",
+                    "暫時無法移除這個地點，請稍後再試。", "暂时无法移除该地点，请稍后再试。",
+                    "現在この場所を削除できませんでした。もう一度お試しください。",
+                    "지금은 이 장소를 삭제할 수 없어요. 다시 시도해 주세요."),
+               isPresented: $removal.removalFailed) {}
         .confirmationDialog(
             bulkDialogTitle,
             isPresented: Binding(
@@ -962,8 +1025,13 @@ struct LivePlanningLibraryView: View {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(collection.matches) { entry in
                     editsPhotoCard(entry)
+                        .scaleEffect(!reduceMotion && removal.removingID == entry.id ? 0.76 : 1)
+                        .opacity(removal.removingID == entry.id ? 0 : 1)
+                        .allowsHitTesting(removal.removingID != entry.id)
+                        .disabled(removal.removingID == entry.id)
                 }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: places.count)
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 120)
@@ -1035,6 +1103,7 @@ struct LivePlanningLibraryView: View {
     private func editsPhotoCard(_ entry: LiveLibraryCollection.Entry) -> some View {
         let title = entry.place.name.isEmpty ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소") : entry.place.name
         let isVisited = entry.place.status == .visited
+        let showTrash = removal.showsTrash(for: entry.id, isVisited: isVisited)
         let coverSource = LiveSavedPlaceCoverSource.resolve(entry.place)
         let sourceImageLabel: String? = if coverSource.isPostPreview {
             copy("Original post preview", "原文預覽圖片", "原帖预览图片", "元投稿のプレビュー画像", "원본 게시물 미리보기")
@@ -1057,6 +1126,7 @@ struct LivePlanningLibraryView: View {
         ))
         return Button {
             SaveHaptics.tap()
+            removal.disarm()
             onOpen(entry.place)
         } label: {
             Color.clear
@@ -1086,15 +1156,6 @@ struct LivePlanningLibraryView: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .overlay(alignment: .topTrailing) {
-                    Image(systemName: isVisited ? "checkmark.circle.fill" : "bookmark.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 24, height: 24)
-                        .background(.black.opacity(0.42), in: Circle())
-                        .padding(8)
-                        .accessibilityHidden(true)
-                }
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
@@ -1119,6 +1180,65 @@ struct LivePlanningLibraryView: View {
         .savvyPressFeedback()
         .accessibilityLabel(accessibilitySummary)
         .accessibilityIdentifier("live.library.place.\(entry.id.uuidString)")
+        .overlay(alignment: .topTrailing) {
+            let symbol = isVisited ? "checkmark.circle.fill" : (showTrash ? "trash.fill" : "bookmark.fill")
+            let badge = Image(systemName: symbol)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(width: 24, height: 24)
+                .background(showTrash ? Color.red : .black.opacity(0.42), in: Circle())
+                .scaleEffect(showTrash && !reduceMotion ? 1.16 : 1)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: showTrash)
+                .padding(8)
+            if !isVisited, let onDeletePlace {
+                Button {
+                    var next = removal
+                    switch next.tapBadge(for: entry.id, isVisited: isVisited) {
+                    case .ignore:
+                        return
+                    case .armed:
+                        SaveHaptics.tap()
+                        removal = next
+                    case .beginRemoval:
+                        // Finish the exit before the optimistic delete removes this grid cell.
+                        withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+                            removal = next
+                        } completion: {
+                            removal.beginDeletionRequest()
+                            Task {
+                                var failed = false
+                                var cancelled = false
+                                do {
+                                    try await onDeletePlace(entry.place)
+                                } catch is CancellationError {
+                                    cancelled = true
+                                } catch {
+                                    failed = true
+                                }
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                    removal.finishDeletion(failed: failed, isCancelled: cancelled)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    badge.frame(width: 44, height: 44, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                }
+                .savvyPressFeedback()
+                .disabled(removal.removingID != nil)
+                .accessibilityLabel((showTrash
+                    ? copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소")
+                    : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시")) + ", " + title)
+                .accessibilityIdentifier("live.library.\(showTrash ? "trash" : "bookmark").\(entry.id.uuidString)")
+                .onDisappear {
+                    removal.disarmIfMatching(entry.id)
+                }
+            } else {
+                badge.accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
     }
 
     private func reviewSection(_ projection: LiveLibraryReviewProjection) -> some View {
@@ -1536,19 +1656,48 @@ struct LivePlanningLibraryView: View {
     private var emptyState: some View {
         if places.isEmpty {
             LiveStarterEmptyStateCard(
-                title: copy("Save the link. Stamp the map.", "存下連結，蓋上你的地圖章。", "存下链接，盖上你的地图章。", "リンクを保存して、地図にスタンプを。", "링크를 저장하고, 지도에 스탬프를."),
-                subtitle: copy(
-                    "Paste a social post or Google Maps link to extract places, or get a starter bundle for where you are.",
-                    "貼上社群貼文或 Google Maps 連結快速存店，或依目前所在城市領取在地精選新手包，立即體驗地圖。",
-                    "粘贴社交帖子或 Google Maps 链接快速存店，或按当前所在城市领取本地精选新手包，立即体验地图。",
-                    "SNS投稿や Google Maps のリンクを貼り付けて場所を抽出するか、現在地のスターターパックで今すぐマップを体験しましょう。",
-                    "SNS 게시물이나 Google Maps 링크를 붙여넣어 장소를 저장하거나, 현재 도시의 스타터 팩으로 지도를 바로 시작해 보세요."
+                title: starterPreview.map { bundle in
+                    copy("Picks for \(bundle.cityLabel)", "\(bundle.cityLabel)精選", "\(bundle.cityLabel)精选", "\(bundle.cityLabel)のおすすめ", "\(bundle.cityLabel) 추천")
+                } ?? copy("Find spots in your city", "探索你所在的城市", "探索你所在的城市", "今いる街を探索", "내 도시 둘러보기"),
+                subtitle: starterPreview.map { $0.places.prefix(3).map(\.name).joined(separator: " · ") } ?? copy(
+                    "Use your location or choose a city. Pick which places to save.",
+                    "使用目前位置，或自己選城市。挑喜歡的地點加入收藏。",
+                    "使用当前位置，或自己选城市。挑喜欢的地点加入收藏。",
+                    "現在地を使うか、都市を選んで、気になる場所を保存できます。",
+                    "현재 위치를 사용하거나 도시를 선택하고 마음에 드는 장소를 저장하세요."
                 ),
                 onCapture: onCapture,
                 onImportStarterPack: onImportStarterPack,
                 isImportingStarterPack: isImportingStarterPack
             )
             .accessibilityIdentifier("live.library.emptyStarter")
+            .task(id: isActive && scenePhase == .active ? language.language : nil) {
+                guard isActive, scenePhase == .active, onImportStarterPack != nil else { return }
+                let appLanguage = language.language
+                if starterPreviewLanguage != appLanguage {
+                    starterPreview = nil
+                    starterPreviewLanguage = nil
+                }
+                let locator = StarterBundleCityLocator()
+                guard locator.isAuthorized else {
+                    starterPreview = nil
+                    starterPreviewLanguage = nil
+                    return
+                }
+                guard case .success(let city) = await locator.resolveCurrentCity(language: appLanguage),
+                      !Task.isCancelled else { return }
+                await CanonicalSocialConsensusStore.shared.waitForBundledSnapshot()
+                guard !Task.isCancelled else { return }
+                guard locator.isAuthorized else {
+                    starterPreview = nil
+                    starterPreviewLanguage = nil
+                    return
+                }
+                starterPreview = SavvyStarterBundleService.shared.preview(
+                    for: city, cities: StarterBundleCityPreset.defaults, language: appLanguage
+                )
+                starterPreviewLanguage = appLanguage
+            }
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: "magnifyingglass")
@@ -2514,92 +2663,6 @@ enum LiveCityTripShareBuilder {
     }
 }
 
-/// Curated 6-spot Taipei & Shanghai starter pack explicitly imported on user tap when 0 places exist.
-enum LiveStarterPackCatalog {
-    struct Entry: Identifiable, Equatable {
-        let id: String
-        let name: String
-        let address: String
-        let latitude: Double
-        let longitude: Double
-        let category: PlaceCategory
-        let city: LiveCityFilter
-    }
-
-    static let entries: [Entry] = [
-        Entry(
-            id: "starter-taipei-simple-kaffa",
-            name: "Simple Kaffa 興波咖啡",
-            address: "100台北市中正區忠孝東路二段27號",
-            latitude: 25.0439,
-            longitude: 121.5296,
-            category: .cafe,
-            city: .taipei
-        ),
-        Entry(
-            id: "starter-taipei-din-tai-fung",
-            name: "鼎泰豐 新生店",
-            address: "100台北市中正區信義路二段277號",
-            latitude: 25.0337,
-            longitude: 121.5326,
-            category: .food,
-            city: .taipei
-        ),
-        Entry(
-            id: "starter-taipei-huashan-1914",
-            name: "華山1914文化創意產業園區",
-            address: "100台北市中正區八德路一段1號",
-            latitude: 25.0441,
-            longitude: 121.5293,
-            category: .attraction,
-            city: .taipei
-        ),
-        Entry(
-            id: "starter-shanghai-peets-donghu",
-            name: "Peet's Coffee 東湖路店",
-            address: "上海市徐匯區東湖路9號",
-            latitude: 31.2165,
-            longitude: 121.4545,
-            category: .cafe,
-            city: .shanghai
-        ),
-        Entry(
-            id: "starter-shanghai-wukang-mansion",
-            name: "武康大樓 Wukang Mansion",
-            address: "上海市徐匯區淮海中路1850號",
-            latitude: 31.2054,
-            longitude: 121.4366,
-            category: .attraction,
-            city: .shanghai
-        ),
-        Entry(
-            id: "starter-shanghai-renheguan",
-            name: "人和館 靜安寺店",
-            address: "上海市靜安區愚園路142號",
-            latitude: 31.2238,
-            longitude: 121.4459,
-            category: .food,
-            city: .shanghai
-        ),
-    ]
-
-    static var candidates: [SaveMapCandidate] {
-        entries.map { entry in
-            SaveMapCandidate(
-                id: entry.id,
-                title: entry.name,
-                subtitle: entry.address,
-                latitude: entry.latitude,
-                longitude: entry.longitude,
-                category: entry.category,
-                sourceURL: nil,
-                sourcePlatform: .other,
-                evidence: ["Starter pack curated spot"]
-            )
-        }
-    }
-}
-
 /// Crisp Edits monochrome 0-place onboarding empty state with link-paste and starter-pack CTAs.
 @MainActor
 struct LiveStarterEmptyStateCard: View {
@@ -2652,6 +2715,35 @@ struct LiveStarterEmptyStateCard: View {
             }
 
             VStack(spacing: 10) {
+                if let onImportStarterPack {
+                    Button {
+                        SaveHaptics.tap()
+                        onImportStarterPack()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isImportingStarterPack {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "location.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            Text(isImportingStarterPack
+                                 ? copy("Adding starter spots…", "正在加入精選地點…", "正在添加精选地点…", "おすすめスポットを追加中…", "추천 장소 추가 중…")
+                                 : copy("Get a starter bundle near you", "領取所在城市精選新手包", "领取所在城市精选新手包", "現在地のスターターパックを受け取る", "내 도시 스타터 팩 받기"))
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .padding(.horizontal, 14)
+                        .foregroundStyle(Color.white)
+                        .background(EditsPalette.ink, in: Capsule())
+                    }
+                    .savvyPressFeedback(prominent: true)
+                    .disabled(isImportingStarterPack)
+                    .accessibilityIdentifier("live.empty.importStarterPack")
+                }
+
                 Button {
                     SaveHaptics.tap()
                     onCapture()
@@ -2665,41 +2757,12 @@ struct LiveStarterEmptyStateCard: View {
                     .minimumScaleFactor(0.82)
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .padding(.horizontal, 16)
-                    .foregroundStyle(Color.white)
-                    .background(EditsPalette.ink, in: Capsule())
+                    .foregroundStyle(EditsPalette.ink)
+                    .background(EditsPalette.canvas, in: Capsule())
+                    .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 1))
                 }
-                .savvyPressFeedback(prominent: true)
+                .savvyPressFeedback()
                 .accessibilityIdentifier("live.empty.pasteLink")
-
-                if let onImportStarterPack {
-                    Button {
-                        SaveHaptics.tap()
-                        onImportStarterPack()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isImportingStarterPack {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(EditsPalette.ink)
-                            } else {
-                                Image(systemName: "location.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            Text(isImportingStarterPack
-                                 ? copy("Adding starter spots…", "正在加入精選地點…", "正在添加精选地点…", "おすすめスポットを追加中…", "추천 장소 추가 중…")
-                                 : copy("Get a starter bundle near you", "領取所在城市精選新手包", "领取所在城市精选新手包", "現在地のスターターパックを受け取る", "내 도시 스타터 팩 받기"))
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .padding(.horizontal, 14)
-                        .foregroundStyle(EditsPalette.ink)
-                        .background(EditsPalette.canvas, in: Capsule())
-                        .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 1))
-                    }
-                    .savvyPressFeedback()
-                    .disabled(isImportingStarterPack)
-                    .accessibilityIdentifier("live.empty.importStarterPack")
-                }
             }
         }
         .padding(22)
@@ -2727,6 +2790,7 @@ struct LiveStarterBundleSheet: View {
     @State private var selectedFocus: StarterBundleFocus = .all
     @State private var activeCityTarget: (city: String, displayCityLabel: String?, latitude: Double?, longitude: Double?)?
     @State private var isResolvingCityTarget = false
+    @FocusState private var isEditingCity: Bool
     @State private var cityQuery = ""
     @State private var bundle: StarterBundle?
     @State private var selectedIDs: Set<String> = []
@@ -2802,20 +2866,15 @@ struct LiveStarterBundleSheet: View {
                     .foregroundStyle(EditsPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    if locationMode.emphasizesCoveredCities {
-                        locationGuidanceCard
-                        citySearchBar
-                        coveredCitiesSection
-                        locateButton
-                    } else {
-                        locateButton
-                        citySearchBar
-                        coveredCitiesSection
-                    }
+                    if locationMode.emphasizesCoveredCities { locationGuidanceCard }
+                    if locationMode != .permissionDenied { locateButton }
+                    citySearchBar
 
                     focusPicker
 
-                    if isLoading {
+                    if isEditingCity {
+                        coveredCitiesSection
+                    } else if isLoading {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .controlSize(.small)
@@ -2834,13 +2893,16 @@ struct LiveStarterBundleSheet: View {
                     } else if let bundle {
                         resultsSection(bundle)
                     }
+                    if !isEditingCity && !isLoading && (bundle == nil || bundle?.places.isEmpty == true || trimmedCityQuery.isEmpty) {
+                        coveredCitiesSection
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            if let bundle, !bundle.places.isEmpty {
+            if !isEditingCity, !isLoading, let bundle, !bundle.places.isEmpty {
                 confirmDock
             }
         }
@@ -2850,25 +2912,12 @@ struct LiveStarterBundleSheet: View {
         .task {
             await consensusStore.waitForBundledSnapshot()
             refreshCoveredCities()
-            let initialMode = locator.locationMode()
-            locationMode = initialMode
-            if locator.isAuthorized, bundle == nil, !isLoading {
+            guard !Task.isCancelled, loadGeneration == 0, trimmedCityQuery.isEmpty else { return }
+            locationMode = locator.locationMode()
+            // This sheet only opens on a user tap. Empty Saved never prompts for permission.
+            if locationMode == .ready {
                 startLoadForCurrentLocation()
-            } else if bundle == nil, !isLoading,
-                      let defaultPreset = StarterBundleCityPreset.defaultRegionPreset(
-                        in: coveredCities,
-                        language: language.language
-                      ) {
-                // Preview-only smart regional default so new users see curated spots immediately.
-                // Never auto-saves; explicit confirmation tap is still required.
-                selectedCityID = defaultPreset.id
-                startLoadBundle(
-                    city: defaultPreset.queryCity,
-                    displayCityLabel: defaultPreset.label(language: language.language),
-                    latitude: defaultPreset.latitude,
-                    longitude: defaultPreset.longitude
-                )
-            } else if initialMode.emphasizesCoveredCities {
+            } else {
                 isCoveredCitiesExpanded = true
             }
         }
@@ -3007,6 +3056,7 @@ struct LiveStarterBundleSheet: View {
             .onSubmit {
                 startLoadForSearchedCity()
             }
+            .focused($isEditingCity)
             .accessibilityIdentifier("live.starterBundle.cityField")
 
             if !trimmedCityQuery.isEmpty {
@@ -3298,6 +3348,7 @@ struct LiveStarterBundleSheet: View {
 
     private func selectCoveredCity(_ preset: StarterBundleCityPreset) {
         SaveHaptics.select()
+        isEditingCity = false
         selectedCityID = preset.id
         cityQuery = ""
         isCoveredCitiesExpanded = false
@@ -3511,24 +3562,33 @@ struct LiveStarterBundleSheet: View {
     }
 
     private func startLoadForCurrentLocation() {
+        isEditingCity = false
         let generation = beginLoadGeneration(resolvingCityTarget: true)
         loadTask = Task {
-            let resolved = await locator.resolveCurrentCity()
+            let resolved = await locator.resolveCurrentCity(language: language.language)
             guard !Task.isCancelled, loadGeneration == generation else { return }
             isResolvingCityTarget = false
             switch resolved {
             case .success(let city):
                 locationMode = .ready
-                selectedCityID = StarterBundleCityPreset.exactCoveredCityMatch(
-                    for: city.cityLabel,
-                    in: coveredCities
-                )?.id
-                cityQuery = city.cityLabel
+                let preset = StarterBundleCityPreset.localPreset(for: city, in: coveredCities)
+                selectedCityID = preset?.id
+                let label = preset?.label(language: language.language) ?? (city.cityLabel.isEmpty
+                    ? copy("Nearby", "附近", "附近", "近く", "주변") : city.cityLabel)
+                let query = preset?.queryCity ?? city.cityLabel
+                if !isEditingCity { cityQuery = label }
                 isCoveredCitiesExpanded = false
+                if let preview = SavvyStarterBundleService.shared.preview(
+                    for: city, cities: coveredCities, language: language.language, focus: selectedFocus
+                ) {
+                    activeCityTarget = (query, label, city.latitude, city.longitude)
+                    display(preview)
+                    return
+                }
                 await finishLoadBundle(
                     generation: generation,
-                    city: city.cityLabel,
-                    displayCityLabel: nil,
+                    city: query,
+                    displayCityLabel: label,
                     latitude: city.latitude,
                     longitude: city.longitude
                 )
@@ -3554,6 +3614,7 @@ struct LiveStarterBundleSheet: View {
     }
 
     private func startLoadForSearchedCity() {
+        isEditingCity = false
         let trimmed = trimmedCityQuery
         guard !trimmed.isEmpty else { return }
 
@@ -3566,7 +3627,7 @@ struct LiveStarterBundleSheet: View {
         isCoveredCitiesExpanded = false
         let generation = beginLoadGeneration(resolvingCityTarget: true)
         loadTask = Task {
-            let resolved = await locator.resolveCityQuery(trimmed)
+            let resolved = await locator.resolveCityQuery(trimmed, language: language.language)
             guard !Task.isCancelled, loadGeneration == generation else { return }
             isResolvingCityTarget = false
             switch resolved {
@@ -3632,6 +3693,10 @@ struct LiveStarterBundleSheet: View {
             focus: resolvedFocus
         )
         guard !Task.isCancelled, loadGeneration == generation else { return }
+        display(result)
+    }
+
+    private func display(_ result: StarterBundle) {
         bundle = result
         selectedIDs = Set(result.places.map(\.id))
         isLoading = false
@@ -5289,6 +5354,11 @@ struct LiveAssistantSubmission: Equatable {
     }
 
     @MainActor
+    func shouldPromptForNearby(emptyLibrary: Bool) -> Bool {
+        emptyLibrary && asksNearby && !LocationService.shared.isAuthorizationDenied
+    }
+
+    @MainActor
     static func prepare(_ request: SaveAssistantQueryRequest, shareLocation: Bool) async throws -> SaveAssistantQueryRequest {
         try Task.checkCancellation()
         guard shareLocation, request.places.isEmpty, SaveAIConsentStore.shared.hasConsented else { return request }
@@ -5309,61 +5379,47 @@ private extension Character {
     }
 }
 
-/// Present on the active sheet, including first use when the AI drawer is already presented.
-struct LiveAssistantPermissions: ViewModifier {
+/// One-shot opt-in alert for sharing an approximate location when an empty library asks "near me".
+/// Runs strictly after AI consent is already granted (never stacks a nested consent sheet).
+struct LiveAssistantNearbyPrompt: ViewModifier {
     @Binding var pending: LiveAssistantSubmission?
-    let emptyLibrary: Bool
     let send: (LiveAssistantSubmission, Bool) -> Void
     @Environment(\.appLanguageSettings) private var language
-    @State private var showConsent = false
-    @State private var showLocation = false
 
-    private func proceed() {
-        guard let pending, SaveAIConsentStore.shared.hasConsented else {
-            self.pending = nil
-            return
-        }
-        if emptyLibrary && pending.asksNearby && !LocationService.shared.isAuthorizationDenied {
-            showLocation = true
-        } else {
-            self.pending = nil
-            send(pending, false)
-        }
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { pending != nil },
+            set: { presented in
+                if !presented { pending = nil }
+            }
+        )
     }
 
     func body(content: Content) -> some View {
         let lang = language.language
         content
-            .onChange(of: pending) { _, next in
-                guard next != nil else { return }
-                if SaveAIConsentStore.shared.hasConsented { proceed() }
-                else { showConsent = true }
-            }
-            .sheet(isPresented: $showConsent, onDismiss: proceed) {
-                SaveAIConsentSheet(onAgree: { showConsent = false }, onDecline: {
-                    pending = nil
-                    showConsent = false
-                })
-                .environment(\.appLanguageSettings, language)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
             .alert(lang.localized(
                 english: "Share your approximate location with Google Gemini for this search?",
                 traditionalChinese: "這次搜尋要與 Google Gemini 分享你的概略位置嗎？",
                 simplifiedChinese: "本次搜索要与 Google Gemini 分享你的大致位置吗？",
                 japanese: "今回の検索で Google Gemini におおよその位置を共有しますか？",
                 korean: "이번 검색에 Google Gemini와 대략적인 위치를 공유할까요?"
-            ), isPresented: $showLocation) {
+            ), isPresented: isPresented) {
                 Button(lang.localized(english: "Share once", traditionalChinese: "分享一次", simplifiedChinese: "分享一次", japanese: "今回だけ共有", korean: "한 번만 공유")) {
-                    if let pending { send(pending, true) }
+                    guard let submission = pending else { return }
                     pending = nil
+                    guard SaveAIConsentStore.shared.hasConsented else { return }
+                    send(submission, true)
                 }
                 Button(lang.localized(english: "Search without location", traditionalChinese: "不分享，繼續搜尋", simplifiedChinese: "不分享，继续搜索", japanese: "共有せず検索", korean: "공유 없이 검색")) {
-                    if let pending { send(pending, false) }
+                    guard let submission = pending else { return }
+                    pending = nil
+                    guard SaveAIConsentStore.shared.hasConsented else { return }
+                    send(submission, false)
+                }
+                Button(lang.localized(english: "Cancel", traditionalChinese: "取消", simplifiedChinese: "取消", japanese: "キャンセル", korean: "취소"), role: .cancel) {
                     pending = nil
                 }
-                Button(lang.localized(english: "Cancel", traditionalChinese: "取消", simplifiedChinese: "取消", japanese: "キャンセル", korean: "취소"), role: .cancel) { pending = nil }
             }
     }
 }
@@ -5990,7 +6046,10 @@ struct LiveGroundedAssistantSheet: View {
     @State private var inFlightTask: Task<Void, Never>?
     @State private var copiedTaxiAddress = false
     @State private var copyFeedbackTask: Task<Void, Never>?
-    @State private var pendingSubmission: LiveAssistantSubmission?
+    @State private var aiConsentStore = SaveAIConsentStore.shared
+    @State private var showAIConsentSheet = false
+    @State private var pendingConsentedQuery: String?
+    @State private var pendingNearbySubmission: LiveAssistantSubmission?
     @FocusState private var inputFocused: Bool
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.openURL) private var openURL
@@ -6175,18 +6234,48 @@ struct LiveGroundedAssistantSheet: View {
             }
         }
         .tint(EditsPalette.ink).foregroundStyle(EditsPalette.ink)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .replacingWithAIConsent(when: showAIConsentSheet) {
+            SaveAIConsentSheet(
+                consentStore: aiConsentStore,
+                onAgree: {
+                    guard showAIConsentSheet else { return }
+                    let pending = pendingConsentedQuery
+                    pendingConsentedQuery = nil
+                    showAIConsentSheet = false
+                    if let pending {
+                        submitQuery(pending)
+                    }
+                },
+                onDecline: {
+                    pendingConsentedQuery = nil
+                    showAIConsentSheet = false
+                }
+            )
+            .environment(\.appLanguageSettings, language)
+        }
         .onChange(of: prompt) { _, newValue in
             let nextTrimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if nextTrimmed != activeQueryText {
                 cancelPendingQuery()
             }
         }
+        .onChange(of: aiConsentStore.hasConsented) { _, consented in
+            if !consented {
+                pendingNearbySubmission = nil
+                cancelPendingQuery()
+            }
+        }
         .onDisappear {
+            pendingConsentedQuery = nil
+            showAIConsentSheet = false
+            pendingNearbySubmission = nil
             cancelPendingQuery()
             copyFeedbackTask?.cancel()
             copyFeedbackTask = nil
         }
-        .modifier(LiveAssistantPermissions(pending: $pendingSubmission, emptyLibrary: places.isEmpty) { submission, share in
+        .modifier(LiveAssistantNearbyPrompt(pending: $pendingNearbySubmission) { submission, share in
             runQuery(submission.query, shareLocation: share)
         })
         .accessibilityElement(children: .contain).accessibilityIdentifier("live.ai.sheet")
@@ -6264,10 +6353,21 @@ struct LiveGroundedAssistantSheet: View {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         inputFocused = false
-        pendingSubmission = LiveAssistantSubmission(query: trimmed)
+        guard aiConsentStore.hasConsented else {
+            pendingConsentedQuery = trimmed
+            showAIConsentSheet = true
+            return
+        }
+        let submission = LiveAssistantSubmission(query: trimmed)
+        if submission.shouldPromptForNearby(emptyLibrary: places.isEmpty) {
+            pendingNearbySubmission = submission
+        } else {
+            runQuery(trimmed, shareLocation: false)
+        }
     }
 
     private func runQuery(_ trimmed: String, shareLocation: Bool) {
+        guard aiConsentStore.hasConsented else { return }
         inFlightTask?.cancel()
         queryRevision &+= 1
         let ticket = queryRevision
@@ -6306,6 +6406,7 @@ struct LiveGroundedAssistantSheet: View {
     }
 
     private func cancelPendingQuery() {
+        pendingNearbySubmission = nil
         inFlightTask?.cancel()
         inFlightTask = nil
         queryRevision &+= 1

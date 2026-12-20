@@ -1605,6 +1605,22 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
         additionalHeaders: [String: String] = [:],
         accountDeletionSession: (generation: Int, owner: String)? = nil
     ) async throws -> Data {
+#if DEBUG && targetEnvironment(simulator) && SAVVY_MAIN_APP
+        // Echo the serialized request only in the isolated, offline first-use UI test.
+        if path == "/v0/assistant/query",
+           self === SupabaseService.shared,
+           SaveAIConsentStore.usesIsolatedUITestConsent,
+           aiConsentCheck() {
+            guard method == "POST", let body else { throw SupabaseError.notConfigured }
+            let query = try JSONDecoder().decode(SaveAssistantQueryRequest.self, from: body).query
+            let defaults = ReviewDemoStorage.defaults
+            let count = defaults.integer(forKey: "assistantRequestCount") + 1
+            defaults.set(count, forKey: "assistantRequestCount")
+            return try Self.jsonBody([
+                "answer": "Offline request \(count): \(query)", "matchedPlaceIds": [String](), "mode": "fallback"
+            ])
+        }
+#endif
         let (data, _) = try await requestWithResponse(
             path: path,
             method: method,

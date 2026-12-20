@@ -473,6 +473,7 @@ struct LiveInteractiveMapSurface: View {
                 routes: routes,
                 activePinID: activePinID,
                 isInteractive: isInteractive,
+                isCurrentMap: sessionIsCurrent && scenePhase == .active,
                 reduceMotion: reduceMotion,
                 featureDeselectSerial: featureDeselectSerial,
                 onSelectPin: { pin in
@@ -3302,6 +3303,8 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
     var routes: [MKRoute]
     var activePinID: String?
     var isInteractive: Bool
+    var isCurrentMap = false
+    @ObservedObject private var locationService = LocationService.shared
     var reduceMotion: Bool
     var featureDeselectSerial: Int
     var onSelectPin: (LiveMapPlace) -> Void
@@ -3356,9 +3359,23 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
         return mapView
     }
 
+    static func shouldShowUserLocation(
+        authorization: CLAuthorizationStatus, isCurrentMap: Bool, isInteractive: Bool
+    ) -> Bool {
+        isCurrentMap && isInteractive &&
+            (authorization == .authorizedWhenInUse || authorization == .authorizedAlways)
+    }
+
     func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.performSwiftUIUpdate {
             context.coordinator.parent = self
+            // The arrow moves the camera once. MapKit owns the blue dot without locking the camera.
+            let showLocation = Self.shouldShowUserLocation(
+                authorization: locationService.mapAuthorization, isCurrentMap: isCurrentMap, isInteractive: isInteractive
+            )
+            if mapView.showsUserLocation != showLocation {
+                mapView.showsUserLocation = showLocation
+            }
             context.coordinator.applyCameraIfNeeded(on: mapView)
             context.coordinator.applyFeatureDeselectIfNeeded(on: mapView)
             context.coordinator.applyOverlaysIfNeeded(on: mapView)
@@ -3369,6 +3386,7 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
     static func dismantleUIView(_ mapView: MKMapView, coordinator: Coordinator) {
         coordinator.cancelDeferredCallbacks()
         mapView.delegate = nil
+        mapView.showsUserLocation = false
         coordinator.mapView = nil
     }
 
@@ -3385,7 +3403,7 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
             guard recognizer.state == .ended, parent.isInteractive, let mapView, !parent.spiderfySpokes.isEmpty else { return }
             let pt = recognizer.location(in: mapView)
             // Ignore taps that land inside an annotation view (those route through didSelect).
-            for ann in mapView.annotations {
+            for ann in mapView.annotations where !(ann is MKUserLocation) {
                 if let view = mapView.view(for: ann),
                    view.convert(view.bounds, to: mapView).insetBy(dx: -6, dy: -6).contains(pt) {
                     return

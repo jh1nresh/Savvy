@@ -34,6 +34,8 @@
     <dict>
         <key>NSExtensionAttributes</key>
         <dict>
+            <key>NSExtensionShareWantsFullScreenPresentation</key>
+            <true/>
             <key>NSExtensionActivationRule</key>
             <dict>
                 <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>

@@ -37,6 +37,7 @@ export type AssistantQueryRequest = {
   places: AssistantPlaceInput[];
   history?: AssistantHistoryTurn[];
   supportsGroundingSources?: boolean;
+  nearby?: AssistantLatLng;
 };
 
 export type AssistantTaxiCard = {
@@ -267,12 +268,31 @@ export function normalizeAssistantQueryRequest(raw: unknown): AssistantQueryRequ
     supportsGroundingSources = body.supportsGroundingSources;
   }
 
+  let nearby: AssistantLatLng | undefined;
+  if (supportsGroundingSources && places.length === 0 && body.nearby != null) {
+    if (typeof body.nearby !== "object" || Array.isArray(body.nearby)) {
+      throw new AssistantQueryInputError("Invalid nearby location");
+    }
+    const { latitude, longitude } = body.nearby as Record<string, unknown>;
+    if (typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90
+      || typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180) {
+      throw new AssistantQueryInputError("Invalid nearby location");
+    }
+    const roundedLat = Math.round(latitude * 100) / 100 || 0;
+    const roundedLng = Math.round(longitude * 100) / 100 || 0;
+    if (roundedLat === 0 && roundedLng === 0) {
+      throw new AssistantQueryInputError("Invalid nearby location");
+    }
+    nearby = { latitude: roundedLat, longitude: roundedLng };
+  }
+
   return {
     query,
     locale,
     ...(city ? { city } : {}),
     places,
     ...(history ? { history } : {}),
+    ...(nearby ? { nearby } : {}),
     ...(supportsGroundingSources ? { supportsGroundingSources: true } : {}),
   };
 }
@@ -420,6 +440,14 @@ export function buildFallbackAssistantResponse(
   const visitedOnly = !unvisitedOnly && wantsVisitedOnly(request.query);
 
   if (request.places.length === 0) {
+    if (request.supportsGroundingSources && !detectedUrl) {
+      return {
+        answer: request.locale === "en"
+          ? "I couldn’t verify nearby places on Google Maps. Try a city, neighborhood or landmark, or try again later."
+          : "目前無法從 Google 地圖確認附近的地點。請告訴我城市、街區或地標，或稍後再試。",
+        matchedPlaceIds: [], detectedUrl: null, taxiCard: null, mode: "fallback",
+      };
+    }
     const answer = request.locale === "en"
       ? (detectedUrl
         ? "I spotted a link in your message, and you don't have any saved places yet. Tap Save Link to extract and add it."
@@ -690,6 +718,10 @@ export function resolveAssistantGroundingConfig(
     };
   }
 
+  if (request.nearby && request.places.length === 0) {
+    return { enableGoogleMaps: true, latLng: request.nearby };
+  }
+
   if (request.city) {
     const cityAnchor = findAnyCityAnchor(request.city);
     const cityLower = request.city.toLowerCase();
@@ -885,6 +917,10 @@ export function buildGeminiAssistantPayload(
     ? [
         "You are Savvy AI, a travel-list assistant combining the user's saved_places vault with live Google Maps grounding.",
         "GROUNDING RULES:",
+        ...(request.places.length === 0 ? [
+          "Discover restaurants and places directly with Google Maps. Only recommend venues supported by Maps results. Never require prior saves. Return matchedPlaceIds: [] and taxiCard: null.",
+          "Use the area named in the question first, then the supplied Maps location, activeCity or user-provided area in history. If no area is known, ask which city or neighborhood to search. Never guess the user's location.",
+        ] : []),
         "1. Prioritize relevant venues from saved_places first and reference them in matchedPlaceIds using ONLY exact `id` values from saved_places.",
         "2. Use Google Maps grounding to enrich saved places with live opening hours, review highlights, standout dishes, and relevant nearby recommendations when helpful.",
         "3. NEVER invent fake IDs in matchedPlaceIds or taxiCard.placeId; every ID in matchedPlaceIds and taxiCard MUST exist in saved_places.",
@@ -1322,7 +1358,8 @@ export async function executeAssistantQuery(
 
   const env = options.env ?? process.env;
   const apiKey = resolveAssistantGeminiApiKey(env);
-  if (!apiKey || request.places.length === 0) {
+  const discovery = request.places.length === 0;
+  if (!apiKey || (discovery && (!request.supportsGroundingSources || extractDetectedUrl(request.query)))) {
     if (!apiKey && request.places.length > 0) {
       console.warn("[assistant] gemini_api_key_missing");
     }
@@ -1490,7 +1527,7 @@ export async function executeAssistantQuery(
   // Resilient no-tools retry: if Google Maps grounding failed across the candidate chain, retry once
   // without `tools` on the earliest viable model that rejected grounding (preferring 400/403/422 over 404).
   const noToolsRetryModel = groundingFallbackModel ?? groundingFallback404Model;
-  if (upstream && !upstream.ok && initialGrounding.enableGoogleMaps && noToolsRetryModel) {
+  if (!discovery && upstream && !upstream.ok && initialGrounding.enableGoogleMaps && noToolsRetryModel) {
     const remainingBeforeRetry = deadlineMs - Date.now();
     if (remainingBeforeRetry >= 500) {
       selectedModel = noToolsRetryModel;
@@ -1612,7 +1649,7 @@ export async function executeAssistantQuery(
   }
 
   const sanitized = sanitizeAssistantModelOutput(parsed, request, selectedModel, groundingPlaces);
-  if (!sanitized) {
+  if (!sanitized || (discovery && !sanitized.groundingPlaces?.length)) {
     console.warn("[assistant] gemini_invalid_response", {
       model: selectedModel,
       status: upstream.status,

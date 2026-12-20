@@ -14,7 +14,7 @@ test("live repo passes default ratchet mode with zero errors", () => {
   const report = checker.runAllContractChecks({ failOnDrift: false });
   assert.equal(report.ok, true, JSON.stringify(report.results.filter((r: { errors: string[] }) => r.errors.length > 0), null, 2));
   assert.equal(report.totalErrors, 0);
-  assert.equal(report.results.length, 8);
+  assert.equal(report.results.length, 9);
 
   // Verify every parser extracted non-empty real symbols from live repo.
   const byId = Object.fromEntries(report.results.map((r: { id: string }) => [r.id, r]));
@@ -33,6 +33,11 @@ test("live repo passes default ratchet mode with zero errors", () => {
   assert.ok(byId.no_lifecycle_pasteboard_read.summary.scannedFiles >= 50);
   assert.ok(byId.no_hardcoded_secret_literals.summary.scannedFiles >= 100);
   assert.equal(byId.bounded_google_places_enrichment.errors.length, 0);
+  assert.equal(byId.assistant_query_wire_parity.errors.length, 0);
+  assert.equal(
+    byId.assistant_query_wire_parity.summary.tsRequestCount,
+    byId.assistant_query_wire_parity.summary.swiftRequestCount,
+  );
   assert.equal(byId.bounded_google_places_enrichment.summary.hasMemoryMetaEnrichedAt, true);
   assert.equal(byId.bounded_google_places_enrichment.summary.hasNeedsEnrichmentCooldown, true);
   assert.equal(byId.bounded_google_places_enrichment.summary.hasActorSessionCache, true);
@@ -403,6 +408,44 @@ test("checkBoundedGooglePlacesEnrichment enforces enrichedAt cooldown and blocks
   assert.ok(regressed.errors.some((e: string) => /PlaceEnrichmentSessionCache/.test(e)));
 });
 
+test("checkAssistantQueryContractParity catches AssistantQueryRequest and Nearby field drift", () => {
+  const tsOk = `
+    export type AssistantLatLng = {
+      latitude: number;
+      longitude: number;
+    };
+    export type AssistantQueryRequest = {
+      query: string;
+      locale: string;
+      places: unknown[];
+      nearby?: AssistantLatLng;
+    };
+  `;
+  const swiftOk = `
+    struct SaveAssistantQueryRequest: Codable {
+      struct Nearby: Codable {
+        let latitude: Double
+        let longitude: Double
+      }
+      var nearby: Nearby?
+      let query: String
+      let locale: String
+      let places: [String]
+    }
+  `;
+  assert.deepEqual(
+    checker.checkAssistantQueryContractParity({ assistantQueryTs: tsOk, supabaseSwift: swiftOk }).errors,
+    [],
+  );
+
+  const missingNearby = checker.checkAssistantQueryContractParity({
+    assistantQueryTs: tsOk,
+    supabaseSwift: swiftOk.replace("var nearby: Nearby?", ""),
+  });
+  assert.equal(missingNearby.errors.length, 1);
+  assert.match(missingNearby.errors[0], /nearby/);
+});
+
 test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixture violation", () => {
   const fixtureRoot = mkdtempSync(join(tmpdir(), "savvy-contract-gate-"));
   try {
@@ -426,7 +469,7 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
     );
     writeFileSync(
       join(fixtureRoot, "SAV-E/Services/SupabaseService.swift"),
-      `private struct PlaceRow: Codable { let id: UUID\n let memory_meta: PlaceMemoryMeta? }\n`,
+      `private struct PlaceRow: Codable { let id: UUID\n let memory_meta: PlaceMemoryMeta? }\nstruct SaveAssistantQueryRequest: Codable {\n struct Nearby: Codable {\n  let latitude: Double\n  let longitude: Double\n }\n var nearby: Nearby?\n let query: String\n}\n`,
     );
     writeFileSync(
       join(fixtureRoot, "SAV-E/Models/Place.swift"),
@@ -447,6 +490,10 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
     writeFileSync(
       join(fixtureRoot, "backend/src/sourceSearchWorker.ts"),
       `export type SourceSearchCandidate = { name: string; };\n`,
+    );
+    writeFileSync(
+      join(fixtureRoot, "backend/src/assistantQuery.ts"),
+      `export type AssistantLatLng = {\n  latitude: number;\n  longitude: number;\n};\nexport type AssistantQueryRequest = {\n  query: string;\n  nearby?: AssistantLatLng;\n};\n`,
     );
 
     const okOut = execFileSync(
@@ -495,6 +542,10 @@ test("CLI supports --json, exits 0 on clean fixture, and exits 1 on --root fixtu
     writeFileSync(
       join(fixtureRoot, "backend/src/sourceSearchWorker.ts"),
       `export type SourceSearchCandidate = { name: string; };\n`,
+    );
+    writeFileSync(
+      join(fixtureRoot, "backend/src/assistantQuery.ts"),
+      `export type AssistantLatLng = {\n  latitude: number;\n  longitude: number;\n};\nexport type AssistantQueryRequest = {\n  query: string;\n  nearby?: AssistantLatLng;\n};\n`,
     );
 
     // Negative probe: inject an unbudgeted domain drift into fixture ShareViewController.swift

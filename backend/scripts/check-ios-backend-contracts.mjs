@@ -1014,6 +1014,69 @@ export function checkBoundedGooglePlacesEnrichment({ enricherSwift, placeSwift }
 }
 
 // ---------------------------------------------------------------------------
+// Check 6: AssistantQueryRequest & Nearby Wire Parity (HARD)
+// ---------------------------------------------------------------------------
+
+export function checkAssistantQueryContractParity({ assistantQueryTs, supabaseSwift }) {
+  const errors = [];
+  const tsRequest = extractTsObjectTypeFields(assistantQueryTs, "AssistantQueryRequest");
+  const swiftRequest = extractSwiftStructStoredFields(supabaseSwift, "SaveAssistantQueryRequest");
+  const tsLatLng = extractTsObjectTypeFields(assistantQueryTs, "AssistantLatLng");
+  const swiftNearby = extractSwiftStructStoredFields(supabaseSwift, "Nearby");
+
+  if (!tsRequest || tsRequest.length === 0) {
+    errors.push("Could not parse TS type `AssistantQueryRequest` from backend/src/assistantQuery.ts");
+  }
+  if (!swiftRequest || swiftRequest.length === 0) {
+    errors.push("Could not parse Swift struct `SaveAssistantQueryRequest` from SAV-E/Services/SupabaseService.swift");
+  }
+  if (!tsLatLng || tsLatLng.length === 0) {
+    errors.push("Could not parse TS type `AssistantLatLng` from backend/src/assistantQuery.ts");
+  }
+  if (!swiftNearby || swiftNearby.length === 0) {
+    errors.push("Could not parse Swift struct `SaveAssistantQueryRequest.Nearby` from SAV-E/Services/SupabaseService.swift");
+  }
+
+  if (tsRequest && swiftRequest) {
+    const tsSet = new Set(tsRequest);
+    const swSet = new Set(swiftRequest);
+    const tsOnly = [...tsSet].filter((k) => !swSet.has(k)).sort();
+    const swOnly = [...swSet].filter((k) => !tsSet.has(k)).sort();
+    if (tsOnly.length > 0) {
+      errors.push(`AssistantQueryRequest fields in backend TS missing from iOS SaveAssistantQueryRequest: ${tsOnly.join(", ")}`);
+    }
+    if (swOnly.length > 0) {
+      errors.push(`SaveAssistantQueryRequest fields in iOS Swift missing from backend TS AssistantQueryRequest: ${swOnly.join(", ")}`);
+    }
+  }
+
+  if (tsLatLng && swiftNearby) {
+    const tsSet = new Set(tsLatLng);
+    const swSet = new Set(swiftNearby);
+    const tsOnly = [...tsSet].filter((k) => !swSet.has(k)).sort();
+    const swOnly = [...swSet].filter((k) => !tsSet.has(k)).sort();
+    if (tsOnly.length > 0) {
+      errors.push(`AssistantLatLng fields in backend TS missing from iOS Nearby: ${tsOnly.join(", ")}`);
+    }
+    if (swOnly.length > 0) {
+      errors.push(`SaveAssistantQueryRequest.Nearby fields in iOS Swift missing from backend TS AssistantLatLng: ${swOnly.join(", ")}`);
+    }
+  }
+
+  return {
+    id: "assistant_query_wire_parity",
+    errors,
+    warnings: [],
+    summary: {
+      tsRequestCount: tsRequest?.length ?? 0,
+      swiftRequestCount: swiftRequest?.length ?? 0,
+      tsLatLngCount: tsLatLng?.length ?? 0,
+      swiftNearbyCount: swiftNearby?.length ?? 0,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // File Discovery & Runner
 // ---------------------------------------------------------------------------
 
@@ -1058,6 +1121,7 @@ export function runAllContractChecks({ repoRoot = DEFAULT_REPO_ROOT, failOnDrift
   const shareSessionsTs = read("backend/src/shareExtensionSessions.ts");
   const shareViewControllerSwift = read("SAV-EShareExtension/ShareViewController.swift");
   const sourceSearchWorkerTs = read("backend/src/sourceSearchWorker.ts");
+  const assistantQueryTs = read("backend/src/assistantQuery.ts");
 
   const swiftAbsFiles = [];
   for (const dir of SWIFT_SHIPPING_DIRS) {
@@ -1103,6 +1167,7 @@ export function runAllContractChecks({ repoRoot = DEFAULT_REPO_ROOT, failOnDrift
     checkShareExtensionExplicitConfirmationBoundary(shareExtMap),
     checkNoHardcodedSecretLiterals(secretScanMap),
     checkBoundedGooglePlacesEnrichment({ enricherSwift, placeSwift }),
+    checkAssistantQueryContractParity({ assistantQueryTs, supabaseSwift }),
   ];
 
   const totalErrors = results.reduce((sum, r) => sum + r.errors.length, 0);

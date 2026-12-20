@@ -2781,6 +2781,45 @@ final class SavvyPaywallTests: XCTestCase {
         XCTAssertTrue(gate.enqueue(rawQuery: "mid-consent account switch", presenter: .search))
         gate.clear()
         XCTAssertNil(gate.pending)
+        XCTAssertNil(gate.deferredMapResume)
+
+        // Deferred .map resume vs immediate .search resume (prevents UIKit sheet-to-alert collision on .map).
+        XCTAssertTrue(gate.enqueue(rawQuery: "Restaurants near me", presenter: .map, resetConversation: true, cityContext: .taipei))
+        XCTAssertNil(gate.agree(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
+        XCTAssertNil(gate.pending)
+        XCTAssertEqual(gate.deferredMapResume?.query, "Restaurants near me")
+        // Double-tap Agree on .map must not drop or duplicate deferredMapResume.
+        XCTAssertNil(gate.agree(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
+        // Programmatic dismissal binding callback with pending == nil must preserve deferredMapResume.
+        gate.setPresented(false, for: .map)
+        let deferredMap = gate.consumeDeferredMapResume(activePresenter: .map, sessionIsCurrent: true, hasConsented: true)
+        XCTAssertEqual(deferredMap?.query, "Restaurants near me")
+        XCTAssertEqual(deferredMap?.resetConversation, true)
+        XCTAssertEqual(deferredMap?.cityContext, .taipei)
+        XCTAssertNil(gate.consumeDeferredMapResume(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
+
+        // .search swaps consent in-place, so agree resumes immediately with no deferredMapResume.
+        XCTAssertTrue(gate.enqueue(rawQuery: "Quiet cafes nearby", presenter: .search))
+        let immediateSearch = gate.agree(activePresenter: .search, sessionIsCurrent: true, hasConsented: true)
+        XCTAssertEqual(immediateSearch?.query, "Quiet cafes nearby")
+        XCTAssertNil(gate.deferredMapResume)
+
+        // Presenter switch (.map -> .search), consent revocation, or stale session cancels deferredMapResume.
+        XCTAssertTrue(gate.enqueue(rawQuery: "nearby ramen", presenter: .map))
+        XCTAssertNil(gate.agree(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
+        gate.syncActivePresenter(.search)
+        XCTAssertNil(gate.deferredMapResume)
+        XCTAssertNil(gate.consumeDeferredMapResume(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
+
+        XCTAssertTrue(gate.enqueue(rawQuery: "nearby ramen", presenter: .map))
+        XCTAssertNil(gate.agree(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
+        XCTAssertNil(gate.consumeDeferredMapResume(activePresenter: .map, sessionIsCurrent: true, hasConsented: false))
+        XCTAssertNil(gate.deferredMapResume)
+
+        XCTAssertTrue(gate.enqueue(rawQuery: "nearby ramen", presenter: .map))
+        XCTAssertNil(gate.agree(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
+        gate.clearDeferredMapResume()
+        XCTAssertNil(gate.consumeDeferredMapResume(activePresenter: .map, sessionIsCurrent: true, hasConsented: true))
 
         // Deterministic seeded state-machine property test (500 steps).
         var rng: UInt64 = 0x5A77_7200_C0DE_1001

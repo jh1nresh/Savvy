@@ -3312,6 +3312,12 @@ struct SaveAssistantHistoryTurn: Codable, Equatable, Sendable {
 }
 
 struct SaveAssistantQueryRequest: Codable, Equatable, Sendable {
+    struct Nearby: Codable, Equatable, Sendable {
+        let latitude: Double
+        let longitude: Double
+    }
+
+    var nearby: Nearby?
     let query: String
     let locale: String
     let city: String?

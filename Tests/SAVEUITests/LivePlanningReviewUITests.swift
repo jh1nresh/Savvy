@@ -547,6 +547,54 @@ final class LiveSavedGalleryCordUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testSavedGalleryBookmarkRemovesOnlyConfirmedPlace() {
+        executionTimeAllowance = 180
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--preview-tab-saved", "-save.appLanguage", "zh-Hant"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_GALLERY_COLLECTION": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"])
+        launch(app)
+        let visitedID = "00000000-0000-4000-8000-000000000001"
+        let wantedID = "00000000-0000-4000-8000-000000000002"
+        let visited = app.buttons["live.library.place.\(visitedID)"]
+        let card = app.buttons["live.library.place.\(wantedID)"]
+        let bookmark = app.buttons["live.library.remove.\(wantedID)"]
+        let close = app.buttons["live.place.close"]
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(bookmark.isHittable)
+        XCTAssertFalse(app.buttons["live.library.remove.\(visitedID)"].exists)
+        XCTAssertGreaterThanOrEqual(bookmark.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(bookmark.frame.height, 44)
+
+        card.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: stepTimeout))
+        close.tap()
+        XCTAssertTrue(bookmark.waitForExistence(timeout: stepTimeout))
+        bookmark.tap()
+        let confirm = app.buttons["取消收藏"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.staticTexts["從收藏移除「阜杭豆漿」？"].exists)
+        XCTAssertFalse(close.exists)
+        attach(app, name: "saved-bookmark-confirm")
+        app.buttons["取消"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertTrue(card.exists)
+        bookmark.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: stepTimeout))
+        confirm.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertFalse(bookmark.exists)
+        XCTAssertTrue(visited.exists)
+
+        // Reopen the same local vault without seeding the deleted place again.
+        app.launchEnvironment.removeValue(forKey: "SAVE_UI_TEST_GALLERY_COLLECTION")
+        launch(app)
+        XCTAssertTrue(visited.waitForExistence(timeout: launchTimeout))
+        XCTAssertFalse(card.exists)
+        attach(app, name: "saved-bookmark-after-relaunch")
+    }
+
+    @MainActor
     func testVisitedGalleryStartsLitWithoutUpperRightControls() {
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-reviewed-venue-posts", "--preview-tab-saved"],

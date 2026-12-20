@@ -2698,6 +2698,7 @@ struct LivePlanningMapRoot: View {
                 selected = LiveMapPlace.savedDetail(place)
             },
             onCapture: onCapture,
+            onDeletePlace: deleteSavedPlace,
             sharedQuery: $savedQuery,
             isActive: destination == .saved && !reviewInboxPresented && !starterBundlePresented && !assistantPresented && !teamPresented && selected == nil && !isUnifiedAISheetPresented && !showProPaywall,
             isSearchBarVisible: savedSearchVisible,

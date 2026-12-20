@@ -695,11 +695,31 @@ struct LiveSavedRolodexView: View {
     }
 }
 
+private struct SavedBookmarkButton<Badge: View>: View {
+    let title: String
+    let badge: Badge
+    let onConfirm: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        Button {
+            SaveHaptics.tap()
+            confirming = true
+        } label: {
+            badge.frame(width: 44, height: 44, alignment: .topTrailing)
+                .contentShape(Rectangle())
+        }
+        .savvyPressFeedback()
+        .modifier(SavedPlaceRemovalConfirmation(name: title, isPresented: $confirming, onConfirm: onConfirm))
+    }
+}
+
 struct LivePlanningLibraryView: View {
     let places: [Place]
     let isLoading: Bool
     let onOpen: (Place) -> Void
     let onCapture: () -> Void
+    let onDeletePlace: ((Place) async throws -> Void)?
     let reviewCandidates: [PlaceReviewCandidate]
     let reviewBatchIDs: [UUID]?
     let onOpenReview: (UUID) -> Void
@@ -727,6 +747,8 @@ struct LivePlanningLibraryView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
     @State private var query = ""
+    @State private var isRemovingPlace = false
+    @State private var removalFailed = false
     @State private var pendingBulkConfirmation: LiveReviewBulkConfirmation?
     @State private var activeBulkOperation: LiveReviewBulkOperationKind?
     @State private var bulkOperationTask: Task<Void, Never>?
@@ -735,7 +757,8 @@ struct LivePlanningLibraryView: View {
     @FocusState private var searchFocused: Bool
 
     init(places: [Place], isLoading: Bool, onOpen: @escaping (Place) -> Void,
-         onCapture: @escaping () -> Void, reviewCandidates: [PlaceReviewCandidate] = [],
+         onCapture: @escaping () -> Void, onDeletePlace: ((Place) async throws -> Void)? = nil,
+         reviewCandidates: [PlaceReviewCandidate] = [],
          reviewBatchIDs: [UUID]? = nil, onOpenReview: @escaping (UUID) -> Void = { _ in },
          onClearReviewBatch: @escaping () -> Void = {}, sharedQuery: Binding<String>? = nil,
          reviewOnly: Bool = false, isActive: Bool = true, isSearchBarVisible: Bool = true,
@@ -754,6 +777,7 @@ struct LivePlanningLibraryView: View {
         self.isLoading = isLoading
         self.onOpen = onOpen
         self.onCapture = onCapture
+        self.onDeletePlace = onDeletePlace
         self.reviewCandidates = reviewCandidates
         self.reviewBatchIDs = reviewBatchIDs
         self.onOpenReview = onOpenReview
@@ -913,6 +937,11 @@ struct LivePlanningLibraryView: View {
             bulkOperationTask = nil
             activeBulkOperation = nil
         }
+        .alert(copy("Couldn’t remove this place right now. Please try again.",
+                    "暫時無法移除這個地點，請稍後再試。", "暂时无法移除该地点，请稍后再试。",
+                    "現在この場所を削除できませんでした。もう一度お試しください。",
+                    "지금은 이 장소를 삭제할 수 없어요. 다시 시도해 주세요."),
+               isPresented: $removalFailed) {}
         .confirmationDialog(
             bulkDialogTitle,
             isPresented: Binding(
@@ -1086,15 +1115,6 @@ struct LivePlanningLibraryView: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .overlay(alignment: .topTrailing) {
-                    Image(systemName: isVisited ? "checkmark.circle.fill" : "bookmark.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 24, height: 24)
-                        .background(.black.opacity(0.42), in: Circle())
-                        .padding(8)
-                        .accessibilityHidden(true)
-                }
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
@@ -1119,6 +1139,33 @@ struct LivePlanningLibraryView: View {
         .savvyPressFeedback()
         .accessibilityLabel(accessibilitySummary)
         .accessibilityIdentifier("live.library.place.\(entry.id.uuidString)")
+        .overlay(alignment: .topTrailing) {
+            let badge = Image(systemName: isVisited ? "checkmark.circle.fill" : "bookmark.fill")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 24, height: 24)
+                .background(.black.opacity(0.42), in: Circle())
+                .padding(8)
+            if !isVisited, let onDeletePlace {
+                SavedBookmarkButton(title: title, badge: badge) {
+                    guard !isRemovingPlace else { return }
+                    isRemovingPlace = true
+                    Task {
+                        defer { isRemovingPlace = false }
+                        do {
+                            try await onDeletePlace(entry.place)
+                        } catch {
+                            removalFailed = true
+                        }
+                    }
+                }
+                .disabled(isRemovingPlace)
+                .accessibilityLabel(copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소") + ", " + title)
+                .accessibilityIdentifier("live.library.remove.\(entry.id.uuidString)")
+            } else {
+                badge.accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
     }
 
     private func reviewSection(_ projection: LiveLibraryReviewProjection) -> some View {

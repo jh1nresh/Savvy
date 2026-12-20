@@ -3,6 +3,31 @@ import MapKit
 import SwiftUI
 import UIKit
 
+struct SavedPlaceRemovalConfirmation: ViewModifier {
+    let name: String
+    @Binding var isPresented: Bool
+    let onConfirm: () -> Void
+    @Environment(\.appLanguageSettings) private var language
+
+    func body(content: Content) -> some View {
+        let copy = language.localized(english:traditionalChinese:simplifiedChinese:japanese:korean:)
+        return content
+            .confirmationDialog(
+                copy("Remove \(name)?", "從收藏移除「\(name)」？", "从收藏移除“\(name)”？", "「\(name)」を保存から削除しますか？", "'\(name)'을(를) 저장 목록에서 삭제할까요?"),
+                isPresented: $isPresented,
+                titleVisibility: .visible
+            ) {
+                Button(copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소"), role: .destructive) {
+                    SaveHaptics.warning()
+                    onConfirm()
+                }
+                Button(copy("Cancel", "取消", "取消", "キャンセル", "취소"), role: .cancel) {}
+            } message: {
+                Text(copy("This removes the saved place from your collection.", "這會將這個地點從你的收藏中移除。", "这会将该地点从你的收藏中移除。", "この場所を保存リストから削除します。", "저장한 목록에서 이 장소가 삭제됩니다."))
+            }
+    }
+}
+
 /// Presentation only. The owner supplies canonical save, directions and outing
 /// actions; opening this view never saves a candidate or records a visit.
 @MainActor
@@ -183,19 +208,9 @@ struct LivePlaceDetail: View {
                     LivePlaceTaxiCardSheet(model: model, onClose: { taxiCardPresented = false })
                 }
             }
-            .confirmationDialog(
-                copy("Remove \(displayIdentity.name)?", "從收藏移除「\(displayIdentity.name)」？", "从收藏移除“\(displayIdentity.name)”？", "「\(displayIdentity.name)」を保存から削除しますか？", "'\(displayIdentity.name)'을(를) 저장 목록에서 삭제할까요?"),
-                isPresented: $deleteConfirmationPresented,
-                titleVisibility: .visible
-            ) {
-                Button(copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소"), role: .destructive) {
-                    SaveHaptics.warning()
-                    performDeletePlace()
-                }
-                Button(copy("Cancel", "取消", "取消", "キャンセル", "취소"), role: .cancel) {}
-            } message: {
-                Text(copy("This removes the saved place from your collection.", "這會將這個地點從你的收藏中移除。", "这会将该地点从你的收藏中移除。", "この場所を保存リストから削除します。", "저장한 목록에서 이 장소가 삭제됩니다."))
-            }
+            .modifier(SavedPlaceRemovalConfirmation(
+                name: displayIdentity.name, isPresented: $deleteConfirmationPresented, onConfirm: performDeletePlace
+            ))
     }
 
     private func loadInformation() async {

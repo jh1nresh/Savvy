@@ -1607,7 +1607,10 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
     ) async throws -> Data {
 #if DEBUG && targetEnvironment(simulator) && SAVVY_MAIN_APP
         // Echo the serialized request only in the isolated, offline first-use UI test.
-        if path == "/v0/assistant/query", SaveAIConsentStore.usesIsolatedUITestConsent {
+        if path == "/v0/assistant/query",
+           self === SupabaseService.shared,
+           SaveAIConsentStore.usesIsolatedUITestConsent,
+           aiConsentCheck() {
             guard method == "POST", let body else { throw SupabaseError.notConfigured }
             let query = try JSONDecoder().decode(SaveAssistantQueryRequest.self, from: body).query
             let defaults = ReviewDemoStorage.defaults

@@ -9427,7 +9427,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onSelectCategory: (PlaceCategory?) -> Void
     let onResetFilters: () -> Void
     let onPasteLinkFromClipboard: () -> Void
-    var onCapturePastedLink: ((String) -> Void)? = nil
+    var onCapturePastedLink: (@MainActor (String) -> Void)? = nil
     let onCapturePhotoOrManual: () -> Void
     var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
@@ -9570,10 +9570,13 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                         .foregroundStyle(EditsPalette.muted)
                         .lineLimit(1)
                         Spacer(minLength: 4)
-                        PasteButton(payloadType: String.self) { strings in
-                            if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
-                                SaveHaptics.tap()
-                                onCapturePastedLink(value)
+                        // SwiftUI may deliver the payload off-main, before any URL parsing.
+                        PasteButton(payloadType: String.self) { @Sendable strings in
+                            Task { @MainActor in
+                                if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
+                                    SaveHaptics.tap()
+                                    onCapturePastedLink(value)
+                                }
                             }
                         }
                         .buttonBorderShape(.capsule)

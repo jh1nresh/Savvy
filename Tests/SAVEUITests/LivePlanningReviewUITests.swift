@@ -6,6 +6,46 @@ import UIKit
 final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
+    func testSavedSystemPaste() {
+        verifySystemPaste(fromSaved: true, link: "https://www.instagram.com/reel/AbC_123/?igsh=YQ==")
+    }
+
+    @MainActor
+    func testCaptureSystemPaste() {
+        verifySystemPaste(fromSaved: false, link: "https://www.instagram.com/p/AbC_123/?img_index=1&igsh=YQ==")
+    }
+
+    @MainActor
+    private func verifySystemPaste(fromSaved: Bool, link: String) {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--preview-tab-saved", "--map-mode-personal", "--uitest-location-denied", "-save.appLanguage", "en"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString])
+        UIPasteboard.general.setItems([["public.utf8-plain-text": link]], options: [.localOnly: true])
+        launch(app)
+        tap(app.buttons["live.library.add"], in: app)
+        if !fromSaved { tap(app.buttons["live.saved.glass.capture.manual"], in: app) }
+        let id = fromSaved ? "live.saved.glass.capture.pasteButton" : "capture.clipboardURLPasteButton"
+        let paste = app.buttons[id]
+        guard waitUntilHittable(paste) else {
+            XCTFail("Missing native paste button: \(id)\n\(app.debugDescription)")
+            return
+        }
+        attach(app, name: id + "-before")
+        paste.tap()
+        let input = app.textViews["capture.input"]
+        let filled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND value BEGINSWITH 'https://'"),
+            object: input
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: stepTimeout), .completed)
+        XCTAssertEqual(input.value as? String, link)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(input.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)["capture.place.card"].firstMatch.exists)
+        attach(app, name: id + "-after")
+    }
+
+    @MainActor
     func testMemoryWalkFollowsCardsAndStopsWithoutChangingTabs() throws {
         try verifyMemoryWalk(reduceMotion: false)
     }

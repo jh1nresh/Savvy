@@ -815,8 +815,11 @@ struct SaveCaptureFlowView: View {
             // Guarded by non-prompting `detectPatterns(for: [.probableWebURL])` so
             // PasteButton only appears when a URL is present (zero iOS "Allow Paste"
             // alert, and never rendered as a disabled ghost on an empty pasteboard).
-            PasteButton(payloadType: String.self) { strings in
-                handleZeroPromptPaste(strings)
+            // SwiftUI may deliver the payload off-main. Keep callback entry nonisolated.
+            PasteButton(payloadType: String.self) { @Sendable strings in
+                Task { @MainActor in
+                    handleZeroPromptPaste(strings)
+                }
             }
             .buttonBorderShape(.capsule)
             .labelStyle(.titleAndIcon)

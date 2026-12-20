@@ -22,7 +22,11 @@ final class SaveAIConsentStore {
 #if DEBUG && targetEnvironment(simulator) && SAVVY_MAIN_APP
         // First-use tests must neither inherit nor grant consent in the real App Group.
         if usesIsolatedUITestConsent {
-            return SaveAIConsentStore(userDefaults: ReviewDemoStorage.defaults, sharedDefaults: nil)
+            return SaveAIConsentStore(
+                userDefaults: ReviewDemoStorage.defaults,
+                sharedDefaults: nil,
+                allowUITestPregrant: false
+            )
         }
 #endif
         return SaveAIConsentStore()
@@ -30,8 +34,21 @@ final class SaveAIConsentStore {
 
 #if DEBUG && targetEnvironment(simulator) && SAVVY_MAIN_APP
     static var usesIsolatedUITestConsent: Bool {
-        LivePlanningReviewFixture.isRequested
-            && ProcessInfo.processInfo.arguments.contains("--uitest-require-ai-consent")
+        usesIsolatedUITestConsent(
+            arguments: ProcessInfo.processInfo.arguments,
+            environment: ProcessInfo.processInfo.environment,
+            hasNoActiveIdentity: LivePlanningReviewFixture.hasNoActiveIdentity
+        )
+    }
+
+    nonisolated static func usesIsolatedUITestConsent(
+        arguments: [String],
+        environment: [String: String],
+        hasNoActiveIdentity: Bool
+    ) -> Bool {
+        hasNoActiveIdentity
+            && LivePlanningReviewFixture.requestedNamespace(arguments: arguments, environment: environment) != nil
+            && arguments.contains("--uitest-require-ai-consent")
     }
 #endif
 

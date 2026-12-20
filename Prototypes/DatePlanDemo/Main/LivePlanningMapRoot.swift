@@ -20,6 +20,82 @@ enum LiveJourneySubmode: String, Equatable, CaseIterable {
     case trips
 }
 
+/// Single source of truth for first-ask AI consent presentation & one-shot resume.
+/// Deriving presentation directly from `pending?.presenter` prevents stale sheets,
+/// cross-presenter collisions, and duplicate resumes on rapid double-taps.
+struct UnifiedAIConsentGate: Equatable {
+    enum Presenter: Equatable, CaseIterable {
+        case map
+        case search
+    }
+
+    struct PendingRequest: Equatable {
+        let presenter: Presenter
+        let query: String
+        let resetConversation: Bool
+        let cityContext: LiveCityFilter?
+    }
+
+    private(set) var pending: PendingRequest?
+
+    func isPresented(for presenter: Presenter) -> Bool {
+        pending?.presenter == presenter
+    }
+
+    @discardableResult
+    mutating func enqueue(
+        rawQuery: String,
+        presenter: Presenter,
+        resetConversation: Bool = false,
+        cityContext: LiveCityFilter? = nil
+    ) -> Bool {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        pending = PendingRequest(
+            presenter: presenter,
+            query: trimmed,
+            resetConversation: resetConversation,
+            cityContext: cityContext
+        )
+        return true
+    }
+
+    mutating func setPresented(_ presented: Bool, for presenter: Presenter) {
+        if !presented, pending?.presenter == presenter {
+            pending = nil
+        }
+    }
+
+    mutating func dismiss(for presenter: Presenter) {
+        if pending?.presenter == presenter {
+            pending = nil
+        }
+    }
+
+    mutating func syncActivePresenter(_ presenter: Presenter) {
+        if let pending, pending.presenter != presenter {
+            self.pending = nil
+        }
+    }
+
+    mutating func consumeOnAgree(
+        activePresenter: Presenter,
+        sessionIsCurrent: Bool,
+        hasConsented: Bool
+    ) -> PendingRequest? {
+        guard let request = pending else { return nil }
+        pending = nil
+        guard sessionIsCurrent, hasConsented, request.presenter == activePresenter else {
+            return nil
+        }
+        return request
+    }
+
+    mutating func clear() {
+        pending = nil
+    }
+}
+
 /// A child of the existing verified account root. The parent owns loading and persistence.
 @MainActor
 struct LivePlanningMapRoot: View {
@@ -138,10 +214,7 @@ struct LivePlanningMapRoot: View {
     @State private var paywallTrigger: SavvyPaywallTrigger = .passport
     @State private var pendingProPaywallTrigger: SavvyPaywallTrigger? = nil
     @State private var aiConsentStore = SaveAIConsentStore.shared
-    private enum ConsentPresenter { case map, search }
-    @State private var pendingUnifiedAIQuery: (
-        presenter: ConsentPresenter, query: String, resetConversation: Bool, cityContext: LiveCityFilter?
-    )?
+    @State private var unifiedAIConsentGate = UnifiedAIConsentGate()
     @State private var newListTitle = ""
     @State private var joinCode = ""
     @State private var isCloningCollaborativeList = false
@@ -797,6 +870,14 @@ struct LivePlanningMapRoot: View {
             .onChange(of: ownerSubject) { _, _ in resetSessionScopedFilters() }
             .onChange(of: sessionGeneration) { _, _ in resetSessionScopedFilters() }
             .onChange(of: authService.currentUserId) { _, _ in handleChatHistoryAccountChange() }
+            .onChange(of: isUnifiedAISheetPresented) { _, presented in
+                unifiedAIConsentGate.syncActivePresenter(presented ? .search : .map)
+            }
+            .onChange(of: aiConsentStore.hasConsented) { _, consented in
+                if !consented {
+                    cancelUnifiedAI()
+                }
+            }
             .onDisappear(perform: handleRootDisappear)
     }
 
@@ -919,7 +1000,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleRootDisappear() {
-        pendingUnifiedAIQuery = nil
+        unifiedAIConsentGate.clear()
         clearMapSearch()
         reviewInboxPresented = false
         pendingReviewCandidateID = nil
@@ -951,7 +1032,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func resetSessionScopedFilters() {
-        pendingUnifiedAIQuery = nil
+        unifiedAIConsentGate.clear()
         clearMapSearch()
         clearFilters()
         dismissOpenNearbyPicker()
@@ -3078,6 +3159,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func dismissUnifiedSearchAndKeyboard() {
+        unifiedAIConsentGate.dismiss(for: .search)
         unifiedSearchFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         cancelUnifiedAI()
@@ -3092,7 +3174,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func finishUnifiedAISheetDismissal() {
-        if pendingUnifiedAIQuery?.presenter == .search { pendingUnifiedAIQuery = nil }
+        unifiedAIConsentGate.dismiss(for: .search)
         unifiedSearchFocused = false
         cancelUnifiedAI()
         isShowingChatHistoryList = false
@@ -3163,7 +3245,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleChatHistoryAccountChange() {
-        pendingUnifiedAIQuery = nil
+        unifiedAIConsentGate.clear()
         cancelUnifiedAI()
         unifiedChatTurns = []
         activeUnifiedChatThreadID = nil
@@ -3247,19 +3329,17 @@ struct LivePlanningMapRoot: View {
         unifiedSearchFocused = true
     }
 
-    private var activeConsentPresenter: ConsentPresenter {
+    private var activeConsentPresenter: UnifiedAIConsentGate.Presenter {
         isUnifiedAISheetPresented ? .search : .map
     }
 
     // Present from the view that received the ask. A sibling of the open search
     // sheet cannot present over it. Swiping consent away discards only its request.
-    private func consentPresentation(for presenter: ConsentPresenter) -> Binding<Bool> {
+    private func consentPresentation(for presenter: UnifiedAIConsentGate.Presenter) -> Binding<Bool> {
         Binding(
-            get: { pendingUnifiedAIQuery?.presenter == presenter },
+            get: { unifiedAIConsentGate.isPresented(for: presenter) },
             set: { presented in
-                if !presented, pendingUnifiedAIQuery?.presenter == presenter {
-                    pendingUnifiedAIQuery = nil
-                }
+                unifiedAIConsentGate.setPresented(presented, for: presenter)
             }
         )
     }
@@ -3268,16 +3348,18 @@ struct LivePlanningMapRoot: View {
         SaveAIConsentSheet(
             consentStore: aiConsentStore,
             onAgree: {
-                guard let pending = pendingUnifiedAIQuery else { return }
-                pendingUnifiedAIQuery = nil
-                guard sessionIsCurrent, pending.presenter == activeConsentPresenter else { return }
+                guard let pending = unifiedAIConsentGate.consumeOnAgree(
+                    activePresenter: activeConsentPresenter,
+                    sessionIsCurrent: sessionIsCurrent,
+                    hasConsented: aiConsentStore.hasConsented
+                ) else { return }
                 triggerUnifiedSavvyAI(
                     for: pending.query,
                     resetConversation: pending.resetConversation,
                     cityContext: pending.cityContext
                 )
             },
-            onDecline: { pendingUnifiedAIQuery = nil }
+            onDecline: { unifiedAIConsentGate.clear() }
         )
         .environment(\.appLanguageSettings, language)
         .presentationDetents([.large])
@@ -3289,12 +3371,18 @@ struct LivePlanningMapRoot: View {
         resetConversation: Bool = false,
         cityContext: LiveCityFilter? = nil
     ) {
+        guard sessionIsCurrent else { return }
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard aiConsentStore.hasConsented else {
             unifiedSearchFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            pendingUnifiedAIQuery = (activeConsentPresenter, trimmed, resetConversation, cityContext)
+            unifiedAIConsentGate.enqueue(
+                rawQuery: trimmed,
+                presenter: activeConsentPresenter,
+                resetConversation: resetConversation,
+                cityContext: cityContext
+            )
             return
         }
         SaveHaptics.tap()
@@ -3352,6 +3440,12 @@ struct LivePlanningMapRoot: View {
             do {
                 let response = try await SupabaseService.shared.queryAssistant(request)
                 guard !Task.isCancelled, sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }
+                guard aiConsentStore.hasConsented else {
+                    if unifiedAIState.isThinking {
+                        unifiedAIState = .idle
+                    }
+                    return
+                }
                 let reply = LiveUnifiedSearchConversation.sanitizeResponse(
                     response,
                     query: trimmed,
@@ -3380,6 +3474,30 @@ struct LivePlanningMapRoot: View {
                 SaveHaptics.select()
                 persistActiveUnifiedChatThread(turns: unifiedChatTurns, city: effectiveCity)
             } catch is CancellationError {
+                return
+            } catch SaveAIConsentError.consentRequired {
+                guard !Task.isCancelled, sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }
+                aiConsentStore.reloadFromStorage()
+                withAnimation(moseyGlassAnimation) {
+                    if unifiedChatTurns.last?.id == userTurn.id {
+                        unifiedChatTurns.removeLast()
+                    }
+                    if unifiedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        unifiedSearchQuery = trimmed
+                    }
+                    unifiedAIState = .idle
+                }
+                if !unifiedChatTurns.isEmpty {
+                    persistActiveUnifiedChatThread(turns: unifiedChatTurns, city: effectiveCity)
+                }
+                if !aiConsentStore.hasConsented {
+                    unifiedAIConsentGate.enqueue(
+                        rawQuery: trimmed,
+                        presenter: activeConsentPresenter,
+                        resetConversation: resetConversation,
+                        cityContext: cityContext
+                    )
+                }
                 return
             } catch {
                 guard !Task.isCancelled, sessionIsCurrent, activeUnifiedChatThreadID == threadID else { return }

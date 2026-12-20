@@ -91,8 +91,8 @@ struct OnboardingExampleSpot: Identifiable, Equatable, Sendable {
     static func exampleBadge(language: AppLanguage) -> String {
         language.localized(
             english: "EXAMPLE",
-            traditionalChinese: "示範範例",
-            simplifiedChinese: "示范示例",
+            traditionalChinese: "範例",
+            simplifiedChinese: "示例",
             japanese: "サンプル",
             korean: "예시"
         )
@@ -128,29 +128,31 @@ struct OnboardingExampleSpot: Identifiable, Equatable, Sendable {
         )
     }
 
+    static let dongmen = OnboardingExampleSpot(
+        id: "tpe-beef-noodle",
+        photoSource: .bundledVenuePhoto("yong-kang.jpg"),
+        cityCode: "TPE",
+        stampIcon: "fork.knife",
+        stampDateLabel: "Dec 2",
+        usesScallopedFrame: false,
+        linkedStarterID: "starter.hidden-moon-cafe",
+        nameEnglish: "Yongkang Beef Noodle",
+        nameTraditionalChinese: "永康牛肉麵",
+        nameSimplifiedChinese: "永康牛肉面",
+        nameJapanese: "永康牛肉麺",
+        nameKorean: "융캉 우육면",
+        areaEnglish: "Taipei · Da'an",
+        areaTraditionalChinese: "台北市・大安區",
+        areaSimplifiedChinese: "台北市・大安区",
+        areaJapanese: "台北・大安区",
+        areaKorean: "타이베이 · 다안구",
+        sourcePlatform: "IG",
+        sourceHandle: "@savvysave_",
+        startsStampedOnPreview: true
+    )
+
     static let curatedCatalog: [OnboardingExampleSpot] = [
-        OnboardingExampleSpot(
-            id: "tpe-beef-noodle",
-            photoSource: .bundledVenuePhoto("yong-kang.jpg"),
-            cityCode: "TPE",
-            stampIcon: "fork.knife",
-            stampDateLabel: "Dec 2",
-            usesScallopedFrame: false,
-            linkedStarterID: "starter.hidden-moon-cafe",
-            nameEnglish: "Yongkang Beef Noodle",
-            nameTraditionalChinese: "永康牛肉麵",
-            nameSimplifiedChinese: "永康牛肉面",
-            nameJapanese: "永康牛肉麺",
-            nameKorean: "융캉 우육면",
-            areaEnglish: "Taipei · Da'an",
-            areaTraditionalChinese: "台北市・大安區",
-            areaSimplifiedChinese: "台北市・大安区",
-            areaJapanese: "台北・大安区",
-            areaKorean: "타이베이 · 다안구",
-            sourcePlatform: "Threads",
-            sourceHandle: "@taipei.noodle",
-            startsStampedOnPreview: true
-        ),
+        dongmen,
         OnboardingExampleSpot(
             id: "sha-nanxiang",
             photoSource: .assetCatalog("OnboardingExampleNanxiang"),
@@ -288,8 +290,6 @@ enum OnboardingCompanionPresenter {
         step: OnboardingStep,
         isDraggingWall: Bool,
         recentlyStamped: Bool,
-        selectedSource: OnboardingSocialSource,
-        selectedBacklog: OnboardingBacklogTier,
         stampedCount: Int,
         language: AppLanguage,
         reduceMotion: Bool
@@ -323,52 +323,15 @@ enum OnboardingCompanionPresenter {
         }
 
         switch step {
-        case .clue:
-            let sourceName = selectedSource.shareCueShortLabel(language: language)
-            return OnboardingCompanionSnapshot(
-                mood: .listening,
-                faceOverride: .calm,
-                caption: language.localized(
-                    english: "Share from \(sourceName) — drag wall or tap a spot",
-                    traditionalChinese: "從 \(sourceName) 一鍵存店・滑滑相片牆或點我互動",
-                    simplifiedChinese: "从 \(sourceName) 一键存店・滑滑照片墙或点我互动",
-                    japanese: "\(sourceName) からワンタップ保存・壁をドラッグしてみよう",
-                    korean: "\(sourceName)에서 바로 저장 · 사진 월을 드래그해 보세요"
-                )
-            )
+        case .clue, .sources:
+            return OnboardingCompanionSnapshot(mood: .listening, faceOverride: .calm,
+                caption: language.localized(english: "Let’s try one spot together.", traditionalChinese: "先用一家店試試看。", simplifiedChinese: "先用一家店试试看。", japanese: "一緒に一軒試してみましょう。", korean: "가게 한 곳으로 시작해 볼까요?"))
         case .candidate:
-            let surprisedForLarge = selectedBacklog == .large && !reduceMotion
-            return OnboardingCompanionSnapshot(
-                mood: surprisedForLarge ? .happy : .searching,
-                faceOverride: surprisedForLarge ? .surprised : .inspecting,
-                caption: surprisedForLarge
-                    ? language.localized(
-                        english: "100+ buried saves? I’ll turn them into your map.",
-                        traditionalChinese: "100+ 則口袋名單交給我，一起變成週末地圖。",
-                        simplifiedChinese: "100+ 条收藏交给我，一起变成周末地图。",
-                        japanese: "100 件以上も任せて、週末マップにまとめよう。",
-                        korean: "100곳 이상도 맡겨 주세요, 주말 지도로 정리할게요."
-                    )
-                    : language.localized(
-                        english: "Checking zero-ad consensus — you have the final say",
-                        traditionalChinese: "正在核對無業配真實口碑，最後由你確認",
-                        simplifiedChinese: "正在核对无广真实口碑，最后由你确认",
-                        japanese: "PRなしのリアルな評価を確認中・決めるのはあなた",
-                        korean: "광고 없는 진짜 후기를 확인 중이에요 · 최종 선택은 직접"
-                    )
-            )
+            return OnboardingCompanionSnapshot(mood: .searching, faceOverride: .inspecting,
+                caption: language.localized(english: "This example won’t change your saves.", traditionalChinese: "這是範例，不會存進你的收藏。", simplifiedChinese: "这是示例，不会存进你的收藏。", japanese: "サンプルは実際には保存されません。", korean: "예시는 실제로 저장되지 않아요."))
         case .mapStamp:
-            return OnboardingCompanionSnapshot(
-                mood: .happy,
-                faceOverride: .happy,
-                caption: language.localized(
-                    english: "Your Taipei & Shanghai stamp frames are ready!",
-                    traditionalChinese: "你的散步護照與郵票相框已經準備好了！",
-                    simplifiedChinese: "你的散步护照与邮票相框已经准备好了！",
-                    japanese: "あなただけの散歩パスポートが完成しました！",
-                    korean: "나만의 산책 패스포트와 스탬프 프레임이 준비됐어요!"
-                )
-            )
+            return OnboardingCompanionSnapshot(mood: .happy, faceOverride: .happy,
+                caption: language.localized(english: "Sign in to save your first place.", traditionalChinese: "登入後，就能收藏自己的第一家店。", simplifiedChinese: "登录后，就能收藏自己的第一家店。", japanese: "ログインして最初のお店を保存しましょう。", korean: "로그인하고 첫 장소를 저장하세요."))
         }
     }
 }
@@ -412,7 +375,7 @@ struct OnboardingCollectionWallState: Equatable, Sendable {
         guard !reduceMotion else { return 0 }
         let settledPitch: Double
         switch step {
-        case .clue:
+        case .clue, .sources:
             settledPitch = 22
         case .candidate:
             settledPitch = 14
@@ -450,7 +413,7 @@ struct OnboardingCollectionWallState: Equatable, Sendable {
             return override
         }
         switch step {
-        case .clue:
+        case .clue, .sources:
             return spot.startsStampedOnPreview
         case .candidate:
             return spot.startsStampedOnPreview || spot.id == selectedSpotID
@@ -598,7 +561,7 @@ private struct V9ScallopedStampShape: Shape {
 
 /// Renders a verified real venue photograph from either `BundledVenuePhotos/`
 /// or a compressed real shop asset in `Assets.xcassets`.
-private struct OnboardingVerifiedSpotImage: View {
+struct OnboardingVerifiedSpotImage: View {
     let source: OnboardingSpotPhotoSource
 
     var body: some View {
@@ -622,7 +585,7 @@ private struct OnboardingVerifiedSpotImage: View {
 /// Restrained, 60fps native SwiftUI Interactive 3D Tilted Collection Wall
 /// floating directly on Savvy Build 253's crisp `#FFFFFF` / `#000000` canvas
 /// with soft feathering, `v9-saved-wall` borderless photo cards, `v9-memory-walk`
-/// white-matte Polaroid/scalloped stamp frames on Step 3, and live hooks for
+/// white-matte Polaroid/scalloped stamp frames on the final step, and live hooks for
 /// the Living Savvy Companion Avatar (`SavvyMiniCompanionEyes`).
 struct OnboardingInkCollectionWall: View {
     let step: OnboardingStep
@@ -644,9 +607,8 @@ struct OnboardingInkCollectionWall: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            quietHeaderRow
+            demoMicroLabel
             wallViewport
-            quietFooterRow
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("onboarding.collectionWall")
@@ -675,53 +637,12 @@ struct OnboardingInkCollectionWall: View {
         }
     }
 
-    private var quietHeaderRow: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                demoMicroLabel
-                Spacer(minLength: 4)
-                v9StatePillPair
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                demoMicroLabel
-                v9StatePillPair
-            }
-        }
-    }
-
     private var demoMicroLabel: some View {
         Text(OnboardingExampleSpot.demoCaption(language: language))
             .font(.system(.caption, design: .rounded, weight: .medium))
             .foregroundStyle(OnboardingV9Palette.muted)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("onboarding.wall.exampleHeader")
-    }
-
-    private var v9StatePillPair: some View {
-        let stampedCount = wallState.stampedCount(in: spots)
-        return HStack(spacing: 6) {
-            Text(OnboardingExampleSpot.savedUnvisitedLabel(language: language))
-                .font(.system(.caption2, design: .rounded, weight: .semibold))
-                .foregroundStyle(OnboardingV9Palette.ink)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(OnboardingV9Palette.surface, in: Capsule())
-
-            HStack(spacing: 3) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .accessibilityHidden(true)
-                Text("\(stampedCount)/\(spots.count)")
-                    .monospacedDigit()
-            }
-            .font(.system(.caption2, design: .rounded, weight: .bold))
-            .foregroundStyle(OnboardingV9Palette.actionInk)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(OnboardingV9Palette.action, in: Capsule())
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("onboarding.wall.legend")
     }
 
     private var wallViewport: some View {
@@ -1027,36 +948,5 @@ struct OnboardingInkCollectionWall: View {
             y: 3
         )
         .contentShape(outerRect)
-    }
-
-    private var quietFooterRow: some View {
-        HStack(spacing: 6) {
-            Image(systemName: reduceMotion ? "hand.tap" : "hand.draw")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(OnboardingV9Palette.ink)
-                .accessibilityHidden(true)
-
-            Text(
-                reduceMotion
-                    ? language.localized(
-                        english: "Tap a photo to toggle Saved / Visited · Stamps only when you tap “I’m here” (zero background GPS)",
-                        traditionalChinese: "點擊照片切換想去／去過・只在按「我到了」時確認，不背景追蹤",
-                        simplifiedChinese: "点击照片切换想去／去过・仅在点“我到了”时确认，不后台追踪",
-                        japanese: "タップで行きたい／行ったを切替・「到着した」を押した時のみ記録（バックグラウンド追跡なし）",
-                        korean: "사진을 눌러 가고 싶음/가봤음 전환 · ‘도착했어요’를 누를 때만 기록 (백그라운드 추적 없음)"
-                    )
-                    : language.localized(
-                        english: "Drag wall · Tap to toggle Saved / Visited · Stamps only on “I’m here” (zero background GPS)",
-                        traditionalChinese: "上下拖曳相片牆・輕點切換想去／去過・只在按「我到了」時確認，不背景追蹤",
-                        simplifiedChinese: "上下拖动照片墙・轻点切换想去／去过・仅在点“我到了”时确认，不后台追踪",
-                        japanese: "上下にドラッグ・タップで切替・「到着した」を押した時のみ記録（バックグラウンド追跡なし）",
-                        korean: "위아래로 드래그 · 탭해 상태 전환 · ‘도착했어요’를 누를 때만 기록 (백그라운드 추적 없음)"
-                    )
-            )
-            .font(.system(.caption2, design: .rounded, weight: .medium))
-            .foregroundStyle(OnboardingV9Palette.muted)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.top, 2)
     }
 }

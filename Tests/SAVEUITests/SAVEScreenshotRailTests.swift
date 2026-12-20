@@ -506,23 +506,39 @@ final class SAVEScreenshotRailTests: SAVEUITestCase {
         XCTAssertFalse(app.buttons["onboarding.ownClue"].exists)
         attach(app, name: "welcome-start")
         primary.tap()
-        let backlog = app.buttons["onboarding.backlog.medium"]
-        XCTAssertTrue(waitUntilHittable(backlog))
-        backlog.tap()
+        let instagram = app.buttons["onboarding.source.instagram"]
+        XCTAssertTrue(waitUntilHittable(instagram))
+        instagram.tap()
+        XCTAssertTrue(instagram.isSelected)
+        attach(app, name: "welcome-sources")
+        primary.tap()
+        let post = app.descendants(matching: .any)["onboarding.example.post"]
+        XCTAssertTrue(post.waitForExistence(timeout: stepTimeout))
+        attach(app, name: "welcome-post")
+        primary.tap()
+        let place = app.staticTexts["onboarding.example.name"]
+        XCTAssertTrue(place.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(place.label, "永康牛肉麵")
         attach(app, name: "welcome-review")
         primary.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding.starterCount"].waitForExistence(timeout: stepTimeout))
+        let tile = app.buttons["onboarding.wall.tile.tpe-beef-noodle"]
+        XCTAssertTrue(waitUntilHittable(tile))
         XCTAssertFalse(app.buttons["onboarding.ownClue"].exists)
         attach(app, name: "welcome-wall")
+        let originalLabel = tile.label
+        tile.tap()
+        XCTAssertNotEqual(tile.label, originalLabel)
+        attach(app, name: "welcome-stamp")
         primary.tap()
         XCTAssertTrue(app.textFields["signin.emailField"].waitForExistence(timeout: stepTimeout))
         attach(app, name: "welcome-signin")
         try signInViaReviewDemoRequired(app: app)
-        // The empty card propagates its own identifier to both actions.
-        let add = app.buttons["貼上 IG / Threads / Google Maps 連結"]
+        let add = app.buttons["live.empty.pasteLink"]
         XCTAssertTrue(waitUntilHittable(add))
         let input = app.textViews["capture.input"]
         XCTAssertFalse(input.exists)
+        XCTAssertTrue(app.buttons["live.empty.photo"].isHittable)
+        XCTAssertTrue(app.buttons["live.empty.importStarterPack"].isHittable)
         attach(app, name: "welcome-saved")
         add.tap()
         let paste = app.buttons["capture.clipboardURLPasteButton"]
@@ -535,6 +551,33 @@ final class SAVEScreenshotRailTests: SAVEUITestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: stepTimeout), .completed)
         XCTAssertTrue(app.buttons["capture.analyze"].isEnabled)
         attach(app, name: "welcome-draft")
+    }
+
+    @MainActor
+    func testOnboardingStarterAndPhotoActionsAfterSkip() throws {
+        let app = firstRunApp()
+        launch(app)
+        let skip = app.buttons["onboarding.skip"]
+        XCTAssertTrue(waitUntilHittable(skip, timeout: launchTimeout))
+        skip.tap()
+        XCTAssertTrue(app.textFields["signin.emailField"].waitForExistence(timeout: stepTimeout))
+        try signInViaReviewDemoRequired(app: app)
+        let starter = app.buttons["live.empty.importStarterPack"]
+        XCTAssertTrue(waitUntilHittable(starter))
+        starter.tap()
+        let close = app.buttons["live.starterBundle.close"]
+        XCTAssertTrue(waitUntilHittable(close))
+        attach(app, name: "welcome-city")
+        close.tap()
+        let photo = app.buttons["live.empty.photo"]
+        XCTAssertTrue(waitUntilHittable(photo))
+        photo.tap()
+        let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"])).firstMatch
+        XCTAssertTrue(waitUntilHittable(cancel))
+        attach(app, name: "welcome-picker")
+        cancel.tap()
+        XCTAssertTrue(waitUntilHittable(app.textViews["capture.input"]))
+        XCTAssertFalse(app.buttons["capture.analyze"].isEnabled)
     }
 
     @MainActor
@@ -764,9 +807,13 @@ final class SAVEScreenshotRailTests: SAVEUITestCase {
         XCTAssertFalse(app.descendants(matching: .any)["onboarding.clueEditor"].exists)
         attach(app, name: "tutorial-replay-sample")
         primary.tap()
-        XCTAssertTrue(app.staticTexts["Review Candidate"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["onboarding.source.instagram"].waitForExistence(timeout: stepTimeout))
         primary.tap()
-        XCTAssertTrue(app.staticTexts["Map Stamp · Example"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.descendants(matching: .any)["onboarding.example.post"].waitForExistence(timeout: stepTimeout))
+        primary.tap()
+        XCTAssertTrue(app.staticTexts["onboarding.example.name"].waitForExistence(timeout: stepTimeout))
+        primary.tap()
+        XCTAssertTrue(app.buttons["onboarding.wall.tile.tpe-beef-noodle"].waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(primary.label, "Back to Passport")
         primary.tap()
         XCTAssertTrue(tutorial.waitForExistence(timeout: stepTimeout))

@@ -5,6 +5,9 @@ import type {
   CanonicalSocialPlacesStore,
 } from "./canonicalSocialPlaces.js";
 
+const STARTER_LANGUAGES = ["en", "zh-Hant", "zh-Hans", "ja", "ko"] as const;
+type StarterLanguage = (typeof STARTER_LANGUAGES)[number];
+
 export type StarterPackSource = "savvy_consensus" | "local_favorites" | "unavailable";
 
 export type StarterPackFocus = "all" | "food" | "travel";
@@ -105,6 +108,7 @@ export type StarterPackGoogleSearcher = (input: {
   lng: number | null;
   limit: number;
   focus?: StarterPackFocus;
+  language?: StarterLanguage;
 }) => Promise<StarterPackGooglePlace[]>;
 
 export interface StarterPackService {
@@ -114,6 +118,7 @@ export interface StarterPackService {
     city: string | null;
     limit?: number;
     focus?: StarterPackFocus;
+    language?: StarterLanguage;
   }): Promise<StarterPackResponse>;
 }
 
@@ -339,21 +344,21 @@ function formatCityDisplayLabel(rawCity: string | null, fallbackCity?: string): 
     .join(" ");
 }
 
-function mapCanonicalToStarterPlace(place: CanonicalPlaceWithSocialLinks): StarterPackPlace {
+function mapCanonicalToStarterPlace(place: CanonicalPlaceWithSocialLinks, language: StarterLanguage): StarterPackPlace {
   const firstLink = place.social_links[0];
-  const displayName =
-    place.localized_names.en?.trim() ||
-    place.localized_names.zh_hant?.trim() ||
-    place.canonical_name;
+  const names = place.localized_names;
+  const chinese = language === "zh-Hant" || language === "zh-Hans";
+  const chineseName = language === "zh-Hans"
+    ? names.zh_hans?.trim() || names.zh_hant?.trim()
+    : names.zh_hant?.trim() || names.zh_hans?.trim();
+  const displayName = (chinese && chineseName) || names.en?.trim() || place.canonical_name;
   const address =
     place.address?.trim() ||
     [place.district?.trim(), formatCityDisplayLabel(place.city)]
       .filter((s): s is string => Boolean(s))
       .join(", ");
-  const consensus = place.unbiased_consensus as CanonicalPlaceWithSocialLinks["unbiased_consensus"] & {
-    summary_en?: string;
-  };
-  const summary = consensus.summary_en?.trim() || consensus.summary?.trim() || null;
+  const consensus = place.unbiased_consensus;
+  const summary = (chinese && consensus.summary?.trim()) || consensus.summary_en?.trim() || consensus.summary?.trim() || null;
 
   return {
     id: `savvy:${place.savvy_place_id}`,
@@ -382,6 +387,7 @@ export async function searchGoogleStarterPlaces(input: {
   lng: number | null;
   limit: number;
   focus?: StarterPackFocus;
+  language?: StarterLanguage;
   apiKey?: string;
   fetcher?: typeof fetch;
 }): Promise<StarterPackGooglePlace[]> {
@@ -402,6 +408,7 @@ export async function searchGoogleStarterPlaces(input: {
 
   const body: Record<string, unknown> = {
     textQuery,
+    languageCode: input.language === "zh-Hant" ? "zh-TW" : input.language === "zh-Hans" ? "zh-CN" : input.language ?? "en",
     maxResultCount: targetCount,
     minRating: 4.0,
     rankPreference: "RELEVANCE",
@@ -565,15 +572,20 @@ export function createStarterPackService(options: {
     city: string | null;
     limit: number;
     focus: StarterPackFocus;
+    language: StarterLanguage;
   }): Promise<StarterPackResponse> {
     const { lat, lng, city, limit, focus } = input;
     const focusCategories = canonicalCategoriesForFocus(focus);
     let canonicalCandidates: CanonicalPlaceWithSocialLinks[] = [];
 
+    const bbox = lat !== null && lng !== null && isFiniteCoordinate(lat, lng) ? buildBoundingBox(lat, lng) : undefined;
+    const nearby = (latitude: number, longitude: number) => !bbox ||
+      (latitude >= bbox.minLat && latitude <= bbox.maxLat && longitude >= bbox.minLng && longitude <= bbox.maxLng);
+
     try {
-      if (lat !== null && lng !== null && isFiniteCoordinate(lat, lng)) {
+      if (bbox) {
         const listed = await options.canonicalStore.listPlaces({
-          bbox: buildBoundingBox(lat, lng),
+          bbox,
           categories: focusCategories,
           limit: 40,
         });
@@ -587,14 +599,17 @@ export function createStarterPackService(options: {
             categories: focusCategories,
             limit: 40,
           });
-          canonicalCandidates = listed.places.filter((p) => matchesStarterPackFocus(p.category, focus));
+          const localMatches = listed.places.filter((p) =>
+            matchesStarterPackFocus(p.category, focus) && nearby(p.canonical_wgs84.lat, p.canonical_wgs84.lng)
+          );
+          if (localMatches.length > 0) canonicalCandidates = localMatches;
         }
       }
     } catch {
       canonicalCandidates = [];
     }
 
-    const mappedCanonical = canonicalCandidates.map(mapCanonicalToStarterPlace);
+    const mappedCanonical = canonicalCandidates.map(place => mapCanonicalToStarterPlace(place, input.language));
     const diverseCanonical = selectDiverseStarterPlaces(mappedCanonical, limit);
 
     if (diverseCanonical.length >= MIN_CANONICAL_RESULTS) {
@@ -617,9 +632,11 @@ export function createStarterPackService(options: {
       lng,
       limit,
       focus,
+      language: input.language,
     }).catch(() => []);
 
     const mappedGoogle: StarterPackPlace[] = googleRaw
+      .filter(item => nearby(item.latitude, item.longitude))
       .map((item) => ({
         id: `gplace:${item.id}`,
         savvy_place_id: null,
@@ -681,7 +698,8 @@ export function createStarterPackService(options: {
     async getStarterPack(input) {
       const limit = Math.max(MIN_LIMIT, Math.min(Math.round(input.limit ?? DEFAULT_LIMIT), MAX_LIMIT));
       const focus: StarterPackFocus = input.focus ?? "all";
-      const key = cacheKeyFor(input.lat, input.lng, input.city, limit, focus);
+      const language = input.language ?? "en";
+      const key = language + ":" + cacheKeyFor(input.lat, input.lng, input.city, limit, focus);
 
       const cached = readCache(key);
       if (cached) return cached;
@@ -696,6 +714,7 @@ export function createStarterPackService(options: {
         lat: input.lat,
         lng: input.lng,
         city: input.city,
+        language,
         limit,
         focus,
       })
@@ -726,6 +745,7 @@ export async function evaluatePublicStarterPackRequest(input: {
   const rawLng = input.url.searchParams.get("lng");
   const rawCity = input.url.searchParams.get("city")?.trim() ?? "";
   const rawLimit = input.url.searchParams.get("limit");
+  const language = STARTER_LANGUAGES.find(code => code === input.url.searchParams.get("lang")) ?? "en";
   const rawFocus = input.url.searchParams.get("focus");
 
   const focus = parseStarterPackFocus(rawFocus);
@@ -772,6 +792,7 @@ export async function evaluatePublicStarterPackRequest(input: {
     lat,
     lng,
     city: rawCity || null,
+    language,
     limit,
     focus,
   });

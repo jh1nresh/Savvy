@@ -1049,11 +1049,11 @@ struct OnboardingView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(text(
-                    "Starter picks",
-                    "初始口袋名單",
-                    "初始收藏清单",
-                    "スターター候補",
-                    "스타터 추천 장소"
+                    "Taipei demo",
+                    "台北示範地點",
+                    "台北示范地点",
+                    "台北のデモ",
+                    "타이베이 예시"
                 ))
                 .font(.system(.caption, design: .rounded, weight: .bold))
                 .foregroundStyle(OnboardingV9Palette.muted)
@@ -1294,15 +1294,6 @@ struct OnboardingView: View {
                 "关闭教程",
                 "チュートリアルを閉じる",
                 "튜토리얼 닫기"
-            )
-        }
-        if step == .mapStamp && !selectedStarterIDs.isEmpty {
-            return text(
-                "Explore with \(selectedStarterIDs.count) saved",
-                "帶著 \(selectedStarterIDs.count) 間開始逛",
-                "带着 \(selectedStarterIDs.count) 家开始逛",
-                "保存した \(selectedStarterIDs.count) 件と探索を始める",
-                "저장한 \(selectedStarterIDs.count)곳과 함께 둘러보기"
             )
         }
         return text(

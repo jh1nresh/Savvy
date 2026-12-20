@@ -611,3 +611,42 @@ test("starter pack applies focus category filter before listPlaces limit so >120
     true,
   );
 });
+
+test("starter language follows the caller without changing city or leaking across concurrent requests", async () => {
+  const places = [1, 2, 3].map(i => {
+    const place = makeCanonicalPlace(String(i), "Cafe " + i, "cafe", "denver", 39.74, -104.99);
+    place.localized_names = { en: place.canonical_name, zh_hant: "咖啡館" + i, zh_hans: "咖啡馆" + i };
+    place.unbiased_consensus.summary = "在地推薦";
+    place.unbiased_consensus.summary_en = "Local pick";
+    return place;
+  });
+  const service = createStarterPackService({ canonicalStore: makeStubCanonicalStore(places), googleSearcher: async () => [] });
+  const request = async (lang: string) => {
+    const url = new URL("https://savvy.test/public/v0/starter-pack?city=Denver&lat=39.74&lng=-104.99&lang=" + lang);
+    const response = await evaluatePublicStarterPackRequest({ method: "GET", url, service });
+    assert.equal(response.statusCode, 200);
+    return response.body as StarterPackResponse;
+  };
+  for (const cached of [false, true]) {
+    const packs = await Promise.all(["en", "zh-Hant", "zh-Hans", "ja", "ko"].map(request));
+    assert.deepEqual(packs.map(p => p.places[0]?.name), ["Cafe 1", "咖啡館1", "咖啡馆1", "Cafe 1", "Cafe 1"]);
+    assert.deepEqual(packs.map(p => p.places[0]?.summary), ["Local pick", "在地推薦", "在地推薦", "Local pick", "Local pick"]);
+    assert.ok(packs.every(p => p.city === "Denver" && p.cached === cached));
+  }
+});
+
+test("starter coordinates override distant same-name records and off-target provider results", async () => {
+  const distant = [1, 2, 3].map(i => makeCanonicalPlace(String(i), "Cafe " + i, "cafe", "portland", 45.52, -122.68));
+  const service = createStarterPackService({
+    canonicalStore: makeStubCanonicalStore(distant),
+    googleSearcher: async ({ language }) => {
+      assert.equal(language, "ko");
+      return [45.52, 43.66].map((latitude, i) => ({
+        id: String(i), city: "Portland", category: "cafe", name: "Coffee " + i, address: "Portland",
+        latitude, longitude: i ? -70.25 : -122.68, summary: null, rating: null, reviewCount: null, mapsUri: null,
+      }));
+    },
+  });
+  const pack = await service.getStarterPack({ lat: 43.66, lng: -70.25, city: "Portland, ME", language: "ko" });
+  assert.deepEqual(pack.places.map(p => p.name), ["Coffee 1"]);
+});

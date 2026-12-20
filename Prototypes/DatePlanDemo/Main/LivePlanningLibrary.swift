@@ -726,6 +726,8 @@ struct LivePlanningLibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var starterPreview: StarterBundle?
     @State private var query = ""
     @State private var pendingBulkConfirmation: LiveReviewBulkConfirmation?
     @State private var activeBulkOperation: LiveReviewBulkOperationKind?
@@ -868,8 +870,9 @@ struct LivePlanningLibraryView: View {
                         accessibilityText: copy("Loading saved places", "正在載入收藏", "正在加载收藏", "保存済みの場所を読み込み中", "저장한 장소 불러오는 중")
                     )
                 } else if collection.matches.isEmpty {
-                    emptyState.padding(.horizontal, 16)
-                    Spacer(minLength: 0)
+                    ScrollView {
+                        emptyState.padding(.horizontal, 16)
+                    }
                 } else {
                     switch activeViewMode {
                     case .gallery:
@@ -1536,19 +1539,35 @@ struct LivePlanningLibraryView: View {
     private var emptyState: some View {
         if places.isEmpty {
             LiveStarterEmptyStateCard(
-                title: copy("Save the link. Stamp the map.", "存下連結，蓋上你的地圖章。", "存下链接，盖上你的地图章。", "リンクを保存して、地図にスタンプを。", "링크를 저장하고, 지도에 스탬프를."),
-                subtitle: copy(
-                    "Paste a social post or Google Maps link to extract places, or get a starter bundle for where you are.",
-                    "貼上社群貼文或 Google Maps 連結快速存店，或依目前所在城市領取在地精選新手包，立即體驗地圖。",
-                    "粘贴社交帖子或 Google Maps 链接快速存店，或按当前所在城市领取本地精选新手包，立即体验地图。",
-                    "SNS投稿や Google Maps のリンクを貼り付けて場所を抽出するか、現在地のスターターパックで今すぐマップを体験しましょう。",
-                    "SNS 게시물이나 Google Maps 링크를 붙여넣어 장소를 저장하거나, 현재 도시의 스타터 팩으로 지도를 바로 시작해 보세요."
+                title: starterPreview.map { bundle in
+                    copy("Picks for \(bundle.cityLabel)", "\(bundle.cityLabel)精選", "\(bundle.cityLabel)精选", "\(bundle.cityLabel)のおすすめ", "\(bundle.cityLabel) 추천")
+                } ?? copy("Find spots in your city", "探索你所在的城市", "探索你所在的城市", "今いる街を探索", "내 도시 둘러보기"),
+                subtitle: starterPreview.map { $0.places.prefix(3).map(\.name).joined(separator: " · ") } ?? copy(
+                    "Use your location or choose a city. Pick which places to save.",
+                    "使用目前位置，或自己選城市。挑喜歡的地點加入收藏。",
+                    "使用当前位置，或自己选城市。挑喜欢的地点加入收藏。",
+                    "現在地を使うか、都市を選んで、気になる場所を保存できます。",
+                    "현재 위치를 사용하거나 도시를 선택하고 마음에 드는 장소를 저장하세요."
                 ),
                 onCapture: onCapture,
                 onImportStarterPack: onImportStarterPack,
                 isImportingStarterPack: isImportingStarterPack
             )
             .accessibilityIdentifier("live.library.emptyStarter")
+            .task(id: isActive && scenePhase == .active ? language.language : nil) {
+                starterPreview = nil
+                guard isActive, scenePhase == .active, onImportStarterPack != nil else { return }
+                let locator = StarterBundleCityLocator()
+                let appLanguage = language.language
+                guard locator.isAuthorized,
+                      case .success(let city) = await locator.resolveCurrentCity(language: appLanguage),
+                      !Task.isCancelled else { return }
+                await CanonicalSocialConsensusStore.shared.waitForBundledSnapshot()
+                guard !Task.isCancelled, locator.isAuthorized else { return }
+                starterPreview = SavvyStarterBundleService.shared.preview(
+                    for: city, cities: StarterBundleCityPreset.defaults, language: appLanguage
+                )
+            }
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: "magnifyingglass")
@@ -2514,92 +2533,6 @@ enum LiveCityTripShareBuilder {
     }
 }
 
-/// Curated 6-spot Taipei & Shanghai starter pack explicitly imported on user tap when 0 places exist.
-enum LiveStarterPackCatalog {
-    struct Entry: Identifiable, Equatable {
-        let id: String
-        let name: String
-        let address: String
-        let latitude: Double
-        let longitude: Double
-        let category: PlaceCategory
-        let city: LiveCityFilter
-    }
-
-    static let entries: [Entry] = [
-        Entry(
-            id: "starter-taipei-simple-kaffa",
-            name: "Simple Kaffa 興波咖啡",
-            address: "100台北市中正區忠孝東路二段27號",
-            latitude: 25.0439,
-            longitude: 121.5296,
-            category: .cafe,
-            city: .taipei
-        ),
-        Entry(
-            id: "starter-taipei-din-tai-fung",
-            name: "鼎泰豐 新生店",
-            address: "100台北市中正區信義路二段277號",
-            latitude: 25.0337,
-            longitude: 121.5326,
-            category: .food,
-            city: .taipei
-        ),
-        Entry(
-            id: "starter-taipei-huashan-1914",
-            name: "華山1914文化創意產業園區",
-            address: "100台北市中正區八德路一段1號",
-            latitude: 25.0441,
-            longitude: 121.5293,
-            category: .attraction,
-            city: .taipei
-        ),
-        Entry(
-            id: "starter-shanghai-peets-donghu",
-            name: "Peet's Coffee 東湖路店",
-            address: "上海市徐匯區東湖路9號",
-            latitude: 31.2165,
-            longitude: 121.4545,
-            category: .cafe,
-            city: .shanghai
-        ),
-        Entry(
-            id: "starter-shanghai-wukang-mansion",
-            name: "武康大樓 Wukang Mansion",
-            address: "上海市徐匯區淮海中路1850號",
-            latitude: 31.2054,
-            longitude: 121.4366,
-            category: .attraction,
-            city: .shanghai
-        ),
-        Entry(
-            id: "starter-shanghai-renheguan",
-            name: "人和館 靜安寺店",
-            address: "上海市靜安區愚園路142號",
-            latitude: 31.2238,
-            longitude: 121.4459,
-            category: .food,
-            city: .shanghai
-        ),
-    ]
-
-    static var candidates: [SaveMapCandidate] {
-        entries.map { entry in
-            SaveMapCandidate(
-                id: entry.id,
-                title: entry.name,
-                subtitle: entry.address,
-                latitude: entry.latitude,
-                longitude: entry.longitude,
-                category: entry.category,
-                sourceURL: nil,
-                sourcePlatform: .other,
-                evidence: ["Starter pack curated spot"]
-            )
-        }
-    }
-}
-
 /// Crisp Edits monochrome 0-place onboarding empty state with link-paste and starter-pack CTAs.
 @MainActor
 struct LiveStarterEmptyStateCard: View {
@@ -2652,6 +2585,35 @@ struct LiveStarterEmptyStateCard: View {
             }
 
             VStack(spacing: 10) {
+                if let onImportStarterPack {
+                    Button {
+                        SaveHaptics.tap()
+                        onImportStarterPack()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isImportingStarterPack {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "location.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            Text(isImportingStarterPack
+                                 ? copy("Adding starter spots…", "正在加入精選地點…", "正在添加精选地点…", "おすすめスポットを追加中…", "추천 장소 추가 중…")
+                                 : copy("Get a starter bundle near you", "領取所在城市精選新手包", "领取所在城市精选新手包", "現在地のスターターパックを受け取る", "내 도시 스타터 팩 받기"))
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .padding(.horizontal, 14)
+                        .foregroundStyle(Color.white)
+                        .background(EditsPalette.ink, in: Capsule())
+                    }
+                    .savvyPressFeedback(prominent: true)
+                    .disabled(isImportingStarterPack)
+                    .accessibilityIdentifier("live.empty.importStarterPack")
+                }
+
                 Button {
                     SaveHaptics.tap()
                     onCapture()
@@ -2665,41 +2627,12 @@ struct LiveStarterEmptyStateCard: View {
                     .minimumScaleFactor(0.82)
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .padding(.horizontal, 16)
-                    .foregroundStyle(Color.white)
-                    .background(EditsPalette.ink, in: Capsule())
+                    .foregroundStyle(EditsPalette.ink)
+                    .background(EditsPalette.canvas, in: Capsule())
+                    .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 1))
                 }
-                .savvyPressFeedback(prominent: true)
+                .savvyPressFeedback()
                 .accessibilityIdentifier("live.empty.pasteLink")
-
-                if let onImportStarterPack {
-                    Button {
-                        SaveHaptics.tap()
-                        onImportStarterPack()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isImportingStarterPack {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(EditsPalette.ink)
-                            } else {
-                                Image(systemName: "location.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            Text(isImportingStarterPack
-                                 ? copy("Adding starter spots…", "正在加入精選地點…", "正在添加精选地点…", "おすすめスポットを追加中…", "추천 장소 추가 중…")
-                                 : copy("Get a starter bundle near you", "領取所在城市精選新手包", "领取所在城市精选新手包", "現在地のスターターパックを受け取る", "내 도시 스타터 팩 받기"))
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .padding(.horizontal, 14)
-                        .foregroundStyle(EditsPalette.ink)
-                        .background(EditsPalette.canvas, in: Capsule())
-                        .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 1))
-                    }
-                    .savvyPressFeedback()
-                    .disabled(isImportingStarterPack)
-                    .accessibilityIdentifier("live.empty.importStarterPack")
-                }
             }
         }
         .padding(22)
@@ -2727,6 +2660,7 @@ struct LiveStarterBundleSheet: View {
     @State private var selectedFocus: StarterBundleFocus = .all
     @State private var activeCityTarget: (city: String, displayCityLabel: String?, latitude: Double?, longitude: Double?)?
     @State private var isResolvingCityTarget = false
+    @FocusState private var isEditingCity: Bool
     @State private var cityQuery = ""
     @State private var bundle: StarterBundle?
     @State private var selectedIDs: Set<String> = []
@@ -2802,20 +2736,15 @@ struct LiveStarterBundleSheet: View {
                     .foregroundStyle(EditsPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    if locationMode.emphasizesCoveredCities {
-                        locationGuidanceCard
-                        citySearchBar
-                        coveredCitiesSection
-                        locateButton
-                    } else {
-                        locateButton
-                        citySearchBar
-                        coveredCitiesSection
-                    }
+                    if locationMode.emphasizesCoveredCities { locationGuidanceCard }
+                    if locationMode != .permissionDenied { locateButton }
+                    citySearchBar
 
                     focusPicker
 
-                    if isLoading {
+                    if isEditingCity {
+                        coveredCitiesSection
+                    } else if isLoading {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .controlSize(.small)
@@ -2834,13 +2763,16 @@ struct LiveStarterBundleSheet: View {
                     } else if let bundle {
                         resultsSection(bundle)
                     }
+                    if !isEditingCity && !isLoading && (bundle == nil || bundle?.places.isEmpty == true || trimmedCityQuery.isEmpty) {
+                        coveredCitiesSection
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            if let bundle, !bundle.places.isEmpty {
+            if !isEditingCity, !isLoading, let bundle, !bundle.places.isEmpty {
                 confirmDock
             }
         }
@@ -2850,25 +2782,12 @@ struct LiveStarterBundleSheet: View {
         .task {
             await consensusStore.waitForBundledSnapshot()
             refreshCoveredCities()
-            let initialMode = locator.locationMode()
-            locationMode = initialMode
-            if locator.isAuthorized, bundle == nil, !isLoading {
+            guard !Task.isCancelled, loadGeneration == 0, trimmedCityQuery.isEmpty else { return }
+            locationMode = locator.locationMode()
+            // This sheet only opens on a user tap. Empty Saved never prompts for permission.
+            if locationMode == .ready {
                 startLoadForCurrentLocation()
-            } else if bundle == nil, !isLoading,
-                      let defaultPreset = StarterBundleCityPreset.defaultRegionPreset(
-                        in: coveredCities,
-                        language: language.language
-                      ) {
-                // Preview-only smart regional default so new users see curated spots immediately.
-                // Never auto-saves; explicit confirmation tap is still required.
-                selectedCityID = defaultPreset.id
-                startLoadBundle(
-                    city: defaultPreset.queryCity,
-                    displayCityLabel: defaultPreset.label(language: language.language),
-                    latitude: defaultPreset.latitude,
-                    longitude: defaultPreset.longitude
-                )
-            } else if initialMode.emphasizesCoveredCities {
+            } else {
                 isCoveredCitiesExpanded = true
             }
         }
@@ -3007,6 +2926,7 @@ struct LiveStarterBundleSheet: View {
             .onSubmit {
                 startLoadForSearchedCity()
             }
+            .focused($isEditingCity)
             .accessibilityIdentifier("live.starterBundle.cityField")
 
             if !trimmedCityQuery.isEmpty {
@@ -3298,6 +3218,7 @@ struct LiveStarterBundleSheet: View {
 
     private func selectCoveredCity(_ preset: StarterBundleCityPreset) {
         SaveHaptics.select()
+        isEditingCity = false
         selectedCityID = preset.id
         cityQuery = ""
         isCoveredCitiesExpanded = false
@@ -3511,24 +3432,33 @@ struct LiveStarterBundleSheet: View {
     }
 
     private func startLoadForCurrentLocation() {
+        isEditingCity = false
         let generation = beginLoadGeneration(resolvingCityTarget: true)
         loadTask = Task {
-            let resolved = await locator.resolveCurrentCity()
+            let resolved = await locator.resolveCurrentCity(language: language.language)
             guard !Task.isCancelled, loadGeneration == generation else { return }
             isResolvingCityTarget = false
             switch resolved {
             case .success(let city):
                 locationMode = .ready
-                selectedCityID = StarterBundleCityPreset.exactCoveredCityMatch(
-                    for: city.cityLabel,
-                    in: coveredCities
-                )?.id
-                cityQuery = city.cityLabel
+                let preset = StarterBundleCityPreset.localPreset(for: city, in: coveredCities)
+                selectedCityID = preset?.id
+                let label = preset?.label(language: language.language) ?? (city.cityLabel.isEmpty
+                    ? copy("Nearby", "附近", "附近", "近く", "주변") : city.cityLabel)
+                let query = preset?.queryCity ?? city.cityLabel
+                if !isEditingCity { cityQuery = label }
                 isCoveredCitiesExpanded = false
+                if let preview = SavvyStarterBundleService.shared.preview(
+                    for: city, cities: coveredCities, language: language.language, focus: selectedFocus
+                ) {
+                    activeCityTarget = (query, label, city.latitude, city.longitude)
+                    display(preview)
+                    return
+                }
                 await finishLoadBundle(
                     generation: generation,
-                    city: city.cityLabel,
-                    displayCityLabel: nil,
+                    city: query,
+                    displayCityLabel: label,
                     latitude: city.latitude,
                     longitude: city.longitude
                 )
@@ -3554,6 +3484,7 @@ struct LiveStarterBundleSheet: View {
     }
 
     private func startLoadForSearchedCity() {
+        isEditingCity = false
         let trimmed = trimmedCityQuery
         guard !trimmed.isEmpty else { return }
 
@@ -3566,7 +3497,7 @@ struct LiveStarterBundleSheet: View {
         isCoveredCitiesExpanded = false
         let generation = beginLoadGeneration(resolvingCityTarget: true)
         loadTask = Task {
-            let resolved = await locator.resolveCityQuery(trimmed)
+            let resolved = await locator.resolveCityQuery(trimmed, language: language.language)
             guard !Task.isCancelled, loadGeneration == generation else { return }
             isResolvingCityTarget = false
             switch resolved {
@@ -3632,6 +3563,10 @@ struct LiveStarterBundleSheet: View {
             focus: resolvedFocus
         )
         guard !Task.isCancelled, loadGeneration == generation else { return }
+        display(result)
+    }
+
+    private func display(_ result: StarterBundle) {
         bundle = result
         selectedIDs = Set(result.places.map(\.id))
         isLoading = false

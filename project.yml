@@ -79,6 +79,7 @@ targets:
       - target: DebugBridgeTouch
         link: false
       - target: SAVEShareExtension
+      - target: SAVEActionExtension
       - target: SAVEClip
     info:
       path: SAV-E/Info.plist
@@ -262,6 +263,27 @@ targets:
         INFOPLIST_FILE: SAV-EShareExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: SAV-EShareExtension/SAV-EShareExtension.entitlements
 
+  SAVEActionExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SAV-EActionExtension
+      - path: SAV-EShared/SAVEProductionConfig.swift
+      - path: SAV-EShared/SAVEProAccessPolicy.swift
+      - path: SAV-EShared/ShareAnalysisClient.swift
+      - path: SAV-EShared/QuickSaveActionQueue.swift
+    settings:
+      base:
+        DEVELOPMENT_TEAM: JC6858UYM9
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        PRODUCT_BUNDLE_IDENTIFIER: com.wanderly.app.ActionExtension
+        MARKETING_VERSION: "1.0.2"
+        CURRENT_PROJECT_VERSION: "261"
+        GENERATE_INFOPLIST_FILE: false
+        INFOPLIST_FILE: SAV-EActionExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SAV-EActionExtension/SAV-EActionExtension.entitlements
+
   SAVETests:
     type: bundle.unit-test
     platform: iOS
@@ -343,6 +365,15 @@ schemes:
     build:
       targets:
         SAVEShareExtension: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  SAVEActionExtension:
+    build:
+      targets:
+        SAVEActionExtension: all
     run:
       config: Debug
     archive:

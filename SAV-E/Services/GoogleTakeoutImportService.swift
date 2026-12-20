@@ -9,7 +9,7 @@ enum GoogleTakeoutImportError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unsupportedFile:
-            return "Choose a .zip, .json, .geojson, or .kml export from Google Takeout."
+            return "Choose a .zip, .csv, .json, .geojson, or .kml export from Google Takeout."
         case .unreadableFile:
             return "Savvy could not read this file."
         case .emptyImport:
@@ -22,6 +22,18 @@ enum GoogleTakeoutImportError: LocalizedError {
 /// Do not route Google Maps saved-list share links through this service.
 final class GoogleTakeoutImportService {
     static let shared = GoogleTakeoutImportService()
+    static let maxInnerFileBytes = 15_000_000
+    static let maxTotalExtractedBytes = 50_000_000
+
+    private static let coordPatterns: [NSRegularExpression] = [
+        #"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)"#,
+        #"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:[,/]|$)"#,
+        #"[?&](?:q|query)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:&|$)"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+    private static let placeSlugRegex = try? NSRegularExpression(pattern: #"(?i)/maps/place/([^/?#]+)"#)
+    private static let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s<>"']+"#)
+    private static let htmlTagRegex = try? NSRegularExpression(pattern: #"(?is)<[^>]+>"#)
+    private static let whitespaceRegex = try? NSRegularExpression(pattern: #"\s+"#)
 
     func parse(fileAt url: URL) async throws -> GoogleTakeoutImportResult {
         let fileName = url.lastPathComponent
@@ -46,11 +58,26 @@ final class GoogleTakeoutImportService {
             }
 
             var entries: [(String, Data)] = []
+            var totalExtracted = 0
             for entry in archive where entry.type == .file && isSupportedInnerFile(entry.path) {
+                guard entry.uncompressedSize <= UInt64(Self.maxInnerFileBytes),
+                      totalExtracted < Self.maxTotalExtractedBytes else {
+                    continue
+                }
+                let remaining = Self.maxTotalExtractedBytes - totalExtracted
+                let entryLimit = min(Self.maxInnerFileBytes, remaining)
                 var data = Data()
-                _ = try archive.extract(entry) { chunk in
+                var overflowed = false
+                _ = try? archive.extract(entry) { chunk in
+                    guard !overflowed else { return }
+                    if data.count + chunk.count > entryLimit {
+                        overflowed = true
+                        return
+                    }
                     data.append(chunk)
                 }
+                guard !overflowed, !data.isEmpty else { continue }
+                totalExtracted += data.count
                 entries.append((entry.path, data))
             }
             return entries
@@ -64,8 +91,10 @@ final class GoogleTakeoutImportService {
     }
 
     private func isSupportedInnerFile(_ path: String) -> Bool {
+        let base = URL(fileURLWithPath: path).lastPathComponent
+        if base.hasPrefix("._") || path.contains("__MACOSX/") { return false }
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-        return ["json", "geojson", "kml"].contains(ext)
+        return ["json", "geojson", "kml", "csv"].contains(ext)
     }
 
     private func parse(data: Data, fileName: String) -> [ImportedPlaceDraft] {
@@ -77,6 +106,8 @@ final class GoogleTakeoutImportService {
             return parseJSON(data: data, fileName: fileName)
         case "kml":
             return parseKML(data: data, fileName: fileName)
+        case "csv":
+            return parseCSV(data: data, fileName: fileName)
         default:
             return []
         }
@@ -201,11 +232,268 @@ final class GoogleTakeoutImportService {
         )
     }
 
+    private func parseCSV(data: Data, fileName: String) -> [ImportedPlaceDraft] {
+        guard let rawText = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(data: data, encoding: .isoLatin1) else {
+            return []
+        }
+        let rows = parseCSVRows(rawText)
+        guard let headerRow = rows.first, !headerRow.isEmpty else { return [] }
+
+        let headerMap = csvHeaderIndices(headerRow)
+        guard headerMap.title != nil || headerMap.url != nil || headerMap.address != nil else {
+            return []
+        }
+
+        let listName = collectionName(fromFilePath: fileName)
+        var drafts: [ImportedPlaceDraft] = []
+
+        for row in rows.dropFirst() {
+            guard row.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                continue
+            }
+
+            let rawTitle = csvField(in: row, at: headerMap.title) ?? ""
+            let rawURL = csvField(in: row, at: headerMap.url) ?? ""
+            let rawNote = csvField(in: row, at: headerMap.note) ?? ""
+            let rawComment = csvField(in: row, at: headerMap.comment) ?? ""
+            let rawTags = csvField(in: row, at: headerMap.tags) ?? ""
+            let rawAddress = csvField(in: row, at: headerMap.address) ?? ""
+            let csvLat = csvField(in: row, at: headerMap.latitude).flatMap(doubleValue)
+            let csvLng = csvField(in: row, at: headerMap.longitude).flatMap(doubleValue)
+
+            let mapsURL = googleMapsPlaceURL(from: rawURL) ?? googleMapsPlaceURL(from: rawNote)
+            let explicitCoords = validatedCoordinate(latitude: csvLat, longitude: csvLng)
+            let urlCoords = mapsURL.flatMap(coordinateFromGoogleMapsURL)
+            let coordinates = explicitCoords ?? urlCoords
+
+            // Google Saved Takeout CSVs mix Maps places with Search web pages/images.
+            // Only ingest place-bearing rows (explicit coordinates, a Google Maps place URL, or an address column).
+            let cleanedAddress = cleanText(rawAddress)
+            guard coordinates != nil || mapsURL != nil || !cleanedAddress.isEmpty else {
+                continue
+            }
+
+            let fallbackName = mapsURL.flatMap(placeNameFromGoogleMapsURL)
+            let resolvedName = cleanText(rawTitle).nilIfEmpty ?? fallbackName
+            guard let name = resolvedName, !name.isEmpty else { continue }
+
+            let snippetParts: [String] = [
+                cleanText(rawNote).nilIfEmpty,
+                cleanText(rawComment).nilIfEmpty,
+                cleanText(rawTags).nilIfEmpty.map { "Tags: \($0)" },
+                listName.map { "List: \($0)" }
+            ].compactMap { $0 }
+            let snippet = snippetParts.isEmpty ? nil : snippetParts.joined(separator: " · ")
+
+            drafts.append(makeDraft(
+                name: name,
+                address: cleanedAddress,
+                latitude: coordinates?.latitude,
+                longitude: coordinates?.longitude,
+                listName: listName,
+                sourceURL: mapsURL,
+                sourceFile: fileName,
+                sourceFormat: "csv",
+                rawSnippet: snippet
+            ))
+        }
+
+        return drafts
+    }
+
+    private struct CSVHeaderMap {
+        var title: Int?
+        var note: Int?
+        var url: Int?
+        var tags: Int?
+        var comment: Int?
+        var address: Int?
+        var latitude: Int?
+        var longitude: Int?
+    }
+
+    private func csvHeaderIndices(_ headerRow: [String]) -> CSVHeaderMap {
+        var map = CSVHeaderMap()
+        for (index, rawHeader) in headerRow.enumerated() {
+            let key = rawHeader
+                .replacingOccurrences(of: "\u{FEFF}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            switch key {
+            case "title", "name", "place", "place name", "place_name", "標題", "标题", "名稱", "名称":
+                if map.title == nil { map.title = index }
+            case "note", "notes", "description", "備註", "备注", "附註", "附注":
+                if map.note == nil { map.note = index }
+            case "url", "link", "google maps url", "maps url", "google_maps_url", "網址", "网址", "連結", "链接":
+                if map.url == nil { map.url = index }
+            case "tags", "tag", "label", "labels", "標籤", "标签":
+                if map.tags == nil { map.tags = index }
+            case "comment", "comments", "評論", "评论":
+                if map.comment == nil { map.comment = index }
+            case "address", "formatted_address", "formatted address", "location", "地址":
+                if map.address == nil { map.address = index }
+            case "latitude", "lat", "緯度", "纬度":
+                if map.latitude == nil { map.latitude = index }
+            case "longitude", "lng", "lon", "long", "經度", "经度":
+                if map.longitude == nil { map.longitude = index }
+            default:
+                break
+            }
+        }
+        return map
+    }
+
+    private func csvField(in row: [String], at index: Int?) -> String? {
+        guard let index, index >= 0, index < row.count else { return nil }
+        return row[index]
+    }
+
+    /// RFC 4180 CSV parser iterating over `unicodeScalars` so `\r\n` CRLF is never coalesced into
+    /// a single Swift `Character` grapheme cluster, while supporting UTF-8 BOM, LF/CR/CRLF,
+    /// quoted multiline fields, and escaped `""` quotes.
+    func parseCSVRows(_ rawText: String) -> [[String]] {
+        let scalars = rawText.unicodeScalars
+        var index = scalars.startIndex
+        if index < scalars.endIndex, scalars[index] == "\u{FEFF}" {
+            index = scalars.index(after: index)
+        }
+
+        var rows: [[String]] = []
+        var currentRow: [String] = []
+        var currentField = ""
+        var inQuotes = false
+
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            if inQuotes {
+                if scalar == "\"" {
+                    let next = scalars.index(after: index)
+                    if next < scalars.endIndex, scalars[next] == "\"" {
+                        currentField.unicodeScalars.append("\"")
+                        index = scalars.index(after: next)
+                        continue
+                    }
+                    inQuotes = false
+                } else {
+                    currentField.unicodeScalars.append(scalar)
+                }
+            } else {
+                switch scalar {
+                case "\"":
+                    if currentField.isEmpty {
+                        inQuotes = true
+                    } else {
+                        currentField.unicodeScalars.append(scalar)
+                    }
+                case ",":
+                    currentRow.append(currentField)
+                    currentField = ""
+                case "\r":
+                    let next = scalars.index(after: index)
+                    currentRow.append(currentField)
+                    rows.append(currentRow)
+                    currentRow = []
+                    currentField = ""
+                    if next < scalars.endIndex, scalars[next] == "\n" {
+                        index = scalars.index(after: next)
+                        continue
+                    }
+                case "\n":
+                    currentRow.append(currentField)
+                    rows.append(currentRow)
+                    currentRow = []
+                    currentField = ""
+                default:
+                    currentField.unicodeScalars.append(scalar)
+                }
+            }
+            index = scalars.index(after: index)
+        }
+
+        if !currentField.isEmpty || !currentRow.isEmpty {
+            currentRow.append(currentField)
+            rows.append(currentRow)
+        }
+        return rows
+    }
+
+    private func collectionName(fromFilePath path: String) -> String? {
+        let stem = URL(fileURLWithPath: path)
+            .deletingPathExtension()
+            .lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stem.isEmpty else { return nil }
+        let genericNames: Set<String> = ["saved", "saved places", "default list", "all saved items"]
+        if genericNames.contains(stem.lowercased()) {
+            return nil
+        }
+        return stem
+    }
+
+    private func googleMapsPlaceURL(from value: String) -> String? {
+        guard let candidate = googleMapsURL(from: value),
+              let url = URL(string: candidate),
+              let host = url.host?.lowercased() else {
+            return nil
+        }
+        let path = url.path.lowercased()
+        let query = url.query?.lowercased() ?? ""
+        if host == "maps.app.goo.gl" { return candidate }
+        if host == "goo.gl" && path.hasPrefix("/maps") { return candidate }
+        if host.hasPrefix("maps.google.") { return candidate }
+        if GoogleMapsPublicListLoader.isTrustedGoogleHost(host) {
+            if path.hasPrefix("/maps") || query.contains("cid=") || query.contains("ftid=") || query.contains("query_place_id=") {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private func coordinateFromGoogleMapsURL(_ urlString: String) -> (latitude: Double, longitude: Double)? {
+        let nsText = urlString as NSString
+        let range = NSRange(location: 0, length: nsText.length)
+        for regex in Self.coordPatterns {
+            guard let match = regex.firstMatch(in: urlString, range: range),
+                  match.numberOfRanges > 2 else { continue }
+            let lat = Double(nsText.substring(with: match.range(at: 1)))
+            let lng = Double(nsText.substring(with: match.range(at: 2)))
+            if let valid = validatedCoordinate(latitude: lat, longitude: lng) {
+                return valid
+            }
+        }
+        return nil
+    }
+
+    private func placeNameFromGoogleMapsURL(_ urlString: String) -> String? {
+        guard let regex = Self.placeSlugRegex else { return nil }
+        let nsText = urlString as NSString
+        guard let match = regex.firstMatch(in: urlString, range: NSRange(location: 0, length: nsText.length)),
+              match.numberOfRanges > 1 else { return nil }
+        let raw = nsText.substring(with: match.range(at: 1))
+        let spaced = raw.replacingOccurrences(of: "+", with: " ")
+        let decoded = spaced.removingPercentEncoding ?? spaced
+        return cleanText(decoded).nilIfEmpty
+    }
+
+    private func validatedCoordinate(latitude: Double?, longitude: Double?) -> (latitude: Double, longitude: Double)? {
+        guard let latitude, let longitude,
+              latitude.isFinite, longitude.isFinite,
+              (-90...90).contains(latitude),
+              (-180...180).contains(longitude),
+              abs(latitude) > 0.000001 || abs(longitude) > 0.000001 else {
+            return nil
+        }
+        return (latitude, longitude)
+    }
+
     private func makeDraft(
         name: String,
         address: String,
         latitude: Double?,
         longitude: Double?,
+        listName: String? = nil,
         sourceURL: String?,
         sourceFile: String,
         sourceFormat: String,
@@ -213,16 +501,17 @@ final class GoogleTakeoutImportService {
     ) -> ImportedPlaceDraft {
         let trimmedName = cleanText(name).nilIfEmpty ?? "Untitled place"
         let trimmedAddress = cleanText(address)
-        let hasCoordinates = latitude != nil && longitude != nil
-        let state: ImportedPlaceDraft.ReviewState = hasCoordinates
+        let validCoord = validatedCoordinate(latitude: latitude, longitude: longitude)
+        let state: ImportedPlaceDraft.ReviewState = validCoord != nil
             ? .readyToSave
             : .needsReview("No reliable coordinates in export")
 
         return ImportedPlaceDraft(
             name: trimmedName,
             address: trimmedAddress,
-            latitude: latitude,
-            longitude: longitude,
+            latitude: validCoord?.latitude,
+            longitude: validCoord?.longitude,
+            listName: listName,
             sourceURL: sourceURL,
             sourceFile: sourceFile,
             sourceFormat: sourceFormat,
@@ -293,10 +582,12 @@ final class GoogleTakeoutImportService {
     }
 
     private func googleMapsURL(from value: String) -> String? {
-        guard let match = value.range(of: #"https?://[^\s<>"']+"#, options: .regularExpression) else {
+        guard let regex = Self.urlRegex else { return nil }
+        let nsText = value as NSString
+        guard let match = regex.firstMatch(in: value, range: NSRange(location: 0, length: nsText.length)) else {
             return nil
         }
-        let url = String(value[match])
+        let url = nsText.substring(with: match.range)
         guard let host = URL(string: url)?.host?.lowercased(),
               host.contains("google") || host.contains("goo.gl") else {
             return nil
@@ -305,13 +596,26 @@ final class GoogleTakeoutImportService {
     }
 
     private func cleanText(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: #"(?is)<[^>]+>"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = value
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: "\u{200C}", with: "")
+            .replacingOccurrences(of: "\u{200D}", with: "")
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+        if result.contains("<"), let tagRegex = Self.htmlTagRegex {
+            let range = NSRange(location: 0, length: (result as NSString).length)
+            result = tagRegex.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
+        }
+        if result.contains("&") {
+            result = result
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'")
+        }
+        if let wsRegex = Self.whitespaceRegex {
+            let range = NSRange(location: 0, length: (result as NSString).length)
+            result = wsRegex.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func regexMatches(in text: String, pattern: String) -> [String] {
@@ -331,15 +635,208 @@ final class GoogleTakeoutImportService {
     }
 
     private func deduplicate(_ drafts: [ImportedPlaceDraft]) -> [ImportedPlaceDraft] {
-        var seen: Set<String> = []
+        var indexByKey: [String: Int] = [:]
         var result: [ImportedPlaceDraft] = []
         for draft in drafts where !draft.name.isEmpty {
             let key = draft.deduplicationKey
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
+            if let existingIndex = indexByKey[key] {
+                let existing = result[existingIndex]
+                // Prefer whichever duplicate actually has reliable coordinates so ZIP entry order never drops coordinates.
+                if !existing.hasReliableCoordinate, draft.hasReliableCoordinate {
+                    var upgraded = draft
+                    if upgraded.listName == nil { upgraded.listName = existing.listName }
+                    if upgraded.rawSnippet == nil { upgraded.rawSnippet = existing.rawSnippet }
+                    result[existingIndex] = upgraded
+                } else if existing.listName == nil, let listName = draft.listName {
+                    result[existingIndex].listName = listName
+                }
+                continue
+            }
+            indexByKey[key] = result.count
             result.append(draft)
         }
         return result
+    }
+}
+
+struct GoogleTakeoutLocationResolutionSummary: Equatable {
+    var attempted: Int
+    var matched: Int
+    var unresolved: Int
+    var skippedByCap: Int
+}
+
+/// Bounded, user-triggered place matcher for coordinate-less Google Takeout `Saved/*.csv` drafts.
+/// Never runs automatically during offline file parsing; verifies name consistency before promoting a draft.
+enum GoogleTakeoutLocationResolver {
+    static let maxBatchSize = 50
+
+    private static let genericListNames: Set<String> = [
+        "favorites", "favorite places", "want to go", "starred places",
+        "travel plans", "saved", "saved places", "default list",
+        "想去的地方", "最愛", "最爱", "已加星號的地點", "已加星标的地点",
+        "行きたい", "お気に入り", "가고 싶은 곳", "즐겨찾기"
+    ]
+
+    static func resolve(
+        drafts: [ImportedPlaceDraft],
+        resolver: PlaceResolverServiceProtocol = PlaceResolverService.shared,
+        maxBatch: Int = maxBatchSize,
+        onProgress: (@MainActor (_ completed: Int, _ total: Int) -> Void)? = nil
+    ) async -> (drafts: [ImportedPlaceDraft], summary: GoogleTakeoutLocationResolutionSummary) {
+        let resolvableIndices = drafts.indices.filter { drafts[$0].canResolveLocation }
+        let boundedIndices = Array(resolvableIndices.prefix(max(0, maxBatch)))
+        let skippedByCap = max(0, resolvableIndices.count - boundedIndices.count)
+
+        var updated = drafts
+        var matched = 0
+        var unresolved = 0
+        let total = boundedIndices.count
+
+        for (step, index) in boundedIndices.enumerated() {
+            if Task.isCancelled { break }
+            let draft = updated[index]
+            if let verified = await matchSingle(draft, using: resolver) {
+                updated[index] = verified
+                matched += 1
+            } else {
+                updated[index].reviewState = .needsReview(ImportedPlaceDraft.unresolvedLocationReason)
+                unresolved += 1
+            }
+            if let onProgress {
+                await onProgress(step + 1, total)
+            }
+        }
+
+        return (
+            drafts: updated,
+            summary: GoogleTakeoutLocationResolutionSummary(
+                attempted: matched + unresolved,
+                matched: matched,
+                unresolved: unresolved,
+                skippedByCap: skippedByCap
+            )
+        )
+    }
+
+    private static func matchSingle(
+        _ draft: ImportedPlaceDraft,
+        using resolver: PlaceResolverServiceProtocol
+    ) async -> ImportedPlaceDraft? {
+        for query in searchQueries(for: draft) {
+            if Task.isCancelled { return nil }
+            guard let candidates = try? await resolver.searchPlace(query: query, near: nil) else {
+                continue
+            }
+            if let best = candidates.first(where: { isVerifiedMatch($0, for: draft) }) {
+                var promoted = draft
+                promoted.latitude = best.latitude
+                promoted.longitude = best.longitude
+                if promoted.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    promoted.address = best.address
+                }
+                if best.provider == .googlePlaces, !best.id.isEmpty {
+                    promoted.googlePlaceId = best.id
+                }
+                promoted.reviewState = .readyToSave
+                return promoted
+            }
+        }
+        return nil
+    }
+
+    static func searchQueries(for draft: ImportedPlaceDraft) -> [String] {
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return [] }
+        var queries: [String] = []
+
+        let address = draft.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !address.isEmpty {
+            queries.append("\(name) \(address)")
+        }
+        if let listName = draft.listName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !listName.isEmpty,
+           !genericListNames.contains(listName.lowercased()) {
+            queries.append("\(name) \(listName)")
+        }
+        queries.append(name)
+
+        var seen = Set<String>()
+        return queries.filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    private static let genericVenueStopWords: Set<String> = [
+        "cafe", "coffee", "bar", "restaurant", "hotel", "kitchen", "bakery", "tea",
+        "shop", "house", "club", "store", "bistro", "grill", "pizza", "ramen", "sushi",
+        "place", "spot", "the", "and",
+        "咖啡", "咖啡廳", "咖啡厅", "咖啡店", "餐廳", "餐厅", "酒吧", "飯店", "饭店",
+        "酒店", "小吃", "麵店", "面店", "茶館", "茶馆", "夜市", "食堂", "居酒屋"
+    ]
+
+    static func isVerifiedMatch(_ match: PlaceProviderMatch, for draft: ImportedPlaceDraft) -> Bool {
+        guard match.latitude.isFinite, match.longitude.isFinite,
+              (-90...90).contains(match.latitude),
+              (-180...180).contains(match.longitude),
+              abs(match.latitude) > 0.000001 || abs(match.longitude) > 0.000001 else {
+            return false
+        }
+
+        let lhs = normalizedNameForMatch(draft.name)
+        let rhs = normalizedNameForMatch(match.name)
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        if lhs == rhs { return true }
+
+        let shorter = lhs.count <= rhs.count ? lhs : rhs
+        let shorterIsGeneric = genericVenueStopWords.contains(shorter)
+        let shorterCJKCount = shorter.unicodeScalars.filter { (0x4E00...0x9FFF).contains(Int($0.value)) }.count
+        if !shorterIsGeneric,
+           (shorter.count >= 4 || shorterCJKCount >= 2),
+           (lhs.contains(rhs) || rhs.contains(lhs)) {
+            return true
+        }
+
+        let lhsTokens = distinctiveTokens(from: lhs)
+        let rhsTokens = distinctiveTokens(from: rhs)
+        if !lhsTokens.isEmpty, !rhsTokens.isEmpty {
+            let overlap = lhsTokens.intersection(rhsTokens).count
+            let denom = min(lhsTokens.count, rhsTokens.count)
+            if overlap >= 1, denom > 0, Double(overlap) / Double(denom) >= 0.5 {
+                return true
+            }
+        }
+
+        let lhsCJK = distinctiveCJKScalars(from: lhs)
+        let rhsCJK = distinctiveCJKScalars(from: rhs)
+        if lhsCJK.count >= 2, rhsCJK.count >= 2, lhsCJK.intersection(rhsCJK).count >= 2 {
+            return true
+        }
+
+        return false
+    }
+
+    private static func distinctiveTokens(from normalized: String) -> Set<String> {
+        Set(normalized.split(separator: " ").map(String.init).filter { token in
+            token.count >= 2 && !genericVenueStopWords.contains(token)
+        })
+    }
+
+    private static func distinctiveCJKScalars(from normalized: String) -> Set<UnicodeScalar> {
+        var stripped = normalized
+        for stop in genericVenueStopWords where stop.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains(Int($0.value)) }) {
+            stripped = stripped.replacingOccurrences(of: stop, with: " ")
+        }
+        return Set(stripped.unicodeScalars.filter { (0x4E00...0x9FFF).contains(Int($0.value)) })
+    }
+
+    private static func normalizedNameForMatch(_ value: String) -> String {
+        let folded = value
+            .folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: .current)
+        let cleaned = folded.unicodeScalars.map { scalar -> Character in
+            CharacterSet.alphanumerics.contains(scalar) ? Character(scalar) : " "
+        }
+        return String(cleaned)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

@@ -78,6 +78,8 @@ struct ImportedPlaceDraft: Identifiable, Hashable {
     var address: String
     var latitude: Double?
     var longitude: Double?
+    var googlePlaceId: String?
+    var listName: String?
     var sourceURL: String?
     var sourceFile: String
     var sourceFormat: String
@@ -90,6 +92,8 @@ struct ImportedPlaceDraft: Identifiable, Hashable {
         address: String = "",
         latitude: Double? = nil,
         longitude: Double? = nil,
+        googlePlaceId: String? = nil,
+        listName: String? = nil,
         sourceURL: String? = nil,
         sourceFile: String,
         sourceFormat: String,
@@ -101,11 +105,25 @@ struct ImportedPlaceDraft: Identifiable, Hashable {
         self.address = address
         self.latitude = latitude
         self.longitude = longitude
+        self.googlePlaceId = googlePlaceId
+        self.listName = listName
         self.sourceURL = sourceURL
         self.sourceFile = sourceFile
         self.sourceFormat = sourceFormat
         self.rawSnippet = rawSnippet
         self.reviewState = reviewState
+    }
+
+    static let unresolvedLocationReason = "Could not verify exact location"
+
+    var canResolveLocation: Bool {
+        guard !hasReliableCoordinate else { return false }
+        if case .needsReview(let reason) = reviewState, reason == Self.unresolvedLocationReason {
+            return false
+        }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, trimmedName.lowercased() != "untitled place" else { return false }
+        return sourceURL != nil || !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var hasReliableCoordinate: Bool {
@@ -143,7 +161,7 @@ struct ImportedPlaceDraft: Identifiable, Hashable {
             address: address,
             latitude: latitude,
             longitude: longitude,
-            googlePlaceId: nil,
+            googlePlaceId: googlePlaceId,
             category: .food,
             status: .wantToGo,
             rating: nil,

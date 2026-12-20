@@ -39,6 +39,8 @@ export const GOOGLE_MAPS_LIST_TIMEOUT_MS = 15_000;
 const SHORT_LINK_HOSTS = new Set([
   "maps.app.goo.gl",
   "goo.gl",
+  "g.co",
+  "search.app",
 ]);
 
 // Official Google Maps regional ccTLD allowlist (strictly anchored, explicit ccTLDs only — no wildcard [a-z]{2}).
@@ -54,7 +56,10 @@ function isTrustedGoogleMapsHost(host: string): boolean {
 
 const PLACELIST_PATH_RE = /^\/maps\/placelists\/list\/([A-Za-z0-9_-]{10,256})\/?$/;
 const DATA_LIST_PATH_RE = /^\/maps\/@\/data=.*!11m1!2s([A-Za-z0-9_-]{10,256})(?:!|$)/;
+const COLLECTION_LIST_PATH_RE = /^\/(?:collections\/s\/list|interests\/saved\/list)\/([A-Za-z0-9_-]{8,256})(?:\/[A-Za-z0-9_-]{8,256})?\/?$/;
 const SAFE_LIST_ID_RE = /^[A-Za-z0-9_-]{10,256}$/;
+
+export type GoogleListSourceKind = "maps_placelist" | "google_collection";
 
 export class GoogleMapsListInputError extends Error {
   constructor(message: string) {
@@ -117,6 +122,25 @@ export function extractGoogleMapsListId(url: URL): string | null {
   return null;
 }
 
+export function extractGoogleCollectionListId(url: URL): string | null {
+  const host = normalizedHost(url);
+  if (!isTrustedListPageHost(host)) return null;
+  const match = url.pathname.match(COLLECTION_LIST_PATH_RE);
+  return match?.[1] ?? null;
+}
+
+function extractListTarget(url: URL): { listId: string; sourceKind: GoogleListSourceKind } | null {
+  const mapsListId = extractGoogleMapsListId(url);
+  if (mapsListId) {
+    return { listId: mapsListId, sourceKind: "maps_placelist" };
+  }
+  const collectionListId = extractGoogleCollectionListId(url);
+  if (collectionListId) {
+    return { listId: collectionListId, sourceKind: "google_collection" };
+  }
+  return null;
+}
+
 export function buildEntityListUrl(listId: string): URL {
   if (!SAFE_LIST_ID_RE.test(listId)) {
     throw new GoogleMapsListUnreadableError("Invalid Google Maps list identifier");
@@ -127,14 +151,33 @@ export function buildEntityListUrl(listId: string): URL {
   return url;
 }
 
+function resolveTrustedRedirectUrl(
+  location: string,
+  current: URL,
+  privateListMessage: string,
+): URL {
+  let nextUrl: URL;
+  try {
+    nextUrl = new URL(location, current);
+  } catch {
+    throw new GoogleMapsListUnreadableError("Redirect target from Google was invalid");
+  }
+  const nextHost = normalizedHost(nextUrl);
+  if (nextHost === "accounts.google.com" || nextHost === "consent.google.com") {
+    throw new GoogleMapsListUnreadableError(privateListMessage);
+  }
+  // Strictly validate every redirect hop against the trusted Google host allowlist (SSRF guard).
+  return parseTrustedGoogleMapsUrl(nextUrl.toString());
+}
+
 export async function expandGoogleMapsListUrl(
   rawUrl: string,
   options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
-): Promise<{ resolvedUrl: URL; listId: string }> {
+): Promise<{ resolvedUrl: URL; listId: string; sourceKind: GoogleListSourceKind }> {
   let current = parseTrustedGoogleMapsUrl(rawUrl);
-  const directId = extractGoogleMapsListId(current);
-  if (directId) {
-    return { resolvedUrl: current, listId: directId };
+  const direct = extractListTarget(current);
+  if (direct) {
+    return { resolvedUrl: current, ...direct };
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -160,20 +203,17 @@ export async function expandGoogleMapsListUrl(
         const location = response.headers.get("location");
         if (!location) {
           throw new GoogleMapsListUnreadableError(
-            "Could not expand this Google Maps link. Please copy the full shared list link and try again.",
+            "Could not expand this Google list link. Please copy the full shared list link and try again.",
           );
         }
-        let nextUrl: URL;
-        try {
-          nextUrl = new URL(location, current);
-        } catch {
-          throw new GoogleMapsListUnreadableError("Redirect target from Google Maps was invalid");
-        }
-        // Strictly validate every redirect hop against the trusted Google Maps host allowlist (SSRF guard).
-        current = parseTrustedGoogleMapsUrl(nextUrl.toString());
-        const foundId = extractGoogleMapsListId(current);
-        if (foundId) {
-          return { resolvedUrl: current, listId: foundId };
+        current = resolveTrustedRedirectUrl(
+          location,
+          current,
+          "This Google list requires sign-in. Set link sharing to Public and try again.",
+        );
+        const found = extractListTarget(current);
+        if (found) {
+          return { resolvedUrl: current, ...found };
         }
         continue;
       }
@@ -186,14 +226,14 @@ export async function expandGoogleMapsListUrl(
       throw error;
     }
     throw new GoogleMapsListUnreadableError(
-      "Could not reach Google Maps to expand this list link. Please try again.",
+      "Could not reach Google to expand this list link. Please try again.",
     );
   } finally {
     clearTimeout(timer);
   }
 
   throw new GoogleMapsListUnreadableError(
-    "This link does not point to a public Google Maps shared list. Set link sharing to Public and try again.",
+    "This link does not point to a public Google Maps or Google Saved shared list. Set link sharing to Public and try again.",
   );
 }
 
@@ -362,6 +402,276 @@ export function parseGoogleMapsEntityListPayload(
   };
 }
 
+const HTML_ENTITY_RE = /&(?:amp|quot|#34|#39|apos|lt|gt|#x([0-9a-f]+)|#(\d+));/gi;
+const ESCAPED_URL_TOKEN_RE = /\\{1,2}(?:u([0-9a-f]{4})|x([0-9a-f]{2})|\/)/gi;
+const CONTROL_AND_ZERO_WIDTH_RE = /[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g;
+// Anchored on literal `maps` so V8 SIMD-skips noise; slice starts at `maps` and prepends `/` during match.
+const RAW_MAPS_PLACE_MARKER_RE = /maps(?:\\{1,2}(?:u002f|x2f)|\\{1,2}\/|\/)place(?:\\{1,2}(?:u002f|x2f)|\\{1,2}\/|\/)/gi;
+const NORMALIZED_PLACE_PATH_RE = /^maps\/place\/([^"'<>\s\\?#/]+)(?:\/[^"'<>\s\\]*)?/i;
+
+function decodeHtmlEntities(value: string): string {
+  if (!value.includes("&")) return value;
+  return value.replace(HTML_ENTITY_RE, (full, hex?: string, dec?: string) => {
+    if (hex) {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    }
+    if (dec) {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    }
+    switch (full.toLowerCase()) {
+      case "&amp;": return "&";
+      case "&quot;":
+      case "&#34;": return "\"";
+      case "&#39;":
+      case "&apos;": return "'";
+      case "&lt;": return "<";
+      case "&gt;": return ">";
+      default: return full;
+    }
+  });
+}
+
+function unescapeUrlSlice(slice: string): string {
+  const unescaped = slice.includes("\\")
+    ? slice.replace(ESCAPED_URL_TOKEN_RE, (_, uHex?: string, xHex?: string) => {
+        if (uHex) return String.fromCharCode(Number.parseInt(uHex, 16));
+        if (xHex) return String.fromCharCode(Number.parseInt(xHex, 16));
+        return "/";
+      })
+    : slice;
+  return decodeHtmlEntities(unescaped);
+}
+
+function clampCodePoints(value: string, maxLen: number): string {
+  const cleaned = value.replace(CONTROL_AND_ZERO_WIDTH_RE, "").trim();
+  return Array.from(cleaned).slice(0, maxLen).join("");
+}
+
+function extractCollectionTitle(html: string): string {
+  const headSlice = html.slice(0, 65_536);
+  const ogMatch =
+    headSlice.match(/<meta\b[^>]*\bproperty=["']og:title["'][^>]*\bcontent=["']([^"']{1,400})["'][^>]*>/i) ??
+    headSlice.match(/<meta\b[^>]*\bcontent=["']([^"']{1,400})["'][^>]*\bproperty=["']og:title["'][^>]*>/i);
+  const titleMatch = headSlice.match(/<title[^>]*>([^<]{1,400})<\/title>/i);
+  const raw = decodeHtmlEntities((ogMatch?.[1] ?? titleMatch?.[1] ?? "").trim())
+    .replace(CONTROL_AND_ZERO_WIDTH_RE, "")
+    .replace(/\s*[-–|·]\s*(?:Google\s*(?:Collections|Saved|Search|Maps)?|Google)\s*$/i, "")
+    .trim();
+  if (!raw || /^(?:google|sign in|google accounts|saved|collections)$/i.test(raw)) {
+    return "Google Saved collection";
+  }
+  return clampCodePoints(raw, 200);
+}
+
+function extractReliableCoords(urlSegment: string): { lat: number; lng: number } | null {
+  // Prefer exact pin coordinates (!3d<lat>!4d<lng>) over viewport center (@<lat>,<lng>).
+  const match =
+    urlSegment.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/) ??
+    urlSegment.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:[,/]|$)/);
+  if (!match?.[1] || !match[2]) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180 ||
+    (lat === 0 && lng === 0)
+  ) {
+    return null;
+  }
+  return { lat, lng };
+}
+
+function decodeGooglePlaceSlug(rawSlug: string): string {
+  const withoutTrailing = rawSlug.replace(/\/@.*$/, "").replace(/[?&].*$/, "");
+  const withSpaces = withoutTrailing.replace(/\+/g, " ");
+  let decoded = withSpaces;
+  try {
+    decoded = decodeURIComponent(withSpaces);
+  } catch {
+    decoded = withSpaces;
+  }
+  return decoded.replace(CONTROL_AND_ZERO_WIDTH_RE, "").replace(/\s+/g, " ").trim();
+}
+
+export function parseGoogleCollectionHtmlPayload(
+  rawBytes: Uint8Array,
+): GoogleMapsListImportResponse {
+  const unreadableMsg =
+    "Could not read this Google Saved collection. Make sure link sharing is set to Public and the collection includes Google Maps places.";
+  if (rawBytes.byteLength === 0 || rawBytes.byteLength > GOOGLE_MAPS_LIST_MAX_RESPONSE_BYTES) {
+    throw new GoogleMapsListUnreadableError(unreadableMsg);
+  }
+
+  const rawHtml = Buffer.from(rawBytes).toString("utf8");
+  const title = extractCollectionTitle(rawHtml);
+
+  const places: GoogleMapsImportedPlace[] = [];
+  const seen = new Set<string>();
+  RAW_MAPS_PLACE_MARKER_RE.lastIndex = 0;
+
+  let marker: RegExpExecArray | null;
+  while ((marker = RAW_MAPS_PLACE_MARKER_RE.exec(rawHtml)) !== null) {
+    if (places.length >= GOOGLE_MAPS_LIST_MAX_ENTRIES) break;
+    const start = marker.index;
+    // Require a real path separator (`/`, `\/`, `\u002f`, or `\x2f`) immediately before `maps`.
+    const prev = start > 0 ? rawHtml.slice(Math.max(0, start - 7), start) : "";
+    if (!/(?:\/|\\{1,2}(?:u002f|x2f))$/i.test(prev)) continue;
+    const endLimit = Math.min(rawHtml.length, start + GOOGLE_MAPS_LIST_MAX_URL_CHARS);
+    // Stop at the first delimiter closing this attribute/string so adjacent entries can never bleed.
+    let end = endLimit;
+    for (let i = start + marker[0].length; i < endLimit; i += 1) {
+      const code = rawHtml.charCodeAt(i);
+      if (code === 34 || code === 39 || code === 60 || code === 62 || code <= 32) {
+        end = i;
+        break;
+      }
+    }
+    const normalizedSlice = unescapeUrlSlice(rawHtml.slice(start, end));
+    const placeMatch = normalizedSlice.match(NORMALIZED_PLACE_PATH_RE);
+    if (!placeMatch?.[1]) continue;
+
+    const fullUrl = placeMatch[0];
+    const name = decodeGooglePlaceSlug(placeMatch[1]);
+    if (!name || name.length > 512) continue;
+
+    // Extract coordinates strictly from this place URL alone to prevent cross-entry contamination.
+    const coords = extractReliableCoords(fullUrl);
+    if (!coords) continue;
+
+    const ftidMatch = fullUrl.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i);
+    const placeKey = ftidMatch?.[1]
+      ? ftidMatch[1].toLowerCase()
+      : `${name}|${coords.lat}|${coords.lng}`;
+
+    if (seen.has(placeKey)) continue;
+    seen.add(placeKey);
+
+    places.push({
+      name: clampCodePoints(name, 512),
+      address: "",
+      latitude: coords.lat,
+      longitude: coords.lng,
+      placeKey,
+    });
+  }
+
+  if (places.length === 0) {
+    throw new GoogleMapsListUnreadableError(unreadableMsg);
+  }
+
+  return {
+    title,
+    totalCount: places.length,
+    places,
+  };
+}
+
+async function fetchEntityListPayload(
+  listId: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<GoogleMapsListImportResponse> {
+  const listUrl = buildEntityListUrl(listId);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), timeoutMs);
+  try {
+    const response = await fetchImpl(listUrl.toString(), {
+      method: "GET",
+      redirect: "error",
+      headers: {
+        "User-Agent": "Mozilla/5.0",
+        Accept: "application/json,text/plain,*/*",
+      },
+      signal: controller.signal,
+    });
+
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => {});
+      throw new GoogleMapsListUnreadableError(
+        "Could not read this Google Maps list. Make sure link sharing is set to Public, then try again.",
+      );
+    }
+
+    const rawBytes = await readBoundedBytes(
+      response,
+      GOOGLE_MAPS_LIST_MAX_RESPONSE_BYTES,
+      controller.signal,
+    );
+    return parseGoogleMapsEntityListPayload(rawBytes, listId);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchPublicCollectionHtml(
+  collectionUrl: URL,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<GoogleMapsListImportResponse> {
+  let current = parseTrustedGoogleMapsUrl(collectionUrl.toString());
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), timeoutMs);
+  try {
+    for (let hop = 0; hop <= GOOGLE_MAPS_LIST_MAX_REDIRECTS; hop += 1) {
+      const response = await fetchImpl(current.toString(), {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          "User-Agent": "Mozilla/5.0",
+          Accept: "text/html,application/xhtml+xml",
+        },
+        signal: controller.signal,
+      });
+
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => {});
+        const location = response.headers.get("location");
+        if (!location || hop === GOOGLE_MAPS_LIST_MAX_REDIRECTS) {
+          throw new GoogleMapsListUnreadableError(
+            "Could not read this Google Saved collection. Make sure link sharing is set to Public, then try again.",
+          );
+        }
+        current = resolveTrustedRedirectUrl(
+          location,
+          current,
+          "Could not read this Google Saved collection. Make sure link sharing is set to Public, then try again.",
+        );
+        const mapsId = extractGoogleMapsListId(current);
+        if (mapsId) {
+          return await fetchEntityListPayload(mapsId, fetchImpl, timeoutMs);
+        }
+        continue;
+      }
+
+      if (response.status !== 200) {
+        await response.body?.cancel().catch(() => {});
+        throw new GoogleMapsListUnreadableError(
+          "Could not read this Google Saved collection. Make sure link sharing is set to Public, then try again.",
+        );
+      }
+
+      const rawBytes = await readBoundedBytes(
+        response,
+        GOOGLE_MAPS_LIST_MAX_RESPONSE_BYTES,
+        controller.signal,
+      );
+      return parseGoogleCollectionHtmlPayload(rawBytes);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+
+  throw new GoogleMapsListUnreadableError(
+    "Could not read this Google Saved collection. Make sure link sharing is set to Public, then try again.",
+  );
+}
+
 export async function executeGoogleMapsListImport(
   rawBody: unknown,
   options: GoogleMapsListImportOptions = {},
@@ -401,39 +711,24 @@ export async function executeGoogleMapsListImport(
   const timeoutMs = options.timeoutMs ?? GOOGLE_MAPS_LIST_TIMEOUT_MS;
 
   try {
-    const { listId } = await expandGoogleMapsListUrl(rawUrl, { fetchImpl, timeoutMs });
-    const listUrl = buildEntityListUrl(listId);
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), timeoutMs);
-    try {
-      const response = await fetchImpl(listUrl.toString(), {
-        method: "GET",
-        redirect: "error",
-        headers: {
-          "User-Agent": "Mozilla/5.0",
-          Accept: "application/json,text/plain,*/*",
-        },
-        signal: controller.signal,
-      });
-
-      if (response.status !== 200) {
-        await response.body?.cancel().catch(() => {});
-        throw new GoogleMapsListUnreadableError(
-          "Could not read this Google Maps list. Make sure link sharing is set to Public, then try again.",
-        );
-      }
-
-      const rawBytes = await readBoundedBytes(
-        response,
-        GOOGLE_MAPS_LIST_MAX_RESPONSE_BYTES,
-        controller.signal,
-      );
-      const parsed = parseGoogleMapsEntityListPayload(rawBytes, listId);
+    const { resolvedUrl, listId, sourceKind } = await expandGoogleMapsListUrl(rawUrl, { fetchImpl, timeoutMs });
+    if (sourceKind === "maps_placelist") {
+      const parsed = await fetchEntityListPayload(listId, fetchImpl, timeoutMs);
       return { statusCode: 200, body: parsed };
-    } finally {
-      clearTimeout(timer);
     }
+
+    // Google Collections backed by Maps lists often resolve cleanly via entitylist/getlist.
+    if (SAFE_LIST_ID_RE.test(listId)) {
+      try {
+        const parsed = await fetchEntityListPayload(listId, fetchImpl, timeoutMs);
+        return { statusCode: 200, body: parsed };
+      } catch {
+        // Fall back to public Collection HTML parsing when entitylist/getlist does not serve this collection.
+      }
+    }
+
+    const parsed = await fetchPublicCollectionHtml(resolvedUrl, fetchImpl, timeoutMs);
+    return { statusCode: 200, body: parsed };
   } catch (error) {
     if (error instanceof GoogleMapsListInputError) {
       return { statusCode: 400, body: { error: error.message } };

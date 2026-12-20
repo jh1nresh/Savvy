@@ -407,7 +407,9 @@ const ESCAPED_URL_TOKEN_RE = /\\{1,2}(?:u([0-9a-f]{4})|x([0-9a-f]{2})|\/)/gi;
 const CONTROL_AND_ZERO_WIDTH_RE = /[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g;
 // Anchored on literal `maps` so V8 SIMD-skips noise; slice starts at `maps` and prepends `/` during match.
 const RAW_MAPS_PLACE_MARKER_RE = /maps(?:\\{1,2}(?:u002f|x2f)|\\{1,2}\/|\/)place(?:\\{1,2}(?:u002f|x2f)|\\{1,2}\/|\/)/gi;
-const NORMALIZED_PLACE_PATH_RE = /^maps\/place\/([^"'<>\s\\?#/]+)(?:\/[^"'<>\s\\]*)?/i;
+// Slice is already bounded by the enclosing attribute/string delimiter before unescaping,
+// so apostrophes (literal in "..." or decoded from &#39;) remain intact inside place slugs like "Joe's+Cafe".
+const NORMALIZED_PLACE_PATH_RE = /^maps\/place\/([^"<>\s\\?#/]+)(?:\/[^"<>\s\\]*)?/i;
 
 function decodeHtmlEntities(value: string): string {
   if (!value.includes("&")) return value;
@@ -520,12 +522,26 @@ export function parseGoogleCollectionHtmlPayload(
     // Require a real path separator (`/`, `\/`, `\u002f`, or `\x2f`) immediately before `maps`.
     const prev = start > 0 ? rawHtml.slice(Math.max(0, start - 7), start) : "";
     if (!/(?:\/|\\{1,2}(?:u002f|x2f))$/i.test(prev)) continue;
+    // Detect enclosing attribute/string quote (`"` or `'`) before this URL so apostrophes inside
+    // double-quoted URLs (e.g. "https://.../maps/place/Joe's+Cafe/...") never truncate the URL.
+    let enclosingQuote = 0;
+    const lookbackStart = Math.max(0, start - 96);
+    for (let i = start - 1; i >= lookbackStart; i -= 1) {
+      const code = rawHtml.charCodeAt(i);
+      if (code === 34 || code === 39) {
+        enclosingQuote = code;
+        break;
+      }
+      if (code === 60 || code === 62 || code <= 32) break;
+    }
+
     const endLimit = Math.min(rawHtml.length, start + GOOGLE_MAPS_LIST_MAX_URL_CHARS);
-    // Stop at the first delimiter closing this attribute/string so adjacent entries can never bleed.
+    // Stop at the matching closing quote (or either quote if unquoted) so adjacent entries can never bleed.
     let end = endLimit;
     for (let i = start + marker[0].length; i < endLimit; i += 1) {
       const code = rawHtml.charCodeAt(i);
-      if (code === 34 || code === 39 || code === 60 || code === 62 || code <= 32) {
+      const isClosingQuote = enclosingQuote !== 0 ? code === enclosingQuote : (code === 34 || code === 39);
+      if (isClosingQuote || code === 60 || code === 62 || code <= 32) {
         end = i;
         break;
       }

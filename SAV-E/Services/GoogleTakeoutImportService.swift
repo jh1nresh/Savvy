@@ -641,14 +641,18 @@ final class GoogleTakeoutImportService {
             let key = draft.deduplicationKey
             if let existingIndex = indexByKey[key] {
                 let existing = result[existingIndex]
-                // Prefer whichever duplicate actually has reliable coordinates so ZIP entry order never drops coordinates.
+                // Prefer whichever duplicate actually has reliable coordinates so ZIP entry order never drops coordinates,
+                // while preserving user-authored CSV notes/list metadata over raw JSON serialization snippets.
                 if !existing.hasReliableCoordinate, draft.hasReliableCoordinate {
                     var upgraded = draft
                     if upgraded.listName == nil { upgraded.listName = existing.listName }
-                    if upgraded.rawSnippet == nil { upgraded.rawSnippet = existing.rawSnippet }
+                    upgraded.rawSnippet = mergedSnippet(primary: draft, secondary: existing)
                     result[existingIndex] = upgraded
-                } else if existing.listName == nil, let listName = draft.listName {
-                    result[existingIndex].listName = listName
+                } else {
+                    if existing.listName == nil, let listName = draft.listName {
+                        result[existingIndex].listName = listName
+                    }
+                    result[existingIndex].rawSnippet = mergedSnippet(primary: existing, secondary: draft)
                 }
                 continue
             }
@@ -656,6 +660,17 @@ final class GoogleTakeoutImportService {
             result.append(draft)
         }
         return result
+    }
+
+    private func mergedSnippet(primary: ImportedPlaceDraft, secondary: ImportedPlaceDraft) -> String? {
+        let primaryNote = primary.rawSnippet?.nilIfEmpty
+        let secondaryNote = secondary.rawSnippet?.nilIfEmpty
+        // User-authored CSV notes/comments/tags take precedence over machine-serialized JSON snippets.
+        if secondary.sourceFormat == "csv", let secondaryNote,
+           primary.sourceFormat != "csv" || primaryNote == nil {
+            return secondaryNote
+        }
+        return primaryNote ?? secondaryNote
     }
 }
 

@@ -360,17 +360,21 @@ test("Overlord grief seeds: \\x2f hex escapes, zero-width chars, evilmaps bounda
           "https:\\x2f\\x2fwww.google.com\\x2fmaps\\x2fplace\\x2fRamen+Nagi\\u200B\\x2f@35.6938,139.7034,17z\\x2fdata\\x3d!3m1!1s0x60188c:0xabc!8m2!3d35.6940!4d139.7039",
           "https://www.google.com/evilmaps/place/Fake+Boundary/data=!8m2!3d25.0!4d121.5",
           "https://www.google.com/maps/place/Viewport+Camera+Only/@25.0,121.5,10z",
+          "https://www.google.com/maps/place/Joe's+Cafe/data=!8m2!3d25.035!4d121.545",
           "https://www.google.com/maps/place/100%ZZ+Cafe/data=!8m2!3d25.03!4d121.55"
         ];
       </script>
     </body></html>
   `;
   const parsed = parseGoogleCollectionHtmlPayload(Buffer.from(hostileHtml, "utf8"));
-  assert.equal(parsed.places.length, 2);
+  assert.equal(parsed.places.length, 3);
   assert.equal(parsed.places[0]!.name, "Ramen Nagi");
   assert.equal(parsed.places[0]!.latitude, 35.694);
   assert.equal(parsed.places[0]!.longitude, 139.7039);
-  assert.equal(parsed.places[1]!.name, "100%ZZ Cafe");
+  assert.equal(parsed.places[1]!.name, "Joe's Cafe");
+  assert.equal(parsed.places[1]!.latitude, 25.035);
+  assert.equal(parsed.places[1]!.longitude, 121.545);
+  assert.equal(parsed.places[2]!.name, "100%ZZ Cafe");
   // Title clamping must never produce a lone UTF-16 surrogate
   const hasLoneSurrogate = (s: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
   assert.equal(hasLoneSurrogate(parsed.title), false);

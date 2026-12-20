@@ -835,6 +835,8 @@ final class SocialPlacePipelineTests: XCTestCase {
         XCTAssertEqual(result.readyDrafts.count, 1)
         XCTAssertEqual(result.readyDrafts.first?.latitude, 25.0439)
         XCTAssertEqual(result.readyDrafts.first?.listName, "台北咖啡")
+        XCTAssertTrue(result.readyDrafts.first?.rawSnippet?.contains("Great latte") == true)
+        XCTAssertTrue(result.readyDrafts.first?.toPlace()?.note?.contains("Great latte") == true)
     }
 
     @MainActor

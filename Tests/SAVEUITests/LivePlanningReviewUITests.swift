@@ -88,6 +88,64 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testSavedGalleryBookmarkRequiresSecondTapOnSamePlace() {
+        executionTimeAllowance = 180
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--preview-tab-saved", "-save.appLanguage", "zh-Hant"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_GALLERY_COLLECTION": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"])
+        launch(app)
+        let visitedID = "00000000-0000-4000-8000-000000000001"
+        let wantedID = "00000000-0000-4000-8000-000000000002"
+        let visited = app.buttons["live.library.place.\(visitedID)"]
+        let card = app.buttons["live.library.place.\(wantedID)"]
+        let bookmark = app.buttons["live.library.bookmark.\(wantedID)"]
+        let trash = app.buttons["live.library.trash.\(wantedID)"]
+        let otherID = "00000000-0000-4000-8000-000000000004"
+        let other = app.buttons["live.library.bookmark.\(otherID)"]
+        let close = app.buttons["live.place.close"]
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(bookmark.isHittable)
+        XCTAssertFalse(app.buttons["live.library.bookmark.\(visitedID)"].exists)
+        XCTAssertGreaterThanOrEqual(bookmark.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(bookmark.frame.height, 44)
+
+        bookmark.tap()
+        XCTAssertTrue(trash.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(card.exists)
+        XCTAssertFalse(close.exists)
+        attach(app, name: "saved-bookmark-trash")
+        other.tap()
+        XCTAssertTrue(app.buttons["live.library.trash.\(otherID)"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(bookmark.exists)
+        XCTAssertFalse(trash.exists)
+
+        card.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: stepTimeout))
+        close.tap()
+        XCTAssertTrue(other.waitForExistence(timeout: stepTimeout))
+        bookmark.tap()
+        XCTAssertTrue(trash.waitForExistence(timeout: stepTimeout))
+        let vacatedFrame = card.frame
+        let next = app.buttons["live.library.place.00000000-0000-4000-8000-000000000003"]
+        trash.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertEqual(next.frame.midX, vacatedFrame.midX, accuracy: 2)
+        XCTAssertEqual(next.frame.midY, vacatedFrame.midY, accuracy: 2)
+        XCTAssertFalse(trash.exists)
+        XCTAssertTrue(visited.exists)
+        XCTAssertTrue(other.exists)
+
+        // Reopen the same local vault without seeding the deleted place again.
+        app.launchEnvironment.removeValue(forKey: "SAVE_UI_TEST_GALLERY_COLLECTION")
+        launch(app)
+        XCTAssertTrue(visited.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(other.exists)
+        XCTAssertFalse(card.exists)
+        attach(app, name: "saved-bookmark-after-relaunch")
+    }
+
+    @MainActor
     func testReviewedVenueOriginalsFromSavedAndExplore() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SAVE_UI_TEST_LIVE_VENUE_ORIGINALS"] == "1",
                           "Explicit live test of the publisher frames in an isolated simulator fixture.")

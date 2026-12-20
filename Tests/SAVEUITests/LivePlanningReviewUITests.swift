@@ -126,8 +126,12 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(other.waitForExistence(timeout: stepTimeout))
         bookmark.tap()
         XCTAssertTrue(trash.waitForExistence(timeout: stepTimeout))
+        let vacatedFrame = card.frame
+        let next = app.buttons["live.library.place.00000000-0000-4000-8000-000000000003"]
         trash.tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertEqual(next.frame.midX, vacatedFrame.midX, accuracy: 2)
+        XCTAssertEqual(next.frame.midY, vacatedFrame.midY, accuracy: 2)
         XCTAssertFalse(trash.exists)
         XCTAssertTrue(visited.exists)
         XCTAssertTrue(other.exists)

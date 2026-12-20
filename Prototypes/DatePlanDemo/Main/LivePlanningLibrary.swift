@@ -729,7 +729,7 @@ struct LivePlanningLibraryView: View {
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
     @State private var query = ""
     @State private var pendingRemovalID: UUID?
-    @State private var isRemovingPlace = false
+    @State private var removingPlaceID: UUID?
     @State private var removalFailed = false
     @State private var pendingBulkConfirmation: LiveReviewBulkConfirmation?
     @State private var activeBulkOperation: LiveReviewBulkOperationKind?
@@ -976,8 +976,12 @@ struct LivePlanningLibraryView: View {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(collection.matches) { entry in
                     editsPhotoCard(entry)
+                        .scaleEffect(!reduceMotion && removingPlaceID == entry.id ? 0.76 : 1)
+                        .opacity(removingPlaceID == entry.id ? 0 : 1)
+                        .allowsHitTesting(removingPlaceID != entry.id)
                 }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: places.count)
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 120)
@@ -1139,20 +1143,24 @@ struct LivePlanningLibraryView: View {
                 .padding(8)
             if !isVisited, let onDeletePlace {
                 Button {
-                    guard !isRemovingPlace else { return }
+                    guard removingPlaceID == nil else { return }
                     guard pendingRemovalID == entry.id else {
                         SaveHaptics.tap()
                         pendingRemovalID = entry.id
                         return
                     }
-                    pendingRemovalID = nil
-                    isRemovingPlace = true
-                    Task {
-                        defer { isRemovingPlace = false }
-                        do {
-                            try await onDeletePlace(entry.place)
-                        } catch {
-                            removalFailed = true
+                    // Finish the exit before the optimistic delete removes this grid cell.
+                    withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+                        removingPlaceID = entry.id
+                    } completion: {
+                        pendingRemovalID = nil
+                        Task {
+                            defer { removingPlaceID = nil }
+                            do {
+                                try await onDeletePlace(entry.place)
+                            } catch {
+                                removalFailed = true
+                            }
                         }
                     }
                 } label: {
@@ -1160,7 +1168,7 @@ struct LivePlanningLibraryView: View {
                         .contentShape(Rectangle())
                 }
                 .savvyPressFeedback()
-                .disabled(isRemovingPlace)
+                .disabled(removingPlaceID != nil)
                 .accessibilityLabel((showTrash
                     ? copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소")
                     : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시")) + ", " + title)

@@ -37,6 +37,7 @@ struct UnifiedAIConsentGate: Equatable {
     }
 
     private(set) var pending: PendingRequest?
+    private(set) var deferredMapResume: PendingRequest?
 
     func isPresented(for presenter: Presenter) -> Bool {
         pending?.presenter == presenter
@@ -51,6 +52,7 @@ struct UnifiedAIConsentGate: Equatable {
     ) -> Bool {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        deferredMapResume = nil
         pending = PendingRequest(
             presenter: presenter,
             query: trimmed,
@@ -63,6 +65,9 @@ struct UnifiedAIConsentGate: Equatable {
     mutating func setPresented(_ presented: Bool, for presenter: Presenter) {
         if !presented, pending?.presenter == presenter {
             pending = nil
+            if presenter == .map {
+                deferredMapResume = nil
+            }
         }
     }
 
@@ -70,11 +75,17 @@ struct UnifiedAIConsentGate: Equatable {
         if pending?.presenter == presenter {
             pending = nil
         }
+        if presenter == .map {
+            deferredMapResume = nil
+        }
     }
 
     mutating func syncActivePresenter(_ presenter: Presenter) {
         if let pending, pending.presenter != presenter {
             self.pending = nil
+        }
+        if presenter != .map {
+            deferredMapResume = nil
         }
     }
 
@@ -91,8 +102,45 @@ struct UnifiedAIConsentGate: Equatable {
         return request
     }
 
+    /// Search swaps consent in-place so it resumes immediately; Map presents a UIKit
+    /// `.sheet`, so resuming waits for `onDismiss` to avoid sheet-to-alert collisions.
+    mutating func agree(
+        activePresenter: Presenter,
+        sessionIsCurrent: Bool,
+        hasConsented: Bool
+    ) -> PendingRequest? {
+        guard let request = consumeOnAgree(
+            activePresenter: activePresenter,
+            sessionIsCurrent: sessionIsCurrent,
+            hasConsented: hasConsented
+        ) else { return nil }
+        if request.presenter == .map {
+            deferredMapResume = request
+            return nil
+        }
+        return request
+    }
+
+    mutating func consumeDeferredMapResume(
+        activePresenter: Presenter,
+        sessionIsCurrent: Bool,
+        hasConsented: Bool
+    ) -> PendingRequest? {
+        guard let request = deferredMapResume else { return nil }
+        deferredMapResume = nil
+        guard sessionIsCurrent, hasConsented, activePresenter == .map else {
+            return nil
+        }
+        return request
+    }
+
+    mutating func clearDeferredMapResume() {
+        deferredMapResume = nil
+    }
+
     mutating func clear() {
         pending = nil
+        deferredMapResume = nil
     }
 }
 
@@ -608,7 +656,7 @@ struct LivePlanningMapRoot: View {
                 }
                 .modifier(LiveAssistantNearbyPrompt(pending: $pendingUnifiedNearbyQuery, send: runUnifiedSavvyAI))
             }
-            .sheet(isPresented: mapConsentPresentation) {
+            .sheet(isPresented: mapConsentPresentation, onDismiss: finishMapConsentSheetDismissal) {
                 unifiedAIConsentSheet
             }
             .modifier(LiveAssistantNearbyPrompt(
@@ -3227,6 +3275,7 @@ struct LivePlanningMapRoot: View {
 
     private func cancelUnifiedAI() {
         pendingUnifiedNearbyQuery = nil
+        unifiedAIConsentGate.clearDeferredMapResume()
         unifiedAITask?.cancel()
         unifiedAITask = nil
         if unifiedAIState.isThinking {
@@ -3351,11 +3400,24 @@ struct LivePlanningMapRoot: View {
         )
     }
 
+    private func finishMapConsentSheetDismissal() {
+        guard let pending = unifiedAIConsentGate.consumeDeferredMapResume(
+            activePresenter: activeConsentPresenter,
+            sessionIsCurrent: sessionIsCurrent,
+            hasConsented: aiConsentStore.hasConsented
+        ) else { return }
+        triggerUnifiedSavvyAI(
+            for: pending.query,
+            resetConversation: pending.resetConversation,
+            cityContext: pending.cityContext
+        )
+    }
+
     private var unifiedAIConsentSheet: some View {
         SaveAIConsentSheet(
             consentStore: aiConsentStore,
             onAgree: {
-                guard let pending = unifiedAIConsentGate.consumeOnAgree(
+                guard let pending = unifiedAIConsentGate.agree(
                     activePresenter: activeConsentPresenter,
                     sessionIsCurrent: sessionIsCurrent,
                     hasConsented: aiConsentStore.hasConsented

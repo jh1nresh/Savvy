@@ -218,7 +218,17 @@ class XcodePlistContractTests(unittest.TestCase):
         action_ext = parsed_plists["SAVEActionExtension"]
         self.assertIsInstance(action_ext.get("NSExtension"), dict)
         self.assertEqual(action_ext["NSExtension"].get("NSExtensionPointIdentifier"), "com.apple.ui-services")
+        self.assertEqual(
+            action_ext["NSExtension"].get("NSExtensionPrincipalClass"),
+            "$(PRODUCT_MODULE_NAME).ActionViewController",
+        )
         self.assertTrue(action_ext.get("CFBundleSymbolName"), "SAVEActionExtension must set CFBundleSymbolName")
+        action_vc_src = (ROOT / "SAV-EActionExtension/ActionViewController.swift").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "@objc(ActionViewController)",
+            action_vc_src,
+            "ActionViewController must not strip its module-qualified ObjC runtime name when Info.plist uses $(PRODUCT_MODULE_NAME).ActionViewController",
+        )
 
         # All shipping entitlements parse cleanly and share the canonical App Group.
         for rel in (

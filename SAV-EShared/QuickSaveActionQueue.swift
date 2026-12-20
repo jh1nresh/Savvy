@@ -52,18 +52,29 @@ nonisolated enum QuickSaveActionQueue {
     static let maxTextLength = 8_000
     static let maxOCRLines = 80
 
-    private static let trailingURLPunctuation = CharacterSet(
-        charactersIn: ".,;:!?)]}>\"'」』】）》〉。，、；：！？"
+    private static let trailingUnconditionalProsePunctuation = CharacterSet(
+        charactersIn: ".,;:!?\"'」』】）》〉。，、；：！？"
     )
+    private static let balancedClosingDelimiters: [(open: Character, close: Character)] = [
+        ("(", ")"),
+        ("[", "]"),
+        ("{", "}"),
+        ("<", ">"),
+    ]
 
     /// Validates an explicit `http`/`https` URL string with a dotted host and no embedded credentials.
-    static func normalizedHTTPURL(from raw: String?) -> String? {
+    /// Explicit attachment URLs keep meaningful trailing characters (such as Wikipedia parentheses);
+    /// set `trimTrailingProsePunctuation` only when extracting a URL embedded in freeform prose.
+    static func normalizedHTTPURL(
+        from raw: String?,
+        trimTrailingProsePunctuation: Bool = false
+    ) -> String? {
         guard var value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else {
             return nil
         }
-        while let last = value.unicodeScalars.last, trailingURLPunctuation.contains(last) {
-            value.unicodeScalars.removeLast()
+        if trimTrailingProsePunctuation {
+            value = strippingTrailingProsePunctuation(from: value)
         }
         guard !value.isEmpty,
               value.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
@@ -81,6 +92,27 @@ nonisolated enum QuickSaveActionQueue {
         components.scheme = scheme
         components.host = host
         return components.url?.absoluteString
+    }
+
+    private static func strippingTrailingProsePunctuation(from raw: String) -> String {
+        var value = raw
+        while let lastChar = value.last {
+            if let pair = balancedClosingDelimiters.first(where: { $0.close == lastChar }) {
+                let openCount = value.filter { $0 == pair.open }.count
+                let closeCount = value.filter { $0 == pair.close }.count
+                if closeCount > openCount {
+                    value.removeLast()
+                    continue
+                }
+                break
+            }
+            if lastChar.unicodeScalars.allSatisfy({ trailingUnconditionalProsePunctuation.contains($0) }) {
+                value.removeLast()
+                continue
+            }
+            break
+        }
+        return value
     }
 
     /// Extracts the first explicit `http://` or `https://` URL from mixed share text.
@@ -103,7 +135,7 @@ nonisolated enum QuickSaveActionQueue {
             guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else {
                 continue
             }
-            if let normalized = normalizedHTTPURL(from: matched) {
+            if let normalized = normalizedHTTPURL(from: matched, trimTrailingProsePunctuation: true) {
                 return normalized
             }
         }

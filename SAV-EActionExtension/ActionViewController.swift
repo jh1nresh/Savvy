@@ -4,7 +4,6 @@ import UIKit
 import UniformTypeIdentifiers
 import Vision
 
-@objc(ActionViewController)
 final class ActionViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()

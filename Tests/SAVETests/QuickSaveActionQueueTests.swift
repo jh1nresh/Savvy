@@ -19,18 +19,18 @@ final class QuickSaveActionQueueTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testNormalizedHTTPURLAcceptsValidLinksAndStripsTrailingPunctuation() {
+    func testNormalizedHTTPURLPreservesExplicitAttachmentPunctuationAndRejectsInvalidSchemes() {
         let validCases: [(String, String)] = [
             ("https://www.instagram.com/reel/ABC123/", "https://www.instagram.com/reel/ABC123/"),
-            ("  HTTPS://XhsLink.com/a/abc123！ ", "https://xhslink.com/a/abc123"),
-            ("http://maps.google.com/?q=Taipei+101.", "http://maps.google.com/?q=Taipei+101"),
-            ("https://threads.net/@foodie/post/xyz」", "https://threads.net/@foodie/post/xyz"),
+            ("  HTTPS://XhsLink.com/a/abc123 ", "https://xhslink.com/a/abc123"),
+            ("https://en.wikipedia.org/wiki/Noma_(restaurant)", "https://en.wikipedia.org/wiki/Noma_(restaurant)"),
+            ("https://example.com/menu/v2.0!", "https://example.com/menu/v2.0!"),
         ]
         for (raw, expected) in validCases {
             XCTAssertEqual(
                 QuickSaveActionQueue.normalizedHTTPURL(from: raw),
                 expected,
-                "Failed normalizing \(raw)"
+                "Failed normalizing explicit URL \(raw)"
             )
         }
 
@@ -54,12 +54,20 @@ final class QuickSaveActionQueueTests: XCTestCase {
         }
     }
 
-    func testFirstHTTPURLExtractsFromMixedSocialTextAndIgnoresBareDomains() {
-        let mixed = "台北深夜咖啡廳大推！👉 https://xhslink.com/o/123456789，一定要點布丁"
-        XCTAssertEqual(
-            QuickSaveActionQueue.firstHTTPURL(in: mixed),
-            "https://xhslink.com/o/123456789"
-        )
+    func testFirstHTTPURLExtractsFromMixedSocialTextWithBalancedDelimiters() {
+        let proseCases: [(String, String)] = [
+            ("台北深夜咖啡廳大推！👉 https://xhslink.com/o/123456789，一定要點布丁", "https://xhslink.com/o/123456789"),
+            ("Check this out: https://threads.net/@foodie/post/xyz」", "https://threads.net/@foodie/post/xyz"),
+            ("See (https://en.wikipedia.org/wiki/Noma_(restaurant)) for details.", "https://en.wikipedia.org/wiki/Noma_(restaurant)"),
+            ("Visit http://maps.google.com/?q=Taipei+101.", "http://maps.google.com/?q=Taipei+101"),
+        ]
+        for (text, expected) in proseCases {
+            XCTAssertEqual(
+                QuickSaveActionQueue.firstHTTPURL(in: text),
+                expected,
+                "Failed extracting URL from prose: \(text)"
+            )
+        }
 
         let bareDomainText = "去找 Mr.Li 吃飯，聽說 best.bar 也不錯"
         XCTAssertNil(QuickSaveActionQueue.firstHTTPURL(in: bareDomainText))

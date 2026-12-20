@@ -7435,6 +7435,62 @@ final class LivePlanningSurfaceTests: XCTestCase {
         }
     }
 
+    func testUserLocationVisibility() {
+        let statuses: [CLAuthorizationStatus] = [.notDetermined, .denied, .restricted, .authorizedAlways, .authorizedWhenInUse]
+        for status in statuses {
+            for current in [false, true] {
+                for interactive in [false, true] {
+                    let permitted = status == .authorizedAlways || status == .authorizedWhenInUse
+                    XCTAssertEqual(LiveLoupeMapRepresentable.shouldShowUserLocation(
+                        authorization: status, isCurrentMap: current, isInteractive: interactive
+                    ), permitted && current && interactive)
+                }
+            }
+        }
+    }
+
+    func testUserLocationOnNativeMapRespectsVisibilityAndLeavesCameraFree() async throws {
+        let region = MKCoordinateRegion(center: .init(latitude: 39.7392, longitude: -104.9903),
+                                        span: .init(latitudeDelta: 0.008, longitudeDelta: 0.008))
+        func surface(active: Bool) -> LiveLoupeMapRepresentable {
+            LiveLoupeMapRepresentable(
+                position: .constant(.region(region)), singlePins: [], groupedPins: [],
+                heatZonePills: [], heatZoneCircles: [], routes: [], activePinID: nil,
+                isInteractive: true, isCurrentMap: active, reduceMotion: true, featureDeselectSerial: 0,
+                onSelectPin: { _ in XCTFail("User location is not a saved pin") },
+                onSelectGroup: { _ in }, onSelectHeatZone: { _ in }, onSelectFeatureAnnotation: { _ in },
+                onDeselectFeatureAnnotation: {}, onCameraSettled: { _, _ in }
+            )
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: surface(active: true))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func findMap(_ view: UIView) -> MKMapView? {
+            if let map = view as? MKMapView { return map }
+            return view.subviews.lazy.compactMap { findMap($0) }.first
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let map = try XCTUnwrap(findMap(host.view))
+        let status = LocationService.shared.mapAuthorization
+        XCTAssertEqual(map.showsUserLocation, status == .authorizedAlways || status == .authorizedWhenInUse)
+        XCTAssertEqual(map.userTrackingMode, .none)
+        if map.showsUserLocation {
+            try await Task.sleep(for: .seconds(2))
+            let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            })
+            attachment.name = "Native user location"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        host.rootView = surface(active: false)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(map.showsUserLocation)
+    }
+
     func testLiveMapCameraSyncStateInvariantsAndCounterexamples() {
         // 1. Initial mount applies non-animated; duplicate external update is a no-op.
         var state = LiveMapCameraSyncState()

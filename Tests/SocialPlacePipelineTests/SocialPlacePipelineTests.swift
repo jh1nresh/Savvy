@@ -904,6 +904,83 @@ final class SocialPlacePipelineTests: XCTestCase {
         XCTAssertEqual(onlineSummary.matched, 1)
         XCTAssertEqual(afterOnline[0].latitude, 25.03)
         XCTAssertEqual(afterOnline[0].reviewState, .readyToSave)
+
+        // 3. Mainland-China GCJ-02 matches (e.g. Amap) must be normalized to WGS-84 before promoting the draft.
+        let gcjLat = 31.2304
+        let gcjLng = 121.4737
+        let expectedWGS84 = ChinaCoordinateTransform.wgs84Coordinate(
+            latitude: gcjLat,
+            longitude: gcjLng,
+            coordinateSystem: PlaceCoordinateSystem.gcj02.rawValue
+        )
+        XCTAssertGreaterThan(abs(expectedWGS84.longitude - gcjLng), 0.001, "Shanghai GCJ-02 -> WGS-84 must apply datum shift")
+
+        struct MainlandAmapResolver: PlaceResolverServiceProtocol {
+            let gcjLat: Double
+            let gcjLng: Double
+            let wgsLat: Double
+            let wgsLng: Double
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                [
+                    PlaceProviderMatch(
+                        provider: .amap,
+                        id: "B00155L123",
+                        name: "Seesaw Coffee",
+                        address: "上海市静安区愚园路433号",
+                        latitude: gcjLat,
+                        longitude: gcjLng,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: [],
+                        coordinateSystem: .gcj02
+                    ),
+                    // Same venue returned in WGS-84 must not trigger >500m branch-ambiguity false positive.
+                    PlaceProviderMatch(
+                        provider: .googlePlaces,
+                        id: "ChIJ-seesaw-shanghai",
+                        name: "Seesaw Coffee",
+                        address: "433 Yuyuan Rd, Jing'an, Shanghai",
+                        latitude: wgsLat,
+                        longitude: wgsLng,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: [],
+                        coordinateSystem: .wgs84
+                    )
+                ]
+            }
+        }
+
+        let shanghaiDraft = ImportedPlaceDraft(
+            name: "Seesaw Coffee",
+            address: "",
+            latitude: nil,
+            longitude: nil,
+            listName: "Shanghai",
+            sourceURL: "https://www.google.com/maps/place/Seesaw+Coffee/",
+            sourceFile: "Shanghai.csv",
+            sourceFormat: "csv",
+            rawSnippet: nil,
+            reviewState: .needsReview("No reliable coordinates in export")
+        )
+        let (shanghaiResolved, shanghaiSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: [shanghaiDraft],
+            resolver: MainlandAmapResolver(
+                gcjLat: gcjLat,
+                gcjLng: gcjLng,
+                wgsLat: expectedWGS84.latitude,
+                wgsLng: expectedWGS84.longitude
+            )
+        )
+        XCTAssertEqual(shanghaiSummary.matched, 1)
+        XCTAssertEqual(shanghaiResolved[0].reviewState, .readyToSave)
+        XCTAssertEqual(shanghaiResolved[0].latitude ?? 0, expectedWGS84.latitude, accuracy: 1e-6)
+        XCTAssertEqual(shanghaiResolved[0].longitude ?? 0, expectedWGS84.longitude, accuracy: 1e-6)
+        let savedPlace = try XCTUnwrap(shanghaiResolved[0].toPlace())
+        XCTAssertEqual(savedPlace.latitude, expectedWGS84.latitude, accuracy: 1e-6)
+        XCTAssertEqual(savedPlace.longitude, expectedWGS84.longitude, accuracy: 1e-6)
     }
 
     @MainActor

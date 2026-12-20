@@ -793,9 +793,16 @@ enum GoogleTakeoutLocationResolver {
                verified.dropFirst().contains(where: { approxDistanceMeters(best, $0) > 500 }) {
                 continue
             }
+            let wgs84 = normalizedWGS84Coordinate(for: best)
+            guard wgs84.latitude.isFinite, wgs84.longitude.isFinite,
+                  (-90...90).contains(wgs84.latitude),
+                  (-180...180).contains(wgs84.longitude),
+                  abs(wgs84.latitude) > 0.000001 || abs(wgs84.longitude) > 0.000001 else {
+                continue
+            }
             var promoted = draft
-            promoted.latitude = best.latitude
-            promoted.longitude = best.longitude
+            promoted.latitude = wgs84.latitude
+            promoted.longitude = wgs84.longitude
             if promoted.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 promoted.address = best.address
             }
@@ -921,10 +928,20 @@ enum GoogleTakeoutLocationResolver {
         return lhsCJK.count >= 2 && rhsCJK.count >= 2 && lhsCJK.intersection(rhsCJK).count >= 2
     }
 
+    private static func normalizedWGS84Coordinate(for match: PlaceProviderMatch) -> ChinaCoordinateTransform.Coordinate {
+        ChinaCoordinateTransform.wgs84Coordinate(
+            latitude: match.latitude,
+            longitude: match.longitude,
+            coordinateSystem: match.coordinateSystem.rawValue
+        )
+    }
+
     private static func approxDistanceMeters(_ a: PlaceProviderMatch, _ b: PlaceProviderMatch) -> Double {
-        let dLat = (a.latitude - b.latitude) * 111_000
-        let avgLatRad = ((a.latitude + b.latitude) * 0.5) * .pi / 180
-        let dLng = (a.longitude - b.longitude) * 111_000 * cos(avgLatRad)
+        let lhs = normalizedWGS84Coordinate(for: a)
+        let rhs = normalizedWGS84Coordinate(for: b)
+        let dLat = (lhs.latitude - rhs.latitude) * 111_000
+        let avgLatRad = ((lhs.latitude + rhs.latitude) * 0.5) * .pi / 180
+        let dLng = (lhs.longitude - rhs.longitude) * 111_000 * cos(avgLatRad)
         return hypot(dLat, dLng)
     }
 

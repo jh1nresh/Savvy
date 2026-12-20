@@ -709,11 +709,11 @@ struct SaveCaptureFlowView: View {
                         .foregroundStyle(Appearance.ink)
                     Text(
                         localized(
-                            "In Google Maps, tap Share on your list and set it to Shared → copy the link and paste below to extract all places.",
-                            "在 Google Maps 清單按「分享」設為公開 → 複製連結貼上，自動批量抽出所有店家",
-                            "在 Google Maps 列表中点击“分享”设为公开 → 复制链接粘贴到下方，自动批量提取所有店铺。",
-                            "Google マップのリストで「共有」をタップして公開に設定 → リンクをコピーして下に貼り付けると、すべての場所を一括抽出します。",
-                            "Google Maps 리스트에서 ‘공유’를 눌러 공개로 설정한 뒤 링크를 복사해 아래에 붙여넣으면 모든 장소를 한 번에 추출합니다."
+                            "In Google Maps or Google Saved, tap Share on a list and set it to Public → copy the link and paste below to extract all places.",
+                            "在 Google Maps 或 Google Saved 清單按「分享」設為公開 → 複製連結貼上，自動批量抽出所有店家。",
+                            "在 Google Maps 或 Google Saved 列表中点击“分享”设为公开 → 复制链接粘贴到下方，自动批量提取所有店铺。",
+                            "Google マップまたは Google Saved のリストで「共有」をタップして公開に設定 → リンクをコピーして下に貼り付けると、すべての場所を一括抽出します。",
+                            "Google Maps 또는 Google Saved 리스트에서 ‘공유’를 눌러 공개로 설정한 뒤 링크를 복사해 아래에 붙여넣으면 모든 장소를 한 번에 추출합니다."
                         )
                     )
                     .font(.system(size: 12.5))

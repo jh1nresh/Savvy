@@ -28,10 +28,19 @@ enum GoogleMapsPublicListLoader {
     nonisolated static let byteLimit = 4_000_000
     static let entryLimit = 500
 
+    private static let trustedGoogleHostPattern =
+        #"^(?:(?:www|maps)\.)?google\.(?:com|co\.(?:jp|uk|kr|in|id|th|nz|za|il)|com\.(?:tw|hk|sg|au|my|ph|vn|br|mx|ar|tr|ua)|ca|de|fr|it|es|nl|be|ch|at|se|no|dk|fi|pl|pt|ie|cz|gr|hu|ro|sk|bg|hr|si|lt|lv|ee|is|lu|cl|pe|cn)$"#
+
+    static func isTrustedGoogleHost(_ host: String) -> Bool {
+        let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return normalized.range(of: trustedGoogleHostPattern, options: .regularExpression) != nil
+    }
+
     static func listID(in sourceURL: String) -> String? {
         guard let url = URL(string: sourceURL),
-              url.scheme == "https",
-              ["google.com", "www.google.com", "maps.google.com"].contains(url.host?.lowercased() ?? ""),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              isTrustedGoogleHost(host),
               url.user == nil, url.password == nil, url.port == nil else { return nil }
         let path = url.path
         let patterns = [
@@ -45,6 +54,20 @@ enum GoogleMapsPublicListLoader {
             return String(path[range])
         }
         return nil
+    }
+
+    static func collectionListID(in sourceURL: String) -> String? {
+        guard let url = URL(string: sourceURL),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              isTrustedGoogleHost(host),
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        let path = url.path
+        let pattern = #"^/(?:collections/s/list|interests/saved/list)/([A-Za-z0-9_-]{8,256})(?:/[A-Za-z0-9_-]{8,256})?/?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
+              let range = Range(match.range(at: 1), in: path) else { return nil }
+        return String(path[range])
     }
 
     static func requestURL(for listID: String) -> URL? {
@@ -62,12 +85,25 @@ enum GoogleMapsPublicListLoader {
     // Injection keeps network failures and private/malformed responses testable
     // without Google credentials, a live provider, or an AI/search fallback.
     static func load(sourceURL: String, fetch: @Sendable (URL) async throws -> Data) async -> GoogleMapsListAnalysis? {
-        guard let id = listID(in: sourceURL), let url = requestURL(for: id) else { return nil }
-        do {
-            return parse(try await fetch(url), expectedListID: id)
-        } catch {
-            return .unavailable("Could not read this Google Maps list. Check that link sharing is enabled, then try again or share individual places.")
+        if let id = listID(in: sourceURL), let url = requestURL(for: id) {
+            do {
+                return parse(try await fetch(url), expectedListID: id)
+            } catch {
+                return .unavailable("Could not read this Google Maps list. Check that link sharing is enabled, then try again or share individual places.")
+            }
         }
+        // Google Saved / Collections links sometimes share an underlying Maps entitylist ID.
+        // Only short-circuit when entitylist returns verified candidates; otherwise return nil
+        // so callers can fall back to parsing the public Collection HTML page.
+        if let id = collectionListID(in: sourceURL), let url = requestURL(for: id) {
+            if let data = try? await fetch(url) {
+                let parsed = parse(data, expectedListID: id)
+                if !parsed.candidates.isEmpty {
+                    return parsed
+                }
+            }
+        }
+        return nil
     }
 
     static func parse(_ data: Data, expectedListID: String) -> GoogleMapsListAnalysis {
@@ -163,19 +199,23 @@ private final class GoogleMapsListRedirectGuard: NSObject, URLSessionTaskDelegat
 enum GoogleMapsListPlaceExtractor {
     static func looksLikeGoogleMapsList(sourceURL: String, title: String?, text: String?, metadataTitle: String?, metadataDescription: String?) -> Bool {
         if GoogleMapsPublicListLoader.listID(in: sourceURL) != nil { return true }
+        if GoogleMapsPublicListLoader.collectionListID(in: sourceURL) != nil { return true }
         guard let url = URL(string: sourceURL),
-              ["google.com", "www.google.com", "maps.google.com", "maps.app.goo.gl"].contains(url.host?.lowercased() ?? "") else { return false }
+              let host = url.host?.lowercased(),
+              GoogleMapsPublicListLoader.isTrustedGoogleHost(host) || host == "maps.app.goo.gl" else { return false }
         let combined = [sourceURL, title, text, metadataTitle, metadataDescription]
             .compactMap { $0 }
             .joined(separator: "\n")
             .lowercased()
 
-        guard combined.contains("google.com") || combined.contains("maps.app.goo.gl") || combined.contains("maps.google") else {
+        guard combined.contains("google.") || combined.contains("maps.app.goo.gl") || combined.contains("maps.google") else {
             return false
         }
 
         return combined.contains("/maps/placelists") ||
             combined.contains("/maps/list") ||
+            combined.contains("/collections/s/list") ||
+            combined.contains("/interests/saved/list") ||
             combined.contains("/maps/@") && combined.contains("saved") ||
             combined.contains("google maps") && (combined.contains(" · ") || combined.contains("places") || combined.contains("saved"))
     }
@@ -237,10 +277,10 @@ enum GoogleMapsListPlaceExtractor {
     private static func candidatesFromGooglePlaceLinks(in text: String) -> [GoogleMapsListPlaceCandidate] {
         guard !text.isEmpty else { return [] }
         let patterns = [
-            #"(?i)(?:https?:\\/\\/)?(?:www\.)?google\.com/maps/place/([^\"'<>?#]+)"#,
-            #"(?i)(?:https?:\\/\\/)?(?:www\.)?google\.com/maps/search/([^\"'<>?#]+)"#,
-            #"(?i)/maps/place/([^\"'<>?#]+)"#,
-            #"(?i)/maps/search/([^\"'<>?#]+)"#
+            #"(?i)(?:https?://)?(?:(?:www|maps)\.)?google\.[a-z.]+/maps/place/([^"'<>?#/\s\\]+)(?:/[^"'<>\s\\]*)?"#,
+            #"(?i)(?:https?://)?(?:(?:www|maps)\.)?google\.[a-z.]+/maps/search/([^"'<>?#/\s\\]+)(?:/[^"'<>\s\\]*)?"#,
+            #"(?i)/maps/place/([^"'<>?#/\s\\]+)(?:/[^"'<>\s\\]*)?"#,
+            #"(?i)/maps/search/([^"'<>?#/\s\\]+)(?:/[^"'<>\s\\]*)?"#
         ]
 
         var results: [GoogleMapsListPlaceCandidate] = []

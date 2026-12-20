@@ -546,6 +546,481 @@ final class SocialPlacePipelineTests: XCTestCase {
         ))
     }
 
+    @MainActor
+    func testGoogleTakeoutSavedCSVParsesPlacesFiltersWebLinksAndResolvesMissingCoordinates() async throws {
+        let csv = "\u{FEFF}Title,Note,URL,Tags,Comment\r\n" +
+            "\"Simple Kaffa\",\"Must try \"\"pour over\"\"\r\nWindow seat\",\"https://www.google.com/maps/place/Simple+Kaffa/@25.0400,121.5200,17z/data=!3m1!1s0x3442a97:0x123!8m2!3d25.0439!4d121.5294\",coffee,\r\n" +
+            "\"Din Tai Fung\",\"Xinyi flagship\",https://www.google.com/maps/place/Din+Tai+Fung/data=!4m2!3m1!1s0x3442a98:0x456,,\r\n" +
+            "\"Random Recipe Article\",\"Saved from Google Search\",https://www.example.com/recipes/ramen,,\r\n" +
+            "\"Unverifiable Mystery Spot\",\"\",https://www.google.com/maps/place/Mystery+Spot/data=!4m2!3m1!1s0x0:0x9,,\r\n"
+
+        let zipResult = try await parseTakeoutZipFixture(
+            entryName: "Takeout/Saved/台北美食.csv",
+            contents: csv
+        )
+
+        // Exact !3d!4d coordinate entry is ready immediately; non-place web article is filtered out.
+        XCTAssertEqual(zipResult.readyDrafts.map(\.name), ["Simple Kaffa"])
+        XCTAssertEqual(zipResult.readyDrafts.first?.latitude, 25.0439)
+        XCTAssertEqual(zipResult.readyDrafts.first?.longitude, 121.5294)
+        XCTAssertEqual(zipResult.readyDrafts.first?.listName, "台北美食")
+        XCTAssertTrue(zipResult.readyDrafts.first?.rawSnippet?.contains("Must try \"pour over\"") == true)
+        XCTAssertTrue(zipResult.readyDrafts.first?.rawSnippet?.contains("List: 台北美食") == true)
+
+        XCTAssertEqual(zipResult.reviewDrafts.map(\.name), ["Din Tai Fung", "Unverifiable Mystery Spot"])
+        XCTAssertTrue(zipResult.reviewDrafts.allSatisfy(\.canResolveLocation))
+        XCTAssertFalse(zipResult.drafts.contains { $0.name == "Random Recipe Article" })
+
+        // On-demand bounded location matching promotes verified name matches and rejects unrelated ones.
+        struct StubTakeoutResolver: PlaceResolverServiceProtocol {
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                if query.contains("Din Tai Fung") {
+                    return [
+                        PlaceProviderMatch(
+                            provider: .googlePlaces,
+                            id: "ChIJ_DinTaiFung_123",
+                            name: "Din Tai Fung Xinyi",
+                            address: "No. 194, Section 2, Xinyi Rd, Taipei",
+                            latitude: 25.0339,
+                            longitude: 121.5299,
+                            rating: 4.6,
+                            reviewCount: 1000,
+                            priceLevel: 2,
+                            types: ["restaurant"],
+                            coordinateSystem: .wgs84
+                        )
+                    ]
+                }
+                return [
+                    PlaceProviderMatch(
+                        provider: .googlePlaces,
+                        id: "ChIJ_WrongPlace",
+                        name: "Completely Different Hotel",
+                        address: "Elsewhere",
+                        latitude: 40.7128,
+                        longitude: -74.0060,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: ["lodging"],
+                        coordinateSystem: .wgs84
+                    )
+                ]
+            }
+        }
+
+        let (resolvedDrafts, summary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: zipResult.drafts,
+            resolver: StubTakeoutResolver(),
+            maxBatch: 10
+        )
+        XCTAssertEqual(summary.attempted, 2)
+        XCTAssertEqual(summary.matched, 1)
+        XCTAssertEqual(summary.unresolved, 1)
+        XCTAssertEqual(summary.skippedByCap, 0)
+
+        let dinTaiFung = try XCTUnwrap(resolvedDrafts.first { $0.name == "Din Tai Fung" })
+        XCTAssertEqual(dinTaiFung.reviewState, .readyToSave)
+        XCTAssertEqual(dinTaiFung.latitude, 25.0339)
+        XCTAssertEqual(dinTaiFung.longitude, 121.5299)
+        XCTAssertEqual(dinTaiFung.googlePlaceId, "ChIJ_DinTaiFung_123")
+        XCTAssertEqual(dinTaiFung.toPlace()?.googlePlaceId, "ChIJ_DinTaiFung_123")
+
+        let mystery = try XCTUnwrap(resolvedDrafts.first { $0.name == "Unverifiable Mystery Spot" })
+        XCTAssertEqual(mystery.reviewState, .needsReview("Could not verify exact location"))
+        XCTAssertNil(mystery.latitude)
+
+        // Invariant: CSV row parser handles CRLF, LF, CR, optional BOM, quoted commas, escaped quotes, and emoji identically.
+        let service = GoogleTakeoutImportService()
+        for lineEnding in ["\r\n", "\n", "\r"] {
+            for bom in ["", "\u{FEFF}"] {
+                let sample = "\(bom)Title,Note,URL\(lineEnding)\"Cafe, \"\"A\"\"🍜\",\"Line1\(lineEnding)Line2\",\"https://www.google.com/maps/place/Cafe/@25.0,121.5,17z\"\(lineEnding)"
+                let parsedRows = service.parseCSVRows(sample)
+                XCTAssertEqual(parsedRows.count, 2)
+                XCTAssertEqual(parsedRows[0], ["Title", "Note", "URL"])
+                XCTAssertEqual(parsedRows[1][0], "Cafe, \"A\"🍜")
+                XCTAssertEqual(parsedRows[1][1], "Line1\(lineEnding)Line2")
+                XCTAssertEqual(parsedRows[1][2], "https://www.google.com/maps/place/Cafe/@25.0,121.5,17z")
+            }
+        }
+    }
+
+    @MainActor
+    func testOverlordTakeoutGriefSeedsRejectGenericMatchesPreventInfiniteRetryAndHandleHostileCSV() async throws {
+        // Seed I1: Generic venue words alone must NEVER falsely verify unrelated matches.
+        func makeMatch(_ name: String) -> PlaceProviderMatch {
+            PlaceProviderMatch(
+                provider: .googlePlaces,
+                id: "pid-\(name)",
+                name: name,
+                address: "Somewhere",
+                latitude: 25.04,
+                longitude: 121.53,
+                rating: nil,
+                reviewCount: nil,
+                priceLevel: nil,
+                types: [],
+                coordinateSystem: .wgs84
+            )
+        }
+        func makeDraft(_ name: String) -> ImportedPlaceDraft {
+            ImportedPlaceDraft(
+                name: name,
+                sourceURL: "https://www.google.com/maps/place/\(name)",
+                sourceFile: "Want to go.csv",
+                sourceFormat: "csv",
+                reviewState: .needsReview("No reliable coordinates in export")
+            )
+        }
+
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Coffee House"), for: makeDraft("Blue Bottle Coffee")))
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Blue Mountain Coffee"), for: makeDraft("Blue Bottle Coffee")))
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("隨便一家咖啡店"), for: makeDraft("咖啡")))
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Sushi Bar"), for: makeDraft("Bar")))
+        XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("興波咖啡 Simple Kaffa"), for: makeDraft("興波咖啡")))
+        XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Din Tai Fung Xinyi"), for: makeDraft("Din Tai Fung")))
+
+        // Explicit source query_place_id and export address must agree when present.
+        var placeIDDraft = makeDraft("Din Tai Fung")
+        placeIDDraft.sourceURL = "https://www.google.com/maps/search/?api=1&query=Din+Tai+Fung&query_place_id=ChIJ_ExactPin"
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Din Tai Fung"), for: placeIDDraft))
+        var exactIDMatch = makeMatch("Din Tai Fung")
+        exactIDMatch = PlaceProviderMatch(
+            provider: .googlePlaces,
+            id: "ChIJ_ExactPin",
+            name: "Din Tai Fung",
+            address: "194 Xinyi Rd, Taipei",
+            latitude: 25.0339,
+            longitude: 121.5299,
+            rating: nil,
+            reviewCount: nil,
+            priceLevel: nil,
+            types: [],
+            coordinateSystem: .wgs84
+        )
+        XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(exactIDMatch, for: placeIDDraft))
+
+        var addressedDraft = makeDraft("Din Tai Fung")
+        addressedDraft.address = "194 Xinyi Rd, Taipei"
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Din Tai Fung"), for: addressedDraft))
+        XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(exactIDMatch, for: addressedDraft))
+
+        // Ambiguous distant branches without address anchor must stay in review instead of guessing.
+        struct AmbiguousChainResolver: PlaceResolverServiceProtocol {
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                [
+                    PlaceProviderMatch(provider: .googlePlaces, id: "b1", name: "Blue Bottle Coffee", address: "Tokyo", latitude: 35.68, longitude: 139.76, rating: nil, reviewCount: nil, priceLevel: nil, types: [], coordinateSystem: .wgs84),
+                    PlaceProviderMatch(provider: .googlePlaces, id: "b2", name: "Blue Bottle Coffee", address: "San Francisco", latitude: 37.77, longitude: -122.41, rating: nil, reviewCount: nil, priceLevel: nil, types: [], coordinateSystem: .wgs84),
+                ]
+            }
+        }
+        let (ambiguousRes, ambiguousSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: [makeDraft("Blue Bottle Coffee")],
+            resolver: AmbiguousChainResolver(),
+            maxBatch: 5
+        )
+        XCTAssertEqual(ambiguousSummary.matched, 0)
+        XCTAssertEqual(ambiguousSummary.unresolved, 1)
+        XCTAssertNil(ambiguousRes.first?.latitude)
+
+        // Seed I2: Bounded batching must NOT infinitely re-try failed items; pass 2 advances cleanly to remaining drafts.
+        actor QueryRecorder {
+            var queries: [String] = []
+            func record(_ q: String) { queries.append(q) }
+        }
+        let recorder = QueryRecorder()
+        struct PaginatedStubResolver: PlaceResolverServiceProtocol {
+            let recorder: QueryRecorder
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                await recorder.record(query)
+                if query.contains("Unmatched") {
+                    throw GooglePlacesError.noResults
+                }
+                return [
+                    PlaceProviderMatch(
+                        provider: .googlePlaces,
+                        id: "pid-\(query)",
+                        name: query,
+                        address: "Taipei",
+                        latitude: 25.04,
+                        longitude: 121.53,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: [],
+                        coordinateSystem: .wgs84
+                    )
+                ]
+            }
+        }
+
+        let fourDrafts = [
+            makeDraft("Alpha Bistro"),
+            makeDraft("Unmatched Venue"),
+            makeDraft("Gamma Ramen"),
+            makeDraft("Delta Bakery")
+        ]
+        let (afterPass1, summary1) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: fourDrafts,
+            resolver: PaginatedStubResolver(recorder: recorder),
+            maxBatch: 2
+        )
+        XCTAssertEqual(summary1.attempted, 2)
+        XCTAssertEqual(summary1.matched, 1)
+        XCTAssertEqual(summary1.unresolved, 1)
+        XCTAssertEqual(summary1.skippedByCap, 2)
+        // Failed draft must transition out of canResolveLocation so it is never infinitely re-queried.
+        XCTAssertFalse(afterPass1[1].canResolveLocation)
+        XCTAssertEqual(afterPass1.filter(\.canResolveLocation).count, 2)
+
+        let (afterPass2, summary2) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: afterPass1,
+            resolver: PaginatedStubResolver(recorder: recorder),
+            maxBatch: 2
+        )
+        XCTAssertEqual(summary2.attempted, 2)
+        XCTAssertEqual(summary2.matched, 2)
+        XCTAssertEqual(afterPass2.filter(\.canResolveLocation).count, 0)
+        let recorded = await recorder.queries
+        XCTAssertEqual(recorded.filter { $0.contains("Unmatched") }.count, 1)
+
+        // Seed I3: Hostile CSV edge cases (unclosed quote throws emptyImport cleanly; Null Island stays in review; zero-width stripped; __MACOSX skipped).
+        do {
+            _ = try await parseTakeoutFixture("Title,URL\n\"unclosed quote,https://www.google.com/maps/place/X", fileExtension: "csv")
+            XCTFail("Unclosed quote with no valid rows should fail cleanly with emptyImport")
+        } catch let error as GoogleTakeoutImportError {
+            XCTAssertEqual(error, .emptyImport)
+        }
+
+        let hostileCSV = "Title,URL\n\"Zero\u{200B}Width Cafe\",\"https://www.google.com/maps/place/Zero/@0,0,17z\"\n\"Viewport Camera Cafe\",\"https://www.google.com/maps/place/Viewport+Camera+Cafe/@25.04,121.53,10z\"\n"
+        let hostileRes = try await parseTakeoutFixture(hostileCSV, fileExtension: "csv")
+        XCTAssertEqual(hostileRes.readyDrafts.count, 0)
+        XCTAssertEqual(hostileRes.reviewDrafts.map(\.name), ["ZeroWidth Cafe", "Viewport Camera Cafe"])
+    }
+
+    @MainActor
+    func testGoogleTakeoutZipDedupPrefersCoordinateBearingDraftOverEarlierCSVRow() async throws {
+        let csv = """
+        Title,Note,URL,Tags,Comment
+        Simple Kaffa,Great latte,https://www.google.com/maps/place/Simple+Kaffa/data=!4m2!3m1!1s0x3442a97:0x123,,
+        """
+        let json = """
+        [
+          {
+            "name": "Simple Kaffa",
+            "address": "No. 27, Sec. 2, Zhongxiao E. Rd, Taipei",
+            "latitude": 25.0439,
+            "longitude": 121.5294,
+            "url": "https://www.google.com/maps/place/Simple+Kaffa/data=!4m2!3m1!1s0x3442a97:0x123"
+          }
+        ]
+        """
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("zip")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let archive = try XCTUnwrap(Archive(url: url, accessMode: .create))
+        let csvData = try XCTUnwrap(csv.data(using: .utf8))
+        let jsonData = try XCTUnwrap(json.data(using: .utf8))
+        try archive.addEntry(with: "Takeout/Saved/台北咖啡.csv", type: .file, uncompressedSize: Int64(csvData.count)) { pos, size in
+            csvData.subdata(in: Int(pos)..<Int(pos) + size)
+        }
+        try archive.addEntry(with: "Takeout/Maps/Saved Places.json", type: .file, uncompressedSize: Int64(jsonData.count)) { pos, size in
+            jsonData.subdata(in: Int(pos)..<Int(pos) + size)
+        }
+
+        let result = try await GoogleTakeoutImportService().parse(fileAt: url)
+        XCTAssertEqual(result.drafts.count, 1)
+        XCTAssertEqual(result.readyDrafts.count, 1)
+        XCTAssertEqual(result.readyDrafts.first?.latitude, 25.0439)
+        XCTAssertEqual(result.readyDrafts.first?.listName, "台北咖啡")
+        XCTAssertTrue(result.readyDrafts.first?.rawSnippet?.contains("Great latte") == true)
+        XCTAssertTrue(result.readyDrafts.first?.toPlace()?.note?.contains("Great latte") == true)
+    }
+
+    @MainActor
+    func testGoogleTakeoutCSVPreservesApostropheMapsURLAndTransientResolverFailuresStayRetryable() async throws {
+        // 1. Literal apostrophe in CSV Maps URL must not truncate before !3d!4d pin coordinates.
+        let csv = """
+        Title,Note,URL,Tags,Comment
+        Joe's Cafe,Best espresso,https://www.google.com/maps/place/Joe's+Cafe/data=!8m2!3d25.03!4d121.55,,
+        """
+        let parsed = try await parseTakeoutFixture(csv, fileExtension: "csv")
+        XCTAssertEqual(parsed.readyDrafts.count, 1)
+        let joe = try XCTUnwrap(parsed.readyDrafts.first)
+        XCTAssertEqual(joe.name, "Joe's Cafe")
+        XCTAssertEqual(joe.latitude, 25.03)
+        XCTAssertEqual(joe.longitude, 121.55)
+        XCTAssertEqual(joe.sourceURL, "https://www.google.com/maps/place/Joe's+Cafe/data=!8m2!3d25.03!4d121.55")
+
+        // 2. Transient provider errors must keep drafts retryable instead of permanently marking them unresolved.
+        struct OfflineThenOnlineResolver: PlaceResolverServiceProtocol {
+            let shouldFail: Bool
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                if shouldFail { throw URLError(.notConnectedToInternet) }
+                return [
+                    PlaceProviderMatch(
+                        provider: .googlePlaces,
+                        id: "ChIJ-offline-retry",
+                        name: "Joe's Cafe",
+                        address: "Taipei, Taiwan",
+                        latitude: 25.03,
+                        longitude: 121.55,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: [],
+                        coordinateSystem: .wgs84
+                    )
+                ]
+            }
+        }
+
+        let unresolvedDraft = ImportedPlaceDraft(
+            name: "Joe's Cafe",
+            address: "",
+            latitude: nil,
+            longitude: nil,
+            listName: "Coffee",
+            sourceURL: "https://www.google.com/maps/place/Joe's+Cafe/",
+            sourceFile: "Coffee.csv",
+            sourceFormat: "csv",
+            rawSnippet: nil,
+            reviewState: .needsReview("No reliable coordinates in export")
+        )
+        let (afterOffline, offlineSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: [unresolvedDraft],
+            resolver: OfflineThenOnlineResolver(shouldFail: true)
+        )
+        XCTAssertEqual(offlineSummary.matched, 0)
+        XCTAssertEqual(offlineSummary.unresolved, 1)
+        XCTAssertTrue(afterOffline[0].canResolveLocation, "Transient provider failures must remain retryable")
+
+        let (afterOnline, onlineSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: afterOffline,
+            resolver: OfflineThenOnlineResolver(shouldFail: false)
+        )
+        XCTAssertEqual(onlineSummary.matched, 1)
+        XCTAssertEqual(afterOnline[0].latitude, 25.03)
+        XCTAssertEqual(afterOnline[0].reviewState, .readyToSave)
+
+        // 3. Mainland-China GCJ-02 matches (e.g. Amap) must be normalized to WGS-84 before promoting the draft.
+        let gcjLat = 31.2304
+        let gcjLng = 121.4737
+        let expectedWGS84 = ChinaCoordinateTransform.wgs84Coordinate(
+            latitude: gcjLat,
+            longitude: gcjLng,
+            coordinateSystem: PlaceCoordinateSystem.gcj02.rawValue
+        )
+        XCTAssertGreaterThan(abs(expectedWGS84.longitude - gcjLng), 0.001, "Shanghai GCJ-02 -> WGS-84 must apply datum shift")
+
+        struct MainlandAmapResolver: PlaceResolverServiceProtocol {
+            let gcjLat: Double
+            let gcjLng: Double
+            let wgsLat: Double
+            let wgsLng: Double
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                [
+                    PlaceProviderMatch(
+                        provider: .amap,
+                        id: "B00155L123",
+                        name: "Seesaw Coffee",
+                        address: "上海市静安区愚园路433号",
+                        latitude: gcjLat,
+                        longitude: gcjLng,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: [],
+                        coordinateSystem: .gcj02
+                    ),
+                    // Same venue returned in WGS-84 must not trigger >500m branch-ambiguity false positive.
+                    PlaceProviderMatch(
+                        provider: .googlePlaces,
+                        id: "ChIJ-seesaw-shanghai",
+                        name: "Seesaw Coffee",
+                        address: "433 Yuyuan Rd, Jing'an, Shanghai",
+                        latitude: wgsLat,
+                        longitude: wgsLng,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: [],
+                        coordinateSystem: .wgs84
+                    )
+                ]
+            }
+        }
+
+        let shanghaiDraft = ImportedPlaceDraft(
+            name: "Seesaw Coffee",
+            address: "",
+            latitude: nil,
+            longitude: nil,
+            listName: "Shanghai",
+            sourceURL: "https://www.google.com/maps/place/Seesaw+Coffee/",
+            sourceFile: "Shanghai.csv",
+            sourceFormat: "csv",
+            rawSnippet: nil,
+            reviewState: .needsReview("No reliable coordinates in export")
+        )
+        let (shanghaiResolved, shanghaiSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: [shanghaiDraft],
+            resolver: MainlandAmapResolver(
+                gcjLat: gcjLat,
+                gcjLng: gcjLng,
+                wgsLat: expectedWGS84.latitude,
+                wgsLng: expectedWGS84.longitude
+            )
+        )
+        XCTAssertEqual(shanghaiSummary.matched, 1)
+        XCTAssertEqual(shanghaiResolved[0].reviewState, .readyToSave)
+        XCTAssertEqual(shanghaiResolved[0].latitude ?? 0, expectedWGS84.latitude, accuracy: 1e-6)
+        XCTAssertEqual(shanghaiResolved[0].longitude ?? 0, expectedWGS84.longitude, accuracy: 1e-6)
+        let savedPlace = try XCTUnwrap(shanghaiResolved[0].toPlace())
+        XCTAssertEqual(savedPlace.latitude, expectedWGS84.latitude, accuracy: 1e-6)
+        XCTAssertEqual(savedPlace.longitude, expectedWGS84.longitude, accuracy: 1e-6)
+    }
+
+    @MainActor
+    func testGoogleSavedCollectionPublicLinksRecognizedAndSpoofedHostsRejected() async throws {
+        let collectionURL = "https://www.google.com/collections/s/list/Gik0oLzvfLI3Vb58dO123"
+        let regionalURL = "https://www.google.com.tw/interests/saved/list/Gik0oLzvfLI3Vb58dO123/Token999"
+        let spoofedURL = "https://www.google.com.evil.test/collections/s/list/Gik0oLzvfLI3Vb58dO123"
+
+        XCTAssertEqual(GoogleMapsPublicListLoader.collectionListID(in: collectionURL), "Gik0oLzvfLI3Vb58dO123")
+        XCTAssertEqual(GoogleMapsPublicListLoader.collectionListID(in: regionalURL), "Gik0oLzvfLI3Vb58dO123")
+        XCTAssertNil(GoogleMapsPublicListLoader.collectionListID(in: spoofedURL))
+
+        XCTAssertTrue(SocialLinkReviewCandidateService.isGoogleMapsListCandidateURL(collectionURL))
+        XCTAssertTrue(SocialLinkReviewCandidateService.isGoogleMapsListCandidateURL(regionalURL))
+        XCTAssertTrue(SocialLinkReviewCandidateService.isGoogleMapsListCandidateURL("https://search.app/SavedCollection1"))
+        XCTAssertFalse(SocialLinkReviewCandidateService.isGoogleMapsListCandidateURL(spoofedURL))
+
+        XCTAssertTrue(GoogleMapsListPlaceExtractor.looksLikeGoogleMapsList(
+            sourceURL: collectionURL,
+            title: nil,
+            text: nil,
+            metadataTitle: nil,
+            metadataDescription: nil
+        ))
+        XCTAssertFalse(GoogleMapsListPlaceExtractor.looksLikeGoogleMapsList(
+            sourceURL: spoofedURL,
+            title: nil,
+            text: nil,
+            metadataTitle: nil,
+            metadataDescription: nil
+        ))
+
+        // When entitylist/getlist does not serve a Google Saved collection, loader returns nil
+        // so Share Extension falls back to extracting embedded places from Collection HTML.
+        let fallbackNil = await GoogleMapsPublicListLoader.load(sourceURL: collectionURL) { _ in
+            Data("<html>Not an entitylist</html>".utf8)
+        }
+        XCTAssertNil(fallbackNil)
+    }
+
     func testSaveMemoryVaultAppenderPreservesEveryExistingRecordField() throws {
         let richVault = """
         [

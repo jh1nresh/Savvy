@@ -196,17 +196,22 @@ final class SocialLinkReviewCandidateService {
         self.analysisDiagnosticsObserver = analysisDiagnosticsObserver ?? Self.logAnalysisDiagnostics
     }
 
-    /// Recognizes full Google Maps list URLs as well as `maps.app.goo.gl` / `goo.gl/maps` short links
-    /// so Railway `POST /v0/import/google-maps-list` can resolve shared lists reliably even from China without VPN.
+    /// Recognizes full Google Maps list URLs, Google Saved / Collections public share links,
+    /// and short links (`maps.app.goo.gl`, `goo.gl/maps`, `g.co`, `search.app`) so Railway
+    /// `POST /v0/import/google-maps-list` can resolve shared lists reliably even from China without VPN.
     static func isGoogleMapsListCandidateURL(_ rawURL: String) -> Bool {
         if GoogleMapsPublicListLoader.listID(in: rawURL) != nil { return true }
+        if GoogleMapsPublicListLoader.collectionListID(in: rawURL) != nil { return true }
         guard let url = URL(string: rawURL),
               url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased() else { return false }
-        if host == "maps.app.goo.gl" { return true }
+        if host == "maps.app.goo.gl" || host == "g.co" || host == "search.app" { return true }
         if host == "goo.gl" && url.path.lowercased().hasPrefix("/maps/") { return true }
-        if ["google.com", "www.google.com", "maps.google.com"].contains(host) {
-            return url.path.contains("/maps/placelists/") || url.path.contains("!11m1!2s")
+        if GoogleMapsPublicListLoader.isTrustedGoogleHost(host) {
+            return url.path.contains("/maps/placelists/")
+                || url.path.contains("!11m1!2s")
+                || url.path.contains("/collections/s/list/")
+                || url.path.contains("/interests/saved/list/")
         }
         return false
     }

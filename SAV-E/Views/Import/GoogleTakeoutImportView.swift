@@ -19,6 +19,10 @@ struct GoogleTakeoutImportView: View {
     @Environment(\.appLanguageSettings) private var languageSettings
     @State private var isFileImporterPresented = false
     @State private var isParsing = false
+    @State private var isResolvingLocations = false
+    @State private var resolutionProgress: (completed: Int, total: Int)?
+    @State private var resolutionSummary: GoogleTakeoutLocationResolutionSummary?
+    @State private var resolveTask: Task<Void, Never>?
     @State private var isSaving = false
     @State private var parseError: String?
     @State private var saveError: String?
@@ -83,7 +87,7 @@ struct GoogleTakeoutImportView: View {
                 Button(action: openFileImporter) {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(isParsing || isSaving ? TakeoutEditsPalette.muted : TakeoutEditsPalette.ink)
+                        .foregroundStyle(isParsing || isSaving || isResolvingLocations ? TakeoutEditsPalette.muted : TakeoutEditsPalette.ink)
                         .frame(width: 36, height: 36)
                         .background(TakeoutEditsPalette.surface, in: Circle())
                         .overlay {
@@ -94,7 +98,7 @@ struct GoogleTakeoutImportView: View {
                         .contentShape(Circle())
                 }
                 .savvyPressFeedback()
-                .disabled(isParsing || isSaving)
+                .disabled(isParsing || isSaving || isResolvingLocations)
                 .accessibilityLabel(chooseFileTitle)
                 .accessibilityIdentifier("takeout.import.folder")
             }
@@ -107,6 +111,10 @@ struct GoogleTakeoutImportView: View {
             allowsMultipleSelection: false
         ) { response in
             Task { await handleFileImporter(response) }
+        }
+        .onDisappear {
+            resolveTask?.cancel()
+            resolveTask = nil
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("takeout.import.root")
@@ -165,11 +173,11 @@ struct GoogleTakeoutImportView: View {
                 .foregroundStyle(TakeoutEditsPalette.ink)
 
                 Text(localized(
-                    "Choose a .zip, .json, .geojson, or .kml file. Saved-list links still import through the Share Sheet or link paste.",
-                    "選擇 .zip、.json、.geojson 或 .kml 檔案。Google Maps 清單連結仍可透過分享選單或貼上連結匯入。",
-                    "选择 .zip、.json、.geojson 或 .kml 文件。Google Maps 列表链接仍可通过分享菜单或粘贴链接导入。",
-                    ".zip、.json、.geojson、または .kml ファイルを選択してください。保存済みリストのリンクは共有シートまたはリンク貼り付けから取り込めます。",
-                    ".zip, .json, .geojson 또는 .kml 파일을 선택하세요. 저장된 목록 링크는 공유 시트나 링크 붙여넣기로 가져올 수 있어요."
+                    "Choose a .zip, .csv (Google Saved), .json, .geojson, or .kml file. Public Google Maps and Google Saved list links can also be pasted directly.",
+                    "選擇 .zip、.csv（Google Saved）、.json、.geojson 或 .kml 檔案。公開的 Google Maps 與 Google Saved 清單連結也可直接貼上匯入。",
+                    "选择 .zip、.csv（Google Saved）、.json、.geojson 或 .kml 文件。公开的 Google Maps 与 Google Saved 列表链接也可直接粘贴导入。",
+                    ".zip、.csv（Google Saved）、.json、.geojson、または .kml ファイルを選択してください。公開されている Google マップ・Google Saved のリストリンクは貼り付けでも取り込めます。",
+                    ".zip, .csv(Google Saved), .json, .geojson 또는 .kml 파일을 선택하세요. 공개 Google Maps 및 Google Saved 리스트 링크는 붙여넣기로도 가져올 수 있어요."
                 ))
                 .font(.subheadline)
                 .foregroundStyle(TakeoutEditsPalette.muted)
@@ -187,11 +195,11 @@ struct GoogleTakeoutImportView: View {
             }
 
             Text(localized(
-                "Supported formats: ZIP, JSON, GeoJSON, KML. Places without coordinates stay in review and are never guessed.",
-                "支援格式：ZIP、JSON、GeoJSON、KML。缺少座標的地點會留在待確認清單，系統不會推測位置。",
-                "支持格式：ZIP、JSON、GeoJSON、KML。缺少坐标的地点会留在待确认列表，系统不会猜测位置。",
-                "対応形式：ZIP・JSON・GeoJSON・KML。座標のない場所は確認待ちとして残り、推測されません。",
-                "지원 형식: ZIP, JSON, GeoJSON, KML. 좌표가 없는 장소는 검토 목록에 남으며 임의로 추정하지 않습니다."
+                "Supported formats: ZIP, CSV (Google Saved), JSON, GeoJSON, KML. Places without coordinates stay in review until you choose to match locations.",
+                "支援格式：ZIP、CSV（Google Saved）、JSON、GeoJSON、KML。缺少座標的地點會留在待確認清單，你可以手動一鍵比對地點座標。",
+                "支持格式：ZIP、CSV（Google Saved）、JSON、GeoJSON、KML。缺少坐标的地点会留在待确认列表，你可以手动一键匹配地点坐标。",
+                "対応形式：ZIP・CSV（Google Saved）・JSON・GeoJSON・KML。座標のない場所は確認待ちとして残り、手動で位置を照合できます。",
+                "지원 형식: ZIP, CSV(Google Saved), JSON, GeoJSON, KML. 좌표가 없는 장소는 확인 목록에 남으며 원할 때 위치를 일괄 매칭할 수 있어요."
             ))
             .font(.footnote)
             .foregroundStyle(TakeoutEditsPalette.muted)
@@ -232,17 +240,21 @@ struct GoogleTakeoutImportView: View {
             }
 
             if !review.isEmpty {
+                let resolvableCount = review.filter(\.canResolveLocation).count
                 draftSection(
                     title: localized("Needs review", "需要確認", "需要确认", "要確認", "확인 필요"),
                     subtitle: localized(
-                        "Missing coordinates — skipped until verified.",
-                        "缺少座標，不會自動建立標記。",
-                        "缺少坐标，不会自动创建标记。",
-                        "座標がないため自動追加されません。",
-                        "좌표가 없어 자동으로 추가되지 않아요."
+                        "Missing coordinates — match locations below or skip.",
+                        "缺少座標，可點擊下方比對地點座標或略過。",
+                        "缺少坐标，可点击下方匹配地点坐标或跳过。",
+                        "座標がありません。下で位置を照合するかスキップできます。",
+                        "좌표가 없어요. 아래에서 위치를 매칭하거나 건너뛸 수 있어요."
                     ),
                     count: review.count
                 ) {
+                    if resolvableCount > 0 {
+                        matchLocationsButton(resolvableCount: resolvableCount)
+                    }
                     ForEach(review) { draft in
                         draftRow(draft, selectable: false)
                     }
@@ -306,6 +318,20 @@ struct GoogleTakeoutImportView: View {
                     .savvyPressFeedback()
                     .disabled(isSaving)
                 }
+            }
+
+            if let resolutionSummary {
+                Text(localized(
+                    "Matched \(resolutionSummary.matched) of \(resolutionSummary.attempted) locations.",
+                    "已比對成功 \(resolutionSummary.matched) / \(resolutionSummary.attempted) 個地點。",
+                    "已匹配成功 \(resolutionSummary.matched) / \(resolutionSummary.attempted) 个地点。",
+                    "\(resolutionSummary.attempted) 件中 \(resolutionSummary.matched) 件の位置を照合しました。",
+                    "\(resolutionSummary.attempted)개 중 \(resolutionSummary.matched)개 위치를 매칭했어요."
+                ))
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(TakeoutEditsPalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if let saveSummary {
@@ -449,6 +475,11 @@ struct GoogleTakeoutImportView: View {
                 HStack(spacing: 6) {
                     Text(draft.sourceFormat.uppercased())
                         .font(.caption2.weight(.medium))
+                    if let listName = draft.listName, !listName.isEmpty {
+                        Text("· \(listName)")
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                    }
                     if let latitude = draft.latitude, let longitude = draft.longitude {
                         Text(String(format: "%.4f, %.4f", latitude, longitude))
                             .font(.caption2)
@@ -530,11 +561,11 @@ struct GoogleTakeoutImportView: View {
     private func saveBar(_ result: GoogleTakeoutImportResult) -> some View {
         let count = selectedDraftIds.count
         let isEmptySelection = count == 0 && !isSaving
-        let isDisabled = count == 0 || isSaving || isParsing
+        let isDisabled = count == 0 || isSaving || isParsing || isResolvingLocations
 
         return bottomBarContainer {
             Button {
-                guard !isSaving, !isParsing, !selectedDraftIds.isEmpty else { return }
+                guard !isSaving, !isParsing, !isResolvingLocations, !selectedDraftIds.isEmpty else { return }
                 SaveHaptics.stamp()
                 Task { await saveSelected(result) }
             } label: {
@@ -594,14 +625,101 @@ struct GoogleTakeoutImportView: View {
     }
 
     private func openFileImporter() {
-        guard !isParsing, !isSaving else { return }
+        guard !isParsing, !isSaving, !isResolvingLocations else { return }
         SaveHaptics.tap()
         isFileImporterPresented = true
+    }
+
+    private func matchLocationsButton(resolvableCount: Int) -> some View {
+        let batchCount = min(resolvableCount, GoogleTakeoutLocationResolver.maxBatchSize)
+        let title: String = {
+            if isResolvingLocations, let progress = resolutionProgress {
+                return localized(
+                    "Matching \(progress.completed)/\(progress.total)…",
+                    "正在比對 \(progress.completed)/\(progress.total)…",
+                    "正在匹配 \(progress.completed)/\(progress.total)…",
+                    "照合中 \(progress.completed)/\(progress.total)…",
+                    "매칭 중 \(progress.completed)/\(progress.total)…"
+                )
+            }
+            return localized(
+                "Match \(batchCount) locations",
+                "比對 \(batchCount) 個地點座標",
+                "匹配 \(batchCount) 个地点坐标",
+                "\(batchCount) 件の位置を照合",
+                "\(batchCount)개 위치 매칭"
+            )
+        }()
+
+        return Button {
+            startLocationMatching()
+        } label: {
+            HStack(spacing: 8) {
+                if isResolvingLocations {
+                    ProgressView()
+                        .tint(TakeoutEditsPalette.ink)
+                } else {
+                    Image(systemName: "location.magnifyingglass")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(TakeoutEditsPalette.ink)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(TakeoutEditsPalette.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(TakeoutEditsPalette.hairline, lineWidth: 0.75)
+            }
+        }
+        .savvyPressFeedback()
+        .disabled(isResolvingLocations || isSaving || isParsing)
+        .accessibilityIdentifier("takeout.import.matchLocations")
+    }
+
+    private func startLocationMatching() {
+        guard !isResolvingLocations, !isSaving, let current = result else { return }
+        SaveHaptics.tap()
+        isResolvingLocations = true
+        resolutionSummary = nil
+        let totalToResolve = min(
+            current.drafts.filter(\.canResolveLocation).count,
+            GoogleTakeoutLocationResolver.maxBatchSize
+        )
+        resolutionProgress = (0, totalToResolve)
+
+        resolveTask?.cancel()
+        resolveTask = Task { @MainActor in
+            defer {
+                isResolvingLocations = false
+                resolutionProgress = nil
+                resolveTask = nil
+            }
+            let previouslyReadyIDs = Set(current.readyDrafts.map(\.id))
+            let (updatedDrafts, summary) = await GoogleTakeoutLocationResolver.resolve(
+                drafts: current.drafts
+            ) { completed, total in
+                resolutionProgress = (completed, total)
+            }
+            guard !Task.isCancelled else { return }
+            var nextResult = current
+            nextResult.drafts = updatedDrafts
+            result = nextResult
+            resolutionSummary = summary
+            let existingKeys = Set(existingPlaces.map(\.importDeduplicationKey))
+            let newlyReadyIDs = nextResult.readyDrafts
+                .filter { !previouslyReadyIDs.contains($0.id) && !existingKeys.contains($0.deduplicationKey) }
+                .map(\.id)
+            selectedDraftIds.formUnion(newlyReadyIDs)
+        }
     }
 
     private var allowedContentTypes: [UTType] {
         [
             .zip,
+            .commaSeparatedText,
             .json,
             UTType(filenameExtension: "geojson") ?? .json,
             UTType(filenameExtension: "kml") ?? .xml,
@@ -614,10 +732,11 @@ struct GoogleTakeoutImportView: View {
     }
 
     private func handleFileImporter(_ response: Result<[URL], Error>) async {
-        guard !isParsing else { return }
+        guard !isParsing, !isResolvingLocations else { return }
         parseError = nil
         saveError = nil
         saveSummary = nil
+        resolutionSummary = nil
 
         do {
             guard let url = try response.get().first else { return }
@@ -635,11 +754,11 @@ struct GoogleTakeoutImportView: View {
         } catch {
             print("Google Takeout parse failed: \(error.localizedDescription)")
             parseError = localized(
-                "Couldn’t read that file. Choose a Google Takeout ZIP, JSON, GeoJSON, or KML export and try again.",
-                "無法讀取這個檔案，請選擇 Google Takeout 匯出的 ZIP、JSON、GeoJSON 或 KML 檔案後再試。",
-                "无法读取此文件，请选择 Google Takeout 导出的 ZIP、JSON、GeoJSON 或 KML 文件后重试。",
-                "このファイルを読み込めませんでした。Google Takeout の ZIP・JSON・GeoJSON・KML ファイルを選んでお試しください。",
-                "이 파일을 읽을 수 없어요. Google Takeout의 ZIP, JSON, GeoJSON 또는 KML 파일을 선택해 다시 시도해 주세요."
+                "Couldn’t read that file. Choose a Google Takeout ZIP, CSV, JSON, GeoJSON, or KML export and try again.",
+                "無法讀取這個檔案，請選擇 Google Takeout 匯出的 ZIP、CSV、JSON、GeoJSON 或 KML 檔案後再試。",
+                "无法读取此文件，请选择 Google Takeout 导出的 ZIP、CSV、JSON、GeoJSON 或 KML 文件后重试。",
+                "このファイルを読み込めませんでした。Google Takeout の ZIP・CSV・JSON・GeoJSON・KML ファイルを選んでお試しください。",
+                "이 파일을 읽을 수 없어요. Google Takeout의 ZIP, CSV, JSON, GeoJSON 또는 KML 파일을 선택해 다시 시도해 주세요."
             )
         }
     }

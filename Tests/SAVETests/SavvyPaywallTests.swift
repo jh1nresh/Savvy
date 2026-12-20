@@ -2734,7 +2734,15 @@ final class SavvyPaywallTests: XCTestCase {
                 SaveAIConsentCopy.summary(language: language).contains("Google Gemini"),
                 "Consent summary must explicitly name Google Gemini in \(language)"
             )
-            XCTAssertEqual(SaveAIConsentCopy.sharedDataPoints(language: language).count, 3)
+            let points = SaveAIConsentCopy.sharedDataPoints(language: language)
+            XCTAssertEqual(points.count, 3)
+            let summary = SaveAIConsentCopy.summary(language: language)
+            XCTAssertTrue(points.allSatisfy { !$0.isEmpty && summary.contains($0) })
+            let shared = SaveAIConsentCopy.disclosure(language: language)
+            XCTAssertEqual(shared.language.rawValue, language.rawValue)
+            XCTAssertEqual(shared.summary, summary)
+            XCTAssertFalse(shared.controlNote.isEmpty)
+            XCTAssertFalse(shared.privacyPolicyLinkTitle.isEmpty)
             XCTAssertFalse(SaveAIConsentCopy.agreeButtonTitle(language: language).isEmpty)
             XCTAssertFalse(SaveAIConsentCopy.declineButtonTitle(language: language).isEmpty)
             XCTAssertNotNil(SaveAIConsentCopy.reportContentURL(languageCode: language.rawValue))

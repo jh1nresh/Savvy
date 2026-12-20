@@ -295,6 +295,13 @@ private struct LiveNativeCreatorSourceProbe: View {
 
 @MainActor
 private struct LivePlanningReviewFixtureContent: View {
+    // Exercise the real views without requesting OS permissions or changing the user's settings.
+    private enum Permission: String, Identifiable {
+        case nearby, location
+        var id: Self { self }
+    }
+    @State private var permission = ProcessInfo.processInfo.environment["SAVE_UI_TEST_PERMISSION"].flatMap(Permission.init(rawValue:))
+
     let fixture: LivePlanningReviewFixture
     private let language: AppLanguageSettings
     private let colorScheme: ColorScheme?
@@ -315,6 +322,15 @@ private struct LivePlanningReviewFixtureContent: View {
             .environmentObject(PrivyAuthService.shared)
             .environment(\.appLanguageSettings, language).environment(\.locale, Locale(identifier: language.language.rawValue))
             .preferredColorScheme(colorScheme)
+            .sheet(item: $permission) { kind in
+                let close: () -> Void = { permission = nil }
+                switch kind {
+                case .nearby:
+                    NearbyReminderPermissionSheet(language: language.language, enable: close, decline: close)
+                case .location:
+                    LiveMapLocationControl.permissionSheet(language: language, openSettings: close, cancel: close)
+                }
+            }
     }
 }
 

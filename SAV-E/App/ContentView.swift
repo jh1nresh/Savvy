@@ -3206,7 +3206,24 @@ struct FriendShareReceiptView: View {
     }
 }
 
-/// One-time native iOS Alert after the user interactively saves their 3rd place,
+struct NearbyReminderPermissionSheet: View {
+    let language: AppLanguage
+    let enable: () -> Void
+    let decline: () -> Void
+
+    var body: some View {
+        SavvyPermissionSheet(
+            title: SaveNearbyWakeupCopy.proactivePromptTitle(language: language),
+            message: SaveNearbyWakeupCopy.proactivePromptMessage(language: language),
+            primary: .init(title: SaveNearbyWakeupCopy.proactivePromptEnableButton(language: language),
+                           id: "nearby.permission.enable", perform: enable),
+            secondary: .init(title: SaveNearbyWakeupCopy.proactivePromptDismissButton(language: language),
+                             id: "nearby.permission.decline", perform: decline)
+        )
+    }
+}
+
+/// One-time invitation after the user interactively saves their third place,
 /// inviting them to enable on-device 200m nearby reminders without hunting in Profile.
 private struct NearbyWakeupProactivePromptModifier: ViewModifier {
     let isProductionScope: Bool
@@ -3279,17 +3296,11 @@ private struct NearbyWakeupProactivePromptModifier: ViewModifier {
                 settleTask?.cancel()
                 settleTask = nil
             }
-            .alert(
-                SaveNearbyWakeupCopy.proactivePromptTitle(language: language),
-                isPresented: Binding(
-                    get: { nearbyWakeupManager.isProactivePromptPresented },
-                    set: { if !$0 { nearbyWakeupManager.dismissProactivePrompt() } }
-                )
-            ) {
-                Button(SaveNearbyWakeupCopy.proactivePromptDismissButton(language: language), role: .cancel) {
-                    nearbyWakeupManager.dismissProactivePrompt()
-                }
-                Button(SaveNearbyWakeupCopy.proactivePromptEnableButton(language: language)) {
+            .sheet(isPresented: Binding(
+                get: { nearbyWakeupManager.isProactivePromptPresented },
+                set: { if !$0 { nearbyWakeupManager.dismissProactivePrompt() } }
+            )) {
+                NearbyReminderPermissionSheet(language: language, enable: {
                     SaveHaptics.tap()
                     let snapshotPlaces = placesProvider()
                     let snapshotOwnerID = ownerID
@@ -3300,9 +3311,7 @@ private struct NearbyWakeupProactivePromptModifier: ViewModifier {
                             currentLocation: LocationService.shared.currentLocation
                         )
                     }
-                }
-            } message: {
-                Text(SaveNearbyWakeupCopy.proactivePromptMessage(language: language))
+                }, decline: nearbyWakeupManager.dismissProactivePrompt)
             }
     }
 

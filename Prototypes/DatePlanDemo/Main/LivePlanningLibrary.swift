@@ -6023,8 +6023,6 @@ struct LiveGroundedAssistantSheet: View {
                 }
             )
             .environment(\.appLanguageSettings, language)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("live.ai.sheet")
     }

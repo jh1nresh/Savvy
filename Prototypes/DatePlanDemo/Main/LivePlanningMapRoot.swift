@@ -3280,8 +3280,6 @@ struct LivePlanningMapRoot: View {
             onDecline: { pendingUnifiedAIQuery = nil }
         )
         .environment(\.appLanguageSettings, language)
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
     }
 
     private func triggerUnifiedSavvyAI(

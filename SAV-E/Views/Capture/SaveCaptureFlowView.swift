@@ -183,8 +183,6 @@ struct SaveCaptureFlowView: View {
                     showAIConsentSheet = false
                 }
             )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
     }
 

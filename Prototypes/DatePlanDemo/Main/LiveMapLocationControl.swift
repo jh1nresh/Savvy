@@ -71,55 +71,28 @@ struct LiveMapLocationControl: View {
             korean: "내 위치를 중심으로 지도를 이동합니다. 날씨 정보를 위해 대략적인 지도 영역이 MET Norway로 전달됩니다."
         ))
         .accessibilityIdentifier("live.map.locate")
-        .alert(failure?.title(language: language)
-            ?? language.localized(
-                english: "Location",
-                traditionalChinese: "定位",
-                simplifiedChinese: "定位",
-                japanese: "位置情報",
-                korean: "위치"
-            ), isPresented: Binding(
-            get: { failure != nil },
-            set: { if !$0 { failure = nil } }
-        ), presenting: failure) { failure in
-            switch failure {
-            case .permission:
-                Button(language.localized(
-                    english: "Open Settings",
-                    traditionalChinese: "開啟設定",
-                    simplifiedChinese: "打开设置",
-                    japanese: "設定を開く",
-                    korean: "설정 열기"
-                )) {
-                    guard sessionIsCurrent, scenePhase == .active,
-                          let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                    openURL(url)
-                }
-                Button(language.localized(
-                    english: "Cancel",
-                    traditionalChinese: "取消",
-                    simplifiedChinese: "取消",
-                    japanese: "キャンセル",
-                    korean: "취소"
-                ), role: .cancel) {}
-            case .unavailable:
-                Button(language.localized(
-                    english: "Retry",
-                    traditionalChinese: "重試",
-                    simplifiedChinese: "重试",
-                    japanese: "再試行",
-                    korean: "다시 시도"
-                ), action: locate)
-                Button(language.localized(
-                    english: "Cancel",
-                    traditionalChinese: "取消",
-                    simplifiedChinese: "取消",
-                    japanese: "キャンセル",
-                    korean: "취소"
-                ), role: .cancel) {}
-            }
-        } message: { failure in
-            Text(failure.message(language: language))
+        .sheet(isPresented: Binding(
+            get: { failure == .permission },
+            set: { if !$0, failure == .permission { failure = nil } }
+        )) {
+            Self.permissionSheet(language: language, openSettings: {
+                failure = nil
+                guard sessionIsCurrent, scenePhase == .active,
+                      let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                openURL(url)
+            }, cancel: { failure = nil })
+        }
+        .alert(LocationFailure.unavailable.title(language: language), isPresented: Binding(
+            get: { failure == .unavailable },
+            set: { if !$0, failure == .unavailable { failure = nil } }
+        )) {
+            Button(language.localized(
+                english: "Retry", traditionalChinese: "重試", simplifiedChinese: "重试",
+                japanese: "再試行", korean: "다시 시도"
+            ), action: locate)
+            Button(Self.cancelTitle(language), role: .cancel) {}
+        } message: {
+            Text(LocationFailure.unavailable.message(language: language))
         }
         .onAppear { activityPhase = scenePhase }
         .onDisappear(perform: cancelRequest)
@@ -156,6 +129,25 @@ struct LiveMapLocationControl: View {
                 return
             }
         }
+    }
+
+    private static func cancelTitle(_ language: AppLanguageSettings) -> String {
+        language.localized(english: "Cancel", traditionalChinese: "取消", simplifiedChinese: "取消",
+                           japanese: "キャンセル", korean: "취소")
+    }
+
+    static func permissionSheet(
+        language: AppLanguageSettings, openSettings: @escaping () -> Void, cancel: @escaping () -> Void
+    ) -> some View {
+        SavvyPermissionSheet(
+            title: LocationFailure.permission.title(language: language),
+            message: LocationFailure.permission.message(language: language),
+            primary: .init(title: language.localized(
+                english: "Open Settings", traditionalChinese: "開啟設定", simplifiedChinese: "打开设置",
+                japanese: "設定を開く", korean: "설정 열기"
+            ), id: "location.permission.settings", perform: openSettings),
+            secondary: .init(title: cancelTitle(language), id: "location.permission.cancel", perform: cancel)
+        )
     }
 
     private var sessionIsCurrent: Bool {

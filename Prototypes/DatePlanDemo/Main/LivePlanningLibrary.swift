@@ -695,25 +695,6 @@ struct LiveSavedRolodexView: View {
     }
 }
 
-private struct SavedBookmarkButton<Badge: View>: View {
-    let title: String
-    let badge: Badge
-    let onConfirm: () -> Void
-    @State private var confirming = false
-
-    var body: some View {
-        Button {
-            SaveHaptics.tap()
-            confirming = true
-        } label: {
-            badge.frame(width: 44, height: 44, alignment: .topTrailing)
-                .contentShape(Rectangle())
-        }
-        .savvyPressFeedback()
-        .modifier(SavedPlaceRemovalConfirmation(name: title, isPresented: $confirming, onConfirm: onConfirm))
-    }
-}
-
 struct LivePlanningLibraryView: View {
     let places: [Place]
     let isLoading: Bool
@@ -747,6 +728,7 @@ struct LivePlanningLibraryView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
     @State private var query = ""
+    @State private var pendingRemovalID: UUID?
     @State private var isRemovingPlace = false
     @State private var removalFailed = false
     @State private var pendingBulkConfirmation: LiveReviewBulkConfirmation?
@@ -926,7 +908,10 @@ struct LivePlanningLibraryView: View {
         }
         .foregroundStyle(EditsPalette.ink)
         .onChange(of: isActive) { _, active in
-            if !active { searchFocused = false }
+            if !active {
+                searchFocused = false
+                pendingRemovalID = nil
+            }
         }
         .onChange(of: isSearchBarVisible) { _, visible in
             if visible && isActive { searchFocused = true }
@@ -1064,6 +1049,7 @@ struct LivePlanningLibraryView: View {
     private func editsPhotoCard(_ entry: LiveLibraryCollection.Entry) -> some View {
         let title = entry.place.name.isEmpty ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소") : entry.place.name
         let isVisited = entry.place.status == .visited
+        let showTrash = !isVisited && pendingRemovalID == entry.id
         let coverSource = LiveSavedPlaceCoverSource.resolve(entry.place)
         let sourceImageLabel: String? = if coverSource.isPostPreview {
             copy("Original post preview", "原文預覽圖片", "原帖预览图片", "元投稿のプレビュー画像", "원본 게시물 미리보기")
@@ -1086,6 +1072,7 @@ struct LivePlanningLibraryView: View {
         ))
         return Button {
             SaveHaptics.tap()
+            pendingRemovalID = nil
             onOpen(entry.place)
         } label: {
             Color.clear
@@ -1140,15 +1127,25 @@ struct LivePlanningLibraryView: View {
         .accessibilityLabel(accessibilitySummary)
         .accessibilityIdentifier("live.library.place.\(entry.id.uuidString)")
         .overlay(alignment: .topTrailing) {
-            let badge = Image(systemName: isVisited ? "checkmark.circle.fill" : "bookmark.fill")
+            let symbol = isVisited ? "checkmark.circle.fill" : (showTrash ? "trash.fill" : "bookmark.fill")
+            let badge = Image(systemName: symbol)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .frame(width: 24, height: 24)
-                .background(.black.opacity(0.42), in: Circle())
+                .background(showTrash ? Color.red : .black.opacity(0.42), in: Circle())
+                .scaleEffect(showTrash && !reduceMotion ? 1.16 : 1)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: showTrash)
                 .padding(8)
             if !isVisited, let onDeletePlace {
-                SavedBookmarkButton(title: title, badge: badge) {
+                Button {
                     guard !isRemovingPlace else { return }
+                    guard pendingRemovalID == entry.id else {
+                        SaveHaptics.tap()
+                        pendingRemovalID = entry.id
+                        return
+                    }
+                    pendingRemovalID = nil
                     isRemovingPlace = true
                     Task {
                         defer { isRemovingPlace = false }
@@ -1158,10 +1155,19 @@ struct LivePlanningLibraryView: View {
                             removalFailed = true
                         }
                     }
+                } label: {
+                    badge.frame(width: 44, height: 44, alignment: .topTrailing)
+                        .contentShape(Rectangle())
                 }
+                .savvyPressFeedback()
                 .disabled(isRemovingPlace)
-                .accessibilityLabel(copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소") + ", " + title)
-                .accessibilityIdentifier("live.library.remove.\(entry.id.uuidString)")
+                .accessibilityLabel((showTrash
+                    ? copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소")
+                    : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시")) + ", " + title)
+                .accessibilityIdentifier("live.library.\(showTrash ? "trash" : "bookmark").\(entry.id.uuidString)")
+                .onDisappear {
+                    if pendingRemovalID == entry.id { pendingRemovalID = nil }
+                }
             } else {
                 badge.accessibilityHidden(true).allowsHitTesting(false)
             }

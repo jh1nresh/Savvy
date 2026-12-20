@@ -276,6 +276,19 @@ export function selectDiverseStarterPlaces<T extends { name: string; category: s
   return selected;
 }
 
+const MAX_NEARBY_METERS = 28_000;
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const clamped = Math.min(1, Math.max(0, a));
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(clamped), Math.sqrt(1 - clamped));
+}
+
 function buildBoundingBox(lat: number, lng: number): BoundingBox {
   const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
   const lngDelta = Math.min(2.0, BBOX_LAT_DELTA / cosLat);
@@ -358,7 +371,9 @@ function mapCanonicalToStarterPlace(place: CanonicalPlaceWithSocialLinks, langua
       .filter((s): s is string => Boolean(s))
       .join(", ");
   const consensus = place.unbiased_consensus;
-  const summary = (chinese && consensus.summary?.trim()) || consensus.summary_en?.trim() || consensus.summary?.trim() || null;
+  const summary = chinese
+    ? consensus.summary?.trim() || null
+    : consensus.summary_en?.trim() || (language === "en" ? null : consensus.summary?.trim() || null);
 
   return {
     id: `savvy:${place.savvy_place_id}`,
@@ -578,9 +593,10 @@ export function createStarterPackService(options: {
     const focusCategories = canonicalCategoriesForFocus(focus);
     let canonicalCandidates: CanonicalPlaceWithSocialLinks[] = [];
 
-    const bbox = lat !== null && lng !== null && isFiniteCoordinate(lat, lng) ? buildBoundingBox(lat, lng) : undefined;
-    const nearby = (latitude: number, longitude: number) => !bbox ||
-      (latitude >= bbox.minLat && latitude <= bbox.maxLat && longitude >= bbox.minLng && longitude <= bbox.maxLng);
+    const hasGeo = lat !== null && lng !== null && isFiniteCoordinate(lat, lng);
+    const bbox = hasGeo ? buildBoundingBox(lat, lng) : undefined;
+    const nearby = (latitude: number, longitude: number) =>
+      !hasGeo || haversineMeters(lat, lng, latitude, longitude) <= MAX_NEARBY_METERS;
 
     try {
       if (bbox) {
@@ -589,7 +605,9 @@ export function createStarterPackService(options: {
           categories: focusCategories,
           limit: 40,
         });
-        canonicalCandidates = listed.places.filter((p) => matchesStarterPackFocus(p.category, focus));
+        canonicalCandidates = listed.places.filter(
+          (p) => matchesStarterPackFocus(p.category, focus) && nearby(p.canonical_wgs84.lat, p.canonical_wgs84.lng),
+        );
       }
       if (canonicalCandidates.length < MIN_CANONICAL_RESULTS) {
         const canonicalCity = canonicalCityQueryFromInput(city);
@@ -602,7 +620,15 @@ export function createStarterPackService(options: {
           const localMatches = listed.places.filter((p) =>
             matchesStarterPackFocus(p.category, focus) && nearby(p.canonical_wgs84.lat, p.canonical_wgs84.lng)
           );
-          if (localMatches.length > 0) canonicalCandidates = localMatches;
+          if (localMatches.length > 0) {
+            const seenIds = new Set(canonicalCandidates.map((p) => p.savvy_place_id));
+            for (const match of localMatches) {
+              if (!seenIds.has(match.savvy_place_id)) {
+                seenIds.add(match.savvy_place_id);
+                canonicalCandidates.push(match);
+              }
+            }
+          }
         }
       }
     } catch {

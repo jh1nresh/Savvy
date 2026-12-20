@@ -1097,15 +1097,20 @@ final class SavvyStarterBundleTests: XCTestCase {
 
     func testCurrentCityRejectsUnusableAndStaleFixes() {
         let now = Date()
-        for age in [-10.0, 0, 1, 301, 3600] {
-            for accuracy in [-1.0, 30, 5000, 15000] {
+        for age in [-10.0, -5.01, -5.0, -2.0, 0, 1, 299.9, 300.0, 301, 3600] {
+            for accuracy in [-1.0, 0, 30, 5000, 10000, 10000.1, 15000] {
                 let fix = CLLocation(coordinate: .init(latitude: 39.7392, longitude: -104.9903),
                                      altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 0,
                                      timestamp: now.addingTimeInterval(-age))
-                XCTAssertEqual(StarterBundleCityLocator.isUsableFix(fix, now: now),
-                               (0...300).contains(age) && (0...10000).contains(accuracy))
+                let expected = age >= -5.0 && age < 300.0 && (0...10000).contains(accuracy)
+                XCTAssertEqual(StarterBundleCityLocator.isUsableFix(fix, now: now), expected,
+                               "age=\(age) accuracy=\(accuracy)")
             }
         }
+        // Null Island (0, 0) must be rejected even with fresh timestamp and sharp accuracy.
+        let nullIsland = CLLocation(coordinate: .init(latitude: 0, longitude: 0), altitude: 0,
+                                    horizontalAccuracy: 10, verticalAccuracy: 0, timestamp: now)
+        XCTAssertFalse(StarterBundleCityLocator.isUsableFix(nullIsland, now: now))
     }
 
     func testStarterPreviewFollowsActualCityIndependentOfLanguage() throws {

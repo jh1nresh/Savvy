@@ -728,6 +728,7 @@ struct LivePlanningLibraryView: View {
     @Environment(\.liveReviewBulkActions) private var environmentBulkActions
     @Environment(\.scenePhase) private var scenePhase
     @State private var starterPreview: StarterBundle?
+    @State private var starterPreviewLanguage: AppLanguage?
     @State private var query = ""
     @State private var pendingBulkConfirmation: LiveReviewBulkConfirmation?
     @State private var activeBulkOperation: LiveReviewBulkOperationKind?
@@ -1555,18 +1556,31 @@ struct LivePlanningLibraryView: View {
             )
             .accessibilityIdentifier("live.library.emptyStarter")
             .task(id: isActive && scenePhase == .active ? language.language : nil) {
-                starterPreview = nil
                 guard isActive, scenePhase == .active, onImportStarterPack != nil else { return }
-                let locator = StarterBundleCityLocator()
                 let appLanguage = language.language
-                guard locator.isAuthorized,
-                      case .success(let city) = await locator.resolveCurrentCity(language: appLanguage),
+                if starterPreviewLanguage != appLanguage {
+                    starterPreview = nil
+                    starterPreviewLanguage = nil
+                }
+                let locator = StarterBundleCityLocator()
+                guard locator.isAuthorized else {
+                    starterPreview = nil
+                    starterPreviewLanguage = nil
+                    return
+                }
+                guard case .success(let city) = await locator.resolveCurrentCity(language: appLanguage),
                       !Task.isCancelled else { return }
                 await CanonicalSocialConsensusStore.shared.waitForBundledSnapshot()
-                guard !Task.isCancelled, locator.isAuthorized else { return }
+                guard !Task.isCancelled else { return }
+                guard locator.isAuthorized else {
+                    starterPreview = nil
+                    starterPreviewLanguage = nil
+                    return
+                }
                 starterPreview = SavvyStarterBundleService.shared.preview(
                     for: city, cities: StarterBundleCityPreset.defaults, language: appLanguage
                 )
+                starterPreviewLanguage = appLanguage
             }
         } else {
             VStack(alignment: .leading, spacing: 12) {

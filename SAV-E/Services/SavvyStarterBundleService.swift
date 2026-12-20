@@ -1389,7 +1389,8 @@ final class StarterBundleCityLocator: NSObject, CLLocationManagerDelegate {
     }
 
     static func isUsableFix(_ fix: CLLocation, now: Date = Date()) -> Bool {
-        (-5...SaveLocationFreshness.maxAge).contains(now.timeIntervalSince(fix.timestamp))
+        let age = now.timeIntervalSince(fix.timestamp)
+        return age >= -5 && age < SaveLocationFreshness.maxAge
             && (0...10_000).contains(fix.horizontalAccuracy)
             && StarterBundleFilter.isUsableCoordinate(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude)
     }

@@ -650,3 +650,57 @@ test("starter coordinates override distant same-name records and off-target prov
   const pack = await service.getStarterPack({ lat: 43.66, lng: -70.25, city: "Portland, ME", language: "ko" });
   assert.deepEqual(pack.places.map(p => p.name), ["Coffee 1"]);
 });
+
+test("starter pack keeps missing English summary out of English responses without blocking Chinese/CJK", async () => {
+  const places = [1, 2, 3].map((i) => {
+    const place = makeCanonicalPlace(String(i), "Ramen " + i, "restaurant", "taipei", 25.04, 121.54);
+    place.unbiased_consensus.summary = "在地老字號拉麵";
+    place.unbiased_consensus.summary_en = "   ";
+    return place;
+  });
+  const service = createStarterPackService({ canonicalStore: makeStubCanonicalStore(places), googleSearcher: async () => [] });
+  const en = await service.getStarterPack({ lat: 25.04, lng: 121.54, city: "Taipei", language: "en" });
+  const zh = await service.getStarterPack({ lat: 25.04, lng: 121.54, city: "Taipei", language: "zh-Hant" });
+  const ja = await service.getStarterPack({ lat: 25.04, lng: 121.54, city: "Taipei", language: "ja" });
+  assert.ok(en.places.every((p) => p.summary === null));
+  assert.ok(zh.places.every((p) => p.summary === "在地老字號拉麵"));
+  assert.ok(ja.places.every((p) => p.summary === "在地老字號拉麵"));
+});
+
+test("starter pack handles antimeridian proximity and merges partial bbox + city canonical matches", async () => {
+  // 1. Antimeridian (~10.7 km across +/-180 longitude near Taveuni, Fiji) must NOT be dropped.
+  const antimeridianService = createStarterPackService({
+    canonicalStore: makeStubCanonicalStore([]),
+    googleSearcher: async () => [
+      { id: "across", city: "Taveuni", category: "cafe", name: "Date Line Cafe", address: "Taveuni",
+        latitude: -16.8, longitude: -179.95, summary: null, rating: 4.8, reviewCount: 50, mapsUri: null },
+      { id: "far", city: "Taveuni", category: "cafe", name: "Too Far Cafe", address: "Suva",
+        latitude: -18.14, longitude: 178.44, summary: null, rating: 4.9, reviewCount: 100, mapsUri: null },
+    ],
+  });
+  const fijiPack = await antimeridianService.getStarterPack({ lat: -16.8, lng: 179.95, city: "Taveuni", language: "en" });
+  assert.deepEqual(fijiPack.places.map((p) => p.name), ["Date Line Cafe"]);
+
+  // 2. Partial bbox hits (2) + city hit (1 distinct local place) merges into 3 without dropping bbox results.
+  const bboxTwo = [
+    makeCanonicalPlace("b1", "Bbox One", "cafe", "other_slug", 25.04, 121.54),
+    makeCanonicalPlace("b2", "Bbox Two", "restaurant", "other_slug", 25.045, 121.545),
+  ];
+  const cityOne = [
+    makeCanonicalPlace("c1", "City Three", "bar", "taipei", 25.05, 121.55),
+  ];
+  const bboxStore = makeStubCanonicalStore(bboxTwo);
+  const cityStore = makeStubCanonicalStore(cityOne);
+  const stubStore: CanonicalSocialPlacesStore = {
+    ...bboxStore,
+    async listPlaces(params) {
+      if (params.bbox) return bboxStore.listPlaces(params);
+      if (params.city === "taipei") return cityStore.listPlaces(params);
+      return bboxStore.listPlaces({ ...params, city: "__none__" });
+    },
+  };
+  const mergedService = createStarterPackService({ canonicalStore: stubStore, googleSearcher: async () => [] });
+  const mergedPack = await mergedService.getStarterPack({ lat: 25.04, lng: 121.54, city: "Taipei", language: "en" });
+  assert.equal(mergedPack.source, "savvy_consensus");
+  assert.equal(mergedPack.places.length, 3);
+});

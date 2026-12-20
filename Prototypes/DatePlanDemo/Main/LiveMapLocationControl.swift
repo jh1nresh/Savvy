@@ -76,6 +76,7 @@ struct LiveMapLocationControl: View {
             set: { if !$0, failure == .permission { failure = nil } }
         )) {
             Self.permissionSheet(language: language, openSettings: {
+                guard failure == .permission else { return }
                 failure = nil
                 guard sessionIsCurrent, scenePhase == .active,
                       let url = URL(string: UIApplication.openSettingsURLString) else { return }

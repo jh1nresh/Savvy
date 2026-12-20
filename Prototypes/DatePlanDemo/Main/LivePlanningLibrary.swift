@@ -6001,6 +6001,7 @@ struct LiveGroundedAssistantSheet: View {
             SaveAIConsentSheet(
                 consentStore: aiConsentStore,
                 onAgree: {
+                    guard showAIConsentSheet else { return }
                     let pending = pendingConsentedQuery
                     pendingConsentedQuery = nil
                     showAIConsentSheet = false

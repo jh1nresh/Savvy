@@ -268,7 +268,8 @@ struct SaveAIConsentSheet: View {
         SavvyPermissionSheet(
             title: SaveAIConsentCopy.heading(language: lang),
             spokenTitle: SaveAIConsentCopy.title(language: lang),
-            message: SaveAIConsentCopy.summary(language: lang),
+            message: disclosure.leadMessage,
+            details: disclosure.detailItems,
             note: disclosure.controlNote,
             privacy: SAVEProAccessPolicy.Legal.privacyURL(languageCode: lang.rawValue).map {
                 .init(title: disclosure.privacyPolicyLinkTitle, url: $0, id: "aiConsent.privacyLink")

@@ -1089,55 +1089,60 @@ struct ShareExtensionView: View {
     @GestureState private var consentDrag: CGFloat = 0
 
     private func closeConsent() {
+        guard showingConsent else { return }
+        requiresAIConsent = false
         extensionContext?.completeRequest(returningItems: nil)
     }
 
     // The extension host is transparent. This is the only card above the source app.
     private var consentSurface: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.32)
-                .ignoresSafeArea()
-                .onTapGesture(perform: closeConsent)
-                .accessibilityHidden(true)
-            aiConsentPromptView
-                .overlay(alignment: .top) {
-                    Capsule().fill(Color.black.opacity(0.2))
-                        .frame(width: 42, height: 5)
-                        .frame(maxWidth: .infinity, minHeight: 26)
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture()
-                            .updating($consentDrag) { value, offset, _ in offset = max(0, value.translation.height) }
-                            .onEnded { value in
-                                if value.translation.height > 80 { closeConsent() }
-                            })
-                        .accessibilityHidden(true)
-                }
-                .overlay(alignment: .topLeading) {
-                    if let host = ShareDisplayHost.compactHost(from: sharedURL) {
-                        ShareHostBadge(host: host)
-                            .frame(maxWidth: 112, alignment: .leading)
-                            .padding(.leading, 18).padding(.top, 32)
+        GeometryReader { proxy in
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.32)
+                    .ignoresSafeArea()
+                    .onTapGesture(perform: closeConsent)
+                    .accessibilityHidden(true)
+                aiConsentPromptView(maxCardHeight: max(240, proxy.size.height - 64))
+                    .overlay(alignment: .top) {
+                        Capsule().fill(Color.black.opacity(0.2))
+                            .frame(width: 42, height: 5)
+                            .frame(maxWidth: .infinity, minHeight: 26)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture()
+                                .updating($consentDrag) { value, offset, _ in offset = max(0, value.translation.height) }
+                                .onEnded { value in
+                                    if value.translation.height > 80 { closeConsent() }
+                                })
+                            .accessibilityHidden(true)
                     }
-                }
-                .overlay(alignment: .topTrailing) {
-                    Button(action: closeConsent) {
-                        Image(systemName: "xmark").font(.body.weight(.medium))
-                            .foregroundStyle(SaveTheme.ink)
-                            .frame(width: 34, height: 34).background(Color.black.opacity(0.06), in: Circle())
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    .overlay(alignment: .topLeading) {
+                        if let host = ShareDisplayHost.compactHost(from: sharedURL) {
+                            ShareHostBadge(host: host)
+                                .frame(maxWidth: 112, alignment: .leading)
+                                .padding(.leading, 18).padding(.top, 32)
+                        }
                     }
-                    .accessibilityLabel(shareText(english: "Close", traditionalChinese: "關閉", simplifiedChinese: "关闭",
-                                                  japanese: "閉じる", korean: "닫기"))
-                    .accessibilityIdentifier("share.aiConsent.close")
-                    .padding(.trailing, 12).padding(.top, 22)
-                }
-                .padding(.bottom, 12)
-                .background(SaveTheme.canvas, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-                .offset(y: consentDrag)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
-                .accessibilityAction(.escape, closeConsent)
+                    .overlay(alignment: .topTrailing) {
+                        Button(action: closeConsent) {
+                            Image(systemName: "xmark").font(.body.weight(.medium))
+                                .foregroundStyle(SaveTheme.ink)
+                                .frame(width: 34, height: 34).background(Color.black.opacity(0.06), in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(shareText(english: "Close", traditionalChinese: "關閉", simplifiedChinese: "关闭",
+                                                      japanese: "閉じる", korean: "닫기"))
+                        .accessibilityIdentifier("share.aiConsent.close")
+                        .padding(.trailing, 12).padding(.top, 22)
+                    }
+                    .padding(.bottom, 12)
+                    .background(SaveTheme.canvas, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                    .offset(y: consentDrag)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                    .accessibilityAction(.escape, closeConsent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .ignoresSafeArea(.container, edges: .bottom)
     }
@@ -1224,7 +1229,7 @@ struct ShareExtensionView: View {
         }
     }
 
-    private var aiConsentPromptView: some View {
+    private func aiConsentPromptView(maxCardHeight: CGFloat) -> some View {
         let disclosure = SavvyAISharingDisclosure(language: .current())
         let canKeep = isSocialAnalysis || canKeepSharedWebSource
         let keep = shareText(
@@ -1240,15 +1245,22 @@ struct ShareExtensionView: View {
                 english: "Find places with Savvy AI", traditionalChinese: "用 Savvy AI 找出地點",
                 simplifiedChinese: "用 Savvy AI 找出地点", japanese: "Savvy AI で場所を探す", korean: "Savvy AI로 장소 찾기"
             ),
-            message: disclosure.summary,
+            message: disclosure.leadMessage,
+            details: disclosure.detailItems,
             note: disclosure.controlNote,
             privacy: SAVEProAccessPolicy.Legal.privacyURL(languageCode: disclosure.language.rawValue).map {
-                .init(title: disclosure.privacyPolicyLinkTitle, url: $0, id: "share.aiConsent.privacyLink")
+                .init(
+                    title: disclosure.privacyPolicyLinkTitle,
+                    url: $0,
+                    id: "share.aiConsent.privacyLink",
+                    open: presentSafariURL
+                )
             },
             primary: .init(title: shareText(
                 english: "Agree & Analyze", traditionalChinese: "同意並開始分析", simplifiedChinese: "同意并开始分析",
                 japanese: "同意して解析する", korean: "동의하고 분석 시작"
             ), id: "share.aiConsent.agree") {
+                guard requiresAIConsent else { return }
                 SaveSharedAIConsent.setGranted(true)
                 requiresAIConsent = false
                 parseError = nil
@@ -1256,11 +1268,13 @@ struct ShareExtensionView: View {
             },
             secondary: .init(title: canKeep ? keep : decline,
                              id: canKeep ? "share.aiConsent.keepSource" : "share.aiConsent.decline") {
+                guard requiresAIConsent else { return }
                 requiresAIConsent = false
                 if isSocialAnalysis { keepSocialSource() }
                 else if canKeepSharedWebSource { keepSharedWebSource() }
                 else { extensionContext?.completeRequest(returningItems: nil) }
-            }
+            },
+            maxCardHeight: maxCardHeight
         )
         .accessibilityIdentifier("share.aiConsent.card")
     }

@@ -2950,6 +2950,44 @@ final class SavvyPaywallTests: XCTestCase {
     }
 
     @MainActor
+    func testSavvyPermissionSheetHeightClampingAndDisclosureLocaleInvariants() {
+        // Non-finite, zero, and negative heights fall back to defaultHeight (never collapse to 0).
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(0), SavvyPermissionSheet.defaultHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(-42), SavvyPermissionSheet.defaultHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(.nan), SavvyPermissionSheet.defaultHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(.infinity), SavvyPermissionSheet.defaultHeight)
+
+        // Sub-minimum positive height clamps up to minimumHeight.
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(88.2), SavvyPermissionSheet.minimumHeight)
+
+        // Fractional valid heights round up cleanly.
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(381.1), 382)
+
+        // Viewport maxHeight caps tall Accessibility / landscape content while honoring minimumHeight.
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(720, maxHeight: 540.9), 540)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(720, maxHeight: 120), SavvyPermissionSheet.minimumHeight)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(310, maxHeight: 540), 310)
+        XCTAssertEqual(SavvyPermissionSheet.clampedContentHeight(310, maxHeight: .nan), 310)
+
+        // ShareExtensionLanguage <-> AppLanguage disclosure parity across all locales.
+        for language in AppLanguage.allCases {
+            let sharedLang = ShareExtensionLanguage(rawValue: language.rawValue)
+            XCTAssertNotNil(sharedLang, "Missing ShareExtensionLanguage mapping for \(language.rawValue)")
+            if let sharedLang {
+                let disclosure = SavvyAISharingDisclosure(language: sharedLang)
+                XCTAssertTrue(disclosure.summary.contains("Google Gemini"))
+                XCTAssertTrue(disclosure.leadMessage.contains("Google Gemini"))
+                XCTAssertEqual(disclosure.sharedDataPoints.count, 3)
+                XCTAssertEqual(disclosure.detailItems.count, 3)
+                XCTAssertTrue(disclosure.detailItems.allSatisfy { !$0.title.isEmpty && !$0.detail.isEmpty && !$0.systemImage.isEmpty })
+                XCTAssertFalse(disclosure.controlNote.isEmpty)
+                XCTAssertFalse(disclosure.privacyPolicyLinkTitle.isEmpty)
+                XCTAssertNotNil(SAVEProAccessPolicy.Legal.privacyURL(languageCode: sharedLang.rawValue))
+            }
+        }
+    }
+
+    @MainActor
     func testAppIntentsEnforceAIConsentAndBlockScreenshotCaptureWhenUnconsented() async throws {
         ShareConsentTestURLProtocol.reset()
         let config = URLSessionConfiguration.ephemeral

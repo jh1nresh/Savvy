@@ -114,6 +114,7 @@ struct SaveCaptureFlowView: View {
             SaveAIConsentSheet(
                 consentStore: aiConsentStore,
                 onAgree: {
+                    guard showAIConsentSheet else { return }
                     showAIConsentSheet = false
                     analyze()
                 },

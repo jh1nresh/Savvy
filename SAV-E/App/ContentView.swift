@@ -3301,6 +3301,8 @@ private struct NearbyWakeupProactivePromptModifier: ViewModifier {
                 set: { if !$0 { nearbyWakeupManager.dismissProactivePrompt() } }
             )) {
                 NearbyReminderPermissionSheet(language: language, enable: {
+                    guard nearbyWakeupManager.isProactivePromptPresented else { return }
+                    nearbyWakeupManager.dismissProactivePrompt()
                     SaveHaptics.tap()
                     let snapshotPlaces = placesProvider()
                     let snapshotOwnerID = ownerID

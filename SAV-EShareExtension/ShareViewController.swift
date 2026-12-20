@@ -1086,37 +1086,66 @@ struct ShareExtensionView: View {
         .background(SaveTheme.canvas.ignoresSafeArea())
     }
 
+    @GestureState private var consentDrag: CGFloat = 0
+
+    private func closeConsent() {
+        extensionContext?.completeRequest(returningItems: nil)
+    }
+
+    // The extension host is transparent. This is the only card above the source app.
+    private var consentSurface: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
+                .onTapGesture(perform: closeConsent)
+                .accessibilityHidden(true)
+            aiConsentPromptView
+                .overlay(alignment: .top) {
+                    Capsule().fill(Color.black.opacity(0.2))
+                        .frame(width: 42, height: 5)
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture()
+                            .updating($consentDrag) { value, offset, _ in offset = max(0, value.translation.height) }
+                            .onEnded { value in
+                                if value.translation.height > 80 { closeConsent() }
+                            })
+                        .accessibilityHidden(true)
+                }
+                .overlay(alignment: .topLeading) {
+                    if let host = ShareDisplayHost.compactHost(from: sharedURL) {
+                        ShareHostBadge(host: host)
+                            .frame(maxWidth: 112, alignment: .leading)
+                            .padding(.leading, 18).padding(.top, 32)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    Button(action: closeConsent) {
+                        Image(systemName: "xmark").font(.body.weight(.medium))
+                            .foregroundStyle(SaveTheme.ink)
+                            .frame(width: 34, height: 34).background(Color.black.opacity(0.06), in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(shareText(english: "Close", traditionalChinese: "關閉", simplifiedChinese: "关闭",
+                                                  japanese: "閉じる", korean: "닫기"))
+                    .accessibilityIdentifier("share.aiConsent.close")
+                    .padding(.trailing, 12).padding(.top, 22)
+                }
+                .padding(.bottom, 12)
+                .background(SaveTheme.canvas, in: RoundedRectangle(cornerRadius: 32, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                .offset(y: consentDrag)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                .accessibilityAction(.escape, closeConsent)
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+    }
+
     var body: some View {
-        // iOS already presents the extension. Consent replaces the editor in that same surface.
         ZStack {
             if showingConsent {
-                VStack(spacing: 0) {
-                    ZStack(alignment: .trailing) {
-                        if let host = ShareDisplayHost.compactHost(from: sharedURL) {
-                            ShareHostBadge(host: host).frame(maxWidth: .infinity).padding(.horizontal, 48)
-                        }
-                        Button {
-                            extensionContext?.completeRequest(returningItems: nil)
-                        } label: {
-                            Image(systemName: "xmark").font(.body.weight(.medium))
-                                .foregroundStyle(SaveTheme.ink)
-                                .frame(width: 34, height: 34).background(Color.black.opacity(0.06), in: Circle())
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(shareText(english: "Close", traditionalChinese: "關閉", simplifiedChinese: "关闭",
-                                                      japanese: "閉じる", korean: "닫기"))
-                        .accessibilityIdentifier("share.aiConsent.close")
-                    }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding([.top, .horizontal], 12)
-                    aiConsentPromptView
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                            hostViewController?.preferredContentSize = CGSize(width: size.width, height: size.height + 56)
-                        }
-                        .onDisappear { hostViewController?.preferredContentSize = .zero }
-                        .frame(maxHeight: .infinity)
-                }
-                .background(SaveTheme.canvas.ignoresSafeArea())
+                consentSurface
             } else {
                 shareContent
             }

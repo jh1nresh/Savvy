@@ -496,6 +496,74 @@ final class SAVEScreenshotRailTests: SAVEUITestCase {
     }
 
     @MainActor
+    func testOnboardingOpensOnlySignedInCapture() throws {
+        let link = "https://www.instagram.com/reel/DXPR6RfAICu/"
+        UIPasteboard.general.setItems([["public.utf8-plain-text": link]], options: [.localOnly: true])
+        let app = firstRunApp()
+        launch(app)
+        let primary = app.buttons["onboarding.primary"]
+        XCTAssertTrue(waitUntilHittable(primary, timeout: launchTimeout))
+        XCTAssertFalse(app.buttons["onboarding.ownClue"].exists)
+        attach(app, name: "welcome-start")
+        primary.tap()
+        let backlog = app.buttons["onboarding.backlog.medium"]
+        XCTAssertTrue(waitUntilHittable(backlog))
+        backlog.tap()
+        attach(app, name: "welcome-review")
+        primary.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["onboarding.starterCount"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["onboarding.ownClue"].exists)
+        attach(app, name: "welcome-wall")
+        primary.tap()
+        XCTAssertTrue(app.textFields["signin.emailField"].waitForExistence(timeout: stepTimeout))
+        attach(app, name: "welcome-signin")
+        try signInViaReviewDemoRequired(app: app)
+        // The empty card propagates its own identifier to both actions.
+        let add = app.buttons["貼上 IG / Threads / Google Maps 連結"]
+        XCTAssertTrue(waitUntilHittable(add))
+        let input = app.textViews["capture.input"]
+        XCTAssertFalse(input.exists)
+        attach(app, name: "welcome-saved")
+        add.tap()
+        let paste = app.buttons["capture.clipboardURLPasteButton"]
+        XCTAssertTrue(waitUntilHittable(paste))
+        attach(app, name: "welcome-capture")
+        paste.tap()
+        let filled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND value == %@", link), object: input
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: stepTimeout), .completed)
+        XCTAssertTrue(app.buttons["capture.analyze"].isEnabled)
+        attach(app, name: "welcome-draft")
+    }
+
+    @MainActor
+    func testSkippingOnboardingResumesExistingDraftAfterSignIn() throws {
+        let draft = "https://www.instagram.com/p/DZw2oh1AYZy/?img_index=1"
+        let app = firstRunApp(extra: ["-pendingOnboardingClue", draft])
+        launch(app)
+        let skip = app.buttons["onboarding.skip"]
+        XCTAssertTrue(waitUntilHittable(skip, timeout: launchTimeout))
+        skip.tap()
+        XCTAssertTrue(app.textFields["signin.emailField"].waitForExistence(timeout: stepTimeout))
+        try signInViaReviewDemoRequired(app: app)
+        let input = app.textViews["capture.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(input.value as? String, draft)
+        XCTAssertTrue(app.buttons["capture.analyze"].isEnabled)
+        attach(app, name: "welcome-resumed")
+    }
+
+    @MainActor
+    private func firstRunApp(extra: [String] = []) -> XCUIApplication {
+        makeApp(launchArguments: [
+            "--uitest-reset-onboarding", "--uitest-skip-opening", "--skip-map-tour",
+            "--uitest-review-demo-offline", "--uitest-location-denied", "--uitest-empty-home",
+            "--uitest-reset-review-demo-storage", "-save.appLanguage", "zh-Hant"
+        ] + extra, launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString])
+    }
+
+    @MainActor
     func testEmptyHomeStartsCaptureAndKeepsSourceOnlyUnconfirmed() throws {
         let app = makeApp(launchArguments: [
             "--uitest-complete-onboarding", "--skip-map-tour", "--uitest-review-demo-offline", "--uitest-location-denied",

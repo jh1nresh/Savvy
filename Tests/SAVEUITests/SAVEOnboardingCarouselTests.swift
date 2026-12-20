@@ -7,7 +7,7 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
         let primary = app.buttons["onboarding.primary"]
         XCTAssertTrue(primary.waitForExistence(timeout: launchTimeout))
         XCTAssertEqual(primary.label, "Try this example")
-        XCTAssertFalse(app.descendants(matching: .any)["onboarding.clueEditor"].exists)
+        assertNoPasteEntry(app)
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.companionAvatar"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.wall.exampleHeader"].exists)
         XCTAssertTrue(app.buttons["onboarding.wall.tile.tpe-beef-noodle"].exists)
@@ -23,6 +23,7 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
         primary.tap()
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.starterCount"].waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(primary.label, "Continue to create your map")
+        assertNoPasteEntry(app)
         attach(app, name: "selected-a-en-stamp")
     }
 
@@ -69,24 +70,6 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
     }
 
     @MainActor
-    func testOwnClueBypassesFictionalResult() {
-        let app = launchOnboardingApp(language: "en")
-        let own = app.buttons["onboarding.ownClue"]
-        XCTAssertTrue(own.waitForExistence(timeout: launchTimeout))
-        own.tap()
-        let editor = app.textFields["onboarding.clueEditor"]
-        XCTAssertTrue(editor.waitForExistence(timeout: stepTimeout))
-        let next = app.buttons["onboarding.continueClue"]
-        XCTAssertFalse(next.isEnabled)
-        typeText("A quiet cafe in Taipei", into: editor)
-        XCTAssertTrue(next.isEnabled)
-        assertActionVisible(next, in: app)
-        attach(app, name: "selected-a-own-clue")
-        app.buttons["onboarding.cancelInput"].tap()
-        XCTAssertTrue(app.buttons["onboarding.primary"].waitForExistence(timeout: stepTimeout))
-    }
-
-    @MainActor
     func testLargeTypeKeepsPrimaryAndSkipReachable() {
         let app = launchOnboardingApp(
             language: "en",
@@ -96,8 +79,15 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
         XCTAssertTrue(primary.waitForExistence(timeout: launchTimeout))
         assertActionVisible(primary, in: app)
         assertActionVisible(app.buttons["onboarding.skip"], in: app)
-        assertActionVisible(app.buttons["onboarding.ownClue"], in: app)
+        assertNoPasteEntry(app)
         attach(app, name: "selected-a-large-type")
+    }
+
+    @MainActor
+    private func assertNoPasteEntry(_ app: XCUIApplication) {
+        for id in ["onboarding.ownClue", "onboarding.clueEditor", "onboarding.continueClue"] {
+            XCTAssertFalse(app.descendants(matching: .any)[id].firstMatch.exists, id)
+        }
     }
 
     @MainActor

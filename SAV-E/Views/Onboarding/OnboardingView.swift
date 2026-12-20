@@ -458,17 +458,13 @@ struct OnboardingView: View {
     @State private var companionPulse = 0
     @AppStorage("savvy.hasSeenOnboardingPaywall") private var hasSeenOnboardingPaywall = false
     @State private var showsLanguage = false
-    @State private var showsInput = false
     @State private var showsRejection = false
     @State private var showsPostOnboardingPaywall = false
-    @State private var shouldPresentPaywallAfterInputDismiss = false
-    @State private var pendingCompletionClue: String?
-    @State private var clueText = ""
 
     private let isReplay: Bool
     private let showsProPreviewOption: Bool
     private let onRequestPaywall: (() -> Void)?
-    private let onComplete: (String?) -> Void
+    private let onComplete: () -> Void
 
     private var language: AppLanguage { languageSettings.language }
     private var selectedStarterIDs: [String] { wallState.selectedStarterIDs }
@@ -477,7 +473,7 @@ struct OnboardingView: View {
         isReplay: Bool = false,
         showsProPreviewOption: Bool = false,
         onRequestPaywall: (() -> Void)? = nil,
-        onComplete: @escaping (String?) -> Void
+        onComplete: @escaping () -> Void
     ) {
         self.isReplay = isReplay
         self.showsProPreviewOption = showsProPreviewOption
@@ -613,7 +609,6 @@ struct OnboardingView: View {
             }
         }
         .sheet(isPresented: $showsLanguage) { languageSheet }
-        .sheet(isPresented: $showsInput, onDismiss: presentDeferredPostOnboardingPaywallIfNeeded) { inputSheet }
         .sheet(isPresented: $showsRejection) { rejectionSheet }
         .fullScreenCover(isPresented: $showsPostOnboardingPaywall) {
             SavvyPaywallView(
@@ -693,7 +688,7 @@ struct OnboardingView: View {
             if isReplay {
                 Button {
                     SaveHaptics.tap()
-                    onComplete(nil)
+                    onComplete()
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .bold))
@@ -1251,36 +1246,12 @@ struct OnboardingView: View {
                 showsRejection = true
             }
             .accessibilityIdentifier("onboarding.reject")
-        } else if !isReplay && step == .clue {
-            Button(text(
-                "I have a post",
-                "我有想存的貼文",
-                "我有想存的帖子",
-                "保存したい投稿がある",
-                "저장할 게시물이 있어요"
-            )) {
-                SaveHaptics.tap()
-                showsInput = true
-            }
-            .accessibilityIdentifier("onboarding.ownClue")
-        } else if !isReplay && step == .mapStamp {
-            Button(text(
-                "Paste a link I want to save",
-                "貼上我想存的連結",
-                "粘贴我想存的链接",
-                "保存したいリンクを貼り付ける",
-                "저장하고 싶은 링크 붙여넣기"
-            )) {
-                SaveHaptics.tap()
-                showsInput = true
-            }
-            .accessibilityIdentifier("onboarding.ownClue")
         }
 
         if isReplay || step != .mapStamp {
             Button(skipActionTitle) {
                 SaveHaptics.tap()
-                finishOnboarding(with: nil)
+                finishOnboarding()
             }
             .accessibilityIdentifier("onboarding.skip")
         }
@@ -1382,147 +1353,6 @@ struct OnboardingView: View {
         .presentationDetents([.medium, .large])
     }
 
-    private var inputSheet: some View {
-        let validClue = Self.clueWorthKeeping(rawClue: clueText, language: language)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: SaveSpace.sm) {
-                Button {
-                    SaveHaptics.tap()
-                    showsInput = false
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(OnboardingV9Palette.ink)
-                        .frame(width: SaveLayout.minTap, height: SaveLayout.minTap)
-                        .modifier(OnboardingGlassModifier(shape: Circle()))
-                        .contentShape(Circle())
-                }
-                .savvyPressFeedback()
-                .accessibilityLabel(text("Back", "返回", "返回", "戻る", "뒤로"))
-                .accessibilityIdentifier("onboarding.cancelInput")
-
-                Text(text(
-                    "Your first place",
-                    "你的第一個地點",
-                    "你的第一个地点",
-                    "最初の場所",
-                    "첫 번째 장소"
-                ))
-                .font(.system(.title3, design: .rounded, weight: .bold))
-                .foregroundStyle(OnboardingV9Palette.ink)
-                .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, SaveLayout.screenMargin)
-            .padding(.top, SaveSpace.md)
-            .padding(.bottom, SaveSpace.sm)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: SaveSpace.md) {
-                    Text(text(
-                        "What caught your eye?",
-                        "哪個地方讓你心動？",
-                        "哪个地方让你心动？",
-                        "気になっている場所は？",
-                        "마음에 든 장소가 있나요?"
-                    ))
-                    .font(.system(.title2, design: .rounded, weight: .bold))
-                    .foregroundStyle(OnboardingV9Palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    Text(
-                        text(
-                            "Paste a link, a caption, or a place note. After sign-in, you can review it before anything is saved.",
-                            "貼上連結、貼文內容或地點筆記。登入後再檢查線索，由你決定是否保存。",
-                            "粘贴链接、帖子内容或地点笔记。登录后再核对线索，由你决定是否保存。",
-                            "リンクや投稿の文、メモを貼り付けてください。サインイン後に確認してから保存できます。",
-                            "링크, 게시물 문구 또는 메모를 붙여넣어 주세요. 로그인 후 직접 확인하고 저장할 수 있어요."
-                        )
-                    )
-                    .font(.system(.subheadline, design: .rounded))
-                    .foregroundStyle(OnboardingV9Palette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    TextField(
-                        text(
-                            "Your place clue",
-                            "你的地點線索",
-                            "你的地点线索",
-                            "場所の手がかり",
-                            "장소 단서"
-                        ),
-                        text: $clueText,
-                        prompt: Text(
-                            text(
-                                "e.g. a link, cafe name, or neighborhood note…",
-                                "例如：貼文連結、店名，或巷口筆記…",
-                                "例如：帖子链接、店名，或街角笔记…",
-                                "例：投稿のリンク、カフェ名、エリアのメモなど…",
-                                "예: 게시물 링크, 카페 이름, 동네 메모…"
-                            )
-                        )
-                        .foregroundStyle(OnboardingV9Palette.muted.opacity(0.75)),
-                        axis: .vertical
-                    )
-                    .lineLimit(5...10)
-                    .font(.system(.body, design: .rounded))
-                    .foregroundStyle(OnboardingV9Palette.ink)
-                    .padding(SaveSpace.md)
-                    .frame(minHeight: 152, alignment: .topLeading)
-                    .background(
-                        OnboardingV9Palette.surface,
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(OnboardingV9Palette.hairline, lineWidth: 1.2)
-                    )
-                    .savvyInputFeedback()
-                    .accessibilityLabel(text(
-                        "Your place clue",
-                        "你的地點線索",
-                        "你的地点线索",
-                        "場所の手がかり",
-                        "장소 단서"
-                    ))
-                    .accessibilityIdentifier("onboarding.clueEditor")
-                }
-                .padding(.horizontal, SaveLayout.screenMargin)
-                .padding(.vertical, SaveSpace.md)
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button {
-                guard !isReplay, let clue = validClue else { return }
-                SaveHaptics.stamp()
-                finishOnboarding(with: clue)
-            } label: {
-                Text(text(
-                    "Continue with my clue",
-                    "帶著我的線索繼續",
-                    "带着我的线索继续",
-                    "この手がかりで続ける",
-                    "내 단서로 계속하기"
-                ))
-                .font(.system(.headline, design: .rounded, weight: .bold))
-                .foregroundStyle(OnboardingV9Palette.actionInk)
-                .frame(maxWidth: .infinity, minHeight: 54)
-                .background(OnboardingV9Palette.action, in: Capsule())
-                .opacity(validClue == nil ? 0.45 : 1)
-                .contentShape(Capsule())
-            }
-            .savvyPressFeedback(prominent: true)
-            .disabled(validClue == nil)
-            .accessibilityIdentifier("onboarding.continueClue")
-            .padding(.horizontal, SaveLayout.screenMargin)
-            .padding(.vertical, SaveSpace.md)
-            .background(OnboardingV9Palette.canvas.ignoresSafeArea(edges: .bottom))
-        }
-        .background(OnboardingV9Palette.canvas.ignoresSafeArea())
-        .foregroundStyle(OnboardingV9Palette.ink)
-    }
-
     private var rejectionSheet: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SaveSpace.lg) {
@@ -1621,16 +1451,10 @@ struct OnboardingView: View {
             move(to: next)
         case .completeFirstRun:
             SaveHaptics.stamp()
-            finishOnboarding(with: nil)
-        case .openOwnClueInput:
-            SaveHaptics.tap()
-            if !isReplay {
-                SavvyOnboardingStarterStore.save(spotIDs: selectedStarterIDs)
-            }
-            showsInput = true
+            finishOnboarding()
         case .completeReplay:
             SaveHaptics.tap()
-            onComplete(nil)
+            onComplete()
         }
     }
 
@@ -1693,7 +1517,7 @@ struct OnboardingView: View {
         )
     }
 
-    private func finishOnboarding(with clue: String?) {
+    private func finishOnboarding() {
         Self.persistCompletionState(
             isReplay: isReplay,
             selectedSource: selectedSource,
@@ -1706,33 +1530,16 @@ struct OnboardingView: View {
             hasSeenOnboardingPaywall: hasSeenOnboardingPaywall,
             hasExternalPaywallHandoff: onRequestPaywall != nil
         ) {
-            pendingCompletionClue = clue
             hasSeenOnboardingPaywall = true
-            if showsInput {
-                shouldPresentPaywallAfterInputDismiss = true
-                showsInput = false
-            } else {
-                showsPostOnboardingPaywall = true
-            }
+            showsPostOnboardingPaywall = true
             return
         }
-        if showsInput {
-            showsInput = false
-        }
-        onComplete(clue)
-    }
-
-    private func presentDeferredPostOnboardingPaywallIfNeeded() {
-        guard shouldPresentPaywallAfterInputDismiss else { return }
-        shouldPresentPaywallAfterInputDismiss = false
-        showsPostOnboardingPaywall = true
+        onComplete()
     }
 
     private func completeAfterPostOnboardingPaywall() {
-        let clue = pendingCompletionClue
-        pendingCompletionClue = nil
         showsPostOnboardingPaywall = false
-        onComplete(clue)
+        onComplete()
     }
 
     static func resolvedInitialStep(arguments: [String]) -> OnboardingStep {
@@ -1797,7 +1604,6 @@ struct OnboardingView: View {
     enum PrimaryActionOutcome: Equatable, Sendable {
         case advance(OnboardingStep)
         case completeFirstRun
-        case openOwnClueInput
         case completeReplay
     }
 
@@ -1849,24 +1655,6 @@ struct OnboardingView: View {
         hasExternalPaywallHandoff: Bool = false
     ) -> Bool {
         !isReplay && !hasSeenOnboardingPaywall && !hasExternalPaywallHandoff
-    }
-
-    // Keep old sample literals excluded from the real-input handoff in either language.
-    static func clueWorthKeeping(rawClue: String, language: AppLanguage) -> String? {
-        let clue = rawClue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clue.isEmpty else { return nil }
-        let samples = AppLanguage.allCases.map { sampleClue(language: $0) }
-        return samples.contains(clue) ? nil : clue
-    }
-
-    static func sampleClue(language: AppLanguage) -> String {
-        language.localized(
-            english: "IG Reel: quiet cafe with a tiny patio near the station, tagged @hidden.moon.cafe",
-            traditionalChinese: "IG Reels：捷運站旁有小庭院的安靜咖啡店，標記 @hidden.moon.cafe",
-            simplifiedChinese: "IG Reels：地铁站旁带小庭院的安静咖啡店，标记 @hidden.moon.cafe",
-            japanese: "IG リール：駅近くにある小さな中庭付きの静かなカフェ、@hidden.moon.cafe タグ付き",
-            korean: "IG 릴스: 역 근처 작은 테라스가 있는 조용한 카페, @hidden.moon.cafe 태그"
-        )
     }
 }
 

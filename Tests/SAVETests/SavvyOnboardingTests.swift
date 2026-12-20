@@ -89,63 +89,6 @@ final class SavvyOnboardingTests: XCTestCase {
         }
     }
 
-    // MARK: - Clue Validation & Filtering Invariants
-
-    func testEmptyAndWhitespaceCluesAreRejected() {
-        let blanks = ["", " ", "   ", "\n", "\t\r\n   \t"]
-        for raw in blanks {
-            for language in AppLanguage.allCases {
-                XCTAssertNil(
-                    OnboardingView.clueWorthKeeping(rawClue: raw, language: language),
-                    "Blank input \(raw.debugDescription) must be rejected for \(language)"
-                )
-            }
-        }
-    }
-
-    func testSampleCluesAreExcludedAcrossLanguagesAndWhitespace() {
-        for sampleLang in AppLanguage.allCases {
-            let sample = OnboardingView.sampleClue(language: sampleLang)
-            XCTAssertFalse(sample.isEmpty)
-            for activeLang in AppLanguage.allCases {
-                XCTAssertNil(
-                    OnboardingView.clueWorthKeeping(rawClue: sample, language: activeLang),
-                    "Exact \(sampleLang) sample must be excluded when UI is \(activeLang)"
-                )
-                XCTAssertNil(
-                    OnboardingView.clueWorthKeeping(rawClue: " \n\t\(sample) \r\n", language: activeLang),
-                    "Padded \(sampleLang) sample must be excluded when UI is \(activeLang)"
-                )
-            }
-        }
-    }
-
-    func testRealAndMultilingualCluesAreTrimmedAndKept() {
-        let cases: [(raw: String, expected: String, language: AppLanguage)] = [
-            ("  A quiet cafe in Taipei\n", "A quiet cafe in Taipei", .english),
-            ("  興波咖啡 華山旗艦店  ", "興波咖啡 華山旗艦店", .traditionalChinese),
-            ("\nhttps://www.instagram.com/reel/ABC123/\t", "https://www.instagram.com/reel/ABC123/", .english),
-            ("  ブルーボトルコーヒー 清澄白河 ☕️ ", "ブルーボトルコーヒー 清澄白河 ☕️", .traditionalChinese),
-            (
-                " " + OnboardingView.sampleClue(language: .english) + " (Da'an) ",
-                OnboardingView.sampleClue(language: .english) + " (Da'an)",
-                .english
-            ),
-            (
-                OnboardingView.sampleClue(language: .traditionalChinese) + " 大安區",
-                OnboardingView.sampleClue(language: .traditionalChinese) + " 大安區",
-                .traditionalChinese
-            ),
-        ]
-
-        for entry in cases {
-            XCTAssertEqual(
-                OnboardingView.clueWorthKeeping(rawClue: entry.raw, language: entry.language),
-                entry.expected
-            )
-        }
-    }
-
     // MARK: - Pro Preview Visibility Rules
 
     func testProPreviewOnlyAppearsOnStep3FirstRunWhenEnabledWithHandler() {
@@ -209,14 +152,14 @@ final class SavvyOnboardingTests: XCTestCase {
 
     // MARK: - Initializer Compatibility & Current Brand Guardrails
 
-    func testInitializerSupportsLegacyAndProPreviewCallSites() {
-        _ = OnboardingView { _ in }
-        _ = OnboardingView(isReplay: true) { _ in }
+    func testCompletionNeedsNoCluePayload() {
+        _ = OnboardingView {}
+        _ = OnboardingView(isReplay: true) {}
         _ = OnboardingView(
             isReplay: false,
             showsProPreviewOption: true,
             onRequestPaywall: {},
-            onComplete: { _ in }
+            onComplete: {}
         )
     }
 
@@ -1056,13 +999,16 @@ final class SavvyOnboardingTests: XCTestCase {
         XCTAssertTrue(saveApp.contains("} else if shouldShowOnboarding {"))
         XCTAssertTrue(saveApp.contains("OnboardingView(\n                isReplay: false,"))
         XCTAssertTrue(saveApp.contains("onRequestPaywall: {},"))
-        XCTAssertTrue(saveApp.contains("storeUnclaimedOnboardingClue(clue)"))
+        XCTAssertFalse(saveApp.contains("storeUnclaimedOnboardingClue"))
+        XCTAssertTrue(saveApp.contains("pendingOnboardingClue: accountOnboardingClue"))
         XCTAssertFalse(saveApp.contains("showsGetStartedCTA: true,\n                onGetStarted:"))
 
         // Step 1 no longer mounts the blocking 3.25s SavvyOneLineOpeningView overlay or legacy TextEditor.
         XCTAssertFalse(onboarding.contains("if showsOneLineIntro && !reduceMotion"))
         XCTAssertFalse(onboarding.contains("TextEditor(text:"))
-        XCTAssertTrue(onboarding.contains("axis: .vertical"))
+        XCTAssertFalse(onboarding.contains("TextField("))
+        XCTAssertFalse(onboarding.contains("onboarding.ownClue"))
+        XCTAssertFalse(onboarding.contains("onboarding.clueEditor"))
         XCTAssertFalse(onboarding.contains(".onTapGesture"))
 
         // OnboardingInkCollectionWall uses modern .scrollIndicators(.hidden) instead of deprecated showsIndicators: false.

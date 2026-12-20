@@ -707,9 +707,7 @@ struct SaveApp: App {
     @State private var lastAccountUserId: String?
     @State private var minimumOpeningAnimationCompleted = false
     @State private var previewOpeningStartedAt: Double?
-    /// A real clue typed during onboarding is handed to the explicit capture
-    /// screen after sign-in. It is not queued or saved until the user taps
-    /// Analyze into Review.
+    /// Resume drafts from earlier releases and unfinished signed-in captures.
     @AppStorage("pendingOnboardingClue") private var pendingOnboardingClue = ""
     /// Empty until the first verified account receives the clue. Once claimed,
     /// another account must never see or import that unfinished private text.
@@ -974,10 +972,7 @@ struct SaveApp: App {
                 isReplay: false,
                 showsProPreviewOption: false,
                 onRequestPaywall: {},
-                onComplete: { clue in
-                    if let clue {
-                        storeUnclaimedOnboardingClue(clue)
-                    }
+                onComplete: {
                     withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.28)) {
                         hasCompletedOnboarding = true
                         hasCompletedOneLineWelcome = true
@@ -1338,11 +1333,6 @@ struct SaveApp: App {
         case .deferUntilReady:
             break
         }
-    }
-
-    private func storeUnclaimedOnboardingClue(_ clue: String) {
-        pendingOnboardingClue = clue
-        pendingOnboardingClueOwnerID = ""
     }
 
     @MainActor
@@ -4058,7 +4048,7 @@ private struct SavvyQALaunchView: View {
                     onRequestPaywall: {
                         showsPaywallCover = true
                     },
-                    onComplete: { _ in
+                    onComplete: {
                         if advanceToPaywallOnComplete {
                             showingFullFlowPaywall = true
                         }

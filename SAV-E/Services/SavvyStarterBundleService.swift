@@ -1795,7 +1795,6 @@ final class SavvyStarterBundleService {
 
         guard !rankedMatches.isEmpty else { return [] }
 
-        let preferChinese = language.isChinese
         let clampedLimit = max(1, min(limit, 10))
         // Prune before expensive source-link & string mapping: selectDiverse can pick at most
         // `clampedLimit` unique non-chain items per normalized category.
@@ -1837,10 +1836,7 @@ final class SavvyStarterBundleService {
                     .filter { !$0.isEmpty }
                 return parts.isEmpty ? city : parts.joined(separator: ", ")
             }()
-            let summaryCandidate = preferChinese
-                ? record.unbiasedConsensus.summary
-                : (record.unbiasedConsensus.summaryEn ?? record.unbiasedConsensus.summary)
-            let trimmedSummary = summaryCandidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedSummary = record.unbiasedConsensus.displaySummary(language: language)
             let candidateSources = verifiedSourcesProvider(record.savvyPlaceId) ?? record.socialLinks ?? []
             let verifiedSourceURL = candidateSources
                 .first(where: \.isVerifiedUnbiased)?

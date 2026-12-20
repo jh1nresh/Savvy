@@ -138,6 +138,8 @@ struct UnbiasedConsensusSection: View {
                 Text("English reviews aren’t available yet.")
                     .font(.subheadline)
                     .foregroundStyle(secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("savvy.consensus.englishUnavailable")
             }
 
             if !displaySummaryText.isEmpty {

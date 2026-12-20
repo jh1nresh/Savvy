@@ -431,17 +431,55 @@ final class CanonicalSocialConsensusTests: XCTestCase {
             let review = CanonicalSocialConsensus(
                 summary: "中文摘要", highlights: ["亮點"], caveats: ["提醒"],
                 antiAdBadge: badge, sourceCount: 0, creatorCount: 0, freshnessUpdatedAt: "",
-                summaryEn: mask & 1 != 0 ? " Good " : nil,
-                highlightsEn: mask & 2 != 0 ? [" Fresh ", ""] : [" "],
+                summaryEn: mask & 1 != 0 ? " Good " : " \n\t ",
+                highlightsEn: mask & 2 != 0 ? [" Fresh ", ""] : [" ", "\n"],
                 caveatsEn: mask & 4 != 0 ? [" Busy "] : nil
             )
-            XCTAssertEqual(review.displaySummary(language: .english), mask & 1 != 0 ? "Good" : "")
-            XCTAssertEqual(review.displayHighlights(language: .english), mask & 2 != 0 ? ["Fresh"] : [])
-            XCTAssertEqual(review.displayCaveats(language: .english), mask & 4 != 0 ? ["Busy"] : [])
-            XCTAssertEqual(review.displaySummary(language: .traditionalChinese), "中文摘要")
-            XCTAssertEqual(review.displayHighlights(language: .traditionalChinese), ["亮點"])
-            XCTAssertEqual(review.displayCaveats(language: .traditionalChinese), ["提醒"])
+            for language in AppLanguage.allCases {
+                let expectedSummary: String
+                let expectedHighlights: [String]
+                let expectedCaveats: [String]
+                if language.isChinese {
+                    expectedSummary = "中文摘要"
+                    expectedHighlights = ["亮點"]
+                    expectedCaveats = ["提醒"]
+                } else if language == .english {
+                    expectedSummary = mask & 1 != 0 ? "Good" : ""
+                    expectedHighlights = mask & 2 != 0 ? ["Fresh"] : []
+                    expectedCaveats = mask & 4 != 0 ? ["Busy"] : []
+                } else {
+                    expectedSummary = mask & 1 != 0 ? "Good" : "中文摘要"
+                    expectedHighlights = mask & 2 != 0 ? ["Fresh"] : ["亮點"]
+                    expectedCaveats = mask & 4 != 0 ? ["Busy"] : ["提醒"]
+                }
+                XCTAssertEqual(review.displaySummary(language: language), expectedSummary, "lang=\(language) mask=\(mask)")
+                XCTAssertEqual(review.displayHighlights(language: language), expectedHighlights, "lang=\(language) mask=\(mask)")
+                XCTAssertEqual(review.displayCaveats(language: language), expectedCaveats, "lang=\(language) mask=\(mask)")
+            }
         }
+    }
+
+    func testStarterBundleNeverLeaksChineseSummaryInEnglishMode() {
+        let record = makePlace(
+            id: "savvy_tw_en_leak_seed",
+            name: "拉麵實驗室",
+            enName: "Ramen Lab",
+            city: "taipei",
+            lat: 25.033,
+            lng: 121.545,
+            summary: "超濃郁豚骨湯頭，在地排隊名店",
+            summaryEn: "   ",
+            highlightsEn: nil,
+            caveatsEn: nil
+        )
+        let service = SavvyStarterBundleService(apiBaseURL: nil, canonicalPlacesProvider: { [record] },
+                                                verifiedSourcesProvider: { _ in nil })
+        let english = service.buildBundledCanonicalPlaces(city: "Taipei", latitude: 25.033, longitude: 121.545, limit: 6, language: .english)
+        XCTAssertEqual(english.count, 1)
+        XCTAssertNil(english.first?.summary)
+
+        let chinese = service.buildBundledCanonicalPlaces(city: "Taipei", latitude: 25.033, longitude: 121.545, limit: 6, language: .traditionalChinese)
+        XCTAssertEqual(chinese.first?.summary, "超濃郁豚骨湯頭，在地排隊名店")
     }
 
     func testProperty_OptionalAndMalformedJSONDecoding() throws {

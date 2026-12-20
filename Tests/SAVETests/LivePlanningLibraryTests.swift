@@ -820,9 +820,11 @@ final class LivePlanningLibraryTests: XCTestCase {
         for text in ["Where can I eat NEAR ME?", "附近有什麼好吃的？", "Restaurants nearby"] {
             XCTAssertTrue(LiveAssistantSubmission(query: text).asksNearby)
         }
-        for text in ["Dinner in Aurora", "https://example.com/nearby"] {
-            XCTAssertFalse(LiveAssistantSubmission(query: text).asksNearby)
+        for text in ["Dinner in Aurora", "https://example.com/nearby", "linear method cafe", "unnearby spot"] {
+            XCTAssertFalse(LiveAssistantSubmission(query: text).asksNearby, "Unexpected nearby match for: \(text)")
         }
+        // Distinct submissions with identical query text keep distinct IDs so .onChange(of: pending) never drops retries.
+        XCTAssertNotEqual(LiveAssistantSubmission(query: "Restaurants near me"), LiveAssistantSubmission(query: "Restaurants near me"))
         let now = Date()
         func fix(age: TimeInterval, accuracy: Double) -> CLLocation {
             CLLocation(coordinate: .init(latitude: 39.68123, longitude: -104.86123), altitude: 0,
@@ -834,7 +836,49 @@ final class LivePlanningLibraryTests: XCTestCase {
         for (age, accuracy) in [(300.0, 10.0), (-10, 10), (0, -1), (0, 4000)] {
             XCTAssertNil(LiveAssistantSubmission.approximate(fix(age: age, accuracy: accuracy), now: now))
         }
+        // Coordinates rounding to Null Island (0, 0) must be rejected; near-zero single axis normalizes -0.0 -> +0.0.
+        let nearZero = CLLocation(coordinate: .init(latitude: 0.004, longitude: -0.004), altitude: 0,
+                                  horizontalAccuracy: 10, verticalAccuracy: 10, timestamp: now)
+        XCTAssertNil(LiveAssistantSubmission.approximate(nearZero, now: now))
+        let negZeroLat = CLLocation(coordinate: .init(latitude: -0.004, longitude: 25.004), altitude: 0,
+                                    horizontalAccuracy: 10, verticalAccuracy: 10, timestamp: now)
+        let normalized = LiveAssistantSubmission.approximate(negZeroLat, now: now)
+        XCTAssertEqual(normalized, .init(latitude: 0, longitude: 25))
+        XCTAssertEqual(normalized?.latitude.sign, .plus)
         XCTAssertNil(LiveAssistantSubmission.approximate(nil, now: now))
+    }
+
+    @MainActor
+    func testNearbyLocationTimeoutAndCancellationNeverStallAssistant() async throws {
+        // 1. Fast fix returns immediately.
+        let expected = CLLocation(latitude: 39.68, longitude: -104.86)
+        let fast = try await LiveAssistantSubmission.resolveLocationWithTimeout(timeout: .seconds(2)) {
+            expected
+        }
+        XCTAssertEqual(fast?.coordinate.latitude, 39.68)
+
+        // 2. Hung CoreLocation fetch resolves to nil on timeout instead of stalling indefinitely.
+        let timedOut = try await LiveAssistantSubmission.resolveLocationWithTimeout(timeout: .milliseconds(40)) {
+            try? await Task.sleep(for: .seconds(30))
+            return expected
+        }
+        XCTAssertNil(timedOut)
+
+        // 3. Task cancellation exits immediately with CancellationError.
+        let task = Task { @MainActor in
+            try await LiveAssistantSubmission.resolveLocationWithTimeout(timeout: .seconds(30)) {
+                try? await Task.sleep(for: .seconds(30))
+                return expected
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        }
     }
 
     func testAssistantClientGroundingAndBoundingInvariantsAcross200RandomResponses() throws {

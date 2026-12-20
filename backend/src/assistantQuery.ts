@@ -270,13 +270,20 @@ export function normalizeAssistantQueryRequest(raw: unknown): AssistantQueryRequ
 
   let nearby: AssistantLatLng | undefined;
   if (supportsGroundingSources && places.length === 0 && body.nearby != null) {
-    const { latitude, longitude } = body.nearby as Record<string, unknown>;
-    if (typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90
-      || typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180
-      || (latitude === 0 && longitude === 0)) {
+    if (typeof body.nearby !== "object" || Array.isArray(body.nearby)) {
       throw new AssistantQueryInputError("Invalid nearby location");
     }
-    nearby = { latitude: Math.round(latitude * 100) / 100, longitude: Math.round(longitude * 100) / 100 };
+    const { latitude, longitude } = body.nearby as Record<string, unknown>;
+    if (typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90
+      || typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180) {
+      throw new AssistantQueryInputError("Invalid nearby location");
+    }
+    const roundedLat = Math.round(latitude * 100) / 100 || 0;
+    const roundedLng = Math.round(longitude * 100) / 100 || 0;
+    if (roundedLat === 0 && roundedLng === 0) {
+      throw new AssistantQueryInputError("Invalid nearby location");
+    }
+    nearby = { latitude: roundedLat, longitude: roundedLng };
   }
 
   return {

@@ -5203,25 +5203,89 @@ struct LiveGroundedAssistantReply: Equatable {
 
 /// One submission only. Never persist a location in the transcript or consent settings.
 struct LiveAssistantSubmission: Equatable {
+    let id = UUID()
     let query: String
     var resetConversation = false
     var cityContext: LiveCityFilter? = nil
 
+    private static let asciiNearbyPhrases = [
+        "near me", "nearby", "around me", "close to me", "near us", "around here", "near my location",
+    ]
+    private static let cjkNearbyPhrases = ["附近", "周邊", "周边", "近く", "근처", "주변"]
+
     var asksNearby: Bool {
         let text = query.lowercased()
         guard !text.contains("://") else { return false }
-        return ["near me", "nearby", "around me", "close to me", "near us", "around here",
-                "near my location", "附近", "周邊", "周边", "近く", "근처", "주변"].contains { text.contains($0) }
+        if Self.cjkNearbyPhrases.contains(where: { text.contains($0) }) { return true }
+        return Self.asciiNearbyPhrases.contains { phrase in
+            var searchStart = text.startIndex
+            while let range = text.range(of: phrase, range: searchStart..<text.endIndex) {
+                let leftOK = range.lowerBound == text.startIndex
+                    || !text[text.index(before: range.lowerBound)].isASCIIWordChar
+                let rightOK = range.upperBound == text.endIndex
+                    || !text[range.upperBound].isASCIIWordChar
+                if leftOK && rightOK { return true }
+                searchStart = range.upperBound
+            }
+            return false
+        }
     }
 
     static func approximate(_ location: CLLocation?, now: Date = Date()) -> SaveAssistantQueryRequest.Nearby? {
         guard let location, !SaveLocationFreshness.shouldRefresh(cached: location, at: now),
               location.timestamp <= now, (0...3000).contains(location.horizontalAccuracy),
               CLLocationCoordinate2DIsValid(location.coordinate) else { return nil }
-        let lat = (location.coordinate.latitude * 100).rounded() / 100
-        let lng = (location.coordinate.longitude * 100).rounded() / 100
+        let rawLat = (location.coordinate.latitude * 100).rounded() / 100
+        let rawLng = (location.coordinate.longitude * 100).rounded() / 100
+        let lat = rawLat == 0 ? 0 : rawLat
+        let lng = rawLng == 0 ? 0 : rawLng
         guard lat != 0 || lng != 0 else { return nil }
         return .init(latitude: lat, longitude: lng)
+    }
+
+    /// Bounds an uncancellable CoreLocation fix request so slow GPS never stalls AI search.
+    @MainActor
+    static func resolveLocationWithTimeout(
+        timeout: Duration = .seconds(6),
+        fetch: @escaping @MainActor () async -> CLLocation?
+    ) async throws -> CLLocation? {
+        try Task.checkCancellation()
+        @MainActor final class RaceState {
+            var continuation: CheckedContinuation<CLLocation?, Error>?
+            var timer: Task<Void, Never>?
+            var fetchTask: Task<Void, Never>?
+            func finish(_ result: Result<CLLocation?, Error>) {
+                timer?.cancel()
+                timer = nil
+                fetchTask?.cancel()
+                fetchTask = nil
+                guard let cont = continuation else { return }
+                continuation = nil
+                cont.resume(with: result)
+            }
+        }
+        let state = RaceState()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                state.continuation = cont
+                state.timer = Task { @MainActor in
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    state.finish(.success(nil))
+                }
+                state.fetchTask = Task { @MainActor in
+                    let loc = await fetch()
+                    state.finish(.success(loc))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                state.finish(.failure(CancellationError()))
+            }
+        }
     }
 
     @MainActor
@@ -5230,12 +5294,18 @@ struct LiveAssistantSubmission: Equatable {
         guard shareLocation, request.places.isEmpty, SaveAIConsentStore.shared.hasConsented else { return request }
         let service = LocationService.shared
         guard !service.isAuthorizationDenied else { return request }
-        let location = await service.requestCurrentLocation()
+        let location = try await resolveLocationWithTimeout { await service.requestCurrentLocation() }
         try Task.checkCancellation()
         guard service.authorizationStatus == .authorizedWhenInUse || service.authorizationStatus == .authorizedAlways else { return request }
         var copy = request
         copy.nearby = approximate(location)
         return copy
+    }
+}
+
+private extension Character {
+    var isASCIIWordChar: Bool {
+        isASCII && (isLetter || isNumber || self == "_")
     }
 }
 
@@ -5253,7 +5323,7 @@ struct LiveAssistantPermissions: ViewModifier {
             self.pending = nil
             return
         }
-        if emptyLibrary && pending.asksNearby {
+        if emptyLibrary && pending.asksNearby && !LocationService.shared.isAuthorizationDenied {
             showLocation = true
         } else {
             self.pending = nil

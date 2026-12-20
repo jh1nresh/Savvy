@@ -1701,8 +1701,34 @@ test("nearby location is approximate and restricted to opted-in empty libraries"
   assert.deepEqual(normalizeAssistantQueryRequest(body).nearby, { latitude: 39.68, longitude: -104.86 });
   assert.equal(normalizeAssistantQueryRequest({ ...body, supportsGroundingSources: false }).nearby, undefined);
   assert.equal(normalizeAssistantQueryRequest({ ...body, places: [{ id: "1", name: "A" }] }).nearby, undefined);
-  for (const nearby of [{}, { latitude: 0, longitude: 0 }, { latitude: NaN, longitude: 0 },
-    { latitude: -91, longitude: 20 }, { latitude: 25, longitude: 181 }]) {
+  // Seeded edge cases: near-zero negative latitude must normalize -0 -> +0 (not -0).
+  const normalizedZeroLat = normalizeAssistantQueryRequest({ ...body, nearby: { latitude: -0.004, longitude: 25.004 } }).nearby;
+  assert.deepEqual(normalizedZeroLat, { latitude: 0, longitude: 25 });
+  assert.equal(Object.is(normalizedZeroLat?.latitude, -0), false);
+  for (const nearby of [
+    {}, [], "39,-104", 42,
+    { latitude: 0, longitude: 0 },
+    { latitude: 0.004, longitude: 0.004 }, // rounds to Null Island (0, 0)
+    { latitude: -0.004, longitude: -0.004 },
+    { latitude: NaN, longitude: 0 },
+    { latitude: Infinity, longitude: 20 },
+    { latitude: -91, longitude: 20 },
+    { latitude: 25, longitude: 181 },
+  ]) {
     assert.throws(() => normalizeAssistantQueryRequest({ ...body, nearby }), /nearby/);
+  }
+  // Property check across 100 seeded coordinates: output is always bounded, 2-decimal, non-Null-Island, non--0.
+  let state = 0x718A_0019 >>> 0;
+  const next = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 0x100000000; };
+  for (let i = 0; i < 100; i += 1) {
+    const lat = (next() * 180) - 90;
+    const lng = (next() * 360) - 180;
+    if (Math.round(lat * 100) === 0 && Math.round(lng * 100) === 0) continue;
+    const out = normalizeAssistantQueryRequest({ ...body, nearby: { latitude: lat, longitude: lng } }).nearby;
+    assert.ok(out);
+    assert.ok(out.latitude >= -90 && out.latitude <= 90 && out.longitude >= -180 && out.longitude <= 180);
+    assert.equal(Object.is(out.latitude, -0), false);
+    assert.equal(Object.is(out.longitude, -0), false);
+    assert.ok(out.latitude !== 0 || out.longitude !== 0);
   }
 });

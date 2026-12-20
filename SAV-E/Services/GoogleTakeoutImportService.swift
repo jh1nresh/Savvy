@@ -31,7 +31,7 @@ final class GoogleTakeoutImportService {
         #"[?&](?:q|query)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:&|$)"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
     private static let placeSlugRegex = try? NSRegularExpression(pattern: #"(?i)/maps/place/([^/?#]+)"#)
-    private static let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s<>"']+"#)
+    private static let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s<>"]+"#)
     private static let htmlTagRegex = try? NSRegularExpression(pattern: #"(?is)<[^>]+>"#)
     private static let whitespaceRegex = try? NSRegularExpression(pattern: #"\s+"#)
 
@@ -432,9 +432,13 @@ final class GoogleTakeoutImportService {
         return stem
     }
 
+    private func parsedURL(from candidate: String) -> URL? {
+        URL(string: candidate) ?? URL(string: candidate.replacingOccurrences(of: "'", with: "%27"))
+    }
+
     private func googleMapsPlaceURL(from value: String) -> String? {
         guard let candidate = googleMapsURL(from: value),
-              let url = URL(string: candidate),
+              let url = parsedURL(from: candidate),
               let host = url.host?.lowercased() else {
             return nil
         }
@@ -582,13 +586,27 @@ final class GoogleTakeoutImportService {
     }
 
     private func googleMapsURL(from value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if (lower.hasPrefix("https://") || lower.hasPrefix("http://")),
+           !trimmed.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" || $0 == "\"" }),
+           let host = parsedURL(from: trimmed)?.host?.lowercased(),
+           host.contains("google") || host.contains("goo.gl") {
+            return trimmed
+        }
         guard let regex = Self.urlRegex else { return nil }
         let nsText = value as NSString
         guard let match = regex.firstMatch(in: value, range: NSRange(location: 0, length: nsText.length)) else {
             return nil
         }
-        let url = nsText.substring(with: match.range)
-        guard let host = URL(string: url)?.host?.lowercased(),
+        var url = nsText.substring(with: match.range)
+        // If embedded inside single quotes (e.g. HTML href='...'), stop before the closing `'`.
+        if match.range.location > 0,
+           nsText.character(at: match.range.location - 1) == 39,
+           let closing = url.firstIndex(of: "'") {
+            url = String(url[..<closing])
+        }
+        guard let host = parsedURL(from: url)?.host?.lowercased(),
               host.contains("google") || host.contains("goo.gl") else {
             return nil
         }
@@ -711,11 +729,15 @@ enum GoogleTakeoutLocationResolver {
         for (step, index) in boundedIndices.enumerated() {
             if Task.isCancelled { break }
             let draft = updated[index]
-            if let verified = await matchSingle(draft, using: resolver) {
+            switch await matchSingle(draft, using: resolver) {
+            case .matched(let verified):
                 updated[index] = verified
                 matched += 1
-            } else {
+            case .noVerifiedMatch:
                 updated[index].reviewState = .needsReview(ImportedPlaceDraft.unresolvedLocationReason)
+                unresolved += 1
+            case .transientFailure:
+                // Leave reviewState retryable so user can re-run matching once connectivity/provider recovers.
                 unresolved += 1
             }
             if let onProgress {
@@ -734,13 +756,31 @@ enum GoogleTakeoutLocationResolver {
         )
     }
 
+    private enum SingleMatchOutcome {
+        case matched(ImportedPlaceDraft)
+        case noVerifiedMatch
+        case transientFailure
+    }
+
     private static func matchSingle(
         _ draft: ImportedPlaceDraft,
         using resolver: PlaceResolverServiceProtocol
-    ) async -> ImportedPlaceDraft? {
+    ) async -> SingleMatchOutcome {
+        var hadCompletedSearch = false
+        var hadProviderFailure = false
         for query in searchQueries(for: draft) {
-            if Task.isCancelled { return nil }
-            guard let candidates = try? await resolver.searchPlace(query: query, near: nil) else {
+            if Task.isCancelled { return .transientFailure }
+            let candidates: [PlaceProviderMatch]
+            do {
+                candidates = try await resolver.searchPlace(query: query, near: nil)
+                hadCompletedSearch = true
+            } catch is CancellationError {
+                return .transientFailure
+            } catch GooglePlacesError.noResults, BackendPlaceResolverError.noResults {
+                hadCompletedSearch = true
+                continue
+            } catch {
+                hadProviderFailure = true
                 continue
             }
             let verified = candidates.filter { isVerifiedMatch($0, for: draft) }
@@ -763,9 +803,9 @@ enum GoogleTakeoutLocationResolver {
                 promoted.googlePlaceId = best.id
             }
             promoted.reviewState = .readyToSave
-            return promoted
+            return .matched(promoted)
         }
-        return nil
+        return (hadProviderFailure && !hadCompletedSearch) ? .transientFailure : .noVerifiedMatch
     }
 
     static func searchQueries(for draft: ImportedPlaceDraft) -> [String] {

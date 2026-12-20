@@ -840,6 +840,73 @@ final class SocialPlacePipelineTests: XCTestCase {
     }
 
     @MainActor
+    func testGoogleTakeoutCSVPreservesApostropheMapsURLAndTransientResolverFailuresStayRetryable() async throws {
+        // 1. Literal apostrophe in CSV Maps URL must not truncate before !3d!4d pin coordinates.
+        let csv = """
+        Title,Note,URL,Tags,Comment
+        Joe's Cafe,Best espresso,https://www.google.com/maps/place/Joe's+Cafe/data=!8m2!3d25.03!4d121.55,,
+        """
+        let parsed = try await parseTakeoutFixture(csv, fileExtension: "csv")
+        XCTAssertEqual(parsed.readyDrafts.count, 1)
+        let joe = try XCTUnwrap(parsed.readyDrafts.first)
+        XCTAssertEqual(joe.name, "Joe's Cafe")
+        XCTAssertEqual(joe.latitude, 25.03)
+        XCTAssertEqual(joe.longitude, 121.55)
+        XCTAssertEqual(joe.sourceURL, "https://www.google.com/maps/place/Joe's+Cafe/data=!8m2!3d25.03!4d121.55")
+
+        // 2. Transient provider errors must keep drafts retryable instead of permanently marking them unresolved.
+        struct OfflineThenOnlineResolver: PlaceResolverServiceProtocol {
+            let shouldFail: Bool
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                if shouldFail { throw URLError(.notConnectedToInternet) }
+                return [
+                    PlaceProviderMatch(
+                        provider: .googlePlaces,
+                        id: "ChIJ-offline-retry",
+                        name: "Joe's Cafe",
+                        address: "Taipei, Taiwan",
+                        latitude: 25.03,
+                        longitude: 121.55,
+                        rating: nil,
+                        reviewCount: nil,
+                        priceLevel: nil,
+                        types: [],
+                        coordinateSystem: .wgs84
+                    )
+                ]
+            }
+        }
+
+        let unresolvedDraft = ImportedPlaceDraft(
+            name: "Joe's Cafe",
+            address: "",
+            latitude: nil,
+            longitude: nil,
+            listName: "Coffee",
+            sourceURL: "https://www.google.com/maps/place/Joe's+Cafe/",
+            sourceFile: "Coffee.csv",
+            sourceFormat: "csv",
+            rawSnippet: nil,
+            reviewState: .needsReview("No reliable coordinates in export")
+        )
+        let (afterOffline, offlineSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: [unresolvedDraft],
+            resolver: OfflineThenOnlineResolver(shouldFail: true)
+        )
+        XCTAssertEqual(offlineSummary.matched, 0)
+        XCTAssertEqual(offlineSummary.unresolved, 1)
+        XCTAssertTrue(afterOffline[0].canResolveLocation, "Transient provider failures must remain retryable")
+
+        let (afterOnline, onlineSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: afterOffline,
+            resolver: OfflineThenOnlineResolver(shouldFail: false)
+        )
+        XCTAssertEqual(onlineSummary.matched, 1)
+        XCTAssertEqual(afterOnline[0].latitude, 25.03)
+        XCTAssertEqual(afterOnline[0].reviewState, .readyToSave)
+    }
+
+    @MainActor
     func testGoogleSavedCollectionPublicLinksRecognizedAndSpoofedHostsRejected() async throws {
         let collectionURL = "https://www.google.com/collections/s/list/Gik0oLzvfLI3Vb58dO123"
         let regionalURL = "https://www.google.com.tw/interests/saved/list/Gik0oLzvfLI3Vb58dO123/Token999"

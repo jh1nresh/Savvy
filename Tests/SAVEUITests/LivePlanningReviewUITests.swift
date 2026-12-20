@@ -236,7 +236,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         executionTimeAllowance = 180
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-require-ai-consent", "--preview-tab-saved", "-save.appLanguage", "en"],
-            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString])
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_LANGUAGE": declineFirst ? "zh-Hant" : "en"])
         launch(app)
         let open = app.buttons["live.ai.open"]
         XCTAssertTrue(open.waitForExistence(timeout: launchTimeout))
@@ -253,6 +254,9 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["live.searchAI.escalateRow"], in: app)
         XCTAssertTrue(agree.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(agree.isHittable)
+        verifyCompactPermission(app, primary: agree, secondary: app.buttons["aiConsent.decline"])
+        XCTAssertFalse(field.exists, "Consent replaces the search content in the existing sheet")
+        XCTAssertTrue(app.descendants(matching: .any)["aiConsent.privacyLink"].firstMatch.isHittable)
         attach(app, name: "first-ask-consent")
         if declineFirst {
             tap(app.buttons["aiConsent.decline"], in: app)
@@ -274,6 +278,41 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["live.searchAI.ask"], in: app)
         XCTAssertTrue(app.staticTexts["Offline request 2: more"].waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(agree.exists)
+    }
+
+    @MainActor
+    private func verifyCompactPermission(_ app: XCUIApplication, primary: XCUIElement, secondary: XCUIElement) {
+        XCTAssertTrue(waitUntilHittable(primary))
+        XCTAssertTrue(secondary.isHittable)
+        let scroll = app.scrollViews.containing(.button, identifier: primary.identifier).firstMatch
+        XCTAssertTrue(scroll.exists)
+        XCTAssertGreaterThan(scroll.frame.minY, app.frame.height * 0.30)
+        XCTAssertLessThan(scroll.frame.minY, app.frame.height * 0.72)
+        XCTAssertLessThanOrEqual(secondary.frame.maxY, app.frame.maxY)
+    }
+
+    @MainActor
+    func testCompactNearbyAndLocationPermissionSheets() {
+        executionTimeAllowance = 180
+        for (kind, tab, action, cancel) in [
+            ("nearby", "--preview-tab-saved", "nearby.permission.enable", "nearby.permission.decline"),
+            ("location", "--preview-tab-map", "location.permission.settings", "location.permission.cancel")
+        ] {
+            let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+                "--uitest-reviewed-venue-posts", "--uitest-location-denied", tab], launchEnvironment: [
+                    "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                    "SAVE_UI_TEST_LANGUAGE": "zh-Hant",
+                    "SAVE_UI_TEST_PERMISSION": kind
+                ])
+            launch(app)
+            let dismiss = app.buttons[cancel]
+            XCTAssertTrue(dismiss.waitForExistence(timeout: launchTimeout))
+            verifyCompactPermission(app, primary: app.buttons[action], secondary: dismiss)
+            attach(app, name: "permission-\(kind)")
+            dismiss.tap()
+            XCTAssertTrue(dismiss.waitForNonExistence(timeout: stepTimeout))
+            terminate(app)
+        }
     }
 
     @MainActor

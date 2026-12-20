@@ -6060,21 +6060,13 @@ struct LiveGroundedAssistantSheet: View {
             }
         }
         .tint(EditsPalette.ink).foregroundStyle(EditsPalette.ink)
-        .onChange(of: prompt) { _, newValue in
-            let nextTrimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if nextTrimmed != activeQueryText {
-                cancelPendingQuery()
-            }
-        }
-        .onDisappear {
-            cancelPendingQuery()
-            copyFeedbackTask?.cancel()
-            copyFeedbackTask = nil
-        }
-        .sheet(isPresented: $showAIConsentSheet) {
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .replacingWithAIConsent(when: showAIConsentSheet) {
             SaveAIConsentSheet(
                 consentStore: aiConsentStore,
                 onAgree: {
+                    guard showAIConsentSheet else { return }
                     let pending = pendingConsentedQuery
                     pendingConsentedQuery = nil
                     showAIConsentSheet = false
@@ -6088,8 +6080,17 @@ struct LiveGroundedAssistantSheet: View {
                 }
             )
             .environment(\.appLanguageSettings, language)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+        }
+        .onChange(of: prompt) { _, newValue in
+            let nextTrimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if nextTrimmed != activeQueryText {
+                cancelPendingQuery()
+            }
+        }
+        .onDisappear {
+            cancelPendingQuery()
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("live.ai.sheet")
     }

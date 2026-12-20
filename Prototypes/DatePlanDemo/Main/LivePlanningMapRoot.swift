@@ -602,11 +602,11 @@ struct LivePlanningMapRoot: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
                 .presentationBackground(EditsPalette.canvas)
-                .sheet(isPresented: consentPresentation(for: .search)) {
+                .replacingWithAIConsent(when: unifiedAIConsentGate.isPresented(for: .search)) {
                     unifiedAIConsentSheet
                 }
             }
-            .sheet(isPresented: consentPresentation(for: .map)) {
+            .sheet(isPresented: mapConsentPresentation) {
                 unifiedAIConsentSheet
             }
             .sheet(isPresented: $assistantPresented, onDismiss: finishAssistantDismissal) {
@@ -625,8 +625,6 @@ struct LivePlanningMapRoot: View {
                     onClose: { assistantPresented = false }
                 )
                 .preferredColorScheme(.light)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
                 .modifier(LivePlaceSheetMaterial())
             }
             .sheet(item: $tripsLaunchPlan, onDismiss: finishTripsLaunchDismissal) { launch in
@@ -3334,13 +3332,12 @@ struct LivePlanningMapRoot: View {
         isUnifiedAISheetPresented ? .search : .map
     }
 
-    // Present from the view that received the ask. A sibling of the open search
-    // sheet cannot present over it. Swiping consent away discards only its request.
-    private func consentPresentation(for presenter: UnifiedAIConsentGate.Presenter) -> Binding<Bool> {
+    // Only map requests need a new sheet. Search uses its own presentation.
+    private var mapConsentPresentation: Binding<Bool> {
         Binding(
-            get: { unifiedAIConsentGate.isPresented(for: presenter) },
+            get: { unifiedAIConsentGate.isPresented(for: .map) },
             set: { presented in
-                unifiedAIConsentGate.setPresented(presented, for: presenter)
+                unifiedAIConsentGate.setPresented(presented, for: .map)
             }
         )
     }
@@ -3363,8 +3360,6 @@ struct LivePlanningMapRoot: View {
             onDecline: { unifiedAIConsentGate.clear() }
         )
         .environment(\.appLanguageSettings, language)
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
     }
 
     private func triggerUnifiedSavvyAI(

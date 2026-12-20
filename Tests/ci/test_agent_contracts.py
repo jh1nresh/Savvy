@@ -273,6 +273,15 @@ def check_app_clip_budget_bytes(
 
 
 class AgentContractLintTests(unittest.TestCase):
+    def test_share_extension_owns_a_single_consent_surface(self):
+        directory = ROOT / "SAV-EShareExtension"
+        extension = plistlib.loads((directory / "Info.plist").read_bytes())["NSExtension"]
+        self.assertEqual(extension["NSExtensionPointIdentifier"], "com.apple.share-services")
+        self.assertIs(extension["NSExtensionAttributes"].get("NSExtensionShareWantsFullScreenPresentation"), True)
+        source = (directory / "ShareViewController.swift").read_text()
+        self.assertNotIn("hostViewController?.preferredContentSize", source)
+        self.assertNotIn(".sheet(isPresented: $requiresAIConsent)", source)
+
     def test_no_hardcoded_pro_price_in_production_swift(self):
         scan_roots = [
             ROOT / "SAV-E",

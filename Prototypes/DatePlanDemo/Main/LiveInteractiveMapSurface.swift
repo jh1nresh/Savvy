@@ -3403,7 +3403,7 @@ struct LiveLoupeMapRepresentable: UIViewRepresentable {
             guard recognizer.state == .ended, parent.isInteractive, let mapView, !parent.spiderfySpokes.isEmpty else { return }
             let pt = recognizer.location(in: mapView)
             // Ignore taps that land inside an annotation view (those route through didSelect).
-            for ann in mapView.annotations {
+            for ann in mapView.annotations where !(ann is MKUserLocation) {
                 if let view = mapView.view(for: ann),
                    view.convert(view.bounds, to: mapView).insetBy(dx: -6, dy: -6).contains(pt) {
                     return

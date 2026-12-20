@@ -7438,6 +7438,14 @@ final class LivePlanningSurfaceTests: XCTestCase {
     func testUserLocationVisibility() {
         let statuses: [CLAuthorizationStatus] = [.notDetermined, .denied, .restricted, .authorizedAlways, .authorizedWhenInUse]
         for status in statuses {
+            for simulatesDenied in [false, true] {
+                for simulatesAllowed in [false, true] {
+                    let effective = LocationService.effectiveMapAuthorization(
+                        status: status, simulatesDenied: simulatesDenied, simulatesAllowed: simulatesAllowed
+                    )
+                    XCTAssertEqual(effective, (simulatesDenied || simulatesAllowed) ? .denied : status)
+                }
+            }
             for current in [false, true] {
                 for interactive in [false, true] {
                     let permitted = status == .authorizedAlways || status == .authorizedWhenInUse
@@ -7447,6 +7455,37 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testUserLocationSelectionAndDismantleInvariants() {
+        let region = MKCoordinateRegion(center: .init(latitude: 39.7392, longitude: -104.9903),
+                                        span: .init(latitudeDelta: 0.008, longitudeDelta: 0.008))
+        let representable = LiveLoupeMapRepresentable(
+            position: .constant(.region(region)), singlePins: [], groupedPins: [],
+            heatZonePills: [], heatZoneCircles: [], routes: [], activePinID: nil,
+            isInteractive: true, isCurrentMap: true, reduceMotion: true, featureDeselectSerial: 0,
+            onSelectPin: { _ in XCTFail("MKUserLocation must never route to onSelectPin") },
+            onSelectGroup: { _ in XCTFail("MKUserLocation must never route to onSelectGroup") },
+            onSelectHeatZone: { _ in XCTFail("MKUserLocation must never route to onSelectHeatZone") },
+            onSelectFeatureAnnotation: { _ in XCTFail("MKUserLocation must never route to onSelectFeatureAnnotation") },
+            onDeselectFeatureAnnotation: {}, onCameraSettled: { _, _ in }
+        )
+        let coordinator = representable.makeCoordinator()
+        let mapView = MKMapView(frame: .zero)
+        mapView.delegate = coordinator
+        coordinator.mapView = mapView
+
+        // Selecting MKUserLocation must return nil custom view and never trigger saved-pin/group callbacks.
+        let userLocation = MKUserLocation()
+        XCTAssertNil(coordinator.mapView(mapView, viewFor: userLocation))
+        coordinator.mapView(mapView, didSelect: userLocation)
+
+        // Dismantling must force showsUserLocation off and clear delegate/mapView references.
+        mapView.showsUserLocation = true
+        LiveLoupeMapRepresentable.dismantleUIView(mapView, coordinator: coordinator)
+        XCTAssertFalse(mapView.showsUserLocation)
+        XCTAssertNil(mapView.delegate)
+        XCTAssertNil(coordinator.mapView)
     }
 
     func testUserLocationOnNativeMapRespectsVisibilityAndLeavesCameraFree() async throws {

@@ -89,9 +89,21 @@ final class LocationService: NSObject, ObservableObject, @preconcurrency CLLocat
 #endif
 
     /// MapKit must never start real location updates on the strength of a simulated fix.
+    static func effectiveMapAuthorization(
+        status: CLAuthorizationStatus,
+        simulatesDenied: Bool,
+        simulatesAllowed: Bool
+    ) -> CLAuthorizationStatus {
+        if simulatesDenied || simulatesAllowed { return .denied }
+        return status
+    }
+
     var mapAuthorization: CLAuthorizationStatus {
-        if simulatesDeniedAuthorization || simulatesAllowedAuthorization { return .denied }
-        return authorizationStatus
+        Self.effectiveMapAuthorization(
+            status: authorizationStatus,
+            simulatesDenied: simulatesDeniedAuthorization,
+            simulatesAllowed: simulatesAllowedAuthorization
+        )
     }
 
     /// Spec P4: a denied/restricted locate tap must surface a recovery

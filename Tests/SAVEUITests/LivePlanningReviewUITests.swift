@@ -222,6 +222,61 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testFirstAskConsentResumesOriginalQuestionOnce() {
+        verifyFirstAsk(declineFirst: false)
+    }
+
+    @MainActor
+    func testDecliningFirstAskPreservesDraftAndAllowsRetry() {
+        verifyFirstAsk(declineFirst: true)
+    }
+
+    @MainActor
+    private func verifyFirstAsk(declineFirst: Bool) {
+        executionTimeAllowance = 180
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-require-ai-consent", "--preview-tab-saved", "-save.appLanguage", "en"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString])
+        launch(app)
+        let open = app.buttons["live.ai.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: launchTimeout))
+        tap(open, in: app)
+        let field = app.textFields["live.searchAI.field"]
+        tap(field, in: app)
+        let question = "what are good places to go to crested Butte"
+        typeText(question, into: field)
+        XCTAssertEqual(field.value as? String, question)
+        attach(app, name: "first-ask-search")
+
+        let agree = app.buttons["aiConsent.agree"]
+        let turns = app.descendants(matching: .any).matching(identifier: "live.searchAI.turn.user")
+        tap(app.buttons["live.searchAI.escalateRow"], in: app)
+        XCTAssertTrue(agree.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(agree.isHittable)
+        attach(app, name: "first-ask-consent")
+        if declineFirst {
+            tap(app.buttons["aiConsent.decline"], in: app)
+            XCTAssertTrue(agree.waitForNonExistence(timeout: stepTimeout))
+            XCTAssertEqual(turns.count, 0)
+            XCTAssertEqual(field.value as? String, question)
+            tap(app.buttons["live.searchAI.ask"], in: app)
+        }
+        tap(agree, in: app)
+        XCTAssertTrue(agree.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.staticTexts["Offline request 1: \(question)"].waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(turns.count, 1)
+        XCTAssertEqual(turns.firstMatch.label, question)
+        attach(app, name: "first-ask-auto-sent")
+        if declineFirst { return }
+
+        tap(field, in: app)
+        typeText("more", into: field)
+        tap(app.buttons["live.searchAI.ask"], in: app)
+        XCTAssertTrue(app.staticTexts["Offline request 2: more"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(agree.exists)
+    }
+
+    @MainActor
     func testBottomNavigationAndCollapsedSavedSearch() throws {
         executionTimeAllowance = 90
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",

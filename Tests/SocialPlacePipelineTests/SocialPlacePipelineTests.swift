@@ -674,10 +674,54 @@ final class SocialPlacePipelineTests: XCTestCase {
         }
 
         XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Coffee House"), for: makeDraft("Blue Bottle Coffee")))
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Blue Mountain Coffee"), for: makeDraft("Blue Bottle Coffee")))
         XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("隨便一家咖啡店"), for: makeDraft("咖啡")))
         XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Sushi Bar"), for: makeDraft("Bar")))
         XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("興波咖啡 Simple Kaffa"), for: makeDraft("興波咖啡")))
         XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Din Tai Fung Xinyi"), for: makeDraft("Din Tai Fung")))
+
+        // Explicit source query_place_id and export address must agree when present.
+        var placeIDDraft = makeDraft("Din Tai Fung")
+        placeIDDraft.sourceURL = "https://www.google.com/maps/search/?api=1&query=Din+Tai+Fung&query_place_id=ChIJ_ExactPin"
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Din Tai Fung"), for: placeIDDraft))
+        var exactIDMatch = makeMatch("Din Tai Fung")
+        exactIDMatch = PlaceProviderMatch(
+            provider: .googlePlaces,
+            id: "ChIJ_ExactPin",
+            name: "Din Tai Fung",
+            address: "194 Xinyi Rd, Taipei",
+            latitude: 25.0339,
+            longitude: 121.5299,
+            rating: nil,
+            reviewCount: nil,
+            priceLevel: nil,
+            types: [],
+            coordinateSystem: .wgs84
+        )
+        XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(exactIDMatch, for: placeIDDraft))
+
+        var addressedDraft = makeDraft("Din Tai Fung")
+        addressedDraft.address = "194 Xinyi Rd, Taipei"
+        XCTAssertFalse(GoogleTakeoutLocationResolver.isVerifiedMatch(makeMatch("Din Tai Fung"), for: addressedDraft))
+        XCTAssertTrue(GoogleTakeoutLocationResolver.isVerifiedMatch(exactIDMatch, for: addressedDraft))
+
+        // Ambiguous distant branches without address anchor must stay in review instead of guessing.
+        struct AmbiguousChainResolver: PlaceResolverServiceProtocol {
+            func searchPlace(query: String, near: CLLocationCoordinate2D?) async throws -> [PlaceProviderMatch] {
+                [
+                    PlaceProviderMatch(provider: .googlePlaces, id: "b1", name: "Blue Bottle Coffee", address: "Tokyo", latitude: 35.68, longitude: 139.76, rating: nil, reviewCount: nil, priceLevel: nil, types: [], coordinateSystem: .wgs84),
+                    PlaceProviderMatch(provider: .googlePlaces, id: "b2", name: "Blue Bottle Coffee", address: "San Francisco", latitude: 37.77, longitude: -122.41, rating: nil, reviewCount: nil, priceLevel: nil, types: [], coordinateSystem: .wgs84),
+                ]
+            }
+        }
+        let (ambiguousRes, ambiguousSummary) = await GoogleTakeoutLocationResolver.resolve(
+            drafts: [makeDraft("Blue Bottle Coffee")],
+            resolver: AmbiguousChainResolver(),
+            maxBatch: 5
+        )
+        XCTAssertEqual(ambiguousSummary.matched, 0)
+        XCTAssertEqual(ambiguousSummary.unresolved, 1)
+        XCTAssertNil(ambiguousRes.first?.latitude)
 
         // Seed I2: Bounded batching must NOT infinitely re-try failed items; pass 2 advances cleanly to remaining drafts.
         actor QueryRecorder {
@@ -748,10 +792,10 @@ final class SocialPlacePipelineTests: XCTestCase {
             XCTAssertEqual(error, .emptyImport)
         }
 
-        let hostileCSV = "Title,URL\n\"Zero\u{200B}Width Cafe\",\"https://www.google.com/maps/place/Zero/@0,0,17z\"\n"
+        let hostileCSV = "Title,URL\n\"Zero\u{200B}Width Cafe\",\"https://www.google.com/maps/place/Zero/@0,0,17z\"\n\"Viewport Camera Cafe\",\"https://www.google.com/maps/place/Viewport+Camera+Cafe/@25.04,121.53,10z\"\n"
         let hostileRes = try await parseTakeoutFixture(hostileCSV, fileExtension: "csv")
         XCTAssertEqual(hostileRes.readyDrafts.count, 0)
-        XCTAssertEqual(hostileRes.reviewDrafts.first?.name, "ZeroWidth Cafe")
+        XCTAssertEqual(hostileRes.reviewDrafts.map(\.name), ["ZeroWidth Cafe", "Viewport Camera Cafe"])
     }
 
     @MainActor

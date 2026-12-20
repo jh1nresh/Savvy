@@ -466,10 +466,8 @@ function extractCollectionTitle(html: string): string {
 }
 
 function extractReliableCoords(urlSegment: string): { lat: number; lng: number } | null {
-  // Prefer exact pin coordinates (!3d<lat>!4d<lng>) over viewport center (@<lat>,<lng>).
-  const match =
-    urlSegment.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/) ??
-    urlSegment.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:[,/]|$)/);
+  // Require exact entity pin coordinates (`!3d<lat>!4d<lng>`); never treat camera viewport `@lat,lng,zoom` as a place pin.
+  const match = urlSegment.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
   if (!match?.[1] || !match[2]) return null;
   const lat = Number(match[1]);
   const lng = Number(match[2]);

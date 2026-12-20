@@ -25,9 +25,9 @@ final class GoogleTakeoutImportService {
     static let maxInnerFileBytes = 15_000_000
     static let maxTotalExtractedBytes = 50_000_000
 
+    // Exact entity pin (`!3d!4d`) or explicit coordinate query (`?q=lat,lng`) only; never treat viewport `@lat,lng,zoom` as a place pin.
     private static let coordPatterns: [NSRegularExpression] = [
         #"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)"#,
-        #"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:[,/]|$)"#,
         #"[?&](?:q|query)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:&|$)"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
     private static let placeSlugRegex = try? NSRegularExpression(pattern: #"(?i)/maps/place/([^/?#]+)"#)
@@ -728,19 +728,27 @@ enum GoogleTakeoutLocationResolver {
             guard let candidates = try? await resolver.searchPlace(query: query, near: nil) else {
                 continue
             }
-            if let best = candidates.first(where: { isVerifiedMatch($0, for: draft) }) {
-                var promoted = draft
-                promoted.latitude = best.latitude
-                promoted.longitude = best.longitude
-                if promoted.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    promoted.address = best.address
-                }
-                if best.provider == .googlePlaces, !best.id.isEmpty {
-                    promoted.googlePlaceId = best.id
-                }
-                promoted.reviewState = .readyToSave
-                return promoted
+            let verified = candidates.filter { isVerifiedMatch($0, for: draft) }
+            guard let best = verified.first else { continue }
+            // When the export has no address/place_id anchor and multiple distant venues pass name agreement,
+            // leave the draft in review instead of guessing between branches.
+            if verified.count > 1,
+               draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               expectedGooglePlaceID(from: draft.sourceURL) == nil,
+               verified.dropFirst().contains(where: { approxDistanceMeters(best, $0) > 500 }) {
+                continue
             }
+            var promoted = draft
+            promoted.latitude = best.latitude
+            promoted.longitude = best.longitude
+            if promoted.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                promoted.address = best.address
+            }
+            if best.provider == .googlePlaces, !best.id.isEmpty {
+                promoted.googlePlaceId = best.id
+            }
+            promoted.reviewState = .readyToSave
+            return promoted
         }
         return nil
     }
@@ -781,37 +789,88 @@ enum GoogleTakeoutLocationResolver {
             return false
         }
 
+        // If the source URL already pins an explicit Google Place ID, require an exact ID match.
+        if let expectedPlaceID = expectedGooglePlaceID(from: draft.sourceURL) {
+            guard match.provider == .googlePlaces, match.id == expectedPlaceID else {
+                return false
+            }
+        }
+
+        // If the export includes an address, require concrete address agreement with the candidate.
+        let trimmedAddress = draft.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedAddress.isEmpty {
+            guard addressAgrees(exportAddress: trimmedAddress, candidateAddress: match.address) else {
+                return false
+            }
+        }
+
         let lhs = normalizedNameForMatch(draft.name)
         let rhs = normalizedNameForMatch(match.name)
         guard !lhs.isEmpty, !rhs.isEmpty else { return false }
         if lhs == rhs { return true }
 
-        let shorter = lhs.count <= rhs.count ? lhs : rhs
-        let shorterIsGeneric = genericVenueStopWords.contains(shorter)
-        let shorterCJKCount = shorter.unicodeScalars.filter { (0x4E00...0x9FFF).contains(Int($0.value)) }.count
-        if !shorterIsGeneric,
-           (shorter.count >= 4 || shorterCJKCount >= 2),
-           (lhs.contains(rhs) || rhs.contains(lhs)) {
-            return true
-        }
-
         let lhsTokens = distinctiveTokens(from: lhs)
         let rhsTokens = distinctiveTokens(from: rhs)
         if !lhsTokens.isEmpty, !rhsTokens.isEmpty {
-            let overlap = lhsTokens.intersection(rhsTokens).count
-            let denom = min(lhsTokens.count, rhsTokens.count)
-            if overlap >= 1, denom > 0, Double(overlap) / Double(denom) >= 0.5 {
+            // Require full distinctive-token subset agreement so sibling names like
+            // "Blue Bottle Coffee" vs "Blue Mountain Coffee" never false-positive on a single shared word.
+            if lhsTokens.isSubset(of: rhsTokens) || rhsTokens.isSubset(of: lhsTokens) {
                 return true
             }
         }
 
         let lhsCJK = distinctiveCJKScalars(from: lhs)
         let rhsCJK = distinctiveCJKScalars(from: rhs)
-        if lhsCJK.count >= 2, rhsCJK.count >= 2, lhsCJK.intersection(rhsCJK).count >= 2 {
+        if lhsCJK.count >= 2, rhsCJK.count >= 2,
+           (lhsCJK.isSubset(of: rhsCJK) || rhsCJK.isSubset(of: lhsCJK)) {
             return true
         }
 
         return false
+    }
+
+    private static func expectedGooglePlaceID(from rawURL: String?) -> String? {
+        guard let rawURL,
+              let components = URLComponents(string: rawURL),
+              let items = components.queryItems else {
+            return nil
+        }
+        if let direct = items.first(where: { $0.name.lowercased() == "query_place_id" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !direct.isEmpty {
+            return direct
+        }
+        if let query = items.first(where: { ["q", "query"].contains($0.name.lowercased()) })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+           query.lowercased().hasPrefix("place_id:") {
+            let id = String(query.dropFirst("place_id:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return id.isEmpty ? nil : id
+        }
+        return nil
+    }
+
+    private static func addressAgrees(exportAddress: String, candidateAddress: String) -> Bool {
+        let lhs = normalizedNameForMatch(exportAddress)
+        let rhs = normalizedNameForMatch(candidateAddress)
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        if lhs == rhs || lhs.contains(rhs) || rhs.contains(lhs) { return true }
+        let lhsTokens = Set(lhs.split(separator: " ").map(String.init).filter { $0.count >= 2 })
+        let rhsTokens = Set(rhs.split(separator: " ").map(String.init).filter { $0.count >= 2 })
+        if !lhsTokens.isEmpty, !rhsTokens.isEmpty {
+            let overlap = lhsTokens.intersection(rhsTokens).count
+            let denom = min(lhsTokens.count, rhsTokens.count)
+            if overlap >= 2 || (denom > 0 && Double(overlap) / Double(denom) >= 0.6) {
+                return true
+            }
+        }
+        let lhsCJK = Set(lhs.unicodeScalars.filter { (0x4E00...0x9FFF).contains(Int($0.value)) })
+        let rhsCJK = Set(rhs.unicodeScalars.filter { (0x4E00...0x9FFF).contains(Int($0.value)) })
+        return lhsCJK.count >= 2 && rhsCJK.count >= 2 && lhsCJK.intersection(rhsCJK).count >= 2
+    }
+
+    private static func approxDistanceMeters(_ a: PlaceProviderMatch, _ b: PlaceProviderMatch) -> Double {
+        let dLat = (a.latitude - b.latitude) * 111_000
+        let avgLatRad = ((a.latitude + b.latitude) * 0.5) * .pi / 180
+        let dLng = (a.longitude - b.longitude) * 111_000 * cos(avgLatRad)
+        return hypot(dLat, dLng)
     }
 
     private static func distinctiveTokens(from normalized: String) -> Set<String> {

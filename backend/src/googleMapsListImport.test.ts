@@ -275,7 +275,7 @@ test("Google Saved / Collections share links (/collections/s/list & /interests/s
   }
 
   // Case 2: entitylist returns 404 -> falls back to public Collection HTML (AF_initDataCallback + <a> links),
-  // prefers !3d!4d exact pin over @lat,lng viewport, skips Null Island, and never bleeds coords across adjacent URLs.
+  // requires !3d!4d exact pin coordinates (rejects viewport-only @lat,lng,zoom), skips Null Island, and never bleeds coords across adjacent URLs.
   const collectionUrl = `https://www.google.com/collections/s/list/${collectionId}/tok_abc12345`;
   const collectionHtml = `
     <html>
@@ -286,11 +286,12 @@ test("Google Saved / Collections share links (/collections/s/list & /interests/s
         <script>
           AF_initDataCallback({data: [
             "https:\\u002F\\u002Fwww.google.com\\u002Fmaps\\u002Fplace\\u002FNoCoord+Noodles\\u002Fdata\\u003D!4m2!3m1!1s0x1:0x1",
+            "https:\\u002F\\u002Fwww.google.com\\u002Fmaps\\u002Fplace\\u002FViewport+Only+Cafe\\u002F@25.0000,121.5000,10z",
             "https:\\u002F\\u002Fwww.google.com\\u002Fmaps\\u002Fplace\\u002F%E8%88%88%E6%B3%A2%E5%92%96%E5%95%A1\\u002F@25.0400,121.5200,17z\\u002Fdata\\u003D!3m1!1s0x3442a97:0x123!8m2!3d25.0439!4d121.5294",
-            "https:\\u002F\\u002Fwww.google.com\\u002Fmaps\\u002Fplace\\u002FNull+Island+Trap\\u002F@0,0,17z"
+            "https:\\u002F\\u002Fwww.google.com\\u002Fmaps\\u002Fplace\\u002FNull+Island+Trap\\u002Fdata\\u003D!8m2!3d0!4d0"
           ]});
         </script>
-        <a href="https://www.google.com.tw/maps/place/Din+Tai+Fung/@25.0339,121.5299,17z">Din Tai Fung</a>
+        <a href="https://www.google.com.tw/maps/place/Din+Tai+Fung/@25.0300,121.5200,17z/data=!8m2!3d25.0339!4d121.5299">Din Tai Fung</a>
       </body>
     </html>
   `;
@@ -351,14 +352,15 @@ test("Google Saved / Collections share links (/collections/s/list & /interests/s
 });
 
 test("Overlord grief seeds: \\x2f hex escapes, zero-width chars, evilmaps boundary, circular/login redirects, and 200-trial seeded HTML fuzz", async () => {
-  // Seed B1 & B2: \x2f/\x3d escapes, malformed %ZZ slug, evilmaps non-boundary, zero-width chars, astral emoji title
+  // Seed B1 & B2: \x2f/\x3d escapes, malformed %ZZ slug, evilmaps non-boundary, viewport-only rejection, zero-width chars, astral emoji title
   const hostileHtml = `
     <html><head><title>${"A".repeat(199)}🍜\u200B - Google Collections</title></head><body>
       <script>
         var x = [
           "https:\\x2f\\x2fwww.google.com\\x2fmaps\\x2fplace\\x2fRamen+Nagi\\u200B\\x2f@35.6938,139.7034,17z\\x2fdata\\x3d!3m1!1s0x60188c:0xabc!8m2!3d35.6940!4d139.7039",
-          "https://www.google.com/evilmaps/place/Fake+Boundary/@25.0,121.5,17z",
-          "https://www.google.com/maps/place/100%ZZ+Cafe/@25.03,121.55,17z"
+          "https://www.google.com/evilmaps/place/Fake+Boundary/data=!8m2!3d25.0!4d121.5",
+          "https://www.google.com/maps/place/Viewport+Camera+Only/@25.0,121.5,10z",
+          "https://www.google.com/maps/place/100%ZZ+Cafe/data=!8m2!3d25.03!4d121.55"
         ];
       </script>
     </body></html>
@@ -421,8 +423,9 @@ test("Overlord grief seeds: \\x2f hex escapes, zero-width chars, evilmaps bounda
   for (let trial = 0; trial < 200; trial += 1) {
     const sep = separators[trial % separators.length]!;
     const entries: string[] = [
-      `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}NullTrap${sep}@0,0,17z"`,
-      `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}OutOfRange${sep}@99.1,200.5,17z"`,
+      `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}NullTrap${sep}data=!8m2!3d0!4d0"`,
+      `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}ViewportTrap${sep}@25.03,121.55,10z"`,
+      `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}OutOfRange${sep}data=!8m2!3d99.1!4d200.5"`,
       `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}NoCoord${sep}data=!1s0x1:0x2"`,
     ];
     const validCount = 1 + Math.floor(nextRand() * 8);
@@ -430,7 +433,7 @@ test("Overlord grief seeds: \\x2f hex escapes, zero-width chars, evilmaps bounda
       const lat = (24 + nextRand() * 2).toFixed(4);
       const lng = (120 + nextRand() * 2).toFixed(4);
       entries.push(
-        `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}Spot+${trial}+${i}🍜${sep}@${lat},${lng},17z"`,
+        `"https:${sep}${sep}www.google.com${sep}maps${sep}place${sep}Spot+${trial}+${i}🍜${sep}@24.0,120.0,12z${sep}data=!8m2!3d${lat}!4d${lng}"`,
       );
     }
     const res = parseGoogleCollectionHtmlPayload(

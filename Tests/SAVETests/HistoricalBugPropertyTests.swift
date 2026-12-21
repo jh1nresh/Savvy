@@ -6433,6 +6433,30 @@ final class HistoricalBugPropertyTests: XCTestCase {
         Thread.isMainThread
     }
 
+    func testExpiredWorkCannotBeatALateTimeoutTask() async throws {
+        // A one-nanosecond budget expires before a task hop can deliver a
+        // result. The work must not win just because the timer was queued late.
+        enum ProbeError: Error { case late }
+        for detached in [false, true] {
+            for throwsError in [false, true] {
+                let work: @Sendable () async throws -> Int = {
+                    if throwsError { throw ProbeError.late }
+                    return 42
+                }
+                do {
+                    if detached {
+                        _ = try await SavvyAsyncTimeout.runDetached(nanoseconds: 1, operation: work)
+                    } else {
+                        _ = try await SavvyAsyncTimeout.run(nanoseconds: 1, operation: work)
+                    }
+                    XCTFail("Accepted an expired result (detached: \(detached))")
+                } catch SavvyAsyncTimeoutError.timedOut {
+                    // Both late values and late errors must resolve as a timeout.
+                }
+            }
+        }
+    }
+
     func testWave2AsyncTimeoutPhotoOCRCancelAndTimeoutNestingInvariants() async throws {
         // 1. SavvyAsyncTimeout fast return, passthrough (0ns), error propagation, uncooperative hang -> timedOut
         let fast = try await SavvyAsyncTimeout.run(nanoseconds: 500_000_000) { "ok" }

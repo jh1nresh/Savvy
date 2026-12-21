@@ -224,7 +224,7 @@ final class SaveClipJournalLockTests: XCTestCase {
         XCTAssertTrue(app.contains("requiresListConfirmation"))
         let generationReset = app[
             app.range(of: "private func handleAccountGenerationChange")!.lowerBound
-            ..< (app.range(of: "private func storeUnclaimedOnboardingClue")?.lowerBound ?? app.endIndex)
+            ..< (app.range(of: "private func processDeferredAccountURLIfVerified")!.lowerBound)
         ]
         XCTAssertTrue(generationReset.contains("incomingPlaceReceipt = nil"))
         XCTAssertTrue(generationReset.contains("requiresShareConfirmation = false"))

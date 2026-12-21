@@ -4504,7 +4504,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
     func testBuild220OnboardingSignInAndPaywallComponentProofs() async throws {
         // 1. Cutout Editorial Onboarding (warm ivory #F7F5F0 + real bundled venue photo stickers)
         try await recordComponent("onboarding-cutout-v2", fullBleed: true) {
-            OnboardingView(isReplay: false, showsProPreviewOption: false, onComplete: { _ in })
+            OnboardingView(isReplay: false, showsProPreviewOption: false, onComplete: {})
         }
 
         // 2. Cutout Editorial Sign-In (seamless warm ivory twin + anchored white card + expandable Email)

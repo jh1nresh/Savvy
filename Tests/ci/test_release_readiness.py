@@ -1,4 +1,5 @@
 import importlib.util
+from itertools import permutations
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import unittest
@@ -189,6 +190,26 @@ class LatestCIRunTests(unittest.TestCase):
         found = require_ci.latest_ci_run(REPO, SHA, "test-token", per_page=2)
         self.assertEqual(found["id"], same_time_older["id"])
         self.assertGreaterEqual(len(self.urls), 2)
+
+    def test_weekly_refresh_cannot_replace_the_latest_validation(self):
+        # ci.yml runs only the trending refresh on schedule, even on the same SHA.
+        scheduled = dict(ci_run(50763777342), event="schedule")
+        older = dict(ci_run(50746035795), event="push")
+        for event in ("push", "workflow_dispatch"):
+            for status, conclusion in (("completed", "failure"), ("in_progress", None),
+                                       ("completed", "success")):
+                latest = dict(ci_run(50749440784, status=status, conclusion=conclusion),
+                              event=event)
+                for rows in permutations((older, latest, scheduled)):
+                    with self.subTest(event=event, conclusion=conclusion,
+                                      order=[row["id"] for row in rows]):
+                        self.fake_api(lambda url: {"workflow_runs": rows})
+                        self.assertEqual(require_ci.latest_ci_run(REPO, SHA, "test-token"), latest)
+
+    def test_schedule_alone_is_not_validation_evidence(self):
+        scheduled = dict(ci_run(50763777342), event="schedule")
+        self.fake_api(lambda url: {"workflow_runs": [scheduled]})
+        self.assertIsNone(require_ci.latest_ci_run(REPO, SHA, "test-token"))
 
     def test_in_progress_run_is_returned(self):
         pending = ci_run(88, status="in_progress", conclusion=None)

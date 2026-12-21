@@ -1,11 +1,16 @@
 import SwiftUI
 import UIKit
 
-/// The walkthrough is local, even when the live import service is unavailable.
-enum OnboardingExample {
-    static let post = "https://www.instagram.com/p/De3-727lsyD"
-    static let address = "台北市大安區金山南路二段31巷17號"
-    static let venue = OnboardingExampleSpot.dongmen
+/// A hint for the first signed-in session only. Never persist a pre-login preference across accounts.
+private struct FirstSaveSourceKey: EnvironmentKey {
+    static let defaultValue: OnboardingSocialSource? = nil
+}
+
+extension EnvironmentValues {
+    var firstSaveSource: OnboardingSocialSource? {
+        get { self[FirstSaveSourceKey.self] }
+        set { self[FirstSaveSourceKey.self] = newValue }
+    }
 }
 
 /// Source selection: where the user discovers places most often.
@@ -23,7 +28,7 @@ enum OnboardingSocialSource: String, CaseIterable, Identifiable, Equatable, Send
         case .instagram: return "Instagram"
         case .threads: return "Threads"
         case .xiaohongshu: return language.localized(
-            english: "小紅書",
+            english: "Rednote",
             traditionalChinese: "小紅書",
             simplifiedChinese: "小红书",
             japanese: "小紅書",
@@ -104,100 +109,6 @@ enum OnboardingBacklogTier: String, CaseIterable, Identifiable, Equatable, Senda
 
 }
 
-/// Local sample IDs used by the interactive preview wall.
-struct OnboardingStarterSpot: Identifiable, Equatable, Sendable {
-    let id: String
-    let englishName: String
-    let chineseName: String
-    let simplifiedChineseName: String
-    let japaneseName: String
-    let koreanName: String
-    let bundledFileName: String?
-    let assetName: String?
-
-    func displayName(language: AppLanguage) -> String {
-        language.localized(
-            english: englishName,
-            traditionalChinese: chineseName,
-            simplifiedChinese: simplifiedChineseName,
-            japanese: japaneseName,
-            korean: koreanName
-        )
-    }
-
-    static let taipeiStarters: [OnboardingStarterSpot] = [
-        OnboardingStarterSpot(
-            id: "starter.raohe-pepper-bun",
-            englishName: "Raohe Market",
-            chineseName: "饒河夜市",
-            simplifiedChineseName: "饶河夜市",
-            japaneseName: "饒河夜市",
-            koreanName: "라오허 야시장",
-            bundledFileName: "raohe-pepper-bun.jpg",
-            assetName: nil
-        ),
-        OnboardingStarterSpot(
-            id: "starter.hidden-moon-cafe",
-            englishName: "Yongkang Beef Noodle",
-            chineseName: "永康牛肉麵",
-            simplifiedChineseName: "永康牛肉面",
-            japaneseName: "永康牛肉麺",
-            koreanName: "융캉 우육면",
-            bundledFileName: "yong-kang.jpg",
-            assetName: nil
-        ),
-        OnboardingStarterSpot(
-            id: "starter.fubon-art-museum",
-            englishName: "Din Tai Fung Xinyi",
-            chineseName: "鼎泰豐 信義店",
-            simplifiedChineseName: "鼎泰丰 信义店",
-            japaneseName: "鼎泰豊 信義店",
-            koreanName: "딘타이펑 신이점",
-            bundledFileName: "din-tai-fung-xinyi.jpg",
-            assetName: nil
-        ),
-    ]
-
-    static let defaultSelectedIDs: [String] = ["starter.hidden-moon-cafe"]
-
-    static func toggle(_ spotID: String, in selectedIDs: [String]) -> [String] {
-        if let index = selectedIDs.firstIndex(of: spotID) {
-            var updated = selectedIDs
-            updated.remove(at: index)
-            return updated
-        }
-        return selectedIDs + [spotID]
-    }
-
-    static func counterLabel(savedCount: Int, totalCount: Int, language: AppLanguage) -> String {
-        guard savedCount > 0 else {
-            return language.localized(
-                english: "Tap spots to save",
-                traditionalChinese: "點擊照片直接收藏",
-                simplifiedChinese: "点击照片直接收藏",
-                japanese: "タップして保存",
-                korean: "장소를 탭해 저장"
-            )
-        }
-        if savedCount >= totalCount {
-            return language.localized(
-                english: "\(savedCount) saved",
-                traditionalChinese: "已收藏 \(savedCount) 間",
-                simplifiedChinese: "已收藏 \(savedCount) 家",
-                japanese: "\(savedCount) 件保存済み",
-                korean: "\(savedCount)곳 저장됨"
-            )
-        }
-        return language.localized(
-            english: "\(savedCount)/\(totalCount) saved",
-            traditionalChinese: "已收藏 \(savedCount)/\(totalCount)",
-            simplifiedChinese: "已收藏 \(savedCount)/\(totalCount)",
-            japanese: "\(savedCount)/\(totalCount) 件保存済み",
-            korean: "\(savedCount)/\(totalCount) 저장됨"
-        )
-    }
-}
-
 struct OnboardingView: View {
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -206,13 +117,6 @@ struct OnboardingView: View {
 
     @State private var step: OnboardingStep
     @State private var sources: [OnboardingSocialSource] = []
-    @State private var revealed = false
-    @State private var pinLanded = false
-    @State private var previewSource: OnboardingSocialSource?
-    private var activeSource: OnboardingSocialSource { previewSource ?? sources.first ?? .instagram }
-    @State private var wallState: OnboardingCollectionWallState
-    @State private var isDraggingWall = false
-    @State private var recentlyStamped = false
     @State private var companionPulse = 0
     @AppStorage("savvy.hasSeenOnboardingPaywall") private var hasSeenOnboardingPaywall = false
     @State private var showsLanguage = false
@@ -221,6 +125,7 @@ struct OnboardingView: View {
     private let isReplay: Bool
     private let showsProPreviewOption: Bool
     private let onRequestPaywall: (() -> Void)?
+    private let onSelectSource: (OnboardingSocialSource?) -> Void
     private let onComplete: () -> Void
 
     private var language: AppLanguage { languageSettings.language }
@@ -229,25 +134,20 @@ struct OnboardingView: View {
         isReplay: Bool = false,
         showsProPreviewOption: Bool = false,
         onRequestPaywall: (() -> Void)? = nil,
+        onSelectSource: @escaping (OnboardingSocialSource?) -> Void = { _ in },
         onComplete: @escaping () -> Void
     ) {
         self.isReplay = isReplay
         self.showsProPreviewOption = showsProPreviewOption
         self.onRequestPaywall = onRequestPaywall
+        self.onSelectSource = onSelectSource
         self.onComplete = onComplete
 #if DEBUG
         let initialStep = Self.resolvedInitialStep(arguments: ProcessInfo.processInfo.arguments)
 #else
         let initialStep: OnboardingStep = .clue
 #endif
-        let reduceMotionEnabled = UIAccessibility.isReduceMotionEnabled
         _step = State(initialValue: initialStep)
-        _wallState = State(
-            initialValue: OnboardingCollectionWallState(
-                step: initialStep,
-                reduceMotion: reduceMotionEnabled, selectedStarterIDs: []
-            )
-        )
     }
 
     /// Legacy compatibility helper retained for unit-test coverage; `OnboardingView` no longer
@@ -267,17 +167,6 @@ struct OnboardingView: View {
             return false
         }
         return true
-    }
-
-    private var companionSnapshot: OnboardingCompanionSnapshot {
-        OnboardingCompanionPresenter.resolve(
-            step: step,
-            isDraggingWall: isDraggingWall,
-            recentlyStamped: recentlyStamped,
-            stampedCount: wallState.stampedCount(),
-            language: language,
-            reduceMotion: reduceMotion
-        )
     }
 
     var body: some View {
@@ -330,7 +219,6 @@ struct OnboardingView: View {
             if let previous = step.previous {
                 Button {
                     SaveHaptics.select()
-                    recentlyStamped = false
                     move(to: previous)
                 } label: {
                     Image(systemName: "chevron.left")
@@ -417,7 +305,8 @@ struct OnboardingView: View {
     }
 
     private var stepPillIndicator: some View {
-        HStack(spacing: 5) {
+        let count = OnboardingStep.allCases.count
+        return HStack(spacing: 5) {
             ForEach(OnboardingStep.allCases, id: \.self) { item in
                 Capsule()
                     .fill(
@@ -439,11 +328,11 @@ struct OnboardingView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             text(
-                "Step \(step.stepNumber) of 4",
-                "第 \(step.stepNumber) 步，共 4 步",
-                "第 \(step.stepNumber) 步，共 4 步",
-                "ステップ \(step.stepNumber) / 4",
-                "4단계 중 \(step.stepNumber)단계"
+                "Step \(step.stepNumber) of \(count)",
+                "第 \(step.stepNumber) 步，共 \(count) 步",
+                "第 \(step.stepNumber) 步，共 \(count) 步",
+                "ステップ \(step.stepNumber) / \(count)",
+                "\(count)단계 중 \(step.stepNumber)단계"
             )
         )
     }
@@ -451,13 +340,15 @@ struct OnboardingView: View {
     // MARK: - Living Savvy Companion Presence (Build 253)
 
     private var companionPresenceBar: some View {
-        let snapshot = companionSnapshot
+        let caption = step == .demo
+            ? language.localized(english: "Example only. You choose what to save.", traditionalChinese: "這是示範。要不要收藏，由你決定。", simplifiedChinese: "这是演示。是否收藏，由你决定。", japanese: "これはデモです。保存するかは自分で選べます。", korean: "예시예요. 저장할 장소는 직접 선택하세요.")
+            : language.localized(english: "See how a post becomes a pin.", traditionalChinese: "一起看看怎麼收藏一個地方。", simplifiedChinese: "一起看看怎么收藏一个地方。", japanese: "投稿が地図のピンに変わる様子を見てみましょう。", korean: "게시물이 지도 핀으로 바뀌는 과정을 보세요.")
         return HStack(spacing: 10) {
             SavvyMiniCompanionEyes(
                 size: 34,
-                mood: snapshot.mood,
+                mood: step == .demo ? .happy : .listening,
                 typingPulse: companionPulse,
-                faceOverride: snapshot.faceOverride,
+                faceOverride: step == .demo ? .happy : .calm,
                 interactive: true,
                 showsRadarOverlay: false
             )
@@ -483,11 +374,11 @@ struct OnboardingView: View {
                     .font(.system(.caption2, design: .rounded, weight: .bold))
                     .foregroundStyle(OnboardingV9Palette.muted)
 
-                Text(snapshot.caption)
+                Text(caption)
                     .font(.system(.footnote, design: .rounded, weight: .semibold))
                     .foregroundStyle(OnboardingV9Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: snapshot.caption)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: caption)
             }
 
             Spacer(minLength: 0)
@@ -507,10 +398,7 @@ struct OnboardingView: View {
                     .font(.system(.largeTitle, design: .default, weight: .bold))
                     .tracking(-0.7)
                     .accessibilityAddTraits(.isHeader)
-                Text(step == .sources && !sources.isEmpty
-                         ? text("Choose one or more.", "可以複選，下一步看各平台的示範。", "可以多选，下一步看各平台的示范。",
-                                "複数選択できます。", "여러 개를 선택할 수 있어요.")
-                         : step.subtitle(language: language))
+                Text(step.subtitle(language: language))
                     .font(.body)
                     .foregroundStyle(OnboardingV9Palette.muted)
             }
@@ -520,23 +408,10 @@ struct OnboardingView: View {
             switch step {
             case .clue:
                 EmptyView()
+            case .demo:
+                OnboardingPostDemo(language: language)
             case .sources:
                 sourceChoices
-            case .candidate:
-                examplePost
-            case .mapStamp:
-                previewMap
-                OnboardingInkCollectionWall(
-                    step: step, wallState: $wallState,
-                    onDragStateChanged: { dragging in
-                        isDraggingWall = dragging
-                        if dragging { recentlyStamped = false }
-                    },
-                    onTileToggled: { _, stamped in
-                        recentlyStamped = stamped
-                        companionPulse += 1
-                    }
-                )
             }
             if step != .sources { companionPresenceBar }
         }
@@ -544,17 +419,17 @@ struct OnboardingView: View {
     }
 
     private var scatteredPlaces: some View {
-        let spots = OnboardingExampleSpot.curatedCatalog
+        let spots = OnboardingPostDemo.photos
         return Color.clear
             .frame(height: 272)
             .overlay {
                 GeometryReader { geometry in
                     let spread = max(0, min(79, (geometry.size.width - 220) / 2))
                     ZStack {
-                        ForEach([1, 3, 0], id: \.self) { index in
+                        ForEach([1, 2, 0], id: \.self) { index in
                             let side: CGFloat = index == 0 ? 0 : (index == 1 ? -1 : 1)
                             VStack(spacing: 10) {
-                                OnboardingVerifiedSpotImage(source: spots[index].photoSource)
+                                OnboardingVerifiedSpotImage(source: spots[index])
                                     .frame(width: 148, height: 175)
                                     .clipShape(RoundedRectangle(cornerRadius: 13))
                                 HStack {
@@ -591,9 +466,16 @@ struct OnboardingView: View {
                 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: source.symbol).frame(width: 30)
-                        Text(source.chipLabel(language: language))
-                            .font(.headline)
-                            .multilineTextAlignment(.leading)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(source.chipLabel(language: language))
+                                .font(.headline)
+                            if selected {
+                                Text(source.instruction(language: language))
+                                    .font(.footnote.weight(.medium))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
                         Spacer()
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     }
@@ -612,119 +494,8 @@ struct OnboardingView: View {
         }
     }
 
-    private var example: OnboardingExampleSpot { OnboardingExample.venue }
-
-    private var examplePost: some View {
-        VStack(spacing: 14) {
-            if sources.count > 1 {
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(sources, id: \.self) { source in
-                            Button(source.chipLabel(language: language)) {
-                                if activeSource != source { revealed = false }
-                                previewSource = source
-                            }
-                                .buttonStyle(.bordered)
-                                .buttonBorderShape(.capsule)
-                                .tint(source == activeSource ? OnboardingV9Palette.ink : OnboardingV9Palette.muted)
-                                .accessibilityAddTraits(source == activeSource ? .isSelected : [])
-                                .accessibilityIdentifier("onboarding.preview.\(source.rawValue)")
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                Label(activeSource.instruction(language: language), systemImage: activeSource.symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("onboarding.shareCue")
-                Color.clear.frame(height: 184)
-                    .overlay { OnboardingVerifiedSpotImage(source: example.photoSource) }
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .overlay(alignment: .topLeading) {
-                        Text(OnboardingExampleSpot.exampleBadge(language: language))
-                            .font(.caption.bold()).foregroundStyle(.white)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(.black.opacity(0.75), in: Capsule()).padding(10)
-                    }
-                if !revealed {
-                    HStack(spacing: 9) {
-                        SavvyBrandMark(size: 30, framed: false)
-                        Text(text("Savvy · Dongmen food guide", "Savvy 捷運地圖・東門站", "Savvy 地铁地图・东门站",
-                                  "Savvy グルメマップ・東門駅", "Savvy 맛집 지도 · 동먼역"))
-                            .font(.headline)
-                            .accessibilityIdentifier("onboarding.example.post")
-                    }
-                } else {
-                    exampleResult
-                        .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(OnboardingV9Palette.surface, in: RoundedRectangle(cornerRadius: 24))
-        }
-    }
-
-    private var exampleResult: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "mappin.and.ellipse").font(.title2)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(example.displayName(language: language))
-                    .font(.title3.bold())
-                    .accessibilityIdentifier("onboarding.example.name")
-                Text(text("17, Ln 31, Sec 2, Jinshan S. Rd., Taipei", OnboardingExample.address,
-                          "台北市大安区金山南路二段31巷17号", "台北市大安区金山南路二段31巷17号",
-                          "타이베이 다안구 진산남로 2단 31항 17호"))
-                    .font(.subheadline)
-                    .foregroundStyle(OnboardingV9Palette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var previewMap: some View {
-        OnboardingStreetSketch()
-            .frame(height: 148)
-            .clipShape(RoundedRectangle(cornerRadius: 22))
-            .overlay {
-                VStack(spacing: 5) {
-                    Label(example.displayName(language: language), systemImage: "bookmark.fill")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .foregroundStyle(OnboardingV9Palette.actionInk)
-                        .background(OnboardingV9Palette.action, in: Capsule())
-                    Image(systemName: "mappin.circle.fill")
-                        .font(.system(size: 32))
-                        .background(OnboardingV9Palette.canvas, in: Circle())
-                }
-                .shadow(color: .black.opacity(0.18), radius: 5, y: 3)
-                .offset(y: reduceMotion || pinLanded ? -10 : -70)
-                .onAppear {
-                    withAnimation(reduceMotion ? nil : SaveTheme.Motion.stampSpring) { pinLanded = true }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("onboarding.example.pin")
-            }
-            .overlay(alignment: .bottomLeading) {
-                if !dynamicType.isAccessibilitySize {
-                    Label(text("Dongmen · 4 min walk", "東門站・步行約 4 分鐘", "东门站・步行约 4 分钟",
-                               "東門駅・徒歩約4分", "동먼역 · 도보 약 4분"), systemImage: "tram.fill")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(OnboardingV9Palette.canvas, in: Capsule())
-                        .padding(9)
-                }
-            }
-    }
-
-
     private var primaryButtonTitle: String {
-        if step == .candidate && !revealed {
-            return text("Find the place in this example", "找出範例中的店", "找出示例中的店", "サンプルのお店を探す", "예시에서 가게 찾기")
-        }
-        return step.primaryTitle(language: language, isReplay: isReplay)
+        step.primaryTitle(language: language, isReplay: isReplay)
     }
 
     private var actions: some View {
@@ -776,7 +547,7 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var secondaryActions: some View {
-        if isReplay || step != .mapStamp {
+        if step != .sources {
             Button(skipActionTitle) {
                 SaveHaptics.tap()
                 finishOnboarding()
@@ -878,21 +649,10 @@ struct OnboardingView: View {
     }
 
     private func advance() {
-        if step == .candidate && !revealed {
-            SaveHaptics.select()
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { revealed = true }
-            return
-        }
         switch Self.primaryActionOutcome(for: step, isReplay: isReplay) {
         case .advance(let next):
-            recentlyStamped = false
             companionPulse += 1
-            if next == .mapStamp { SaveHaptics.stamp() }
-            else { SaveHaptics.tap() }
-            if next == .candidate {
-                previewSource = nil
-                revealed = false
-            }
+            SaveHaptics.tap()
             move(to: next)
         case .completeFirstRun:
             SaveHaptics.stamp()
@@ -915,6 +675,7 @@ struct OnboardingView: View {
     }
 
     private func finishOnboarding() {
+        if !isReplay { onSelectSource(sources.first) }
         Self.persistCompletionState(isReplay: isReplay, selectedSource: sources.first)
         if Self.shouldPresentPostOnboardingPaywall(
             isReplay: isReplay,
@@ -938,23 +699,15 @@ struct OnboardingView: View {
             return .clue
         }
         switch raw.dropFirst("--qa-onboarding-step=".count) {
-        case "2": return .sources
-        case "3": return .candidate
-        case "4": return .mapStamp
+        case "2": return .demo
+        case "3": return .sources
         default: return .clue
         }
     }
 
     private func move(to next: OnboardingStep) {
-        let animation: Animation? = reduceMotion
-            ? nil
-            : (next == .mapStamp
-                ? SaveTheme.Motion.stampSpring
-                : .spring(response: 0.36, dampingFraction: 0.80))
-        withAnimation(animation) {
-            if next != .mapStamp { pinLanded = false }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.80)) {
             step = next
-            wallState.sync(step: next, reduceMotion: reduceMotion)
         }
     }
 
@@ -1006,7 +759,7 @@ struct OnboardingView: View {
         isReplay: Bool,
         hasPaywallHandler: Bool
     ) -> Bool {
-        step == .mapStamp && showsProPreviewOption && !isReplay && hasPaywallHandler
+        step == .sources && showsProPreviewOption && !isReplay && hasPaywallHandler
     }
 
     static func shouldPresentPostOnboardingPaywall(
@@ -1019,7 +772,7 @@ struct OnboardingView: View {
 }
 
 enum OnboardingStep: Int, CaseIterable, Equatable, Sendable {
-    case clue, sources, candidate, mapStamp
+    case clue, demo, sources
 
     var stepNumber: Int { rawValue + 1 }
     var stepCounterText: String { String(format: "%02d / %02d", stepNumber, Self.allCases.count) }
@@ -1029,64 +782,28 @@ enum OnboardingStep: Int, CaseIterable, Equatable, Sendable {
     func title(language: AppLanguage) -> String {
         switch self {
         case .clue: return language.localized(english: "Saved it somewhere.\nBut where?", traditionalChinese: "收藏了好多店，\n想去時卻找不到？", simplifiedChinese: "收藏了好多店，\n想去时却找不到？", japanese: "保存したあのお店、\nどこだっけ？", korean: "저장한 그 가게,\n어디 있었지?")
+        case .demo: return language.localized(english: "From a post to a pin", traditionalChinese: "把貼文變成地圖收藏", simplifiedChinese: "把帖子变成地图收藏", japanese: "投稿から地図のピンへ", korean: "게시물에서 지도 핀으로")
         case .sources: return language.localized(english: "Where do you save places?", traditionalChinese: "你平常把想去的地方\n存在哪裡？", simplifiedChinese: "你平常把想去的地方\n存在哪里？", japanese: "行きたい場所はどこに保存していますか？", korean: "가고 싶은 곳을 어디에 저장하세요?")
-        case .candidate: return language.localized(english: "From a post to a pin", traditionalChinese: "把想去的店放上地圖", simplifiedChinese: "把想去的店放上地图", japanese: "投稿から地図へ", korean: "게시물에서 지도로")
-        case .mapStamp: return language.localized(english: "Your next stop,\nat a glance.", traditionalChinese: "下次出門，\n打開地圖就知道去哪。", simplifiedChinese: "下次出门，\n打开地图就知道去哪。", japanese: "次のお出かけは、\n地図を開くだけ。", korean: "다음에 갈 곳을\n지도에서 한눈에.")
         }
     }
 
     func subtitle(language: AppLanguage) -> String {
         switch self {
         case .clue: return language.localized(english: "Bring your posts and screenshots together on one map.", traditionalChinese: "把貼文和截圖，整理成一張地圖。", simplifiedChinese: "把帖子和截图整理成一张地图。", japanese: "投稿もスクショも、Savvy でひとつの地図に。", korean: "게시물과 스크린샷을 Savvy 지도 한 장에 모아 보세요.")
-        case .sources: return language.localized(english: "Pick any that apply, or continue with an Instagram example.", traditionalChinese: "可以複選。直接繼續會用 Instagram 示範。", simplifiedChinese: "可以多选。直接继续会用 Instagram 示范。", japanese: "複数選択できます。未選択なら Instagram の例で進みます。", korean: "여러 개를 선택하거나 Instagram 예시로 계속하세요.")
-        case .candidate: return language.localized(english: "Savvy looks for a name and address. You decide what to save.", traditionalChinese: "Savvy 找出店名和地址，由你確認。", simplifiedChinese: "Savvy 找出店名和地址，由你确认。", japanese: "Savvy が店名と住所を探します。保存する前に確認しましょう。", korean: "Savvy가 찾은 가게 이름과 주소를 확인하고 저장하세요.")
-        case .mapStamp: return language.localized(english: "Tap a photo to try a visit stamp on this sample map.", traditionalChinese: "試著點一下示範照片，蓋上「去過」印章。", simplifiedChinese: "试着点一下示范照片，盖上「去过」印章。", japanese: "サンプル写真をタップして訪問スタンプを体験。", korean: "예시 사진을 눌러 방문 스탬프를 찍어 보세요.")
+        case .demo: return language.localized(english: "Share a post with Savvy. Check the place before you save it.", traditionalChinese: "分享貼文給 Savvy，確認地點後就能收藏。", simplifiedChinese: "分享帖子给 Savvy，确认地点后就能收藏。", japanese: "投稿を Savvy にシェア。場所を確認して保存できます。", korean: "Savvy로 게시물을 공유하고 장소를 확인한 뒤 저장하세요.")
+        case .sources: return language.localized(english: "Choose any to see how to share, or continue without selecting.", traditionalChinese: "可複選，也可以直接繼續。", simplifiedChinese: "可多选，也可以直接继续。", japanese: "複数選択して共有方法を確認できます。未選択でも進めます。", korean: "여러 개를 선택해 공유 방법을 보거나 선택 없이 계속하세요.")
         }
     }
 
     func primaryTitle(language: AppLanguage, isReplay: Bool = false) -> String {
-        if isReplay && self == .mapStamp {
+        if isReplay && self == .sources {
             return language.localized(english: "Back to Passport", traditionalChinese: "返回護照", simplifiedChinese: "返回护照", japanese: "パスポートに戻る", korean: "여권으로 돌아가기")
         }
         switch self {
         case .clue: return language.localized(english: "Organize my saves", traditionalChinese: "開始整理我的收藏", simplifiedChinese: "开始整理我的收藏", japanese: "保存した場所を整理する", korean: "저장한 장소 정리하기")
-        case .sources: return language.localized(english: "Show me an example", traditionalChinese: "看看範例", simplifiedChinese: "查看示例", japanese: "サンプルを見る", korean: "예시 보기")
-        case .candidate: return language.localized(english: "Add to sample map", traditionalChinese: "加入示範地圖", simplifiedChinese: "加入示范地图", japanese: "サンプル地図に追加", korean: "예시 지도에 추가")
-        case .mapStamp: return language.localized(english: "Sign in to start my map", traditionalChinese: "登入並建立我的地圖", simplifiedChinese: "登录并创建我的地图", japanese: "ログインして地図を作成", korean: "로그인하고 내 지도 만들기")
+        case .demo: return language.localized(english: "Continue", traditionalChinese: "繼續", simplifiedChinese: "继续", japanese: "次へ", korean: "계속")
+        case .sources: return language.localized(english: "Sign in to start my map", traditionalChinese: "登入並建立我的地圖", simplifiedChinese: "登录并创建我的地图", japanese: "ログインして地図を作成", korean: "로그인하고 내 지도 만들기")
         }
-    }
-}
-
-/// Offline illustration only. No location permission or network tiles during the demo.
-private struct OnboardingStreetSketch: View {
-    var body: some View {
-        Canvas { context, size in
-            let w = size.width, h = size.height
-            for i in -1...8 {
-                let x = CGFloat(i) * w / 7
-                var street = Path()
-                street.move(to: CGPoint(x: x, y: -4))
-                street.addLine(to: CGPoint(x: x + 31, y: h + 4))
-                context.stroke(street, with: .color(OnboardingV9Palette.canvas), lineWidth: i == 1 ? 14 : 5)
-            }
-            for i in 0...4 {
-                let y = CGFloat(i) * h / 3
-                var street = Path()
-                street.move(to: CGPoint(x: 0, y: y + 24))
-                street.addLine(to: CGPoint(x: w, y: y - 36))
-                context.stroke(street, with: .color(OnboardingV9Palette.canvas), lineWidth: i == 1 ? 12 : 5)
-            }
-            var walk = Path()
-            walk.move(to: CGPoint(x: w * 0.18, y: h - 34))
-            walk.addLine(to: CGPoint(x: w * 0.16, y: h * 0.64))
-            walk.addLine(to: CGPoint(x: w * 0.32, y: h * 0.57))
-            walk.addLine(to: CGPoint(x: w * 0.34, y: h * 0.68))
-            walk.addLine(to: CGPoint(x: w * 0.5, y: h * 0.6))
-            context.stroke(walk, with: .color(OnboardingV9Palette.ink.opacity(0.7)),
-                           style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [1, 6]))
-        }
-        .background(OnboardingV9Palette.ink.opacity(0.10))
-        .accessibilityHidden(true)
     }
 }
 

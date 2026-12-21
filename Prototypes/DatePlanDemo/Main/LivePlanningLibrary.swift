@@ -2670,6 +2670,7 @@ enum LiveCityTripShareBuilder {
 /// Crisp Edits monochrome 0-place onboarding empty state with link-paste and starter-pack CTAs.
 @MainActor
 struct LiveStarterEmptyStateCard: View {
+    @Environment(\.firstSaveSource) private var firstSaveSource
     let title: String
     let subtitle: String
     let onCapture: () -> Void
@@ -2711,6 +2712,13 @@ struct LiveStarterEmptyStateCard: View {
                     .font(.title3.weight(.bold))
                     .foregroundStyle(EditsPalette.ink)
                     .multilineTextAlignment(.center)
+                if onCapturePhoto != nil, let firstSaveSource {
+                    Label(firstSaveSource.instruction(language: language.language), systemImage: firstSaveSource.symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("live.empty.sourceGuide")
+                }
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(EditsPalette.muted)
@@ -2720,7 +2728,7 @@ struct LiveStarterEmptyStateCard: View {
             }
 
             VStack(spacing: 10) {
-                if onCapturePhoto != nil { pasteLinkButton }
+                if onCapturePhoto != nil && firstSaveSource != .screenshots { pasteLinkButton }
 
                 if let onCapturePhoto {
                     Button(action: onCapturePhoto) {
@@ -2728,11 +2736,12 @@ struct LiveStarterEmptyStateCard: View {
                               systemImage: "photo.on.rectangle")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 48)
-                            .foregroundStyle(EditsPalette.ink)
-                            .background(EditsPalette.activePill, in: Capsule())
+                            .foregroundStyle(firstSaveSource == .screenshots ? Color.white : EditsPalette.ink)
+                            .background(firstSaveSource == .screenshots ? EditsPalette.ink : EditsPalette.activePill, in: Capsule())
                     }
                     .savvyPressFeedback()
                     .accessibilityIdentifier("live.empty.photo")
+                    if firstSaveSource == .screenshots { pasteLinkButton }
                 }
 
                 if let onImportStarterPack {
@@ -2751,6 +2760,8 @@ struct LiveStarterEmptyStateCard: View {
                             }
                             Text(isImportingStarterPack
                                  ? copy("Adding starter spots…", "正在加入精選地點…", "正在添加精选地点…", "おすすめスポットを追加中…", "추천 장소 추가 중…")
+                                 : onCapturePhoto != nil
+                                 ? copy("Explore my city", "探索我的城市", "探索我的城市", "自分の街を探索", "내 도시 탐색")
                                  : copy("Get a starter bundle near you", "領取所在城市精選新手包", "领取所在城市精选新手包", "現在地のスターターパックを受け取る", "내 도시 스타터 팩 받기"))
                                 .font(.subheadline.weight(.semibold))
                         }
@@ -2787,8 +2798,8 @@ struct LiveStarterEmptyStateCard: View {
             .minimumScaleFactor(0.82)
             .frame(maxWidth: .infinity, minHeight: 48)
             .padding(.horizontal, 16)
-            .foregroundStyle(onCapturePhoto == nil ? EditsPalette.ink : Color.white)
-            .background(onCapturePhoto == nil ? EditsPalette.canvas : EditsPalette.ink, in: Capsule())
+            .foregroundStyle(onCapturePhoto == nil || firstSaveSource == .screenshots ? EditsPalette.ink : Color.white)
+            .background(onCapturePhoto == nil || firstSaveSource == .screenshots ? EditsPalette.canvas : EditsPalette.ink, in: Capsule())
             .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 1))
         }
         .savvyPressFeedback()

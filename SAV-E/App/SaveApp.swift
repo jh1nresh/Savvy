@@ -684,6 +684,7 @@ struct SaveApp: App {
     @AppStorage("savvy.hasCompletedOneLineWelcome") private var hasCompletedOneLineWelcome = false
     @AppStorage("savvy.hasSeenOnboardingPaywall") private var hasSeenOnboardingPaywall = false
     @AppStorage("savvy.pendingPostOnboardingPaywall") private var pendingPostOnboardingPaywall = false
+    @State private var firstSaveSource: OnboardingSocialSource?
     @State private var postOnboardingPaywallReadyToPresent = false
     @State private var pendingPostOnboardingSavedCounts: (saved: Int, previous: Int)?
     @State private var isEvaluatingPostOnboardingPaywall = false
@@ -933,6 +934,11 @@ struct SaveApp: App {
         standardRootContent
             .environment(\.savvyOpeningStart, previewOpeningStartedAt)
             .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.didConfirmPlace)) { notification in
+                if let payload = SaveFirstPlaceSavedNotification.payload(from: notification),
+                   payload.ownerSubject == authService.currentUserId,
+                   payload.sessionGeneration == authService.sessionGeneration {
+                    firstSaveSource = nil
+                }
                 handleConfirmedPlaceSave(notification)
             }
             .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.chromeDidClear)) { _ in
@@ -966,12 +972,16 @@ struct SaveApp: App {
                 onVerificationChanged: updateVerifiedAccount
             )
             .environmentObject(authService)
+            .environment(\.firstSaveSource, firstSaveSource)
+            .onDisappear { firstSaveSource = nil }
+            .onChange(of: authService.currentUserId) { _, _ in firstSaveSource = nil }
             .onAppear(perform: syncAuthenticatedFunnelAndOnboardingPaywall)
         } else if shouldShowOnboarding {
             OnboardingView(
                 isReplay: false,
                 showsProPreviewOption: false,
                 onRequestPaywall: {},
+                onSelectSource: { firstSaveSource = $0 },
                 onComplete: {
                     withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.28)) {
                         hasCompletedOnboarding = true

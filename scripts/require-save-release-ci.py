@@ -112,6 +112,10 @@ def run_recency_key(run: dict) -> tuple:
 
 
 def is_ci_run_for_commit(run: dict, commit: str) -> bool:
+    # ci.yml's scheduled job only refreshes trending data. All validation
+    # jobs are skipped, so it cannot supersede a validation on this SHA.
+    if run.get("event") == "schedule":
+        return False
     if str(run.get("head_sha") or "") != commit:
         return False
     path = run.get("path")
@@ -133,7 +137,7 @@ def describe_ci_run(run: dict | None) -> str:
 def latest_ci_run(
     repository: str, commit: str, token: str, *, per_page: int = 100
 ) -> dict | None:
-    """Return the newest CI workflow run for commit, or None if none exist.
+    """Return the newest non-scheduled CI workflow run for commit, or None if none exist.
 
     Queries the CI workflow runs API directly so other workflows (for
     example Auto-rerun flaky) cannot crowd the first page of the generic

@@ -1260,7 +1260,7 @@ struct ShareAnalysisClient: Sendable {
     }
 }
 
-private final class ShareAnalysisNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private nonisolated final class ShareAnalysisNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,

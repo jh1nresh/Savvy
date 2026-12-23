@@ -119,7 +119,7 @@ private enum SharePlanVisitIntent: String, CaseIterable {
     }
 }
 
-private final class ShareScreenshotNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private nonisolated final class ShareScreenshotNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

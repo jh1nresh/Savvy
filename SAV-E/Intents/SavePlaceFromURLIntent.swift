@@ -141,7 +141,7 @@ nonisolated struct ScreenshotPromptPlan: Codable, Equatable, Sendable {
     var model: String?
 }
 
-private final class ScreenshotCaptureNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private nonisolated final class ScreenshotCaptureNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

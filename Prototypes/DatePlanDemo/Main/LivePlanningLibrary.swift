@@ -6667,7 +6667,7 @@ enum LiveSavedCaptureClipboard {
     /// Non-prompting clipboard URL pattern probe via `UIPasteboard.general.detectPatterns`.
     /// NEVER reads `.string` on menu expand or foreground.
     static func detectProbableWebURL(
-        detect: (@escaping (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
+        detect: (@escaping @Sendable (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
             UIPasteboard.general.detectPatterns(for: [.probableWebURL], completionHandler: completion)
         }
     ) async -> Bool {

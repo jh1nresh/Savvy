@@ -474,6 +474,11 @@ final class ScreenshotPlaceExtractionTests: XCTestCase {
         XCTAssertEqual(places.map(\.address), [lines[1], lines[3]])
         XCTAssertEqual(analyze(["走訪「南機場夜市」和「九份老街」"]).map(\.candidateName), ["南機場夜市", "九份老街"])
         XCTAssertEqual(analyze(["• 目前踩點：平溪十分老街", "台北牛肉麵"]).map(\.candidateName), ["平溪十分老街"])
+        for prefix in ["2、", "#2 ", "2. ", "② "] {
+            let places = analyze(["詹記麻辣火鍋 敦南店", "\(prefix)詹記麻辣火鍋 新莊店"])
+            XCTAssertEqual(places.map(\.candidateName), ["詹記麻辣火鍋 敦南店", "詹記麻辣火鍋 新莊店"])
+        }
+        XCTAssertEqual(analyze(["1、南機場夜市", "2、饒河街觀光夜市"]).map(\.candidateName), ["南機場夜市", "饒河街觀光夜市"])
     }
 
     func testOneBrandMayRepeatButDistinctBranchesMustNotMerge() {
@@ -496,6 +501,7 @@ final class ScreenshotPlaceExtractionTests: XCTestCase {
             ["安全验证", "AI生成", "拖动箭头完成拼图", "• 换一换", "问题反馈"],
             ["• ning.example12", "•a山", "•Q山", "1,000個讚"],
             ["查看所有留宫", "查看所有留宮", "新增留言", "MICHELIN GUIDE"],
+            ["View Profile", "Restaurant"], ["See More", "Coffee"], ["Watch More", "Restaurant"],
             ["IG", "FOOD", "Michelin Star Restaurant", "分享", "收藏", "登入"],
             ["@foodie.cafe", "coffeeeee.sharing_• 追蹤", "必吃美食推薦", "追蹤更多咖啡店"],
             ["午間套餐 NT$2,880 / 套", "喝咖啡", "冰拿鐵 $120", "Café Latte"]
@@ -623,6 +629,25 @@ final class ScreenshotMapConfirmationTests: XCTestCase {
             } catch SavePlaceLimitError.parkedInUnplacedInbox {}
             XCTAssertEqual(try vault.confirmedPlaces().count, limit)
             XCTAssertEqual(try vault.reviewCandidates().filter(\.isUnplacedInbox).map(\.id), [item.id])
+        }
+    }
+
+    func testConflictingStreetAndPartialListsCanOnlyGoToReview() async throws {
+        try await withVault { vault in
+            let name = "詹記麻辣火鍋 敦南店"
+            let different = "地址：台北市信義區市府路45號"
+            var record = try queue(vault, name)
+            XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name]))
+            XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, "#美食#火鍋#20201117"]))
+            for lines in [[name, "營業時間 10:00-21:00", different], [different, name],
+                          [name, "#美食#20201117 台北市信義區市府路45號"], [name, "②"],
+                          [name, "2、未知"], [name, "#2 詹記麻辣火鍋 新莊店"], ["南機場夜市"]] {
+                XCTAssertFalse(ScreenshotMapConfirmation.supportsConfirmation(record, lines: lines))
+            }
+            let address = "台北市大安區和平東路三段60號1樓"
+            record.address = address
+            XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, address]))
+            XCTAssertFalse(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, address, different]))
         }
     }
 

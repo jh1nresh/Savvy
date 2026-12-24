@@ -516,8 +516,8 @@ struct SaveScreenshotIntent: AppIntent {
             )
         }
 
+        let lines = await ScreenshotPromptCaptureClient.recognizedTextLines(from: rawData)
         if candidates.isEmpty {
-            let lines = await ScreenshotPromptCaptureClient.recognizedTextLines(from: rawData)
             candidates = ScreenshotPromptCaptureClient.localCandidates(lines, note: trimmedNote, ownerSubject: startedBy)
             resolvedPlan = nil
         }
@@ -627,7 +627,8 @@ struct SaveScreenshotIntent: AppIntent {
         var confirmed: Place?
         var reachedLimit = false
         if #available(iOS 18, *), let singleRecord,
-           (resolvedPlan?.places.count ?? 1) == 1, resolvedPlan?.intent != "save_list" {
+           (resolvedPlan?.places.count ?? 1) == 1, (resolvedPlan?.intent ?? "save_place") == "save_place",
+           ScreenshotMapConfirmation.supportsConfirmation(singleRecord, lines: lines) {
             do {
                 confirmed = try await ScreenshotMapConfirmation.run(record: singleRecord, snapshot: snapshot) { pin in
                     try await askToSave(pin, language: language)

@@ -90,8 +90,12 @@ enum SocialOCRCandidateHeuristics {
 // A frame mixes captions, titles and social UI. Only text with a venue
 // signal gets into Review. It never supplies coordinates or a user decision.
 extension SocialOCRCandidateHeuristics {
+    static let listPrefix = #"^\s*(?:[#＃]\s*\d{1,2}(?=\D|$)|\d{1,2}[、.．)）]|[①-⑳])\s*"#
+
     static func visualCandidates(from rawLines: [String]) -> [SocialOCRCandidateResult] {
-        let lines = rawLines.prefix(80).map { cleanLine(String($0.prefix(320))) }.filter { !$0.isEmpty }
+        let lines = rawLines.prefix(80).map {
+            cleanLine(String($0.prefix(320))).replacingOccurrences(of: listPrefix, with: "", options: .regularExpression)
+        }.filter { !$0.isEmpty }
         var found: [SocialOCRCandidateResult] = []
         func append(_ name: String, address: String = "") {
             guard isVisualName(name) else { return }
@@ -196,6 +200,7 @@ extension SocialOCRCandidateHeuristics {
 
     private static func isInterfaceText(_ line: String) -> Bool {
         line.matchesVisual(#"(?i)使用條款|使用条款|隱私政策|隐私政策|追蹤|关注|[個个]讚|評論|留言|instagram|安全验证|打开\s*app|^(?:查看|顯示所有|显示所有|新增留|[@#＃])|https?://"#)
+            || line.matchesVisual(#"(?i)^(?:view (?:profile|all|more)|(?:see|watch|read|show|learn) more|open app|log in|sign up|follow|original audio)\b"#)
     }
 
     private static func isVisualDescriptor(_ value: String) -> Bool {

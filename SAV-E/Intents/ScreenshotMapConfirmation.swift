@@ -4,6 +4,31 @@ import SwiftUI
 /// A proposed pin lives only for this invocation. Persist the Review item
 /// before asking, then re-read it after the system confirmation suspension.
 enum ScreenshotMapConfirmation {
+    /// A model or the caption parser can miss a second branch or an address
+    /// on a nonadjacent line. Keep the evidence in Review in either case.
+    static func supportsConfirmation(_ record: SaveMemoryRecord, lines: [String]) -> Bool {
+        guard let name = record.placeName, !lines.isEmpty, lines.count < 80 else { return false }
+        let visible = SocialOCRCandidateHeuristics.visualCandidates(from: lines)
+        guard visible.count == 1, exactKey(visible[0].name) == exactKey(name) else { return false }
+        let address = exactKey(record.address ?? "")
+        for line in lines {
+            guard line.count <= 320,
+                  line.range(of: SocialOCRCandidateHeuristics.listPrefix, options: .regularExpression) == nil else { return false }
+            let prefix = #"^\s*(?:[📍📌●◎•]\s*)?(?:營業|营业)?地址\s*[:：｜|]?\s*"#
+            let street = line.replacingOccurrences(of: prefix, with: "", options: .regularExpression)
+            // A compact date on a hashtag looks like a house number to
+            // the general address detector. Preserve the rest of the line.
+            let evidence = line.replacingOccurrences(
+                of: #"[#＃](?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s|[#＃]|$)"#,
+                with: " ", options: .regularExpression
+            )
+            if street != line || SocialPlaceEvidenceScorer.looksLikeAddressLine(evidence) {
+                guard !address.isEmpty, exactKey(street) == address else { return false }
+            }
+        }
+        return true
+    }
+
     static func proposedPin(for candidate: PlaceReviewCandidate, matches: [CanonicalPlaceRecord]) -> PlaceReviewCandidate? {
         guard candidate.status == "review", !candidate.isUnplacedInbox else { return nil }
         let key = exactKey(candidate.name)

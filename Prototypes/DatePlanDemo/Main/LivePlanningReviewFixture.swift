@@ -159,6 +159,13 @@ final class LivePlanningReviewFixture {
         })
     }
 
+    static func googleMatch(for key: LivePublicDiscoveryVenueKey?,
+                            place: LivePublicDiscoveryPlace) -> LivePublicDiscoveryGoogleMatch? {
+        guard let key, key.provider == "google_places" else { return nil }
+        return LivePublicDiscoveryGoogleMatch(googlePlaceID: key.id, provider: place.provider,
+                                              providerPlaceID: place.providerPlaceID)
+    }
+
     static let reviewedVenue: Place = {
         var place = Place(id: UUID(uuidString: "C77AF9C1-064A-45D0-833D-E0C809C1F013")!,
         name: "Café Fixture", address: "2 Fixture St", latitude: 25.0354, longitude: 121.5620,
@@ -414,8 +421,6 @@ private final class LiveReviewDeniedBackend: LiveOutingBackend, LivePublicDiscov
                  place: place, rank: nil, dated: false)
         ]
         let exactSavedKey = LivePublicDiscoveryVenueKey(savedPlace: fixture)
-        let alias = LivePublicDiscoveryGoogleMatch(googlePlaceID: fixture.googlePlaceId!, provider: place.provider,
-                                                  providerPlaceID: place.providerPlaceID)
         let matched = venue != nil && venue == exactSavedKey
         let map = originals + [
             post("threads", "fixture_neighbor", "FixtureUnlistedSavvyC", "https://www.threads.com/@fixture_neighbor/post/FixtureUnlistedSavvyC",
@@ -429,7 +434,7 @@ private final class LiveReviewDeniedBackend: LiveOutingBackend, LivePublicDiscov
             coverage: [.init(platform: "instagram", status: "connected", indexedPostCount: 1),
                        .init(platform: "threads", status: "connected", indexedPostCount: 4),
                        .init(platform: "xiaohongshu", status: "not_connected", indexedPostCount: 0)],
-            posts: posts, nextCursor: nil, googlePlaceMatch: matched ? alias : nil)
+            posts: posts, nextCursor: nil, googlePlaceMatch: matched ? LivePlanningReviewFixture.googleMatch(for: venue, place: place) : nil)
     }
 }
 

@@ -239,6 +239,34 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testAssistantCompanionSwitchesModeWithoutSubmitting() {
+        executionTimeAllowance = 100
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-require-ai-consent", "--preview-tab-saved", "-save.appLanguage", "en"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_LANGUAGE": "en"])
+        launch(app)
+        tap(app.buttons["live.ai.open"], in: app)
+        let field = app.textFields["live.searchAI.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["live.searchAI.companion"].isHittable)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        attach(app, name: "companion-welcome")
+        for mode in ["Date", "Foodie", "Planner", "Explore"] {
+            let item = app.buttons["live.searchAI.mode." + mode]
+            tap(item, in: app)
+            XCTAssertTrue(item.isSelected)
+            XCTAssertFalse(app.buttons["aiConsent.agree"].exists)
+            attach(app, name: "companion-" + mode)
+        }
+        tap(app.buttons["live.searchAI.fill"], in: app)
+        XCTAssertTrue(app.buttons["live.searchAI.clear"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["aiConsent.agree"].exists)
+        tap(app.buttons["live.searchAI.clear"], in: app)
+        tap(app.buttons["live.searchAI.prompts"], in: app)
+        XCTAssertTrue(app.buttons["live.searchAI.quick.microRoute"].waitForExistence(timeout: stepTimeout))
+    }
+
+    @MainActor
     func testFirstAskConsentResumesOriginalQuestionOnce() {
         verifyFirstAsk(declineFirst: false)
     }

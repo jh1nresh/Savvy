@@ -989,6 +989,54 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(mapRootSource.contains("SavvyPaywallView(trigger: paywallTrigger)"))
     }
 
+    func testAssistantModesCycleAndNeverClaimSavesOnEmptyAccounts() {
+        for mode in SavvyAIMode.allCases {
+            for step in -100...100 {
+                XCTAssertEqual(mode.shifted(step).shifted(-step), mode)
+                XCTAssertEqual(mode.shifted(step + 4), mode.shifted(step))
+            }
+            XCTAssertEqual(Set([mode.shifted(-1), mode, mode.shifted(1)]).count, 3)
+        }
+        for language in AppLanguage.allCases {
+            let prompts = SavvyAIMode.allCases.map { $0.prompt(language, hasPlaces: false) }
+            XCTAssertEqual(Set(prompts).count, 4)
+            XCTAssertNotEqual(prompts.first, SavvyAIMode.explore.prompt(language, hasPlaces: true))
+        }
+    }
+
+    func testAssistantDayRouteOnlyUsesOrderedCurrentStamps() async throws {
+        func stamp(_ name: String) -> Place {
+            Place(id: UUID(), name: name, address: "", latitude: 25, longitude: 121,
+                  googlePlaceId: nil, category: .cafe, status: .wantToGo, rating: nil, note: nil,
+                  sourceUrl: nil, sourcePlatform: .other, sourceImageUrl: nil, extractedDishes: nil,
+                  priceRange: nil, recommender: nil, googleRating: nil, googlePriceLevel: nil,
+                  openingHours: nil, createdAt: Date())
+        }
+        let a = stamp("A"), b = stamp("B")
+        let saved = [a.id: a, b.id: b]
+        let ids = [b.id, UUID(), b.id, a.id]
+        for turn in [
+            LiveUnifiedSearchChatTurn(role: .user, text: "ask", matchedPlaceIDs: ids),
+            LiveUnifiedSearchChatTurn(role: .assistant, text: "error", matchedPlaceIDs: ids, isError: true),
+            LiveUnifiedSearchChatTurn(role: .assistant, text: "quota", matchedPlaceIDs: ids, isDailyAILimitReached: true)
+        ] {
+            XCTAssertTrue(SavvyAIDayRoute.matches(turn, in: saved).isEmpty)
+        }
+        let reply = LiveUnifiedSearchChatTurn(role: .assistant, text: "B then A", matchedPlaceIDs: ids)
+        let route = SavvyAIDayRoute(places: SavvyAIDayRoute.matches(reply, in: saved))
+        XCTAssertEqual(route.stops.map(\.placeID), [b.id, a.id])
+        XCTAssertEqual(route.stops.map(\.orderIndex), [0, 1])
+        XCTAssertTrue(route.stops.allSatisfy { $0.day == 1 && $0.startTime == nil })
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let persistence = ReviewDemoTripPersistence(fileURL: url)
+        let store = TripPackStore(userID: "fixture", persistence: persistence)
+        let trip = await store.createTrip(fromPlanNamed: "Walk", city: "", stops: route.stops)
+        XCTAssertNotNil(trip)
+        let stored = try await persistence.fetchTrips(for: "fixture")
+        XCTAssertEqual(stored.first?.places.map(\.placeId), [b.id, a.id])
+    }
+
     func testAssistantEyesAreQuietAcrossDraftsAndSettleAfterOneReaction() {
         for mood in SavvyCompanionMood.allCases {
             XCTAssertEqual(SavvyAIEyePose.initial(for: mood, animated: false), .rest)

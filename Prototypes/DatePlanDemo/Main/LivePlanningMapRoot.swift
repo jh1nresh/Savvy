@@ -1383,7 +1383,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var canPickSavedPlace: Bool {
-        mapVM.places.contains { $0.status == .wantToGo && LiveMapPlace.saved($0) != nil }
+        mapVM.places.contains { $0.status == .wantToGo && $0.isMapKitMappable }
     }
 
     private func pickButton(inMap: Bool) -> some View {
@@ -1457,7 +1457,7 @@ struct LivePlanningMapRoot: View {
             focusCamera(on: picked.pin.coordinate)
         } else {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                openNearbyPicker = LiveOpenNearbyPickerState(candidates: [])
+                openNearbyPicker = .empty
             }
         }
     }

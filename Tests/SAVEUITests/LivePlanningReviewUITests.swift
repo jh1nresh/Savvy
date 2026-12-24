@@ -540,6 +540,119 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         element.tap()
     }
 }
+final class LiveSavedDecisionUITests: SAVEUITestCase {
+    @MainActor
+    func testSavedPickOpensMapWithHonestHoursAndActions() {
+        let app = launchGallery()
+        let pick = app.buttons["live.saved.pick"]
+        XCTAssertTrue(pick.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue(pick.isHittable)
+        attach(app, name: "saved-actions")
+        pick.tap()
+        let details = app.buttons["live.map.openNearby.openDetail"]
+        let hours = app.staticTexts["live.map.openNearby.hours"]
+        XCTAssertTrue(hours.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(hours.label, "營業時間待確認")
+        let note = app.staticTexts["live.map.openNearby.note"]
+        XCTAssertTrue(note.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(note.label.contains("下次帶爸媽來"))
+        XCTAssertFalse(note.label.contains("Source URL"))
+        attach(app, name: "saved-pick")
+        let name = app.staticTexts["live.map.openNearby.name"]
+        let original = name.label
+        app.buttons["live.map.openNearby.next"].tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", original), object: name)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: stepTimeout), .completed)
+        XCTAssertEqual(hours.label, "營業時間待確認")
+        guard details.waitForExistence(timeout: stepTimeout) else { return XCTFail("Expected a nearby save") }
+        XCTAssertTrue(app.buttons["live.map.openNearby.directions"].isHittable)
+        details.tap()
+        let visited = app.buttons["live.place.visit.visited"]
+        XCTAssertTrue(visited.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(visited.isHittable)
+        XCTAssertFalse(app.buttons["live.place.checkin"].exists)
+        attach(app, name: "saved-pick-detail")
+    }
+
+    @MainActor
+    func testUnavailableSharedListsReturnToPersonalSavesAndCapture() {
+        let app = launchGallery()
+        for id in ["demo.tab.trips", "live.trips.dock.ai", "live.journey.menu.add", "live.team.viewSaved", "live.saved.capture"] {
+            let button = app.buttons[id]
+            guard button.waitForExistence(timeout: launchTimeout) else { return XCTFail("Missing \(id)") }
+            if id == "live.team.viewSaved" { attach(app, name: "shared-unavailable") }
+            button.tap()
+        }
+        for id in ["paste", "photo", "manual"] {
+            let button = app.buttons["live.saved.glass.capture." + id]
+            XCTAssertTrue(button.waitForExistence(timeout: stepTimeout))
+            XCTAssertTrue(button.isHittable)
+        }
+        attach(app, name: "saved-capture")
+    }
+
+    @MainActor
+    private func launchGallery() -> XCUIApplication {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--map-mode-personal", "--uitest-force-light", "--preview-tab-saved", "-save.appLanguage", "zh-Hant"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_GALLERY_NOTE": "司機推薦，下次帶爸媽來\nSource URL: https://example.com",
+                                "SAVE_UI_TEST_LANGUAGE": "zh-Hant", "SAVE_UI_TEST_GALLERY_COLLECTION": "1"])
+        launch(app)
+        return app
+    }
+
+    @MainActor
+    func testPlaceVisitControlsLightGalleryAndPersist() { verifyPlaceVisitControls() }
+
+    @MainActor
+    func testPlaceVisitControlsAtAccessibilitySize() { verifyPlaceVisitControls(largeType: true) }
+
+    @MainActor
+    private func verifyPlaceVisitControls(largeType: Bool = false) {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-reviewed-venue-posts", "--preview-tab-saved", "-save.appLanguage", "zh-Hant"]
+            + (largeType ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []),
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_UNVISITED_GALLERY": "1", "SAVE_UI_TEST_BUSINESS_COVER": "1",
+                                "SAVE_UI_TEST_LANGUAGE": "zh-Hant"])
+        launch(app)
+        let frame = app.buttons["live.library.place.C77AF9C1-064A-45D0-833D-E0C809C1F013"]
+        XCTAssertTrue(frame.waitForExistence(timeout: launchTimeout))
+        XCTAssertEqual(frame.value as? String, "想去")
+        frame.tap()
+        let visited = app.buttons["live.place.visit.visited"]
+        XCTAssertTrue(visited.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(visited.isHittable, "Visit action is reachable in the first detail sheet without opening another editor")
+        XCTAssertLessThanOrEqual(visited.frame.maxY, app.frame.maxY - 8, "The complete visit control stays on screen")
+        attach(app, name: largeType ? "place-visit-controls-large" : "place-visit-controls")
+        visited.tap()
+        let savedVisit = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: visited)
+        XCTAssertEqual(XCTWaiter.wait(for: [savedVisit], timeout: stepTimeout), .completed)
+        app.buttons["live.place.close"].tap()
+        XCTAssertTrue(frame.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(frame.value as? String, "去過")
+        attach(app, name: largeType ? "gallery-marked-visited-large" : "gallery-marked-visited")
+        terminate(app)
+        launch(app)
+        XCTAssertTrue(frame.waitForExistence(timeout: launchTimeout))
+        XCTAssertEqual(frame.value as? String, "去過", "Visit writes persist across a real app relaunch")
+        frame.tap()
+        let wanted = app.buttons["live.place.visit.wantToGo"]
+        XCTAssertTrue(wanted.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(wanted.isHittable)
+        wanted.tap()
+        let savedWant = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: wanted)
+        XCTAssertEqual(XCTWaiter.wait(for: [savedWant], timeout: stepTimeout), .completed)
+        app.buttons["live.place.close"].tap()
+        XCTAssertTrue(frame.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(frame.value as? String, "想去")
+        terminate(app)
+        launch(app)
+        XCTAssertTrue(frame.waitForExistence(timeout: launchTimeout))
+        XCTAssertEqual(frame.value as? String, "想去", "Returning to Want to go persists too")
+    }
+}
 #endif
 
 #if DEBUG && SAVVY_DATE_PLAN_PHONE_PREVIEW && targetEnvironment(simulator)
@@ -723,57 +836,6 @@ final class LiveSavedGalleryCordUITests: SAVEUITestCase {
         XCTAssertEqual(first.value as? String, "Illuminated", "Visited illumination survives opening detail")
         attach(app, name: "gallery-tap-light-after-detail")
 
-    }
-
-    @MainActor
-    func testPlaceVisitControlsLightGalleryAndPersist() { verifyPlaceVisitControls() }
-
-    @MainActor
-    func testPlaceVisitControlsAtAccessibilitySize() { verifyPlaceVisitControls(largeType: true) }
-
-    @MainActor
-    private func verifyPlaceVisitControls(largeType: Bool = false) {
-        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
-            "--uitest-reviewed-venue-posts", "--preview-tab-saved"]
-            + (largeType ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []),
-            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
-                                "SAVE_UI_TEST_UNVISITED_GALLERY": "1", "SAVE_UI_TEST_BUSINESS_COVER": "1",
-                                "SAVE_UI_TEST_LANGUAGE": "zh-Hant"])
-        launch(app)
-        let frame = app.buttons["live.library.place.C77AF9C1-064A-45D0-833D-E0C809C1F013"]
-        XCTAssertTrue(frame.waitForExistence(timeout: launchTimeout))
-        XCTAssertEqual(frame.value as? String, "Dim")
-        frame.tap()
-        let visited = app.buttons["live.place.visit.visited"]
-        XCTAssertTrue(visited.waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(visited.isHittable, "Visit action is reachable in the first detail sheet without opening another editor")
-        XCTAssertLessThanOrEqual(visited.frame.maxY, app.frame.maxY - 8, "The complete visit control stays on screen")
-        attach(app, name: largeType ? "place-visit-controls-large" : "place-visit-controls")
-        visited.tap()
-        let savedVisit = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: visited)
-        XCTAssertEqual(XCTWaiter.wait(for: [savedVisit], timeout: stepTimeout), .completed)
-        app.buttons["live.place.close"].tap()
-        XCTAssertTrue(frame.waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(frame.value as? String, "Illuminated")
-        attach(app, name: largeType ? "gallery-marked-visited-large" : "gallery-marked-visited")
-        terminate(app)
-        launch(app)
-        XCTAssertTrue(frame.waitForExistence(timeout: launchTimeout))
-        XCTAssertEqual(frame.value as? String, "Illuminated", "Visit writes persist across a real app relaunch")
-        frame.tap()
-        let wanted = app.buttons["live.place.visit.wantToGo"]
-        XCTAssertTrue(wanted.waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(wanted.isHittable)
-        wanted.tap()
-        let savedWant = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true AND enabled == true"), object: wanted)
-        XCTAssertEqual(XCTWaiter.wait(for: [savedWant], timeout: stepTimeout), .completed)
-        app.buttons["live.place.close"].tap()
-        XCTAssertTrue(frame.waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(frame.value as? String, "Dim")
-        terminate(app)
-        launch(app)
-        XCTAssertTrue(frame.waitForExistence(timeout: launchTimeout))
-        XCTAssertEqual(frame.value as? String, "Dim", "Returning to Want to go persists too")
     }
 
     @MainActor

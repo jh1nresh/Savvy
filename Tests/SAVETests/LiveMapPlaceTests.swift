@@ -963,6 +963,31 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
         }
     }
 
+    func testUnknownHoursAreSeparateFromOpenAndNeverIncludeClosedOrVisitedPlaces() {
+        let unknown = makePlace(name: "Unknown", latOffset: 0.001)
+        let empty = makePlace(name: "No hours", latOffset: 0.003, openingPeriods: [])
+        let open = makePlace(name: "Open", latOffset: 0.005, openingPeriods: openWednesdayPeriods())
+        let closed = makePlace(name: "Dinner", openingPeriods: openWednesdayPeriods(openMinutes: 1080, closeMinutes: 1320))
+        let excluded = [closed, makePlace(name: "Visited", status: .visited), makePlace(name: "Far", latOffset: 0.04)]
+        func pick(_ places: [Place]) -> LiveOpenNearbyPickerState {
+            .build(from: places, referenceCoordinate: taipeiCenter, now: wednesday1PM,
+                   calendar: utcCalendar, allowUnknownHoursFallback: true)
+        }
+        XCTAssertTrue(pick(excluded).isEmpty)
+        let preferred = pick([unknown, open, empty] + excluded)
+        XCTAssertFalse(preferred.hoursUnconfirmed)
+        XCTAssertEqual(preferred.candidates.map(\.id), [open.id])
+        let fallback = pick([empty, unknown] + excluded)
+        XCTAssertTrue(fallback.hoursUnconfirmed)
+        XCTAssertEqual(fallback.candidates.map(\.id), [unknown.id, empty.id])
+        XCTAssertNil(fallback.current?.closingLabel)
+        var updated = unknown
+        updated.openingPeriods = closed.openingPeriods
+        let remaining = fallback.reconciled(with: [updated, empty], now: wednesday1PM, calendar: utcCalendar)
+        XCTAssertEqual(remaining?.hoursUnconfirmed, true)
+        XCTAssertEqual(remaining?.current?.id, empty.id)
+    }
+
     func testOpenNearbyPickerFiltersUnvisitedOpenWalkableAndCyclesWithoutRepeats() {
         let p1 = makePlace(
             name: "Closest Open Dumplings",

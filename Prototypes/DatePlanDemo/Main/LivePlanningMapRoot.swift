@@ -231,6 +231,8 @@ struct LivePlanningMapRoot: View {
     @State private var friendsVisitedOnly = false
     @State private var showsHeatZones = LiveMapHeatZoneEngine.defaultEnabled
     @State private var activeMapFieldFilters: Set<LiveMapFieldFilter> = []
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var pickedFromMapCenter = false
     @State private var openNearbyPicker: LiveOpenNearbyPickerState? = nil
     @State private var microRouteDraft: LiveMicroRouteDraft? = nil
     @State private var microRouteSessionID: UUID? = nil
@@ -384,7 +386,7 @@ struct LivePlanningMapRoot: View {
         case microRoute
     }
 
-    private var mapFieldReferenceCoordinate: CLLocationCoordinate2D {
+    private var freshUserCoordinate: CLLocationCoordinate2D? {
         if let cached = LocationService.shared.currentLocation,
            CLLocationCoordinate2DIsValid(cached.coordinate),
            cached.coordinate.latitude.isFinite,
@@ -392,7 +394,11 @@ struct LivePlanningMapRoot: View {
            !SaveLocationFreshness.shouldRefresh(cached: cached) {
             return cached.coordinate
         }
-        return searchRegion.center
+        return nil
+    }
+
+    private var mapFieldReferenceCoordinate: CLLocationCoordinate2D {
+        freshUserCoordinate ?? searchRegion.center
     }
 
     private var hasActiveCollaborativeList: Bool {
@@ -540,7 +546,7 @@ struct LivePlanningMapRoot: View {
             }
             .sheet(item: $selected, onDismiss: finishPlaceDismissal) { pin in
                 placeCard(pin)
-                    .presentationDetents([.fraction(0.58), .large])
+                    .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.fraction(0.58), .large])
                     .presentationDragIndicator(.visible)
                     .modifier(LivePlaceSheetMaterial())
             }
@@ -709,7 +715,7 @@ struct LivePlanningMapRoot: View {
             ZStack {
                 EditsPalette.canvas.ignoresSafeArea()
 
-                // Tab 1: Saved (clean empty top-left, photo grid starts directly below top Safe Area)
+                // Tab 1: Saved keeps its gallery mounted across tab changes.
                 savedPage
                     .id([ownerSubject, String(sessionGeneration)])
                     .padding(.top, 8)
@@ -1259,6 +1265,9 @@ struct LivePlanningMapRoot: View {
                         .padding(.bottom, 6)
                     } else {
                         HStack {
+                            if canPickSavedPlace && !hasActiveCollaborativeList {
+                                pickButton(inMap: true)
+                            }
                             Spacer()
                             mapControls
                         }
@@ -1373,7 +1382,31 @@ struct LivePlanningMapRoot: View {
         .accessibilityIdentifier("live.map.activeFilters")
     }
 
-    private func activateOpenNearbyPicker() {
+    private var canPickSavedPlace: Bool {
+        mapVM.places.contains { $0.status == .wantToGo && LiveMapPlace.saved($0) != nil }
+    }
+
+    private func pickButton(inMap: Bool) -> some View {
+        Button {
+            SaveHaptics.tap()
+            activateOpenNearbyPicker(inMapArea: inMap)
+        } label: {
+            Label(inMap
+                  ? copy("Pick in this area", "在這區找", "在这区找", "このエリアで探す", "이 지역에서 찾기")
+                  : copy("Where to now?", "現在去哪？", "现在去哪？", "今どこ行く？", "지금 어디 갈까?"),
+                  systemImage: inMap ? "map" : "shuffle")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .foregroundStyle(Color.white)
+                .background(EditsPalette.ink, in: Capsule())
+        }
+        .savvyPressFeedback(prominent: true)
+        .accessibilityIdentifier(inMap ? "live.map.pickArea" : "live.saved.pick")
+    }
+
+    private func activateOpenNearbyPicker(inMapArea: Bool = false) {
         guard sessionIsCurrent else { return }
         dismissMicroRoute()
         if bottomDockMode != .collapsed {
@@ -1384,12 +1417,16 @@ struct LivePlanningMapRoot: View {
         if destination != .map {
             navigate(to: .map)
         }
+        // Capture the reference before focusing the map on the chosen pin.
+        let location = inMapArea ? nil : freshUserCoordinate
+        pickedFromMapCenter = location == nil
         let state = LiveOpenNearbyPickerState.build(
             from: mapVM.places,
-            referenceCoordinate: mapFieldReferenceCoordinate,
+            referenceCoordinate: location ?? searchRegion.center,
             now: Date(),
             calendar: .current,
-            language: language.language
+            language: language.language,
+            allowUnknownHoursFallback: true
         )
         if !state.isEmpty {
             clearFilters()
@@ -1571,6 +1608,12 @@ struct LivePlanningMapRoot: View {
         }
     }
 
+    private func openWalkingDirections(to pin: LiveMapPlace) {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: pin.coordinate))
+        item.name = pin.place.name
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
+    }
+
     private func openNearbyFloatingCard(_ state: LiveOpenNearbyPickerState) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -1578,7 +1621,12 @@ struct LivePlanningMapRoot: View {
                     Image(systemName: "clock.fill")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
-                    Text(copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
+                    Text(state.hoursUnconfirmed
+                         ? copy("Hours unconfirmed", "營業時間待確認", "营业时间待确认", "営業時間未確認", "영업시간 미확인")
+                         : state.isEmpty
+                            ? copy("Nearby saves", "附近收藏", "附近收藏", "近くの保存済み", "주변 저장 장소")
+                            : copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
+                        .accessibilityIdentifier("live.map.openNearby.hours")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
                         .lineLimit(1)
@@ -1613,18 +1661,28 @@ struct LivePlanningMapRoot: View {
             if let candidate = state.current {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: candidate.pin.place.name)
+                        .accessibilityIdentifier("live.map.openNearby.name")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
                         .lineLimit(1)
 
+                    let place = candidate.pin.place
+                    let note = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl)
+                        .personalNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !note.isEmpty {
+                        Label(note, systemImage: "note.text")
+                            .font(.subheadline)
+                            .foregroundStyle(EditsPalette.ink)
+                            .lineLimit(2)
+                            .accessibilityIdentifier("live.map.openNearby.note")
+                    }
+
                     HStack(spacing: 6) {
-                        Label(
-                            copy("Walk \(candidate.walkingMinutes) min", "步行約 \(candidate.walkingMinutes) 分", "步行约 \(candidate.walkingMinutes) 分", "徒歩約 \(candidate.walkingMinutes) 分", "도보 약 \(candidate.walkingMinutes)분"),
-                            systemImage: "figure.walk"
-                        )
-                        .monospacedDigit()
-                        Text("·")
-                        Text("\(Int(round(candidate.distanceMeters)))m")
+                        Label(pickedFromMapCenter
+                              ? copy("From map center", "距選區中心", "距选区中心", "選択エリアの中心から", "선택 영역 중심에서")
+                              : copy("From you", "距你", "距你", "現在地から", "현재 위치에서"),
+                              systemImage: pickedFromMapCenter ? "map" : "location")
+                        Text("≈ \(Int(round(candidate.distanceMeters))) m")
                             .monospacedDigit()
                         if let closing = candidate.closingLabel {
                             Text("·")
@@ -1642,7 +1700,7 @@ struct LivePlanningMapRoot: View {
                     .foregroundStyle(EditsPalette.muted)
                     .lineLimit(1)
 
-                    if !candidate.topDishes.isEmpty {
+                    if note.isEmpty && !candidate.topDishes.isEmpty {
                         ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(candidate.topDishes, id: \.self) { dish in
@@ -1658,7 +1716,7 @@ struct LivePlanningMapRoot: View {
                             }
                         }
                         .scrollIndicators(.hidden)
-                    } else if let highlight = candidate.highlight {
+                    } else if note.isEmpty, let highlight = candidate.highlight {
                         Text(verbatim: highlight)
                             .font(.caption)
                             .foregroundStyle(EditsPalette.muted)
@@ -1680,6 +1738,19 @@ struct LivePlanningMapRoot: View {
                     }
                     .savvyPressFeedback(prominent: true)
                     .accessibilityIdentifier("live.map.openNearby.openDetail")
+
+                    Button {
+                        openWalkingDirections(to: candidate.pin)
+                    } label: {
+                        Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                            .font(.title3)
+                            .frame(width: 44, height: 44)
+                            .foregroundStyle(EditsPalette.ink)
+                            .background(EditsPalette.card, in: Circle())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityLabel(copy("Directions", "導航", "导航", "経路", "길찾기"))
+                    .accessibilityIdentifier("live.map.openNearby.directions")
 
                     if state.canShuffle {
                         Button {
@@ -1705,23 +1776,23 @@ struct LivePlanningMapRoot: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(copy(
-                        "No saved unvisited spots with open hours nearby right now.",
-                        "附近暫時沒有標記「營業中」的想去口袋名單。",
-                        "附近暂时没有标记“营业中”的想去口袋名单。",
-                        "近くに営業中の未訪問保存スポットが見つかりませんでした。",
-                        "주변에 현재 영업 중인 미방문 저장 장소가 없어요."
+                        "No eligible Want to go spots within 1.5 km.",
+                        "1.5 公里內沒有合適的「想去」地點。",
+                        "1.5 公里内没有合适的“想去”地点。",
+                        "1.5 km 以内に条件に合う行きたい場所がありません。",
+                        "1.5 km 안에 조건에 맞는 가고 싶은 장소가 없어요."
                     ))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(EditsPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    Text(copy(
-                        "Save a spot with opening hours or pan the map to another area.",
-                        "收藏有營業時間的地點，或移動地圖查看其他區域。",
-                        "收藏有营业时间的地点，或移动地图查看其他区域。",
-                        "営業時間付きの場所を保存するか、地図を別エリアへ移動してください。",
-                        "영업시간이 있는 장소를 저장하거나 지도를 다른 구역으로 이동해 보세요."
-                    ))
+                    Text(canPickSavedPlace && !hasActiveCollaborativeList ? copy(
+                        "Closed places are excluded. Move the map and pick in another area.",
+                        "已排除休息中的店家。移動地圖後，點「在這區找」。",
+                        "已排除休息中的店家。移动地图后，点“在这区找”。",
+                        "営業時間外の場所は除外されます。地図を移動して別のエリアで探せます。",
+                        "영업이 끝난 곳은 제외했어요. 지도를 옮겨 다른 지역에서 찾아보세요."
+                    ) : copy("Try another saved place or add a place to visit.", "看看其他收藏，或新增想去的地點。", "看看其他收藏，或添加想去的地点。", "他の保存先を見るか、行きたい場所を追加してください。", "다른 저장 장소를 확인하거나 가고 싶은 장소를 추가하세요."))
                     .font(.caption)
                     .foregroundStyle(EditsPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2835,6 +2906,31 @@ struct LivePlanningMapRoot: View {
             onImportStarterPack: importStarterPack,
             isImportingStarterPack: isImportingStarterPack
         )
+        .safeAreaInset(edge: .top, spacing: 8) {
+            if !savedSearchVisible {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    if canPickSavedPlace { pickButton(inMap: false) }
+                    Button {
+                        SaveHaptics.tap()
+                        withAnimation(moseyGlassAnimation) { bottomDockMode = .secondary }
+                    } label: {
+                        Label(copy("Add", "新增", "添加", "追加", "추가"), systemImage: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .foregroundStyle(EditsPalette.ink)
+                            .background(EditsPalette.searchField, in: Capsule())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityIdentifier("live.saved.capture")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+            }
+        }
     }
 
     private func importStarterPack() {
@@ -4092,7 +4188,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func refreshOutingIfNeeded() async {
-        guard shouldRefreshOuting, !Task.isCancelled, sessionIsCurrent else { return }
+        guard shouldRefreshOuting, outing.isConfigured, !Task.isCancelled, sessionIsCurrent else { return }
         outing.resumeAfterNavigation()
         let previousSnapshot = outing.snapshotRevision
         if let listID = guideListToOpen {
@@ -4163,9 +4259,7 @@ struct LivePlanningMapRoot: View {
             saveError: saveError,
             onSave: { save(pin) },
             onDirections: {
-                let item = MKMapItem(placemark: MKPlacemark(coordinate: pin.coordinate))
-                item.name = pin.place.name
-                item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
+                openWalkingDirections(to: pin)
             },
             onClose: { selected = nil },
             discoveryExpiresAt: discovery.page?.expiresAt,
@@ -4546,6 +4640,21 @@ struct LivePlanningMapRoot: View {
 
     private var teamSheet: some View {
         NavigationStack {
+            teamForm
+                .scrollContentBackground(.hidden)
+                .background(EditsPalette.canvas)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .navigationTitle(copy("Plan together", "一起出遊", "一起出游", "一緒に計画", "함께 계획하기")).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(copy("Done", "完成", "完成", "完了", "완료")) { teamPresented = false } } }
+        }
+        .preferredColorScheme(.light)
+        .tint(EditsPalette.ink)
+        .foregroundStyle(EditsPalette.ink)
+    }
+
+    @ViewBuilder
+    private var teamForm: some View {
+        if outing.isConfigured && !outing.sharedReadNeedsConnection {
             Form {
                 Section(copy("Shared lists", "共同清單", "共享清单", "共有リスト", "공유 리스트")) {
                     ForEach(outing.lists) { list in
@@ -4698,15 +4807,27 @@ struct LivePlanningMapRoot: View {
                 }.listRowBackground(EditsPalette.card)
                 Text(copy("Tap the heart to vote on shared spots. Places saved by 2+ people highlight automatically.", "點擊愛心可幫地點投票；雙方都存的地點會自動標示重疊徽章。", "点击爱心可为地点投票；双方都存的地点会自动标出重叠徽章。", "ハートをタップして投票できます。2人以上が保存した場所は自動でハイライトされます。", "하트를 눌러 장소에 투표할 수 있어요. 2명 이상 저장한 장소는 자동으로 강조돼요."))
                     .font(.caption).foregroundStyle(EditsPalette.muted)
-            }.scrollContentBackground(.hidden)
-                .background(EditsPalette.canvas)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .navigationTitle(copy("Plan together", "一起出遊", "一起出游", "一緒に計画", "함께 계획하기")).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(copy("Done", "完成", "完成", "完了", "완료")) { teamPresented = false } } }
+            }
+        } else {
+            Form {
+                Section {
+                    Label(copy("Shared lists unavailable", "目前無法使用共同清單", "当前无法使用共享清单", "共有リストは利用できません", "공유 리스트를 사용할 수 없어요"), systemImage: "person.2")
+                        .font(.headline)
+                    Text(copy("Your personal saves are still available.", "你仍可查看自己的收藏。", "你仍可查看自己的收藏。", "自分の保存済みの場所は引き続き閲覧できます。", "내가 저장한 장소는 계속 볼 수 있어요."))
+                    if outing.sharedReadNeedsConnection && outing.isConfigured {
+                        Button(copy("Check connection and retry", "檢查連線後重試", "检查连接后重试", "接続を確認して再試行", "연결 확인 후 재시도")) {
+                            performOutingAction { await outing.refresh() }
+                        }
+                        .accessibilityIdentifier("live.team.retryRead")
+                    }
+                    Button(copy("View my saves", "查看我的收藏", "查看我的收藏", "保存済みを見る", "내 저장 장소 보기")) {
+                        teamPresented = false
+                        navigate(to: .saved)
+                    }
+                    .accessibilityIdentifier("live.team.viewSaved")
+                }.listRowBackground(EditsPalette.card)
+            }
         }
-        .preferredColorScheme(.light)
-        .tint(EditsPalette.ink)
-        .foregroundStyle(EditsPalette.ink)
     }
 
     private func collaborativeOverlapBadge(count: Int) -> some View {

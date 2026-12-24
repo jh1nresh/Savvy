@@ -1,0 +1,187 @@
+import AVFoundation
+import UIKit
+import XCTest
+@testable import SAVE
+
+@MainActor
+final class SocialMovieAnalysisTests: XCTestCase {
+    typealias Movie = SocialMovieAnalysis
+
+    func testSamplingCoversBothEndsAndRejectsUnboundedDurations() throws {
+        for duration in [0.05, 0.9, 1, 1.5, 12, 26.496, 89.99, 90] {
+            let times = try Movie.sampleTimes(duration: duration)
+            XCTAssertTrue((1...8).contains(times.count))
+            XCTAssertEqual(times, Array(Set(times)).sorted())
+            XCTAssertTrue(times.allSatisfy { 0 < $0 && $0 < duration })
+            XCTAssertLessThanOrEqual(try XCTUnwrap(times.first), 0.75)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(times.last), duration - 0.751)
+        }
+        for duration in [-1.0, 0, 90.1, .nan, .infinity] {
+            XCTAssertThrowsError(try Movie.sampleTimes(duration: duration))
+        }
+    }
+
+    func testMultipleVenuesDoNotInheritAnotherScenesStreet() {
+        let street = "台北市中正區忠孝東路二段27號"
+        let branch = "台北市信義區市府路45號"
+        let hits = Movie.candidates(in: [
+            .init(seconds: 0, lines: ["MUST VISIT", "查看所有留宫", "View Profile", "Restaurant"]),
+            .init(seconds: 2, lines: ["興波咖啡"]),
+            .init(seconds: 4, lines: ["台北市大安區和平東路三段60號"]),
+            .init(seconds: 5, lines: ["興波咖啡", street]),
+            .init(seconds: 6, lines: ["興波咖啡", street]),
+            .init(seconds: 7, lines: ["興波咖啡", branch]),
+            .init(seconds: 8, lines: ["興波咖啡"]),
+            .init(seconds: 9, lines: ["這次來到「螺螄福 雙連店」，試了螺螄粉。"])
+        ])
+        XCTAssertEqual(hits.map(\.place.name), ["興波咖啡", "興波咖啡", "螺螄福 雙連店"])
+        XCTAssertEqual(hits.map(\.place.address), [street, branch, ""])
+        XCTAssertEqual(hits.map(\.seconds), [5, 7, 9])
+    }
+
+    func testRepeatedLandmarkAndUnknownFrames() {
+        let noName = Movie.Frame(seconds: 1, lines: ["MICHELIN GUIDE", "NT$800", "新增留言"])
+        XCTAssertTrue(Movie.candidates(in: [noName, noName]).isEmpty)
+        let last = Movie.Frame(seconds: 8, lines: ["台北 101"])
+        XCTAssertEqual(Movie.candidates(in: [noName, last, .init(seconds: 10, lines: ["台北101"])]).count, 1)
+    }
+
+    func testCompressedCaptionRequiresSameFrameCorroboration() {
+        let title = "Dining at the world-famous Din Tai Fung, inside Taipei 101."
+        let hit = Movie.Frame(seconds: 4, lines: [title, "#dintaifung #taipei101"])
+        let branch = Movie.Frame(seconds: 8, lines: ["｜詹記麻辣火鍋一敦南店|", "#美食＃詹記#麻辣火鍋＃火鍋"])
+        XCTAssertEqual(Movie.candidates(in: [hit, branch]).map(\.place.name), ["Din Tai Fung", "詹記麻辣火鍋 敦南店"])
+        XCTAssertTrue(Movie.candidates(in: [
+            .init(seconds: 1, lines: [title, "#dintaifung101"]),
+            .init(seconds: 2, lines: ["#dintaifung"]),
+            .init(seconds: 3, lines: ["MICHELIN GUIDE", "Restaurant", "View Profile", "MUST VISIT"])
+        ]).isEmpty)
+    }
+
+    func testSharedImageFallbackPreservesExplicitHotelsAndPairedBrands() {
+        for pair in [["箱根ゲストハウス", "温泉まで徒歩5分"], ["부산 호텔 라온", "해운대 근처"],
+                     ["TULA", "Tula Basque"], ["高雄洲際酒店", "早餐吃到下午 2:30"]] {
+            XCTAssertEqual(SocialOCRCandidateHeuristics.editableVisualCandidates(from: pair).map(\.name), [pair[0]])
+        }
+        for pair in [["View Profile", "Restaurant"], ["MUST VISIT", "Coffee"], ["登入", "OXCUR"]] {
+            XCTAssertTrue(SocialOCRCandidateHeuristics.editableVisualCandidates(from: pair).isEmpty)
+        }
+    }
+
+    // Exercise the real decoder and item provider with a generated
+    // silent two-scene movie. No social media, network or test login needed.
+    func testLocalFileIncludesAnEndCardMissingFromItsFirstFrame() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("end-card.mp4")
+        try await writeEndCard(source)
+        let provider = try XCTUnwrap(NSItemProvider(contentsOf: source))
+        let movie = try await Movie.load(provider)
+        XCTAssertNotEqual(movie.url, source)
+        let frames = try await Movie.frames(in: movie)
+        XCTAssertGreaterThanOrEqual(frames.count, 2)
+        XCTAssertTrue(Movie.candidates(in: [try XCTUnwrap(frames.first)]).isEmpty)
+        let hits = Movie.candidates(in: frames)
+        XCTAssertEqual(hits.map(\.place.name), ["Maple Bakery"])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(hits.first?.seconds), 1)
+    }
+
+    private func writeEndCard(_ target: URL) async throws {
+        let width = 720, height = 360
+        let writer = try AVAssetWriter(outputURL: target, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height
+            ])
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        let pool = try XCTUnwrap(adaptor.pixelBufferPool)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        for i in 0..<8 {
+            while !input.isReadyForMoreMediaData && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            guard input.isReadyForMoreMediaData else { throw Movie.Failure.unreadable }
+            var buffer: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer), kCVReturnSuccess)
+            let pixel = try XCTUnwrap(buffer)
+            try drawTitleCard(pixel, text: i >= 4 ? "Maple Bakery" : "")
+            XCTAssertTrue(adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(i), timescale: 4)))
+        }
+        writer.endSession(atSourceTime: CMTime(value: 2, timescale: 1))
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+    }
+
+    private func drawTitleCard(_ pixel: CVPixelBuffer, text: String) throws {
+        CVPixelBufferLockBaseAddress(pixel, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixel, []) }
+        let width = CVPixelBufferGetWidth(pixel), height = CVPixelBufferGetHeight(pixel)
+        let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let context = try XCTUnwrap(CGContext(data: CVPixelBufferGetBaseAddress(pixel), width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixel),
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format))
+        context.setFillColor(UIColor.white.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(context)
+        defer { UIGraphicsPopContext() }
+        (text as NSString).draw(at: CGPoint(x: 95, y: 135), withAttributes: [
+            .font: UIFont.boldSystemFont(ofSize: 72), .foregroundColor: UIColor.black
+        ])
+    }
+
+    func testRejectsURLPlaylistSymlinkAndOversizeBeforeDecoding() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("not-a-movie.mp4")
+        let link = dir.appendingPathComponent("link.mov")
+        let web = try XCTUnwrap(URL(string: "https://example.com/movie.mov"))
+        XCTAssertThrowsError(try Movie.TemporaryMovie(copying: web))
+        try Data("#EXTM3U\nhttps://example.com/video.ts".utf8).write(to: url)
+        XCTAssertThrowsError(try Movie.TemporaryMovie(copying: url))
+        try Data("0000ftypqt  ".utf8).write(to: url)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        XCTAssertThrowsError(try Movie.TemporaryMovie(copying: link))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(Movie.maxBytes + 1))
+        try handle.close()
+        XCTAssertThrowsError(try Movie.TemporaryMovie(copying: url))
+    }
+
+    func testCorruptMovieAndCancellationProduceNoCandidatesAndReleaseCopy() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("broken.mp4")
+        try Data("0000ftypinvalid".utf8).write(to: source)
+        var copy: Movie.TemporaryMovie? = try .init(copying: source)
+        let url = try XCTUnwrap(copy?.url)
+        XCTAssertNotEqual(url, source)
+        do {
+            _ = try await Movie.frames(in: XCTUnwrap(copy))
+            XCTFail("Corrupt movie decoded")
+        } catch {}
+        let canceled = Task { @MainActor in try await Movie.frames(in: XCTUnwrap(copy)) }
+        canceled.cancel()
+        do {
+            _ = try await canceled.value
+            XCTFail("Canceled extraction succeeded")
+        } catch is CancellationError {}
+        copy = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    private func temporaryDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        return dir
+    }
+}

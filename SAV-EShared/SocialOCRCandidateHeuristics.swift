@@ -240,3 +240,41 @@ extension SocialOCRCandidateResult {
         name.matchesVisual(#"夜市|老街|大[學学]|博物[館馆院]|公[園园]|美[術术][館馆]|[觀观]景台|^[台臺]北\s*101$"#)
     }
 }
+
+// Supplemental evidence for the editable Share preview only. It cannot
+// grant the screenshot shortcut permission to offer a pin.
+extension SocialOCRCandidateHeuristics {
+    static func editableVisualCandidates(from raw: [String]) -> [SocialOCRCandidateResult] {
+        let lines = raw.prefix(80).map { String($0.prefix(320)) }
+        let tags = lines.map { line in
+            line.matches(of: #/[#＃]([\p{L}\d]+)/#).map { $0.output.1.lowercased() }
+        }.filter { !$0.isEmpty }
+        // Titles in compressed footage sometimes lose their geotag. Only
+        // split a possible dash in a boxed title when tags repeat the brand.
+        let titles = lines.map { line -> String in
+            guard let match = line.wholeMatch(of: #/[|｜lI1]([\p{Han}]{4,18})一([\p{Han}A-Za-z0-9]{2,7}店)[|｜]/#),
+                  hasVenueSuffix(String(match.1)),
+                  tags.contains(where: { $0.joined().contains(match.1) })
+            else { return line }
+            return "\(match.1) \(match.2)"
+        }
+        var found = visualCandidates(from: titles)
+        // Require the actual title in the caption and a corroborating tag.
+        for line in lines where found.count < 10 {
+            guard let match = line.firstMatch(of: #/\b(?i:dining|breakfast|brunch|lunch|dinner|eating) at (?:the )?(?:world-famous |famous )?([A-Z][A-Za-z'-]+(?: [A-Z][A-Za-z'-]+){1,4})(?=[,.!]|$)/#) else { continue }
+            let name = String(match.1)
+            let key = name.lowercased().replacingOccurrences(of: " ", with: "")
+            guard isVisualName(name), !found.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
+                  tags.contains(where: { $0.contains(key) })
+            else { continue }
+            found.append(SocialOCRCandidateResult(name: name, confidence: 0.48, supportingLines: [name]))
+        }
+        if found.isEmpty, let fallback = candidate(from: lines), isVisualName(fallback.name),
+           looksLikeCJKVenueName(fallback.name) || fallback.supportingLines.dropFirst().contains(where: {
+               $0.localizedCaseInsensitiveContains(fallback.name)
+           }) {
+            found.append(fallback)
+        }
+        return found
+    }
+}

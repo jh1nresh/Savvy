@@ -2,7 +2,6 @@ import UIKit
 import SwiftUI
 import SafariServices
 import UniformTypeIdentifiers
-import Vision
 import ImageIO
 
 class ShareViewController: UIViewController {
@@ -885,6 +884,8 @@ struct ShareExtensionView: View {
     @State private var screenshotPromptPlan: ShareScreenshotPromptPlan?
     @State private var planPlaceExtrasByIndex: [Int: SharePlanPlaceExtras] = [:]
     @State private var selectedCandidateIndices: Set<Int>? = nil
+    @State private var movieFrameTimes: [String] = []
+    @State private var isMovieInput = false
     @State private var isEditingPlan = false
     @State private var editableCandidateNames: [Int: String] = [:]
     @State private var editableCandidateCategories: [Int: String] = [:]
@@ -908,14 +909,18 @@ struct ShareExtensionView: View {
         NavigationView {
             VStack(spacing: 24) {
                 if isParsing {
-                    checkingPlaceCluesView
+                    if isMovieInput {
+                        readingMovieView
+                    } else {
+                        checkingPlaceCluesView
+                    }
                 } else if asyncJobEnqueued {
                     asyncJobEnqueuedConfirmationView
                 } else if isSaved {
                     savedConfirmationView
                 } else if let error = parseError {
                     VStack(spacing: 16) {
-                        Image(systemName: "link.badge.plus")
+                        Image(systemName: isMovieInput ? "film" : "link.badge.plus")
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundStyle(SaveTheme.ink)
                             .frame(width: 56, height: 56)
@@ -998,7 +1003,7 @@ struct ShareExtensionView: View {
                             .accessibilityIdentifier("share.capture.keepSource")
                         }
                         Text(
-                            (isSocialAnalysis || canKeepSharedWebSource)
+                            (isMovieInput || isSocialAnalysis || canKeepSharedWebSource)
                                 ? shareText(
                                     english: "No place has been added to your map.",
                                     traditionalChinese: "來源尚未加入地圖。",
@@ -1218,6 +1223,8 @@ struct ShareExtensionView: View {
             screenshotPromptPlan = nil
             planPlaceExtrasByIndex = [:]
             selectedCandidateIndices = nil
+            movieFrameTimes = []
+            isMovieInput = false
             isEditingPlan = false
             editableCandidateNames = [:]
             editableCandidateCategories = [:]
@@ -1277,6 +1284,40 @@ struct ShareExtensionView: View {
             maxCardHeight: maxCardHeight
         )
         .accessibilityIdentifier("share.aiConsent.card")
+    }
+
+    private var readingMovieView: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(SaveTheme.ink)
+            Text(shareText(
+                english: "Reading video on this device",
+                traditionalChinese: "正在這台裝置上分析影片",
+                simplifiedChinese: "正在这台设备上分析视频",
+                japanese: "この端末で動画を解析中",
+                korean: "이 기기에서 영상 분석 중"
+            ))
+            .font(ShareAtlasType.display(20, relativeTo: .title3))
+            .foregroundStyle(SaveTheme.ink)
+            Text(shareText(
+                english: "Looking for place names in up to \(SocialMovieAnalysis.maxFrames) frames. Audio isn’t analyzed.",
+                traditionalChinese: "從最多 \(SocialMovieAnalysis.maxFrames) 個畫面找出地點名稱，不分析聲音。",
+                simplifiedChinese: "从最多 \(SocialMovieAnalysis.maxFrames) 个画面查找地点名称，不分析声音。",
+                japanese: "最大 \(SocialMovieAnalysis.maxFrames) 枚の画像から場所の名前を探します。音声は解析しません。",
+                korean: "최대 \(SocialMovieAnalysis.maxFrames)개 장면에서 장소 이름을 찾아요. 소리는 분석하지 않아요."
+            ))
+            .font(ShareAtlasType.body(14))
+            .foregroundStyle(SaveTheme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(SaveTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 18)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("share.capture.movieLoading")
     }
 
     private var checkingPlaceCluesView: some View {
@@ -1582,7 +1623,13 @@ struct ShareExtensionView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     ShareEvidenceRow(
-                        text: shareText(
+                        text: isMovieInput ? shareText(
+                            english: "Place names saved. Video not saved.",
+                            traditionalChinese: "已儲存地點名稱，未儲存影片。",
+                            simplifiedChinese: "已保存地点名称，未保存视频。",
+                            japanese: "場所の名前を保存しました。動画は保存していません。",
+                            korean: "장소 이름만 저장했어요. 영상은 저장하지 않았어요."
+                        ) : shareText(
                             english: "Source saved",
                             traditionalChinese: "來源已保存",
                             simplifiedChinese: "来源已保存",
@@ -1768,13 +1815,17 @@ struct ShareExtensionView: View {
         .current()
     }
 
+    private var isMovieReview: Bool { reviewCandidates.first?.reviewState == "movie_ocr_candidate" }
+
     private func planSourceBadge(urlString: String?, isScreenshot: Bool) -> some View {
         Group {
-            if isScreenshot {
+            if isScreenshot || isMovieReview {
                 HStack(spacing: 4) {
-                    Image(systemName: "photo")
+                    Image(systemName: isMovieReview ? "film" : "photo")
                         .font(.system(size: 11, weight: .semibold))
-                    Text(shareText(
+                    Text(isMovieReview ? shareText(
+                        english: "Video", traditionalChinese: "影片", simplifiedChinese: "视频", japanese: "動画", korean: "동영상"
+                    ) : shareText(
                         english: "Screenshot",
                         traditionalChinese: "截圖",
                         simplifiedChinese: "截图",
@@ -2201,6 +2252,15 @@ struct ShareExtensionView: View {
     }
 
     private func inferredPlanSteps(for candidates: [PendingReviewCandidate]) -> [String] {
+        if isMovieReview {
+            return [shareText(
+                english: "Read from video frames on this device. Check the names and branches before adding them to Review.",
+                traditionalChinese: "已在裝置上辨識影片畫面。請核對店名與分店，再加入待確認清單。",
+                simplifiedChinese: "已在设备上识别视频画面。请核对店名与分店，再加入待确认列表。",
+                japanese: "端末上で動画の文字を読み取りました。店名と支店を確認してください。",
+                korean: "기기에서 영상 속 글자를 읽었어요. 확인 목록에 추가할 매장과 지점을 확인하세요."
+            )]
+        }
         if let steps = screenshotPromptPlan?.suggestedSteps, !steps.isEmpty {
             return Array(steps.prefix(3))
         }
@@ -2456,6 +2516,13 @@ struct ShareExtensionView: View {
             )
             : []
         let confirmLabel: String = {
+            if isMovieReview {
+                return shareText(
+                    english: "Add to Review (\(selectedCount))", traditionalChinese: "加入待確認清單（\(selectedCount)）",
+                    simplifiedChinese: "加入待确认列表（\(selectedCount)）", japanese: "確認リストに追加（\(selectedCount)）",
+                    korean: "확인 목록에 추가 (\(selectedCount))"
+                )
+            }
             if candidates.count == 1, candidates.first?.isSourceOnly == true {
                 return shareText(
                     english: "Keep Source Clue",
@@ -2569,7 +2636,9 @@ struct ShareExtensionView: View {
                                                 .lineLimit(2)
                                         }
 
-                                        let subtitle = candidatePlanSubtitle(candidate, extras: extras)
+                                        let location = candidatePlanSubtitle(candidate, extras: extras)
+                                        let subtitle = isMovieReview && movieFrameTimes.indices.contains(index)
+                                            ? "\(movieFrameTimes[index]) · \(location)" : location
                                         if !subtitle.isEmpty {
                                             Text(ShareDisplayHost.sanitizeDisplayLine(subtitle))
                                                 .font(.system(size: 12.5, weight: .regular))
@@ -3093,6 +3162,17 @@ struct ShareExtensionView: View {
                 korean: "분석할 내용이 없습니다"
             )
             isParsing = false
+            return
+        }
+
+        // A movie may advertise a file URL, text or a poster too. Never
+        // send any of those to a remote fallback for a local movie share.
+        let movies = items.flatMap { $0.attachments ?? [] }.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+        }
+        if let movie = movies.first {
+            isMovieInput = true
+            await analyzeSharedMovie(movie, single: movies.count == 1)
             return
         }
 
@@ -3980,6 +4060,63 @@ struct ShareExtensionView: View {
         return imageURL
     }
 
+    private func analyzeSharedMovie(_ provider: NSItemProvider, single: Bool) async {
+        defer { isParsing = false }
+        do {
+            guard single else { throw SocialMovieAnalysis.Failure.unsupported }
+            let file = try await SavvyAsyncTimeout.run(nanoseconds: Self.sharedImageLoadTimeoutNanoseconds) {
+                try await SocialMovieAnalysis.load(provider)
+            }
+            let frames = try await SavvyAsyncTimeout.runDetached(nanoseconds: 25_000_000_000) {
+                try await SocialMovieAnalysis.frames(in: file)
+            }
+            try Task.checkCancellation()
+            guard shareSessionStillMatches(requireAnalysisCredential: false) else { return }
+            let hits = SocialMovieAnalysis.candidates(in: frames)
+            guard !hits.isEmpty else {
+                parseError = shareText(
+                    english: "No venue name was visible in the sampled frames. Share a caption or a screenshot showing the name.",
+                    traditionalChinese: "抽到的畫面沒讀到店名。請分享貼文文字，或截下店名出現的畫面。",
+                    simplifiedChinese: "抽取的画面里没读到店名。请分享帖子文字，或截下店名出现的画面。",
+                    japanese: "動画から店名を読み取れませんでした。本文か店名が見える画像を共有してください。",
+                    korean: "영상에서 장소 이름을 찾지 못했어요. 본문이나 이름이 보이는 화면을 공유하세요."
+                )
+                return
+            }
+            movieFrameTimes = hits.map { hit in
+                let time = Int(hit.seconds)
+                return String(format: "%d:%02d", time / 60, time % 60)
+            }
+            reviewCandidates = hits.map { hit in
+                visualReviewCandidate(hit.place, seconds: hit.seconds)
+            }
+            selectedCandidateIndices = Set(reviewCandidates.indices)
+            selectedCategory = reviewCandidates.first?.category ?? "food"
+        } catch is CancellationError {
+            return
+        } catch {
+            parseError = shareText(
+                english: "Couldn’t read this video. Share one MP4, MOV or M4V up to 90 seconds and 96 MB, or a screenshot.",
+                traditionalChinese: "無法讀取影片。請分享單支 90 秒、96 MB 以內的 MP4、MOV 或 M4V，或改傳截圖。",
+                simplifiedChinese: "无法读取视频。请分享单个 90 秒、96 MB 以内的 MP4、MOV 或 M4V，也可以改传截图。",
+                japanese: "動画を読み取れませんでした。90 秒・96 MB 以内の MP4、MOV、M4V を 1 本、または画像を共有してください。",
+                korean: "동영상을 읽지 못했어요. 90초, 96 MB 이하 MP4, MOV, M4V 한 개 또는 스크린샷을 공유하세요."
+            )
+        }
+    }
+
+    private func visualReviewCandidate(_ match: SocialOCRCandidateResult, seconds: Double? = nil) -> PendingReviewCandidate {
+        let input = seconds.map { "Input: shared video frame (\(Int($0))s)" } ?? "Input: shared screenshot"
+        let category = match.isLandmark ? "attraction" : fallbackCategory(from: match.name)
+        return PendingReviewCandidate(
+            ownerSubject: shareOwnerSubject, candidateName: match.name, address: match.address,
+            category: category, sourceURL: nil, sourceText: nil,
+            evidence: [input, "OCR-derived candidate: \(match.name)"], confidence: match.confidence,
+            missingInfo: ["Confirm exact address / coordinates before saving as a Map Stamp"],
+            savedAt: Date(), reviewState: seconds == nil ? "screenshot_ocr_candidate" : "movie_ocr_candidate"
+        )
+    }
+
     private nonisolated static let sharedImageLoadTimeoutNanoseconds: UInt64 = 15_000_000_000
 
     private func sharedImageData(from provider: NSItemProvider) async -> Data? {
@@ -4217,27 +4354,13 @@ struct ShareExtensionView: View {
 
     private nonisolated static func performOfflineOCR(
         imageData: Data,
-        maxPixelSize: CGFloat = 1_024
+        maxPixelSize: CGFloat = 2_048
     ) -> [String] {
         guard let cgImage = downsampledCGImage(from: imageData, maxPixelSize: maxPixelSize) else {
             return []
         }
 
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["zh-Hant", "zh-Hans", "ja-JP", "ko-KR", "en-US"]
-
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([request])
-            let observations = request.results ?? []
-            return observations
-                .compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-        } catch {
-            return []
-        }
+        return SocialMovieAnalysis.recognize(cgImage) ?? []
     }
 
     private nonisolated static func downsampledCGImage(from imageData: Data, maxPixelSize: CGFloat = 1_024) -> CGImage? {
@@ -4387,6 +4510,17 @@ struct ShareExtensionView: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
+
+        // Do not feed social controls through the free-form caption
+        // parser when the user shared only an image.
+        if sharedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           sharedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let matches = SocialOCRCandidateHeuristics.editableVisualCandidates(from: ocrLines)
+            guard !matches.isEmpty else {
+                return [sharedImageSourceOnlyReviewCandidate(ocrText: ocrText, evidenceText: evidenceText)]
+            }
+            return matches.map { visualReviewCandidate($0) }
+        }
 
         let parser = SocialPlaceParser()
         let analysis = parser.analyze(

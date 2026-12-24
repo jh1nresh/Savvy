@@ -7252,6 +7252,8 @@ struct LiveMapUpwardGlassSheet: View {
     var onToggleFieldFilter: ((LiveMapFieldFilter) -> Void)? = nil
     var onPickOpenNearby: (() -> Void)? = nil
     var onPlanMicroRoute: (() -> Void)? = nil
+    var friendLayerEnabled: Bool = false
+    var onOpenFriends: (() -> Void)? = nil
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -7321,11 +7323,30 @@ struct LiveMapUpwardGlassSheet: View {
                                 id: "live.map.glass.scope.all"
                             ) { onSelectSavedOnly(false) }
                             scopeChip(
-                                title: copy("Saved only", "只看我的收藏", "只看我的收藏", "保存済みのみ", "내 저장만 보기"),
+                                title: friendLayerEnabled
+                                    ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
+                                    : copy("Saved only", "只看我的收藏", "只看我的收藏", "保存済みのみ", "내 저장만 보기"),
                                 selected: savedOnly,
                                 id: "live.map.glass.scope.saved"
                             ) { onSelectSavedOnly(true) }
                         }
+                    }
+
+                    if let onOpenFriends {
+                        Button(action: onOpenFriends) {
+                            HStack(spacing: 8) {
+                                Label(copy("Friends’ places", "朋友分享", "朋友分享", "友だちのスポット", "친구의 장소"), systemImage: "person.2")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(friendLayerEnabled ? copy("On", "已開啟", "已开启", "オン", "켜짐") : copy("Off", "已關閉", "已关闭", "オフ", "꺼짐"))
+                                Image(systemName: "chevron.right")
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(EditsPalette.ink)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("friends.map.open")
                     }
 
                     // Field filters: Open now / Walk 10m / Multi-source (keeps Map canvas 100% unobstructed by default)

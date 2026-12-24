@@ -485,8 +485,9 @@ enum LiveMapPinScope {
             uniquingKeysWith: { first, _ in first }
         )
 
+        let overlay = showsFriends && !hasActiveCollaborativeList && (sourceFilter == .saved || sourceFilter == .all)
         func matches(_ pin: LiveMapPlace, friendVisited: Bool? = nil) -> Bool {
-            guard sourceFilter.matches(pin: pin) else { return false }
+            guard (overlay && friendVisited != nil) || sourceFilter.matches(pin: pin) else { return false }
             guard city.matches(address: pin.place.address, coordinate: pin.coordinate) else { return false }
             guard category == nil || pin.place.category == category else { return false }
             if let status {
@@ -521,10 +522,21 @@ enum LiveMapPinScope {
             if !savedOnly || sourceFilter.isSocialPlatform {
                 values += discovery.filter { matches($0) }
             }
-            if (showsFriends || sourceFilter == .friends) && !sourceFilter.isSocialPlatform && sourceFilter != .saved {
-                let groupedFriends = LiveFriendMapPlace.groupedByVenue(friendEntries)
+            if overlay || ((showsFriends || sourceFilter == .friends) && !sourceFilter.isSocialPlatform && sourceFilter != .saved) {
+                let groupedFriends = LiveFriendMapPlace.groupedByVenue(hasActiveCollaborativeList ? [] : friendEntries)
+                // Keep the owned marker and its actions, attaching only the transient post ID.
+                var owned: [String: Int] = [:]
+                if overlay && !groupedFriends.isEmpty {
+                    for index in values.indices where values[index].origin == .saved {
+                        if let key = SaveFriendReminderPoint.key(values[index].place) { owned[key] = index }
+                    }
+                }
                 let friends: [LiveMapPlace] = groupedFriends.compactMap { group in
                     guard let pin = group.first?.pin else { return nil }
+                    if let key = SaveFriendReminderPoint.key(pin.place), let index = owned[key] {
+                        values[index].friendPostID = pin.id
+                        return nil
+                    }
                     let anyVisited = group.contains(where: \.hasVisited)
                     return matches(pin, friendVisited: anyVisited) ? pin : nil
                 }
@@ -553,6 +565,7 @@ struct LiveMapPlace: Identifiable {
     var publicSourceURL: String? = nil
     var publicSourcePlatform: SourcePlatform? = nil
     var publicSourcePlatforms: Set<String> = []
+    var friendPostID: String? = nil
     private let payload: SaveListItem
 
     var mapKitCoordinate: CLLocationCoordinate2D { place.mapKitCoordinate }

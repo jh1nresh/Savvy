@@ -23,6 +23,11 @@ final class LiveFriendMapFeed: ObservableObject {
     @Published private(set) var failed = false
     @Published var filter = Filter.all
     @Published var authorID: String?
+    @Published private(set) var overlayEnabled = false
+    private let overlayDefaults: UserDefaults?
+    private var overlayKey: String {
+        "savvy.friendOverlay." + SaveRecipientPlaceIdentity.id(source: "map", ownerSubject: owner).uuidString
+    }
     private var revision = 0
     private var updatingFollowing = false
     private let service: (any LiveFriendPostsAPI)?
@@ -30,12 +35,33 @@ final class LiveFriendMapFeed: ObservableObject {
     private let generation: Int
     private let isCurrent: @MainActor () -> Bool
 
-    init(service: (any LiveFriendPostsAPI)?, owner: String, generation: Int,
+    init(service: (any LiveFriendPostsAPI)?, owner: String, generation: Int, overlayDefaults: UserDefaults? = nil,
          isCurrent: @escaping @MainActor () -> Bool) {
+        self.overlayDefaults = overlayDefaults
         self.service = service
         self.owner = owner
         self.generation = generation
         self.isCurrent = isCurrent
+        if let overlayDefaults {
+            filter = .recommended
+            overlayEnabled = overlayDefaults.bool(forKey: overlayKey)
+        }
+    }
+
+    func setOverlayEnabled(_ enabled: Bool) {
+        guard available, let overlayDefaults else { return }
+        overlayDefaults.set(enabled, forKey: overlayKey)
+        overlayEnabled = enabled
+        if !enabled { clear(resetFilters: true) }
+    }
+
+    /// Other voices are opt-in on the card. Never expand a person filter or an alert.
+    func cardPosts(for pinID: String) -> [LiveFriendMapPlace] {
+        let visible = filtered
+        guard let lead = visible.first(where: { $0.pin.id == pinID }) else { return [] }
+        let candidates = filter == .recommended && authorID == nil && overlayEnabled ? entries : visible
+        let venue = lead.venueKey
+        return [lead] + candidates.filter { $0.id != lead.id && $0.venueKey == venue }
     }
 
     func reminderReader() -> LiveFriendMapFeed {
@@ -78,7 +104,7 @@ final class LiveFriendMapFeed: ObservableObject {
         entries = []
         isLoading = false
         failed = false
-        if resetFilters { authorID = nil; filter = .all }
+        if resetFilters { authorID = nil; filter = overlayDefaults == nil ? .all : .recommended }
     }
 
     /// Re-check the full audience without telling the server which pin was tapped.
@@ -96,6 +122,7 @@ final class LiveFriendMapFeed: ObservableObject {
 
     func refresh() async {
         clear()
+        guard overlayDefaults == nil || overlayEnabled else { return }
         let ticket = revision
         isLoading = true
         // A resume can race the server's unfollow. Keep the feed empty until

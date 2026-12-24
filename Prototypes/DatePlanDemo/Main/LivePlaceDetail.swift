@@ -237,14 +237,18 @@ struct LivePlaceDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     identity
+                    if pin.origin == .saved {
+                        visitStatusSection
+                    }
                     actions
+                    if pin.origin == .saved {
+                        personalNoteSection
+                    }
                     if !fulfillment.recommendedDishes.isEmpty {
                         recommendedDishesStrip(fulfillment.recommendedDishes)
                     }
                     businessPhotos
-                    if pin.origin == .saved {
-                        visitStatusSection
-                    } else if let saveError, !saveError.isEmpty {
+                    if pin.origin != .saved, let saveError, !saveError.isEmpty {
                         Label(saveError, systemImage: "exclamationmark.circle.fill")
                             .font(.subheadline.weight(.medium)).foregroundStyle(Color.saveError)
                             .fixedSize(horizontal: false, vertical: true)
@@ -252,9 +256,6 @@ struct LivePlaceDetail: View {
                     }
                     if let guide = guideSummary {
                         guideCard(guide)
-                    }
-                    if pin.origin == .saved {
-                        personalNoteSection
                     }
                     if let summary = socialSummary {
                         fromSocialCard(summary)
@@ -498,7 +499,7 @@ struct LivePlaceDetail: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(EditsPalette.muted)
                         Text(displayedNote.isEmpty
-                             ? copy("Write a personal note…", "寫下你的個人備註…", "写下你的个人备注…", "個人メモを書く…", "개인 메모를 적어보세요…")
+                             ? copy("Who recommended it? What should you try?", "誰推薦的？想試試什麼？", "谁推荐的？想试试什么？", "誰のおすすめ？何を試したい？", "누가 추천했나요? 무엇을 해보고 싶나요?")
                              : displayedNote)
                             .font(.subheadline)
                             .foregroundStyle(displayedNote.isEmpty ? EditsPalette.muted : EditsPalette.ink)
@@ -801,9 +802,6 @@ struct LivePlaceDetail: View {
                 if let bookingURL = fulfillment.bookingURL {
                     bookingFulfillmentLink(url: bookingURL, providerName: fulfillment.bookingProviderName)
                 }
-                if pin.origin == .saved, onChangeVisitStatus != nil {
-                    quickCheckInAction
-                }
                 if let googleMapsURL = fulfillment.googleMapsURL {
                     googleMapsFulfillmentLink(url: googleMapsURL)
                 }
@@ -821,7 +819,6 @@ struct LivePlaceDetail: View {
                 }
 
                 let hasSecondaryFulfillment = fulfillment.bookingURL != nil
-                    || (pin.origin == .saved && onChangeVisitStatus != nil)
                     || fulfillment.googleMapsURL != nil
                     || phoneURL != nil
                     || webURL != nil
@@ -831,9 +828,6 @@ struct LivePlaceDetail: View {
                         HStack(spacing: 8) {
                             if let bookingURL = fulfillment.bookingURL {
                                 bookingFulfillmentLink(url: bookingURL, providerName: fulfillment.bookingProviderName)
-                            }
-                            if pin.origin == .saved, onChangeVisitStatus != nil {
-                                quickCheckInAction
                             }
                             if let googleMapsURL = fulfillment.googleMapsURL {
                                 googleMapsFulfillmentLink(url: googleMapsURL)
@@ -897,33 +891,6 @@ struct LivePlaceDetail: View {
             .contentShape(Capsule())
         }
         .accessibilityIdentifier("live.place.booking")
-    }
-
-    private var quickCheckInAction: some View {
-        let isVisited = currentStatus == .visited
-        return Button {
-            handleVisitStatusToggle(isVisited ? .wantToGo : .visited)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: isVisited ? "checkmark.circle.fill" : "checkmark")
-                    .font(.caption.weight(.bold))
-                Text(isVisited
-                     ? copy("Visited", "已去過", "已去过", "訪問済み", "방문함")
-                     : copy("Check in", "去過打卡", "去过打卡", "チェックイン", "방문 체크인"))
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isVisited ? Color.white : EditsPalette.ink)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background(isVisited ? EditsPalette.ink : EditsPalette.searchField, in: Capsule())
-            .overlay(Capsule().stroke(isVisited ? EditsPalette.ink : EditsPalette.hairline, lineWidth: 0.75))
-            .contentShape(Capsule())
-        }
-        .disabled(isSaving || onChangeVisitStatus == nil)
-        .savvyPressFeedback(prominent: isVisited)
-        .accessibilityAddTraits(isVisited ? .isSelected : [])
-        .accessibilityIdentifier("live.place.checkin")
     }
 
     private func googleMapsFulfillmentLink(url: URL) -> some View {

@@ -54,6 +54,9 @@ extension SupabaseService: LiveOutingBackend {
 /// votes for another person, reads a friend's location, or persists shared content.
 @MainActor
 final class LiveOutingModel: ObservableObject {
+    var isConfigured: Bool { service.isConfigured }
+    @Published private(set) var sharedReadNeedsConnection = false
+
     @Published private(set) var lists: [LiveOutingChoice] = []
     @Published private(set) var selectedListID: UUID?
     @Published private(set) var items: [SaveListItem] = []
@@ -462,7 +465,13 @@ final class LiveOutingModel: ObservableObject {
                     : "尚未確認是否建立成功，請先重新載入清單。"
                 self.error = Self.userFacingErrorMessage(for: error)
             } else {
-                requestedListID = nil
+                // Only a failed read can retry automatically through the normal refresh path.
+                // An ambiguous write must retain its existing acknowledgement/reload handling.
+                if !working && Self.isConnectionFailure(error) {
+                    sharedReadNeedsConnection = true
+                } else {
+                    requestedListID = nil
+                }
                 self.error = Self.userFacingErrorMessage(for: error)
             }
         }
@@ -617,6 +626,7 @@ final class LiveOutingModel: ObservableObject {
     }
 
     private func clearSharedData() {
+        sharedReadNeedsConnection = false
         lists = []
         selectedListID = nil
         items = []
@@ -627,6 +637,22 @@ final class LiveOutingModel: ObservableObject {
         pendingVoteItemIDs = []
         feedError = nil
         shareURL = nil
+    }
+
+    private static func isConnectionFailure(_ error: Error) -> Bool {
+        let underlying: Error
+        if case SupabaseError.networkError(let cause) = error {
+            underlying = cause
+        } else {
+            underlying = error
+        }
+        guard let urlError = underlying as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func userFacingErrorMessage(for error: Error) -> String {

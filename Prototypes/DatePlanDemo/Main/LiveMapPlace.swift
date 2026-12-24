@@ -2140,9 +2140,10 @@ struct LiveOpenNearbyCandidate: Identifiable, Equatable {
     }
 }
 
-/// Deterministic zero-network picker for nearby unvisited saved spots that are open now.
+/// Prefers open saved spots. Callers can explicitly allow a separate, unconfirmed-hours fallback.
 /// Guarantees zero repeats on "Next pick" until every eligible candidate has been seen.
 struct LiveOpenNearbyPickerState: Equatable {
+    let hoursUnconfirmed: Bool
     let candidates: [LiveOpenNearbyCandidate]
     private(set) var currentIndex: Int
     private(set) var seenIDs: Set<UUID>
@@ -2156,7 +2157,8 @@ struct LiveOpenNearbyPickerState: Equatable {
     var canShuffle: Bool { candidates.count > 1 }
     var displayPosition: Int { candidates.isEmpty ? 0 : currentIndex + 1 }
 
-    init(candidates: [LiveOpenNearbyCandidate]) {
+    init(candidates: [LiveOpenNearbyCandidate], hoursUnconfirmed: Bool = false) {
+        self.hoursUnconfirmed = hoursUnconfirmed
         self.candidates = candidates
         self.currentIndex = 0
         if let first = candidates.first {
@@ -2204,6 +2206,7 @@ struct LiveOpenNearbyPickerState: Equatable {
             guard let freshPlace = byID[candidate.id] else { return nil }
             return Self.makeCandidate(
                 from: freshPlace,
+                hoursUnconfirmed: hoursUnconfirmed,
                 distanceMeters: candidate.distanceMeters,
                 walkingMinutes: candidate.walkingMinutes,
                 openSlot: openSlot,
@@ -2214,7 +2217,7 @@ struct LiveOpenNearbyPickerState: Equatable {
         }
         guard !remaining.isEmpty else { return nil }
         let remainingIDs = Set(remaining.map(\.id))
-        var updated = Self(candidates: remaining)
+        var updated = Self(candidates: remaining, hoursUnconfirmed: hoursUnconfirmed)
         if let prevID = previousCurrentID,
            let preservedIdx = remaining.firstIndex(where: { $0.id == prevID }) {
             updated.currentIndex = preservedIdx
@@ -2263,7 +2266,8 @@ struct LiveOpenNearbyPickerState: Equatable {
         now: Date = Date(),
         calendar: Calendar = .current,
         language: AppLanguage = .traditionalChinese,
-        maxWalkMeters: Double = 1_500.0
+        maxWalkMeters: Double = 1_500.0,
+        allowUnknownHoursFallback: Bool = false
     ) -> Self {
         guard referenceCoordinate.latitude.isFinite,
               referenceCoordinate.longitude.isFinite,
@@ -2272,18 +2276,23 @@ struct LiveOpenNearbyPickerState: Equatable {
         }
         let cosLat = max(0.2, cos(referenceCoordinate.latitude * .pi / 180.0))
 
-        var eligible: [LiveOpenNearbyCandidate] = []
-        for place in places {
-            if let candidate = makeCandidate(
-                from: place,
-                referenceCoordinate: (referenceCoordinate, cosLat, maxWalkMeters),
-                openSlot: openSlot,
-                now: now,
-                calendar: calendar,
-                language: language
-            ) {
-                eligible.append(candidate)
+        func candidates(unknown: Bool) -> [LiveOpenNearbyCandidate] {
+            places.compactMap { place in
+                makeCandidate(
+                    from: place,
+                    hoursUnconfirmed: unknown,
+                    referenceCoordinate: (referenceCoordinate, cosLat, maxWalkMeters),
+                    openSlot: openSlot,
+                    now: now,
+                    calendar: calendar,
+                    language: language
+                )
             }
+        }
+        var eligible = candidates(unknown: false)
+        let useFallback = eligible.isEmpty && allowUnknownHoursFallback
+        if useFallback {
+            eligible = candidates(unknown: true)
         }
 
         eligible.sort { lhs, rhs in
@@ -2299,7 +2308,7 @@ struct LiveOpenNearbyPickerState: Equatable {
             return lhs.id.uuidString < rhs.id.uuidString
         }
 
-        return Self(candidates: eligible)
+        return Self(candidates: eligible, hoursUnconfirmed: useFallback && !eligible.isEmpty)
     }
 
     private static func timeSlot(at now: Date, calendar: Calendar) -> (day: Int, minutes: Int)? {
@@ -2314,6 +2323,7 @@ struct LiveOpenNearbyPickerState: Equatable {
 
     private static func makeCandidate(
         from place: Place,
+        hoursUnconfirmed: Bool,
         distanceMeters: Double? = nil,
         walkingMinutes: Int? = nil,
         referenceCoordinate: (coord: CLLocationCoordinate2D, cosLat: Double, maxWalkMeters: Double)? = nil,
@@ -2322,12 +2332,12 @@ struct LiveOpenNearbyPickerState: Equatable {
         calendar: Calendar,
         language: AppLanguage
     ) -> LiveOpenNearbyCandidate? {
-        guard place.status == .wantToGo,
-              let periods = place.openingPeriods,
-              !periods.isEmpty else { return nil }
-        let hours = SavePlaceOpeningHours(periods: periods)
-        guard hours.isOpen(day: openSlot.day, atMinutes: openSlot.minutes),
-              let pin = LiveMapPlace.saved(place) else { return nil }
+        guard place.status == .wantToGo else { return nil }
+        let periods = place.openingPeriods ?? []
+        guard periods.isEmpty == hoursUnconfirmed else { return nil }
+        let hours = periods.isEmpty ? nil : SavePlaceOpeningHours(periods: periods)
+        if let hours, !hours.isOpen(day: openSlot.day, atMinutes: openSlot.minutes) { return nil }
+        guard let pin = LiveMapPlace.saved(place) else { return nil }
 
         let resolvedDistance: Double
         let resolvedWalkMinutes: Int
@@ -2346,7 +2356,7 @@ struct LiveOpenNearbyPickerState: Equatable {
             return nil
         }
 
-        let closingLabel = hours.nextClosingLabel(at: now, calendar: calendar, language: language)
+        let closingLabel = hours?.nextClosingLabel(at: now, calendar: calendar, language: language)
         let dishes = Array(
             place.savedRecommendedItems
                 .map(\.displayText)
@@ -2359,11 +2369,6 @@ struct LiveOpenNearbyPickerState: Equatable {
                 .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
                 .first(where: { !$0.isEmpty }) {
                 return firstHighlight
-            }
-            if let note = place.userFacingNote?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !note.isEmpty {
-                let firstLine = note.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return firstLine.isEmpty ? nil : firstLine
             }
             return nil
         }()

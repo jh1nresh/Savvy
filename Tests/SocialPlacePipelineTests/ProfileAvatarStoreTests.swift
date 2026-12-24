@@ -112,6 +112,60 @@ final class ProfileAvatarStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testBirthdayClampsLeapDaysAndRejectsFutureDates() {
+        typealias Birthday = PassportDetails.Birthday
+        let now = Birthday(year: 2026, month: 2, day: 10)
+        XCTAssertEqual(Birthday(year: 2000, month: 2, day: 29).clamped(to: now).day, 29)
+        XCTAssertEqual(Birthday(year: 1900, month: 2, day: 29).clamped(to: now).day, 28)
+        XCTAssertEqual(Birthday(year: 2025, month: 4, day: 31).clamped(to: now).day, 30)
+        XCTAssertEqual(Birthday(year: 2027, month: 9, day: 2).clamped(to: now), now)
+        XCTAssertEqual(Birthday(year: 2000, month: 2, day: 11).age(on: now), 25)
+        XCTAssertEqual(Birthday(year: 2000, month: 2, day: 10).age(on: now), 26)
+    }
+
+    @MainActor
+    func testPassportPhotosAndCitiesMatch() throws {
+        let asset = try XCTUnwrap(NSDataAsset(name: "PassportCities"))
+        let photos = try PropertyListDecoder().decode([String: Data].self, from: asset.data)
+        let cities = PassportCity.all
+        XCTAssertEqual(cities.count, 36)
+        XCTAssertEqual(Set(cities.map(\.country)).count, 7)
+        XCTAssertEqual(Set(cities.map(\.id)), Set(photos.keys))
+        XCTAssertEqual(PassportCity.lookup("Taipei")?.country, "TW")
+        for data in photos.values { XCTAssertNotNil(UIImage(data: data)) }
+    }
+
+    @MainActor
+    func testPrivateDetailsStayLocalAndDeletionWorksWithoutPhoto() async throws {
+        var owner = "a"
+        let store = ProfileAvatarStore(baseDirectory: directory)
+        let model = ProfileViewModel(
+            supabaseService: SupabaseService(apiBaseURL: nil), avatarStore: store,
+            saveLocalVaultService: SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("vault.json")),
+            fetchProfileRemotely: { _ in self.profile(named: "Original") },
+            updateProfileRemotely: { _ in XCTFail("Private-only edits must not write the public profile") },
+            currentUserIDProvider: { owner }, reviewerDemoProvider: { false }
+        )
+        let details = PassportDetails(cityID: "Taipei", birthday: .init(year: 2000, month: 2, day: 29))
+        await model.loadProfile()
+        let saved = await model.saveEditor(owner: owner, displayName: "Original", avatarData: nil, details: details)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(ProfileAvatarStore(baseDirectory: directory).loadPassport(for: "a"), details)
+        owner = "b"
+        model.resetForCurrentSession()
+        XCTAssertEqual(model.passportDetails, PassportDetails())
+        let stale = await model.saveEditor(owner: "a", displayName: "Original", avatarData: nil, details: details)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(store.loadPassport(for: "b"), PassportDetails())
+        try store.savePassport(PassportDetails(cityID: "Tokyo"), for: "b")
+        try store.remove(for: "a")
+        XCTAssertEqual(store.loadPassport(for: "a"), PassportDetails())
+        XCTAssertEqual(store.loadPassport(for: "b").cityID, "Tokyo")
+        try store.savePassport(PassportDetails(), for: "b")
+        XCTAssertEqual(store.loadPassport(for: "b"), PassportDetails())
+    }
+
+    @MainActor
     func testAvatarPersistsAcrossStoreReloadForSameAccount() throws {
         let avatar = Data([0x01, 0x02, 0x03])
         let firstStore = ProfileAvatarStore(baseDirectory: directory)

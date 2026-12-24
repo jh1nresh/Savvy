@@ -164,10 +164,14 @@ struct SaveCaptureFlowView: View {
             .background(Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 26))
 
             if source == .photo {
-                HStack(spacing: 8) {
-                    Image(systemName: "photo").accessibilityHidden(true)
-                    Text(localized("Find a place in a photo", "從照片找店", "从照片找店", "写真から探す", "사진으로 찾기"))
-                        .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                let row = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                row {
+                    HStack(spacing: 8) {
+                        Image(systemName: "photo").accessibilityHidden(true)
+                        Text(localized("Find a place in a photo", "從照片找店", "从照片找店", "写真から探す", "사진으로 찾기"))
+                            .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Button {
                         isInputFocused = false
                         selectedPhoto = nil
@@ -181,9 +185,10 @@ struct SaveCaptureFlowView: View {
                 }
                 .padding(8).padding(.leading, 6)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
-                if !sharedText.isEmpty && !isAnalyzing { inputField }
-            } else {
+            }
+            if source != .photo || (!sharedText.isEmpty && !isAnalyzing) {
                 inputField
+                if dynamicTypeSize.isAccessibilitySize && !isBusy { inlineAction }
             }
 
             if isAnalyzing {
@@ -212,6 +217,7 @@ struct SaveCaptureFlowView: View {
     private struct AddActionStyle: ViewModifier {
         func body(content: Content) -> some View {
             content.font(.subheadline.weight(.semibold))
+                .lineLimit(1).minimumScaleFactor(0.7)
                 .padding(.horizontal, 14).frame(minHeight: 44)
                 .foregroundStyle(Color.white).background(Appearance.ink, in: Capsule())
         }
@@ -317,7 +323,7 @@ struct SaveCaptureFlowView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("capture.flow")
         .onAppear {
-            if sharedText.isEmpty {
+            if source == .link && sharedText.isEmpty {
                 sharedText = initialText
             }
         }
@@ -769,7 +775,7 @@ struct SaveCaptureFlowView: View {
                 ))
                 .accessibilityIdentifier("capture.clear")
             }
-            if isAddInput && !isBusy { inlineAction }
+            if isAddInput && !dynamicTypeSize.isAccessibilitySize && !isBusy { inlineAction }
         }
         .padding(.leading, 14)
         .padding(.trailing, sharedText.isEmpty && !isAddInput ? 14 : 8)
@@ -957,9 +963,12 @@ struct SaveCaptureFlowView: View {
             isGoogleTakeoutPresented = true
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: 11.5, weight: .medium))
-                Text(localized(
+                Image(systemName: isAddInput ? "folder" : "square.and.arrow.down")
+                    .font(.system(size: isAddInput ? 15 : 11.5, weight: .medium))
+                Text(isAddInput ? localized(
+                    "Import Google Takeout file", "匯入 Google Takeout 檔案", "导入 Google Takeout 文件",
+                    "Google Takeout ファイルを読み込む", "Google Takeout 파일 가져오기"
+                ) : localized(
                     "Or import Google Takeout file",
                     "或匯入 Google Takeout 檔案",
                     "或导入 Google Takeout 文件",
@@ -967,8 +976,12 @@ struct SaveCaptureFlowView: View {
                     "또는 Google Takeout 파일 가져오기"
                 ))
                     .font(.footnote.weight(.medium))
+                if isAddInput {
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.footnote)
+                }
             }
-            .foregroundStyle(Appearance.muted)
+            .foregroundStyle(isAddInput ? Appearance.ink : Appearance.muted)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }

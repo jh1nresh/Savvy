@@ -483,7 +483,16 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         typeText("1. Harbor Oven Pizza\nLos Angeles\n2. Fixture Tea House\nLos Angeles", into: input)
         let keyboardDone = app.buttons["capture.keyboardDone"]
         if keyboardDone.exists { tap(keyboardDone, in: app) }
-        tap(app.buttons["capture.analyze"], in: app)
+        let submit = app.buttons["capture.analyze"]
+        XCTAssertTrue(submit.waitForExistence(timeout: stepTimeout))
+        if largeType {
+            XCTAssertGreaterThanOrEqual(submit.frame.minY, input.frame.maxY)
+        } else {
+            XCTAssertLessThan(submit.frame.minY, input.frame.maxY)
+            XCTAssertGreaterThan(submit.frame.maxY, input.frame.minY)
+        }
+        attach(app, name: "saved-draft-\(theme)")
+        tap(submit, in: app)
         let card = app.descendants(matching: .any)["capture.place.card"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout(20)))
         XCTAssertFalse(app.buttons["live.library.review.showAll"].exists)

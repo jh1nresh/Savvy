@@ -9451,8 +9451,7 @@ struct LiveUnifiedChatHistoryView: View {
     }
 }
 
-/// V2 Tab 1 (`收藏`) unified upward tool sheet:
-/// Quick Filters (`城市 / 狀態 / 分類 + 重設`) + compact bottom quick-capture strip (`貼上連結`, `截圖`, `手動新增`).
+/// Saved display modes and filters. The header owns Add.
 @MainActor
 struct LiveSavedV2ToolsUpwardSheet: View {
     let selectedCity: LiveCityFilter
@@ -9463,10 +9462,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onSelectStatus: (PlaceStatus?) -> Void
     let onSelectCategory: (PlaceCategory?) -> Void
     let onResetFilters: () -> Void
-    let onPasteLinkFromClipboard: () -> Void
-    var onCapturePastedLink: ((String) -> Void)? = nil
-    let onCapturePhotoOrManual: () -> Void
-    var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
     var onImportStarterPack: (() -> Void)? = nil
     var overrideViewMode: LiveSavedViewMode? = nil
@@ -9475,7 +9470,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var viewModeNS
-    @State private var hasProbableClipboardURL = false
 
     private func copy(
         _ english: String,
@@ -9504,52 +9498,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     var body: some View {
         LiveUpwardGlassSheet(identifier: "live.saved.glass.tools") {
             VStack(alignment: .leading, spacing: 12) {
-                // Compact Quick Capture strip (explicit-tap clipboard read only)
-                if hasProbableClipboardURL, let onCapturePastedLink {
-                    HStack(spacing: 8) {
-                        Image(systemName: "link.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(EditsPalette.ink)
-                            .accessibilityHidden(true)
-                        Text(copy(
-                            "Link on clipboard",
-                            "剪貼簿有連結",
-                            "剪贴板有链接",
-                            "クリップボードにリンク",
-                            "클립보드에 링크 있음"
-                        ))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(EditsPalette.muted)
-                        .lineLimit(1)
-                        Spacer(minLength: 4)
-                        PasteButton(payloadType: String.self) { strings in
-                            if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
-                                SaveHaptics.tap()
-                                onCapturePastedLink(value)
-                            }
-                        }
-                        .buttonBorderShape(.capsule)
-                        .tint(EditsPalette.ink)
-                        .accessibilityIdentifier("live.saved.glass.capture.pasteButton")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(EditsPalette.hairline, lineWidth: 0.5)
-                    )
-                }
-
-                HStack(spacing: 8) {
-                    quickCapturePill(icon: "link.badge.plus", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"), prominent: true, id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
-                    quickCapturePill(icon: "photo", title: copy("Screenshot", "截圖", "截图", "スクショ", "스크린샷"), prominent: false, id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
-                    quickCapturePill(icon: "plus", title: copy("Manual", "手動新增", "手动添加", "手動追加", "직접 추가"), prominent: false, id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
-                }
-                .task {
-                    hasProbableClipboardURL = await LiveSavedCaptureClipboard.detectProbableWebURL()
-                }
-
                 // 3-segment View Mode picker (`畫廊` | `圓點海` | `3D 翻碟`)
                 savedViewModePicker
 
@@ -9741,28 +9689,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
         .savvyPressFeedback(prominent: isSelected)
     }
 
-    private func quickCapturePill(icon: String, title: String, prominent: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button {
-            SaveHaptics.tap()
-            action()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.caption2.weight(.bold))
-                Text(title)
-                    .font(.caption.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .foregroundStyle(prominent ? Color.white : EditsPalette.ink)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(prominent ? EditsPalette.ink : Color.white.opacity(0.92), in: Capsule())
-            .overlay(Capsule().stroke(prominent ? EditsPalette.ink : EditsPalette.hairline, lineWidth: 0.75))
-        }
-        .savvyPressFeedback(prominent: prominent)
-        .accessibilityIdentifier(id)
-    }
 }
 
 /// V2 Tab 3 (`旅程` Unified Journey & Memory Hub) upward tool sheet:

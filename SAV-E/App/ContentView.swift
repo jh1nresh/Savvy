@@ -395,6 +395,9 @@ struct ContentView: View {
                     onCapture: {
                         openDrawer(.addLink, tripID: nil)
                     },
+                    onSavedAdd: {
+                        openDrawer(.addLink, tripID: nil, captureMode: .savedAdd)
+                    },
                     onCaptureLink: { link in
                         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty {

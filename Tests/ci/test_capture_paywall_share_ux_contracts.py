@@ -49,16 +49,18 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
             r'id:\s*"live\.saved\.glass\.capture\.photo",\s*action:\s*onCapturePhoto\s*\?\?\s*onCapturePhotoOrManual',
             library,
         )
-        self.assertGreaterEqual(
-            len(saved_photo_matches),
-            2,
-            "Both LiveSavedUpwardGlassSheet and LiveSavedV2ToolsUpwardSheet photo pills must wire to onCapturePhoto",
-        )
-        self.assertRegex(
-            library,
-            r'id:\s*"live\.saved\.glass\.capture\.manual",\s*action:\s*onCapturePhotoOrManual',
-            "LiveSavedV2ToolsUpwardSheet manual pill must remain wired to onCapturePhotoOrManual",
-        )
+        self.assertEqual(len(saved_photo_matches), 1, "The legacy Saved photo shortcut must still open Photos")
+        tools = library.split("struct LiveSavedV2ToolsUpwardSheet: View {")[1].split("struct LiveJourneyV2ToolsUpwardSheet")[0]
+        self.assertNotIn("live.saved.glass.capture", tools)
+        self.assertNotIn("onCapture", tools)
+        for token in ("savedViewModePicker", "onSelectCity", "onSelectStatus", "onSelectCategory", "onOpenReviewInbox"):
+            self.assertIn(token, tools)
+        self.assertIn("captureMode: .savedAdd", content)
+        self.assertIn("onSavedAdd()", map_root)
+        self.assertIn("case .savedAdd", capture)
+        self.assertIn('accessibilityIdentifier("capture.mode.', capture)
+        self.assertIn('accessibilityIdentifier("capture.fromPhoto")', capture)
+        self.assertIn("isPhotoPickerPresented = true", capture)
         self.assertRegex(
             library,
             r'id:\s*"live\.map\.glass\.add\.photo",\s*action:\s*onCapturePhoto\s*\?\?\s*onCapturePhotoOrManual',
@@ -67,11 +69,8 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
 
         # LivePlanningMapRoot -> ContentView -> SaveCaptureFlowView must pass photoPicker mode.
         self.assertIn("let onCapturePhoto: (() -> Void)?", map_root)
-        self.assertGreaterEqual(
-            map_root.count("onCapturePhoto: {"),
-            2,
-            "LivePlanningMapRoot must pass onCapturePhoto to both Saved and Map upward sheets",
-        )
+        map_sheet = map_root.split("LiveMapUpwardGlassSheet(")[1]
+        self.assertIn("onCapturePhoto: {", map_sheet)
         self.assertIn("captureMode: .photoPicker", content)
         self.assertIn("initialMode: initialMode", content)
 

@@ -89,6 +89,192 @@ struct SaveCaptureFlowView: View {
         .height((UIScreen.main.bounds.height * 0.5) + 40)
     }
 
+    private enum AddSource: String, CaseIterable { case link, photo, list }
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var source: AddSource = .link
+    @State private var drafts: [AddSource: String] = [:]
+    @State private var addDetent = PresentationDetent.height(276)
+
+    private var isAddInput: Bool {
+        initialMode == .savedAdd && pendingSingleCandidate == nil && pendingBatchPlan == nil &&
+            !isGoogleTakeoutPresented && !showAIConsentSheet
+    }
+
+    private var addHeight: PresentationDetent {
+        if dynamicTypeSize.isAccessibilitySize { return .large }
+        if errorMessage != nil || isReadingPhoto || isAIQuotaExhausted || (source == .photo && !trimmedText.isEmpty) {
+            return .height(394)
+        }
+        return .height(276)
+    }
+
+    private var captureTitle: String {
+        if initialMode == .savedAdd {
+            if pendingSingleCandidate != nil {
+                return localized("Confirm place", "確認地點", "确认地点", "場所を確認", "장소 확인")
+            }
+            if pendingBatchPlan != nil {
+                return localized("Choose places", "選擇要收藏的地點", "选择要收藏的地点", "保存する場所を選択", "저장할 장소 선택")
+            }
+            return localized("Add to Saved", "新增收藏", "新增收藏", "保存先に追加", "저장 목록에 추가")
+        }
+        return localized("Save a place", "存一個地方", "存一个地方", "場所を保存", "장소 저장하기")
+    }
+
+    private func sourceTitle(_ value: AddSource) -> String {
+        switch value {
+        case .link: localized("Link or name", "連結或店名", "链接或店名", "リンク・店名", "링크 또는 이름")
+        case .photo: localized("Screenshot", "截圖", "截图", "スクショ", "스크린샷")
+        case .list: localized("Import list", "匯入清單", "导入清单", "リスト取込", "목록 가져오기")
+        }
+    }
+
+    private var addPanel: some View {
+        VStack(spacing: 12) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 1))
+            layout {
+                ForEach(AddSource.allCases, id: \.self) { tab in
+                    Button {
+                        guard tab != source, !isBusy else { return }
+                        isInputFocused = false
+                        drafts[source] = sharedText
+                        sharedText = drafts[tab] ?? ""
+                        source = tab
+                        errorMessage = nil
+                        SaveHaptics.select()
+                    } label: {
+                        Text(sourceTitle(tab))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2).minimumScaleFactor(0.82)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(source == tab ? Color.white : Appearance.ink)
+                            .background(source == tab ? Appearance.ink : Color.clear, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(tab == source ? .isSelected : [])
+                    .accessibilityIdentifier("capture.mode.\(tab.rawValue)")
+                }
+            }
+            .disabled(isBusy)
+            .padding(4)
+            .background(Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 26))
+
+            if source == .photo {
+                HStack(spacing: 8) {
+                    Image(systemName: "photo").accessibilityHidden(true)
+                    Text(localized("Find a place in a photo", "從照片找店", "从照片找店", "写真から探す", "사진으로 찾기"))
+                        .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        isInputFocused = false
+                        selectedPhoto = nil
+                        isPhotoPickerPresented = true
+                    } label: {
+                        Text(localized("Choose photo", "選擇照片", "选择照片", "写真を選択", "사진 선택"))
+                            .modifier(AddActionStyle())
+                    }
+                    .accessibilityIdentifier("capture.fromPhoto")
+                    .disabled(isBusy)
+                }
+                .padding(8).padding(.leading, 6)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
+                if !sharedText.isEmpty && !isAnalyzing { inputField }
+            } else {
+                inputField
+            }
+
+            if isAnalyzing {
+                HStack {
+                    ProgressView()
+                    Text(localized("Analyzing…", "分析中…", "分析中…", "分析中…", "분석 중…"))
+                    Spacer()
+                    Button(localized("Cancel", "取消", "取消", "キャンセル", "취소")) { cancelAnalysis() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("capture.cancelAnalysis")
+                }
+            } else if source == .list {
+                takeoutSecondaryLink
+            } else if !isReadingPhoto {
+                Text(source == .photo
+                     ? localized("Choose a screenshot or food photo.", "選一張截圖或美食照，辨識店家。", "选一张截图或美食照，识别店家。", "スクショや料理の写真を選択。", "스크린샷이나 음식 사진을 선택하세요.")
+                     : localized("IG, Threads, RedNote, Google Maps", "支援 IG、Threads、小紅書、Google Maps", "支持 IG、Threads、小红书、Google Maps", "IG・Threads・小紅書・Google Maps", "IG · Threads · 샤오홍슈 · Google Maps"))
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            if isAIQuotaExhausted { quotaMessage }
+        }
+        .foregroundStyle(Appearance.ink)
+    }
+
+    private struct AddActionStyle: ViewModifier {
+        func body(content: Content) -> some View {
+            content.font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).frame(minHeight: 44)
+                .foregroundStyle(Color.white).background(Appearance.ink, in: Capsule())
+        }
+    }
+
+    private var submitTitle: String {
+        if source == .list { return localized("Preview", "預覽", "预览", "プレビュー", "미리보기") }
+        if source == .photo || SaveSourceHandle.containsHTTPURL(trimmedText) {
+            return localized("Analyze", "分析", "分析", "分析", "분석")
+        }
+        return localized("Search", "搜尋", "搜索", "検索", "검색")
+    }
+
+    private func submitPanelDraft() {
+        guard !isBusy else { return }
+        isInputFocused = false
+        if source == .list && !Self.isListLink(trimmedText) {
+            errorMessage = localized("Paste a public Google Maps list link.", "請貼上 Google Maps 公開清單連結。", "请粘贴 Google Maps 公开清单链接。", "Google マップの公開リストのリンクを貼り付けてください。", "Google 지도 공개 목록 링크를 붙여넣으세요.")
+            return
+        }
+        analyze()
+    }
+
+    static func isListLink(_ text: String) -> Bool {
+        guard let url = URL(string: text), url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(), url.user == nil, url.password == nil, url.port == nil else { return false }
+        // Short shares resolve through the same import service as full list URLs.
+        if host == "maps.app.goo.gl" { return url.path.count > 1 }
+        return GoogleMapsListPlaceExtractor.looksLikeGoogleMapsList(
+            sourceURL: text, title: nil, text: nil, metadataTitle: nil, metadataDescription: nil
+        )
+    }
+
+    @ViewBuilder private var inlineAction: some View {
+        if trimmedText.isEmpty {
+            if hasProbableClipboardURL && !isBusy {
+                PasteButton(payloadType: String.self) { @Sendable [requested = source] strings in
+                    Task { @MainActor in
+                        guard isAddInput, source == requested, !isBusy, trimmedText.isEmpty else { return }
+                        handleZeroPromptPaste(strings)
+                        if !trimmedText.isEmpty { submitPanelDraft() }
+                    }
+                }
+                .buttonBorderShape(.capsule)
+                .labelStyle(.titleOnly)
+                .accessibilityIdentifier("capture.clipboardURLPasteButton")
+            } else {
+                Button {
+                    pasteFromClipboard()
+                    if !trimmedText.isEmpty { submitPanelDraft() }
+                } label: {
+                    Text(localized("Paste", "貼上", "粘贴", "ペースト", "붙여넣기")).modifier(AddActionStyle())
+                }
+                .accessibilityIdentifier("capture.paste")
+            }
+        } else {
+            Button { submitPanelDraft() } label: { Text(submitTitle).modifier(AddActionStyle()) }
+                .disabled(!canSubmitDraft)
+                .accessibilityIdentifier("capture.analyze")
+        }
+    }
+
+
     var body: some View {
         Group {
             if isGoogleTakeoutPresented {
@@ -105,9 +291,11 @@ struct SaveCaptureFlowView: View {
             }
         }
         .interactiveDismissDisabled(isConfirmingSinglePlace || isConfirmingBatch)
-        .presentationDetents([Self.raisedMediumDetent, .large], selection: $detent)
+        .presentationDetents(isAddInput ? [addHeight, .large] : [Self.raisedMediumDetent, .large],
+                             selection: isAddInput ? $addDetent : $detent)
+        .onChange(of: addHeight, initial: true) { _, height in addDetent = height }
         .presentationDragIndicator(.visible)
-        .presentationBackground(Appearance.paper)
+        .presentationBackground(isAddInput ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(Appearance.paper))
         .preferredColorScheme(.light)
         .tint(Appearance.ink)
         .replacingWithAIConsent(when: showAIConsentSheet) {
@@ -183,7 +371,7 @@ struct SaveCaptureFlowView: View {
                errorMessage == SaveCaptureClipboardAction.emptyClipboardMessage(language: languageSettings.language) {
                 errorMessage = nil
             }
-            onDraftChange(draft)
+            if source == .link { onDraftChange(draft) }
         }
     }
 
@@ -199,6 +387,8 @@ struct SaveCaptureFlowView: View {
                             singlePlaceConfirmCard(candidate)
                         } else if let batchPlan = pendingBatchPlan {
                             batchPlaceConfirmCard(batchPlan)
+                        } else if isAddInput {
+                            addPanel
                         } else {
                             inputField
 
@@ -291,7 +481,7 @@ struct SaveCaptureFlowView: View {
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
 
-                if pendingSingleCandidate == nil && pendingBatchPlan == nil {
+                if !isAddInput && pendingSingleCandidate == nil && pendingBatchPlan == nil {
                     // Keep Save as a real sibling. A bottom `safeAreaInset`
                     // painted over Import file so the in-sheet Postal swap
                     // never ran (run 40041793245 hierarchy: both frames
@@ -301,26 +491,31 @@ struct SaveCaptureFlowView: View {
             }
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Appearance.contentBackground.ignoresSafeArea())
+            .background((isAddInput ? Color.clear : Appearance.contentBackground).ignoresSafeArea())
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .navigationBar)
         }
+    }
+
+    private var quotaMessage: some View {
+        Text(localized(
+            "AI assist is unavailable right now. You can still save a link or import a file.",
+            "目前無法使用 AI 協助。仍可從連結或檔案存地點。",
+            "目前无法使用 AI 协助。仍可通过链接或文件保存地点。",
+            "現在 AI アシストは利用できません。リンクの保存やファイルのインポートは引き続き行えます。",
+            "지금은 AI 지원을 사용할 수 없어요. 링크 저장이나 파일 가져오기는 계속할 수 있습니다."
+        ))
+        .font(Appearance.body(12.5))
+        .foregroundStyle(Appearance.muted)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("ai.quotaExhausted")
     }
 
     private var captureSaveBar: some View {
         VStack(spacing: 10) {
             if isAIQuotaExhausted {
-                Text(localized(
-                    "AI assist is unavailable right now. You can still save a link or import a file.",
-                    "目前無法使用 AI 協助。仍可從連結或檔案存地點。",
-                    "目前无法使用 AI 协助。仍可通过链接或文件保存地点。",
-                    "現在 AI アシストは利用できません。リンクの保存やファイルのインポートは引き続き行えます。",
-                    "지금은 AI 지원을 사용할 수 없어요. 링크 저장이나 파일 가져오기는 계속할 수 있습니다."
-                ))
-                .font(Appearance.body(12.5))
-                .foregroundStyle(Appearance.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("ai.quotaExhausted")
+                quotaMessage
             }
 
             Button {
@@ -405,21 +600,17 @@ struct SaveCaptureFlowView: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(localized(
-                    "Save a place",
-                    "存一個地方",
-                    "存一个地方",
-                    "場所を保存",
-                    "장소 저장하기"
-                ))
+                Text(captureTitle)
                     .font(.system(size: 22, weight: .bold))
                     .tracking(-0.3)
                     .foregroundStyle(Appearance.ink)
-                Text(headerSubtitle)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Appearance.muted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if initialMode != .savedAdd {
+                    Text(headerSubtitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Appearance.muted)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -493,7 +684,7 @@ struct SaveCaptureFlowView: View {
 
     private var inputField: some View {
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "link")
+            Image(systemName: source == .list ? "list.bullet" : "link")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(sharedText.isEmpty ? Appearance.muted : Appearance.ink)
                 .frame(width: 22)
@@ -511,7 +702,7 @@ struct SaveCaptureFlowView: View {
                     .accessibilityHidden(true)
 
                 if sharedText.isEmpty {
-                    Text(localized(
+                    Text(source == .list ? localized("Google Maps list link", "Google Maps 清單連結", "Google Maps 清单链接", "Google マップのリスト", "Google 지도 목록 링크") : localized(
                         "Paste a link or type a place name…",
                         "貼上連結或輸入店名…",
                         "粘贴链接或输入店名…",
@@ -578,12 +769,13 @@ struct SaveCaptureFlowView: View {
                 ))
                 .accessibilityIdentifier("capture.clear")
             }
+            if isAddInput && !isBusy { inlineAction }
         }
         .padding(.leading, 14)
-        .padding(.trailing, sharedText.isEmpty ? 14 : 8)
+        .padding(.trailing, sharedText.isEmpty && !isAddInput ? 14 : 8)
         .padding(.vertical, 8)
         .frame(minHeight: 52)
-        .background(Appearance.surface, in: RoundedRectangle(cornerRadius: Appearance.inputRadius, style: .continuous))
+        .background(isAddInput ? Color.white : Appearance.surface, in: RoundedRectangle(cornerRadius: Appearance.inputRadius, style: .continuous))
         .savvyInputFeedback()
         .overlay {
             RoundedRectangle(cornerRadius: Appearance.inputRadius, style: .continuous)
@@ -1117,9 +1309,15 @@ struct SaveCaptureFlowView: View {
                     loadData: { try await photo.loadTransferable(type: Data.self) }
                 )
                 guard activePhotoReadToken == token, !Task.isCancelled else { return }
-                sharedText = trimmedText.isEmpty ? text : sharedText + "\n" + text
-                detent = .large
-                isInputFocused = true
+                if initialMode == .savedAdd {
+                    sharedText = text
+                    isReadingPhoto = false
+                    submitPanelDraft()
+                } else {
+                    sharedText = trimmedText.isEmpty ? text : sharedText + "\n" + text
+                    detent = .large
+                    isInputFocused = true
+                }
             } catch is CancellationError {
                 // Cancelling or dismissing Capture must never write late OCR results into the draft.
             } catch SavvyAsyncTimeoutError.timedOut {
@@ -1863,6 +2061,7 @@ struct SaveCaptureFlowView: View {
 /// and empty-clipboard Paste Link never collide or leak across dismissals.
 enum SaveCaptureInitialMode: Equatable {
     case standard
+    case savedAdd
     case photoPicker
     case emptyClipboardFeedback
 }
@@ -1893,7 +2092,7 @@ struct SaveCaptureInitialModeGate: Equatable {
         }
         hasConsumed = true
         switch mode {
-        case .standard:
+        case .savedAdd, .standard:
             return .none
         case .photoPicker:
             return .openPhotoPicker

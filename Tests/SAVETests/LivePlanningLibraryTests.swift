@@ -1918,8 +1918,6 @@ final class LivePlanningLibraryTests: XCTestCase {
                     onSelectStatus: { _ in },
                     onSelectCategory: { _ in },
                     onResetFilters: {},
-                    onPasteLinkFromClipboard: {},
-                    onCapturePhotoOrManual: {},
                     onOpenReviewInbox: {},
                     overrideViewMode: mode
                 )

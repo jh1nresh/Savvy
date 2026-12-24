@@ -5233,6 +5233,21 @@ final class LivePlanningSurfaceTests: XCTestCase {
         }
     }
 
+    func testSavedAddListModeRejectsNonListDraftsAndAcceptsMapShares() {
+        for link in ["https://www.google.com/maps/placelists/list/abcdefghijkl",
+                     "https://maps.app.goo.gl/abc123"] {
+            XCTAssertTrue(SaveCaptureFlowView.isListLink(link))
+        }
+        for input in ["", "Cafe Taipei", "https://example.com/maps/list",
+                      "https://maps.app.goo.gl", "https://maps.app.goo.gl.example.org/abc",
+                      "https://www.google.com/maps/place/Cafe", "https://user@maps.app.goo.gl/a"] {
+            XCTAssertFalse(SaveCaptureFlowView.isListLink(input))
+        }
+        var gate = SaveCaptureInitialModeGate()
+        XCTAssertEqual(gate.consume(mode: .savedAdd, isGoogleTakeoutPresented: false, isBusy: false,
+                                    hasPendingSingleCandidate: false, hasInitialText: false), .none)
+    }
+
     func testModernCaptureSheetContractNoPasteButtonArtifactAndPreservedIDs() throws {
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -5625,8 +5640,6 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     onSelectStatus: { _ in },
                     onSelectCategory: { _ in },
                     onResetFilters: {},
-                    onPasteLinkFromClipboard: {},
-                    onCapturePhotoOrManual: {},
                     onOpenReviewInbox: {},
                     overrideViewMode: .bytes
                 )

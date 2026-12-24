@@ -154,6 +154,7 @@ struct LivePlanningMapRoot: View {
     let onOpenAccount: () -> Void
     let onSignOut: (() -> Void)?
     let onCapture: () -> Void
+    let onSavedAdd: () -> Void
     let onCaptureLink: ((String) -> Void)?
     let onCapturePhoto: (() -> Void)?
     let onCaptureEmptyPaste: (() -> Void)?
@@ -278,12 +279,14 @@ struct LivePlanningMapRoot: View {
          onOpenAccount: @escaping () -> Void,
          onSignOut: (() -> Void)? = nil,
          onCapture: @escaping () -> Void,
+         onSavedAdd: (() -> Void)? = nil,
          onCaptureLink: ((String) -> Void)? = nil,
          onCapturePhoto: (() -> Void)? = nil,
          onCaptureEmptyPaste: (() -> Void)? = nil,
          dependencies: LivePlanningDependencies? = nil) {
         self.mapVM = mapVM; self.ownerSubject = ownerSubject; self.sessionGeneration = sessionGeneration
         self.onOpenAccount = onOpenAccount; self.onSignOut = onSignOut
+        self.onSavedAdd = onSavedAdd ?? onCapture
         self.onCapture = onCapture; self.onCaptureLink = onCaptureLink
         self.onCapturePhoto = onCapturePhoto; self.onCaptureEmptyPaste = onCaptureEmptyPaste
         self.usesCustomDependencies = (dependencies != nil)
@@ -2915,7 +2918,8 @@ struct LivePlanningMapRoot: View {
                     if canPickSavedPlace { pickButton(inMap: false) }
                     Button {
                         SaveHaptics.tap()
-                        withAnimation(moseyGlassAnimation) { bottomDockMode = .secondary }
+                        bottomDockMode.dismiss()
+                        onSavedAdd()
                     } label: {
                         Label(copy("Add", "新增", "添加", "追加", "추가"), systemImage: "plus")
                             .font(.subheadline.weight(.semibold))
@@ -3884,27 +3888,6 @@ struct LivePlanningMapRoot: View {
                         onSelectStatus: { statusFilter = $0 },
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: { clearFilters() },
-                        onPasteLinkFromClipboard: handleSavedPasteLinkTap,
-                        onCapturePastedLink: { value in
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            if let onCaptureLink {
-                                onCaptureLink(value)
-                            } else {
-                                onCapture()
-                            }
-                        },
-                        onCapturePhotoOrManual: {
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            onCapture()
-                        },
-                        onCapturePhoto: {
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            if let onCapturePhoto {
-                                onCapturePhoto()
-                            } else {
-                                onCapture()
-                            }
-                        },
                         onOpenReviewInbox: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             reviewInboxPresented = true
@@ -4039,7 +4022,7 @@ struct LivePlanningMapRoot: View {
             return DockConfiguration(
                 collapsedTabIcon: "bookmark.fill",
                 secondaryIcon: "slider.horizontal.3",
-                secondaryLabel: copy("Saved tools & capture", "收藏工具與新增", "收藏工具与添加", "保存ツールと追加", "저장 도구 및 추가"),
+                secondaryLabel: copy("Saved tools", "收藏工具", "收藏工具", "保存ツール", "저장 도구"),
                 secondaryExpandedTitle: copy("Saved tools", "收藏工具", "收藏工具", "保存ツール", "저장 도구"),
                 secondaryHasIndicator: activeSavedFilterCount > 0 || pendingReviewCount > 0,
                 secondaryID: "live.library.add",

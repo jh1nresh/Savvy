@@ -642,10 +642,18 @@ final class ScreenshotMapConfirmationTests: XCTestCase {
             var record = try vault.saveReviewCandidate(candidate)
             XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name]))
             XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: tagged))
+            XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, "V美國牛五花$420点店定", "一店面裝潢走復古風"]))
             XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, "#詹記麻辣火鍋敦南店", "捷運台北101站 2號出口"]))
+            for format in ["📍%@ #台北美食", "#台北美食 %@", "#%@", "%@／咖啡", "分享「%@」"] {
+                let same = String(format: format, name)
+                let other = String(format: format, "詹記麻辣火鍋 新莊店")
+                XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, same]), same)
+                XCTAssertFalse(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, other]), other)
+            }
             for lines in [[name, "營業時間 10:00-21:00", different], [different, name],
                           [name, "台北市信義區市府路45號（捷運台北101站）"], [name, "第二家：詹記麻辣火鍋 新莊店"],
                           [name, "新莊店 / 中山店"], [name, "#詹記麻辣火鍋新莊店"],
+                          [name, "#詹記麻辣火鍋 新莊店外觀"],
                           [name, "#美食#20201117 台北市信義區市府路45號"], [name, "②"],
                           [name, "2、未知"], [name, "#2 詹記麻辣火鍋 新莊店"], ["南機場夜市"]] {
                 XCTAssertFalse(ScreenshotMapConfirmation.supportsConfirmation(record, lines: lines))

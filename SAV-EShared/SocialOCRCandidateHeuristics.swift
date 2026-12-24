@@ -221,7 +221,7 @@ extension SocialOCRCandidateHeuristics {
     private static func isVisualName(_ name: String) -> Bool {
         (2...48).contains(name.count) && name.filter(\.isLetter).count >= 2 &&
             !isVisualDescriptor(name) && !isInterfaceText(name) &&
-            !name.matchesVisual(#"(?i)[@#＃_!?！？。。，、$￥¥:：/]|^address-only|^must (visit|try)|^(?:café|cafe) latte"#) &&
+            !name.matchesVisual(#"(?i)[@#＃_!?！？。。，、$￥¥:：/／]|^address-only|^must (visit|try)|^(?:café|cafe) latte"#) &&
             !name.matchesVisual(#"^(?:台北|台灣|台湾|臺北|臺灣)?(?:牛肉[麵面]|拉[麵面]|麻辣火[鍋锅]|咖啡|老街)$"#) &&
             !name.matchesVisual(#"必吃|推薦|推荐|攻略|附近|這家|这家|分享|一起|很多|這間|这间|收藏|打卡|好吃|探店|怎麼|怎么"#) &&
             !name.matchesVisual(#"^(?:我|你|去|喝|吃|找|到|在|來|来|逛|這|这|今天)|^(?:酒店|餐厅|餐廳|咖啡店|冰室|夜市|公園|公园|大學|大学|茶餐廳|茶餐厅)$"#) &&

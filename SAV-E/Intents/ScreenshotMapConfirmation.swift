@@ -11,17 +11,22 @@ enum ScreenshotMapConfirmation {
         let visible = SocialOCRCandidateHeuristics.visualCandidates(from: lines)
         guard visible.count == 1, exactKey(visible[0].name) == exactKey(name) else { return false }
         let address = exactKey(record.address ?? "")
+        let key = exactKey(name).filter { $0.isLetter || $0.isNumber }
+        let boxed = exactKey(name.replacingOccurrences(of: " ", with: "一"))
         for line in lines {
             guard line.count <= 320,
-                  line.range(of: #"店\s*[/／、&＆＋+與与和及]"#, options: .regularExpression) == nil,
                   line.range(of: SocialOCRCandidateHeuristics.listPrefix, options: .regularExpression) == nil else { return false }
-            for tag in line.matches(of: #/[#＃]([^#＃\s]{1,40}店)(?=\s|[#＃]|$)/#) {
-                guard exactKey(name).hasSuffix(exactKey(String(tag.output.1))) else { return false }
-            }
             let prefix = #"^\s*(?:[📍📌●◎•]\s*)?(?:營業|营业)?地址\s*[:：｜|]?\s*"#
             let street = line.replacingOccurrences(of: prefix, with: "", options: .regularExpression)
             if street != line || SocialOCRCandidateHeuristics.containsAddress(line) {
                 guard !address.isEmpty, exactKey(street) == address else { return false }
+            } else if line.contains("店") {
+                // Examine every branch ending, including within hashtags and
+                // captions that the visual parser does not treat as names.
+                let residual = exactKey(line).filter { $0.isLetter || $0.isNumber }
+                    .replacingOccurrences(of: key, with: " ")
+                    .replacingOccurrences(of: boxed, with: " ")
+                guard residual.range(of: #"(?:\p{Han}{2}|[a-z\d]{2})店|店(?![\p{L}\d])"#, options: .regularExpression) == nil else { return false }
             }
         }
         return true

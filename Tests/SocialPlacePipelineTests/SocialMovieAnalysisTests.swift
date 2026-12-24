@@ -70,6 +70,10 @@ final class SocialMovieAnalysisTests: XCTestCase {
     }
 
     func testReviewCategoryStaysWithTheNamedVenue() throws {
+        for name in ["永和世界豆漿大王", "星野拉面", "劉家牛肉麵"] {
+            let place = try XCTUnwrap(SocialOCRCandidateHeuristics.editableVisualCandidates(from: [name]).first)
+            XCTAssertEqual(place.reviewCategory(fallback: "attraction"), "food")
+        }
         let hits = Movie.candidates(in: [
             .init(seconds: 0, lines: ["Dining at Din Tai Fung.", "#dintaifung", "台北 101"]),
             .init(seconds: 1, lines: ["來到「螺螄福 雙連店」，點了螺螄粉。", "半岛酒店"])

@@ -248,7 +248,8 @@ private extension String {
 extension SocialOCRCandidateResult {
     func reviewCategory(fallback: String) -> String {
         if isLandmark { return "attraction" }
-        return hasDiningEvidence && fallback == "attraction" ? "food" : fallback
+        let foodTitle = name.matchesVisual(#"(?:豆[漿浆]大王|牛肉[麵面]|拉[麵面]|茶[樓楼]|冰室)$"#)
+        return (hasDiningEvidence || foodTitle) && fallback == "attraction" ? "food" : fallback
     }
 
     var isLandmark: Bool {

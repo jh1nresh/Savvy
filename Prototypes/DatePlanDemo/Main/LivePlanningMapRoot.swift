@@ -2904,7 +2904,12 @@ struct LivePlanningMapRoot: View {
             onClearCity: { cityFilter = .all },
             onClearFilters: clearFilters,
             onImportStarterPack: importStarterPack,
-            isImportingStarterPack: isImportingStarterPack
+            isImportingStarterPack: isImportingStarterPack,
+            onRefresh: {
+                guard sessionIsCurrent, scenePhase == .active, destination == .saved,
+                      saveOperation == nil, !isImportingStarterPack else { return }
+                await mapVM.refreshSavedPlaces()
+            }
         )
         .safeAreaInset(edge: .top, spacing: 8) {
             if !savedSearchVisible {

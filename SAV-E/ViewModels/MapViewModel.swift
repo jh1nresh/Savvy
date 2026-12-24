@@ -1350,6 +1350,42 @@ final class MapViewModel: ObservableObject {
 
     // MARK: - Actions
 
+    /// A manual pull only reads confirmed places. The full launch path also
+    /// drains pending imports and runs referral and social work.
+    func refreshSavedPlaces() async {
+        guard !isLoadingPlaces, !Task.isCancelled else { return }
+        isLoadingPlaces = true
+        defer { isLoadingPlaces = false }
+        let owner = authService.currentUserId
+        let generation = authService.sessionGeneration
+        let snapshot = places
+        do {
+            let remote: [Place]
+            if usesRemotePersistence {
+                guard let owner, supabaseService.isConfigured else { return }
+                remote = try await supabaseService.fetchPlaces(for: owner)
+                try ensureConfirmationSession(owner, generation)
+            } else {
+                remote = []
+            }
+            // A save, edit or deletion that completed during the fetch wins.
+            guard !Task.isCancelled, places == snapshot else { return }
+            let local = try saveLocalVaultService.confirmedPlaces(belongingTo: owner)
+            if usesRemotePersistence, let owner {
+                rememberAuthoritativeSavedPlaceCount(Place.consolidated(remote).count, owner: owner)
+                savedCollectionOwner = owner
+                savedCollectionGeneration = generation
+            }
+            savedCollectionLoaded = true
+            places = usesRemotePersistence ? mergeRemotePlaces(remote, withLocalPlaces: local) : local
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
+            syncSavedPlaceLimitCache()
+        } catch {
+            // A failed read must never clear the visible collection.
+            return
+        }
+    }
+
     func loadPlaces(force: Bool = false) async {
         guard !isLoadingPlaces else { return }
         guard force || !hasLoadedPlaces else { return }

@@ -8,6 +8,25 @@ import XCTest
 
 @MainActor
 final class LivePlanningLibraryTests: XCTestCase {
+    func testSavedSignatureScrubsWithoutRequestingUntilNativeRelease() throws {
+        let control = SavedSignatureControl()
+        let mark = try XCTUnwrap(control.subviews.compactMap { $0 as? UIImageView }.first { $0.layer.mask is CAShapeLayer })
+        let mask = try XCTUnwrap(mark.layer.mask as? CAShapeLayer)
+        XCTAssertNotNil(mark.image)
+        var strokes = 0
+        SavedSignatureControl.signature(width: 132).applyWithBlock { element in
+            if element.pointee.type == .moveToPoint { strokes += 1 }
+        }
+        XCTAssertEqual(strokes, 5)
+        for (distance, progress) in [(0.0, 0.0), (50, 0.5), (150, 1), (20, 0.2), (-10, 0)] {
+            control.preview(distance: distance)
+            XCTAssertEqual(mask.strokeEnd, progress, accuracy: 0.001)
+            XCTAssertFalse(control.isRefreshing)
+        }
+        control.reduceMotion = true
+        XCTAssertTrue(mark.isHidden)
+    }
+
     func testOnlyCurrentPendingCandidatesAppearAndResolvedRowsCannotReopen() {
         let review = candidate(status: "review")
         let needsEvidence = candidate(status: "needs_more_evidence")

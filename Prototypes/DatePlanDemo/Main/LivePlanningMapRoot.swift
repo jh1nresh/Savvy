@@ -180,6 +180,7 @@ struct LivePlanningMapRoot: View {
     @State private var moseySegment: LiveMemorySegment = .timeline
     @State private var moseySelectedBadgeID: String? = nil
     @State private var bottomDockMode: LiveDockExpandMode = .collapsed
+    @State private var savedToolsPage: LiveSavedV2ToolsUpwardSheet.Page = .overview
     @State private var journeySubmode: LiveJourneySubmode = .mosey
     @Namespace private var journeySubmodeNS
     @State private var settingsEarExpanded = false
@@ -2915,7 +2916,10 @@ struct LivePlanningMapRoot: View {
                     if canPickSavedPlace { pickButton(inMap: false) }
                     Button {
                         SaveHaptics.tap()
-                        withAnimation(moseyGlassAnimation) { bottomDockMode = .secondary }
+                        withAnimation(moseyGlassAnimation) {
+                            savedToolsPage = .capture
+                            bottomDockMode = .secondary
+                        }
                     } label: {
                         Label(copy("Add", "新增", "添加", "追加", "추가"), systemImage: "plus")
                             .font(.subheadline.weight(.semibold))
@@ -3909,9 +3913,9 @@ struct LivePlanningMapRoot: View {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             reviewInboxPresented = true
                         },
-                        onImportStarterPack: {
+                        page: $savedToolsPage,
+                        onFinishDisplaySelection: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            importStarterPack()
                         }
                     )
                 } else if destination == .map {
@@ -3951,12 +3955,6 @@ struct LivePlanningMapRoot: View {
                             } else {
                                 activeMapFieldFilters.insert(filter)
                             }
-                        },
-                        onPickOpenNearby: {
-                            activateOpenNearbyPicker()
-                        },
-                        onPlanMicroRoute: {
-                            activateMicroRoute()
                         }
                     )
                 } else {
@@ -3996,14 +3994,17 @@ struct LivePlanningMapRoot: View {
                             } else {
                                 teamPresented = true
                             }
-                        }
+                        },
+                        onImportStarterPack: { importStarterPack() },
+                        showsPassport: journeySubmode == .mosey && moseySegment == .badges,
+                        hasSavedPlaces: !mapVM.places.isEmpty
                     )
                 }
             }
             .id("\(destination.key)-\(bottomDockMode.rawValue)")
             .padding(.top, showsLargeChat ? 12 : 0)
             .padding(.horizontal, showsLargeChat ? 12 : 14)
-            .padding(.bottom, bottomDockMode == .primary ? 10 : 10)
+            .padding(.bottom, 10)
             .frame(maxWidth: .infinity, maxHeight: showsLargeChat ? .infinity : nil, alignment: .bottom)
             .transition(LiveUpwardGlassSheet<EmptyView>.upwardTransition(reduceMotion: reduceMotion))
         }
@@ -4033,14 +4034,19 @@ struct LivePlanningMapRoot: View {
         let dockID: String
     }
 
+    private var isAddingSavedPlace: Bool {
+        destination == .saved && bottomDockMode == .secondary && savedToolsPage == .capture
+    }
+
     private var activeDockConfiguration: DockConfiguration {
         switch destination {
         case .saved:
+            let organize = copy("Organize saves", "整理收藏", "整理收藏", "保存を整理", "저장 정리")
             return DockConfiguration(
                 collapsedTabIcon: "bookmark.fill",
                 secondaryIcon: "slider.horizontal.3",
-                secondaryLabel: copy("Saved tools & capture", "收藏工具與新增", "收藏工具与添加", "保存ツールと追加", "저장 도구 및 추가"),
-                secondaryExpandedTitle: copy("Saved tools", "收藏工具", "收藏工具", "保存ツール", "저장 도구"),
+                secondaryLabel: organize,
+                secondaryExpandedTitle: isAddingSavedPlace ? copy("Add a place", "新增地點", "添加地点", "場所を追加", "장소 추가") : organize,
                 secondaryHasIndicator: activeSavedFilterCount > 0 || pendingReviewCount > 0,
                 secondaryID: "live.library.add",
                 secondaryExpandedID: "live.saved.dock.tools.expanded",
@@ -4050,10 +4056,10 @@ struct LivePlanningMapRoot: View {
             return DockConfiguration(
                 collapsedTabIcon: "map.fill",
                 secondaryIcon: "slider.horizontal.3",
-                secondaryLabel: copy("Map tools & filters", "地圖工具與篩選", "地图工具与筛选", "地図ツールと絞り込み", "지도 도구 및 필터"),
+                secondaryLabel: copy("Map filters", "地圖篩選", "地图筛选", "地図フィルター", "지도 필터"),
                 secondaryExpandedTitle: activeMapFilterCount > 0
                     ? copy("Map filter · \(activeMapFilterCount)", "地圖篩選 · \(activeMapFilterCount)", "地图筛选 · \(activeMapFilterCount)", "地図フィルター · \(activeMapFilterCount)", "지도 필터 · \(activeMapFilterCount)")
-                    : copy("Map tools", "地圖工具", "地图工具", "地図ツール", "지도 도구"),
+                    : copy("Map filters", "地圖篩選", "地图筛选", "地図フィルター", "지도 필터"),
                 secondaryHasIndicator: activeMapFilterCount > 0,
                 secondaryID: "live.map.dock.filter",
                 secondaryExpandedID: "live.map.dock.filter.expanded",
@@ -4101,7 +4107,7 @@ struct LivePlanningMapRoot: View {
             primaryHasIndicator: false,
             primaryID: "live.ai.open",
             primaryExpandedID: "live.searchAI.bar",
-            secondaryIcon: cfg.secondaryIcon,
+            secondaryIcon: isAddingSavedPlace ? "plus" : cfg.secondaryIcon,
             secondaryLabel: cfg.secondaryLabel,
             secondaryExpandedTitle: cfg.secondaryExpandedTitle,
             secondaryHasIndicator: cfg.secondaryHasIndicator,
@@ -4128,6 +4134,7 @@ struct LivePlanningMapRoot: View {
                 isUnifiedAISheetPresented = true
             },
             onBeforeToggle: {
+                savedToolsPage = .overview
                 moseyQuickCheckInError = nil
                 if settingsEarExpanded {
                     withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : LiveTopRightSettingsEar.earSpring) {

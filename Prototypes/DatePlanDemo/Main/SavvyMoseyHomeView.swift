@@ -4693,7 +4693,7 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
     }
 
     private var glassAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.2) : .interpolatingSpring(mass: 0.9, stiffness: 260, damping: 32)
+        reduceMotion ? .easeOut(duration: 0.2) : SavvyMoseyHomeView.liquidGlassSpring
     }
 
     private func copy(

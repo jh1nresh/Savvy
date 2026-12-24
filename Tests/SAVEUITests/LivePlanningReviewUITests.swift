@@ -539,8 +539,9 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(element.isHittable, "Expected a reachable native control: \(element.identifier)")
         element.tap()
     }
-}
-final class LiveSavedDecisionUITests: SAVEUITestCase {
+
+    // MARK: - Saved decisions and visit persistence
+
     @MainActor
     func testSavedPickOpensMapWithHonestHoursAndActions() {
         let app = launchGallery()

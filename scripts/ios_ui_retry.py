@@ -16,7 +16,7 @@ from pathlib import Path
 
 TEST_CASE = re.compile(
     r"Test Case '-\[(?:(?P<bundle>[^.\]]+)\.)?(?P<class>[^\]\s]+) "
-    r"(?P<method>[^\]]+)\]' (?P<result>passed|failed)"
+    r"(?P<method>[^\]]+)\]' (?P<result>passed|failed|skipped)"
 )
 SUITE_DONE = re.compile(
     r"Test Suite '(?P<name>[^']+)' (?P<result>passed|failed)"
@@ -184,6 +184,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "coverage":
         selected = _read_idents(args.selected)
+        if not selected or not all(selected):
+            print("coverage requires a nonempty XCTest selection", file=sys.stderr)
+            return 2
         text = args.log.read_text(errors="replace")
         gaps = unsatisfied(selected, text)
         never = never_executed(selected, text)

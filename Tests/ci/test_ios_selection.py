@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -72,6 +73,23 @@ class SelectionTests(unittest.TestCase):
         ])
         self.assertEqual(both_plan["profile"], "live-map+onboarding")
         self.assertEqual(both_plan["tests"], selection.FULL)
+
+    def test_saved_flow_regressions_are_in_a_selected_simulator_suite(self):
+        path = "Tests/SAVEUITests/LivePlanningReviewUITests.swift"
+        # This target has DEBUG on simulator, but not SAVVY_DATE_PLAN_PHONE_PREVIEW.
+        source = (ROOT / path).read_text().split("#endif", 1)[0]
+        classes = re.findall(r"^final class (\w+): SAVEUITestCase \{(.*?)^\}", source, re.M | re.S)
+        for change in (path, "Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"):
+            selected = selection.select([change])["tests"]
+            reachable = {method for suite, body in classes if f"SAVEUITests/{suite}" in selected
+                         for method in re.findall(r"^\s*func (test\w+)\(", body, re.M)}
+            required = {
+                "testSavedPickOpensMapWithHonestHoursAndActions",
+                "testUnavailableSharedListsReturnToPersonalSavesAndCapture",
+                "testPlaceVisitControlsLightGalleryAndPersist",
+                "testPlaceVisitControlsAtAccessibilitySize",
+            }
+            self.assertFalse(required - reachable, f"{change} misses {sorted(required - reachable)}")
 
     def test_ci_workflow_edit_runs_all_gates(self):
         plan = selection.select([".github/workflows/ci.yml"])

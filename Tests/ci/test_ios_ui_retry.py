@@ -1,6 +1,7 @@
 import importlib.util
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,6 +99,28 @@ class RetryHelperTests(unittest.TestCase):
                 with self.subTest(line=line):
                     selected.write_text(line)
                     self.assertEqual(retry.main(["coverage", str(selected), str(log)]), 2)
+
+    def test_only_default_class_selection_allows_the_opt_in_venue_skip(self):
+        suite = "SAVEUITests/LivePlanningReviewUITests"
+        method = "testReviewedVenueOriginalsFromSavedAndExplore"
+        live = suite + "/" + method
+        normal = "Test Case '-[LivePlanningReviewUITests testPick]' passed (0.1 seconds).\n"
+        gate = f"Test Case '-[LivePlanningReviewUITests {method}]' skipped (0.1 seconds).\n"
+        done = "Test Suite 'LivePlanningReviewUITests' passed.\n"
+        log = normal + gate + done
+        with patch.dict("os.environ", {"SAVE_UI_TEST_LIVE_VENUE_ORIGINALS": "0"}):
+            self.assertEqual(retry.unsatisfied([suite], log), [])
+            self.assertEqual(retry.retry_selectors([suite], log), [])
+            self.assertEqual(retry.unsatisfied([live], log), [live])
+            self.assertEqual(retry.retry_selectors([live], log), [live])
+            self.assertEqual(retry.unsatisfied([suite], gate + done), [suite])
+            self.assertEqual(retry.retry_selectors([suite], gate + done), [suite])
+            failed = log.replace("skipped", "failed")
+            self.assertEqual(retry.unsatisfied([suite], failed), [suite])
+            self.assertEqual(retry.retry_selectors([suite], failed), [live])
+        with patch.dict("os.environ", {"SAVE_UI_TEST_LIVE_VENUE_ORIGINALS": "1"}):
+            self.assertEqual(retry.unsatisfied([suite], log), [suite])
+            self.assertEqual(retry.retry_selectors([suite], log), [live])
 
     def test_class_with_a_skipped_replay_is_incomplete_until_the_replay_passes(self):
         suite = "SAVEUITests/LivePlanningReviewUITests"

@@ -6,6 +6,23 @@ import UIKit
 final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
+    func testBusinessCoverWithoutGoogleIDCanOpenDiscoveryMap() {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-reviewed-venue-posts", "--preview-tab-saved"], launchEnvironment: [
+                "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_BUSINESS_COVER": "1",
+                "SAVE_UI_TEST_UNVISITED_GALLERY": "1"
+            ])
+        launch(app)
+        XCTAssertTrue(app.buttons["demo.tab.map"].waitForExistence(timeout: launchTimeout))
+        app.buttons["demo.tab.map"].tap()
+        let tools = app.buttons["live.map.dock.filter"]
+        XCTAssertTrue(tools.waitForExistence(timeout: stepTimeout))
+        tools.tap()
+        XCTAssertTrue(app.buttons["live.map.dock.quick.openNearby"].waitForExistence(timeout: stepTimeout))
+        attach(app, name: "business-cover-map-no-google-id")
+    }
+
+    @MainActor
     func testMemoryWalkFollowsCardsAndStopsWithoutChangingTabs() throws {
         try verifyMemoryWalk(reduceMotion: false)
     }

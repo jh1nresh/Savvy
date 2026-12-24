@@ -911,6 +911,19 @@ struct ShareExtensionView: View {
                 if isParsing {
                     if isMovieInput {
                         readingMovieView
+                    } else if sharedScreenshotThumbnail != nil {
+                        ProgressView(shareText(
+                            english: "Looking for places in this screenshot",
+                            traditionalChinese: "正在找出截圖中的地點",
+                            simplifiedChinese: "正在查找截图中的地点",
+                            japanese: "スクリーンショットから場所を探しています",
+                            korean: "스크린샷에서 장소를 찾고 있어요"
+                        ))
+                        .font(ShareAtlasType.body(14))
+                        .foregroundStyle(SaveTheme.ink)
+                        .multilineTextAlignment(.center)
+                        .padding(24)
+                        .accessibilityIdentifier("share.capture.screenshotLoading")
                     } else {
                         checkingPlaceCluesView
                     }
@@ -1629,6 +1642,12 @@ struct ShareExtensionView: View {
                             simplifiedChinese: "已保存地点名称，未保存视频。",
                             japanese: "場所の名前を保存しました。動画は保存していません。",
                             korean: "장소 이름만 저장했어요. 영상은 저장하지 않았어요."
+                        ) : sharedScreenshotThumbnail != nil && !savedSourceOnly ? shareText(
+                            english: "Place names saved from the screenshot",
+                            traditionalChinese: "已儲存截圖中的地點名稱",
+                            simplifiedChinese: "已保存截图中的地点名称",
+                            japanese: "スクリーンショットから場所の名前を保存しました",
+                            korean: "스크린샷에서 찾은 장소 이름을 저장했어요"
                         ) : shareText(
                             english: "Source saved",
                             traditionalChinese: "來源已保存",
@@ -1731,7 +1750,9 @@ struct ShareExtensionView: View {
 
             Spacer(minLength: 8)
 
-            ShareCaptureFooter()
+            if !isMovieInput && sharedScreenshotThumbnail == nil {
+                ShareCaptureFooter()
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)

@@ -35,6 +35,13 @@ class ShareMovieTests(unittest.TestCase):
         self.assertIn("Audio isn’t analyzed", code)
         self.assertIn("Video not saved", code)
 
+    def test_visual_share_receipt_does_not_ask_to_confirm_again(self):
+        code = (ROOT / "SAV-EShareExtension/ShareViewController.swift").read_text()
+        receipt = code.split("private var savedConfirmationView:", 1)[1].split("private var savedConfirmationTitle:", 1)[0]
+        self.assertRegex(receipt, r"if !isMovieInput && sharedScreenshotThumbnail == nil \{\s*ShareCaptureFooter\(\)")
+        self.assertIn("Place names saved from the screenshot", receipt)
+        self.assertIn("share.capture.screenshotLoading", code)
+
     def test_bare_image_uses_visual_checks_before_the_looser_caption_parser(self):
         code = (ROOT / "SAV-EShareExtension/ShareViewController.swift").read_text()
         body = code.split("private func sharedImageReviewCandidates(", 1)[1].split("\n    private ", 1)[0]

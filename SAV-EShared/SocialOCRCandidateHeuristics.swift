@@ -90,7 +90,18 @@ enum SocialOCRCandidateHeuristics {
 // A frame mixes captions, titles and social UI. Only text with a venue
 // signal gets into Review. It never supplies coordinates or a user decision.
 extension SocialOCRCandidateHeuristics {
-    static let listPrefix = #"^\s*(?:[#＃]\s*\d{1,2}(?=\D|$)|\d{1,2}[、.．)）]|[①-⑳])\s*"#
+    static let listPrefix = #"^\s*(?:[#＃]\s*\d{1,2}(?=\D|$)|\d{1,2}[、.．)）]|[①-⑳]|第\s*[一二三四五六七八九十兩两\d]+\s*[家間间站店]\s*[:：]?)\s*"#
+
+    static func containsAddress(_ line: String) -> Bool {
+        // Date hashtags look like house numbers. An appended transit
+        // hint must not hide a street address on the very same line.
+        let evidence = line.replacingOccurrences(
+            of: #"[#＃](?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s|[#＃]|$)"#,
+            with: " ", options: .regularExpression
+        )
+        return SocialPlaceEvidenceScorer.looksLikeAddressLine(evidence)
+            || evidence.matchesVisual(#"[路街巷弄道段][\p{Han}\d\s－-]{0,24}\d\s*[號号]"#)
+    }
 
     static func visualCandidates(from rawLines: [String]) -> [SocialOCRCandidateResult] {
         let lines = rawLines.prefix(80).map {
@@ -147,7 +158,7 @@ extension SocialOCRCandidateHeuristics {
             let next = lines.indices.contains(i + 1) ? lines[i + 1] : ""
             let address = next.replacingOccurrences(of: #"^(?:[📍📌●◎•]|(?:營業|营业)?地址\s*[:：｜|]?)\s*"#,
                                                      with: "", options: .regularExpression)
-            append(name, address: SocialPlaceEvidenceScorer.looksLikeAddressLine(address) ? address : "")
+            append(name, address: containsAddress(address) ? address : "")
         }
 
         // Reuse Share's numbered list and prose extraction, but require a
@@ -160,7 +171,7 @@ extension SocialOCRCandidateHeuristics {
             let name = draft.displayName
             guard !found.contains(where: { $0.name.contains(name) || name.contains($0.name) }),
                   caption.contains(where: { $0.contains(name) && $0.matchesVisual(#"(?:[📍📌]|^店名|^#?\d+[.、]|這家是|这家是|來到|来到|^.*[—–] )"#) }) else { continue }
-            append(name, address: draft.locationClues.first(where: SocialPlaceEvidenceScorer.looksLikeAddressLine) ?? "")
+            append(name, address: draft.locationClues.first(where: containsAddress) ?? "")
         }
 
         // RedNote posts can carry a name only in a tag. Don't turn every

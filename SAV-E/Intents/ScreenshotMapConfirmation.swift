@@ -13,16 +13,14 @@ enum ScreenshotMapConfirmation {
         let address = exactKey(record.address ?? "")
         for line in lines {
             guard line.count <= 320,
+                  line.range(of: #"店\s*[/／、&＆＋+與与和及]"#, options: .regularExpression) == nil,
                   line.range(of: SocialOCRCandidateHeuristics.listPrefix, options: .regularExpression) == nil else { return false }
+            for tag in line.matches(of: #/[#＃]([^#＃\s]{1,40}店)(?=\s|[#＃]|$)/#) {
+                guard exactKey(name).hasSuffix(exactKey(String(tag.output.1))) else { return false }
+            }
             let prefix = #"^\s*(?:[📍📌●◎•]\s*)?(?:營業|营业)?地址\s*[:：｜|]?\s*"#
             let street = line.replacingOccurrences(of: prefix, with: "", options: .regularExpression)
-            // A compact date on a hashtag looks like a house number to
-            // the general address detector. Preserve the rest of the line.
-            let evidence = line.replacingOccurrences(
-                of: #"[#＃](?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s|[#＃]|$)"#,
-                with: " ", options: .regularExpression
-            )
-            if street != line || SocialPlaceEvidenceScorer.looksLikeAddressLine(evidence) {
+            if street != line || SocialOCRCandidateHeuristics.containsAddress(line) {
                 guard !address.isEmpty, exactKey(street) == address else { return false }
             }
         }

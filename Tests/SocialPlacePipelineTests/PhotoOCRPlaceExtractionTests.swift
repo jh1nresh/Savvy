@@ -636,10 +636,16 @@ final class ScreenshotMapConfirmationTests: XCTestCase {
         try await withVault { vault in
             let name = "詹記麻辣火鍋 敦南店"
             let different = "地址：台北市信義區市府路45號"
-            var record = try queue(vault, name)
+            let tagged = [name, "#美食#火鍋#20201117"]
+            let candidate = try XCTUnwrap(ScreenshotPromptCaptureClient.localCandidates(tagged, note: "", ownerSubject: nil).first)
+            XCTAssertEqual(candidate.address, "")
+            var record = try vault.saveReviewCandidate(candidate)
             XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name]))
-            XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, "#美食#火鍋#20201117"]))
+            XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: tagged))
+            XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, "#詹記麻辣火鍋敦南店", "捷運台北101站 2號出口"]))
             for lines in [[name, "營業時間 10:00-21:00", different], [different, name],
+                          [name, "台北市信義區市府路45號（捷運台北101站）"], [name, "第二家：詹記麻辣火鍋 新莊店"],
+                          [name, "新莊店 / 中山店"], [name, "#詹記麻辣火鍋新莊店"],
                           [name, "#美食#20201117 台北市信義區市府路45號"], [name, "②"],
                           [name, "2、未知"], [name, "#2 詹記麻辣火鍋 新莊店"], ["南機場夜市"]] {
                 XCTAssertFalse(ScreenshotMapConfirmation.supportsConfirmation(record, lines: lines))

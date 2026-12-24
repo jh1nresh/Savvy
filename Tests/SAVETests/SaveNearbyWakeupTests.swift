@@ -86,6 +86,234 @@ final class SaveNearbyWakeupTests: XCTestCase {
 
     // MARK: - 1. Hard 20-Region Ceiling & Radius Invariants
 
+    func testOptInWithoutSavesRechecksRecommendationsAndUsesOpaqueNotification() async throws {
+        let suite = "friends.alerts.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25, longitude: 121))
+        let scheduler = FakeWakeupNotificationScheduler()
+        let store = InMemorySaveNearbyWakeupStateStore()
+        let cafe = SaveFriendReminderPoint(latitude: 25.001, longitude: 121, google_place_id: "cafe-private")
+        let other = SaveFriendReminderPoint(latitude: 25.002, longitude: 121, google_place_id: "book-private")
+        @MainActor final class Source {
+            var result: Result<[SaveFriendReminderPoint], Error> = .success([])
+        }
+        let source = Source()
+        source.result = .success([cafe, cafe, other])
+        var reads = 0
+        var requests = 0
+        let engine = SaveNearbyWakeupManager(userDefaults: defaults, stateStore: store, monitor: monitor,
+            notificationScheduler: scheduler, friendOwner: { "alice" }, friendSource: { owner in
+                reads += 1
+                XCTAssertEqual(owner, "alice")
+                return try source.result.get()
+            }, requestFriendLocation: { requests += 1 }, languageProvider: { .traditionalChinese },
+            locationAuthorizationStatusProvider: { .authorizedAlways })
+        engine.syncMonitoredPlaces([], ownerID: "alice")
+        let id = try XCTUnwrap(cafe.geoPoint(owner: "alice")?.placeID)
+        let region = SaveNearbyWakeupPolicy.friendPrefix + id.uuidString
+        XCTAssertFalse(engine.friendRemindersEnabled(for: "alice"))
+        await engine.refreshFriendReminders()
+        _ = await engine.processRegionEntry(regionIdentifier: region)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(requests, 0)
+        await engine.setFriendReminders(true, owner: "alice")
+        XCTAssertTrue(engine.friendRemindersEnabled(for: "alice"))
+        XCTAssertFalse(engine.friendRemindersEnabled(for: "bob"))
+        XCTAssertEqual(requests, 1)
+        XCTAssertFalse(engine.isEnabled)
+        XCTAssertEqual(engine.monitoredPlaceCount, 2)
+        XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == region })
+        XCTAssertNil(defaults.data(forKey: "savvy.nearbyWakeup.placesSnapshot.v1"))
+        XCTAssertFalse(String(describing: defaults.persistentDomain(forName: suite)).contains("private"))
+        source.result = .success([other]) // withdrawn or unfollowed
+        _ = await engine.processRegionEntry(regionIdentifier: region)
+        XCTAssertEqual(reads, 2)
+        XCTAssertTrue(scheduler.scheduledContents.isEmpty)
+        XCTAssertFalse(monitor.monitoredRegions.contains { $0.identifier == region })
+        source.result = .success([cafe, other])
+        await engine.refreshFriendReminders()
+        source.result = .failure(URLError(.notConnectedToInternet))
+        _ = await engine.processRegionEntry(regionIdentifier: region)
+        XCTAssertTrue(engine.friendRefreshFailed)
+        XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+        XCTAssertTrue(store.load().recentFireTimestamps.isEmpty)
+        source.result = .success([cafe, other])
+        await engine.refreshFriendReminders()
+        let fast = await engine.processRegionEntry(regionIdentifier: region, locationSpeed: 12)
+        XCTAssertEqual(fast, .suppressedFastTransit(speedMetersPerSecond: 12))
+        _ = await engine.processRegionEntry(regionIdentifier: region, locationSpeed: 1)
+        let alert = try XCTUnwrap(scheduler.scheduledContents.first)
+        XCTAssertEqual(alert.title, "附近有朋友推薦的地點")
+        XCTAssertEqual(alert.payload.userInfo, ["action": "nearby_friend", "placeId": id.uuidString])
+        XCTAssertEqual(SaveNearbyWakeupPayload(userInfo: alert.payload.userInfo), alert.payload)
+        engine.handleNotificationTap(userInfo: alert.payload.userInfo)
+        XCTAssertNil(engine.pendingOpenedPlaceID)
+        XCTAssertNil(engine.consumeFriendReminder(owner: "bob"))
+        XCTAssertEqual(engine.consumeFriendReminder(owner: "alice"), id)
+        XCTAssertNil(engine.consumeFriendReminder(owner: "alice"))
+        let duplicate = await engine.processRegionEntry(regionIdentifier: region)
+        guard case .suppressedPerPlaceMute = duplicate else { return XCTFail("Repeated alert") }
+        XCTAssertEqual(scheduler.scheduledContents.count, 1)
+        await engine.setFriendReminders(false, owner: "alice")
+        engine.handleNotificationTap(userInfo: alert.payload.userInfo)
+        XCTAssertNil(engine.pendingFriendToken)
+        XCTAssertFalse(engine.friendRemindersEnabled(for: "alice"))
+        XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+    }
+
+    func testFriendFencesOnlyForCoordinatesThatOpenOnTheMap() throws {
+        for system in [PlaceCoordinateSystem.wgs84, .gcj02, .bd09] {
+            for provider in [nil, PlaceMatchProvider.googlePlaces, .appleMaps, .amap, .baidu] {
+                var place = makePlace(latitude: 39.95, longitude: 116.4)
+                place.coordinateSystem = system
+                place.locationProvider = provider
+                let point = SaveFriendReminderPoint(latitude: place.latitude, longitude: place.longitude,
+                    coordinate_system: system, location_provider: provider, google_place_id: "test")
+                let region = point.geoPoint(owner: "viewer")
+                let expected = system == .wgs84 || (system == .gcj02 && provider == .amap) || (system == .bd09 && provider == .baidu)
+                XCTAssertEqual(place.isMapKitMappable, expected)
+                XCTAssertEqual(region != nil, expected)
+                if let region {
+                    XCTAssertEqual(region.latitude, place.wgs84Coordinate.latitude, accuracy: 0.000001)
+                    XCTAssertEqual(region.longitude, place.wgs84Coordinate.longitude, accuracy: 0.000001)
+                }
+            }
+        }
+    }
+
+    func testDelayedCrossingCannotOverrideUnfollowOrNewConsent() async throws {
+        enum Change { case unfollow, failedUnfollow, reenable }
+        @MainActor final class Source {
+            weak var engine: SaveNearbyWakeupManager?
+            var reads = 0
+            var following = true
+        }
+        for change in [Change.unfollow, .failedUnfollow, .reenable] {
+            let suite = "friends.race.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let point = SaveFriendReminderPoint(latitude: 25.001, longitude: 121, google_place_id: "shop")
+            let id = try XCTUnwrap(point.geoPoint(owner: "alice")?.placeID)
+            let region = SaveNearbyWakeupPolicy.friendPrefix + id.uuidString
+            let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25, longitude: 121))
+            let scheduler = FakeWakeupNotificationScheduler()
+            let source = Source()
+            let engine = SaveNearbyWakeupManager(userDefaults: defaults, stateStore: InMemorySaveNearbyWakeupStateStore(),
+                monitor: monitor, notificationScheduler: scheduler, friendOwner: { "alice" }, friendSource: { owner in
+                    source.reads += 1
+                    let snapshot = source.following ? [point] : []
+                    if source.reads == 2, let engine = source.engine {
+                        switch change {
+                        case .reenable:
+                            await engine.setFriendReminders(false, owner: owner)
+                            await engine.setFriendReminders(true, owner: owner)
+                        case .unfollow, .failedUnfollow:
+                            do {
+                                try await engine.updateFriendAudience(owner: owner) {
+                                    XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+                                    _ = await engine.processRegionEntry(regionIdentifier: region)
+                                    XCTAssertEqual(source.reads, 2)
+                                    if change == .failedUnfollow { throw URLError(.timedOut) }
+                                    source.following = false
+                                }
+                            } catch { XCTAssertEqual(change, .failedUnfollow) }
+                        }
+                    }
+                    return snapshot
+                }, requestFriendLocation: {}, locationAuthorizationStatusProvider: { .authorizedAlways })
+            source.engine = engine
+            await engine.setFriendReminders(true, owner: "alice")
+            _ = await engine.processRegionEntry(regionIdentifier: region)
+            XCTAssertTrue(scheduler.scheduledContents.isEmpty, "\(change)")
+            XCTAssertEqual(source.reads, 3, "\(change)")
+            XCTAssertTrue(engine.friendRemindersEnabled(for: "alice"))
+            XCTAssertEqual(monitor.monitoredRegions.contains { $0.identifier == region }, change != .unfollow, "\(change)")
+        }
+    }
+
+    func testPersonalAndFriendAlertsShareOneFencePlanAndBudgetButHaveSeparateConsent() async throws {
+        let suite = "friends.budget.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: SaveNearbyWakeupManager.enabledDefaultsKey)
+        let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25, longitude: 121))
+        let scheduler = FakeWakeupNotificationScheduler()
+        var saved = makePlace(latitude: 25.0001, longitude: 121)
+        saved.googlePlaceId = "shop1"
+        var visited = makePlace(latitude: 25.0002, longitude: 121, status: .visited)
+        visited.googlePlaceId = "shop2"
+        let points = (1...35).map { index in
+            SaveFriendReminderPoint(latitude: 25 + Double(index) / 10_000, longitude: 121, google_place_id: "shop\(index)")
+        }
+        let engine = SaveNearbyWakeupManager(userDefaults: defaults, stateStore: InMemorySaveNearbyWakeupStateStore(),
+            monitor: monitor, notificationScheduler: scheduler, friendOwner: { "alice" },
+            friendSource: { _ in points }, requestFriendLocation: {},
+            locationAuthorizationStatusProvider: { .authorizedAlways })
+        engine.syncMonitoredPlaces([saved, visited], ownerID: "alice")
+        await engine.setFriendReminders(true, owner: "alice")
+        let personal = SaveNearbyWakeupPolicy.placeRegionIdentifier(for: saved.id)
+        let regions = monitor.monitoredRegions.map(\.identifier)
+        XCTAssertEqual(regions.count, 20)
+        XCTAssertTrue(regions.contains(personal))
+        let friends = regions.compactMap(SaveNearbyWakeupPolicy.friendID)
+        XCTAssertEqual(friends.count, 18)
+        XCTAssertFalse(friends.contains(try XCTUnwrap(points[0].geoPoint(owner: "alice")?.placeID)))
+        XCTAssertFalse(friends.contains(try XCTUnwrap(points[1].geoPoint(owner: "alice")?.placeID)))
+        let friend = SaveNearbyWakeupPolicy.friendPrefix + (try XCTUnwrap(friends.first)).uuidString
+        _ = await engine.processRegionEntry(regionIdentifier: personal)
+        let limited = await engine.processRegionEntry(regionIdentifier: friend)
+        guard case .suppressedCooldown4h = limited else { return XCTFail("A second budget would over-notify") }
+        await engine.setFriendReminders(false, owner: "alice")
+        XCTAssertTrue(engine.isEnabled)
+        XCTAssertEqual(engine.monitoredPlaceCount, 1)
+        XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == personal })
+        await engine.setFriendReminders(true, owner: "alice")
+        _ = await engine.setEnabled(false, places: [saved, visited], ownerID: "alice")
+        XCTAssertTrue(engine.friendRemindersEnabled(for: "alice"))
+        XCTAssertFalse(monitor.monitoredRegions.contains { $0.identifier == personal })
+        XCTAssertEqual(engine.monitoredPlaceCount, 19)
+        engine.handleAccountChange(currentUserId: "bob")
+        XCTAssertFalse(engine.friendRemindersEnabled(for: "alice"))
+        XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+    }
+
+    func testDeniedPermissionsAndStaleFriendRefreshCannotRegisterOrNotify() async throws {
+        let suite = "friends.revoked.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25, longitude: 121))
+        let scheduler = FakeWakeupNotificationScheduler()
+        var auth = CLAuthorizationStatus.authorizedWhenInUse
+        var requests = 0
+        var duringFetch: (() -> Void)?
+        let point = SaveFriendReminderPoint(latitude: 25.03, longitude: 121.55, google_place_id: "abc")
+        let engine = SaveNearbyWakeupManager(userDefaults: defaults, stateStore: InMemorySaveNearbyWakeupStateStore(),
+            monitor: monitor, notificationScheduler: scheduler, friendOwner: { "alice" }, friendSource: { _ in
+                duringFetch?()
+                return [point]
+            }, requestFriendLocation: { requests += 1 }, locationAuthorizationStatusProvider: { auth })
+        scheduler.authStatus = .denied
+        await engine.setFriendReminders(true, owner: "alice")
+        XCTAssertEqual(requests, 0)
+        XCTAssertFalse(engine.friendRemindersEnabled(for: "alice"))
+        scheduler.authStatus = .authorized
+        await engine.setFriendReminders(true, owner: "alice")
+        XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+        XCTAssertEqual(requests, 1)
+        auth = .authorizedAlways
+        await engine.refreshFriendReminders()
+        let id = try XCTUnwrap(point.geoPoint(owner: "alice")?.placeID)
+        XCTAssertNotEqual(id, point.geoPoint(owner: "bob")?.placeID)
+        let moved = SaveFriendReminderPoint(latitude: 25.1, longitude: 121.55, google_place_id: "abc")
+        XCTAssertNotEqual(id, moved.geoPoint(owner: "alice")?.placeID)
+        duringFetch = { [weak engine] in engine?.handleAccountChange(currentUserId: nil) }
+        _ = await engine.processRegionEntry(regionIdentifier: SaveNearbyWakeupPolicy.friendPrefix + id.uuidString)
+        XCTAssertTrue(scheduler.scheduledContents.isEmpty)
+        XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+        XCTAssertFalse(engine.friendRemindersEnabled(for: "alice"))
+    }
+
     func testTwentyRegionCeilingNeverExceededAcrossLibrarySizes() {
         let testSizes = [0, 1, 2, 18, 19, 20, 21, 50, 100, 500]
         for size in testSizes {

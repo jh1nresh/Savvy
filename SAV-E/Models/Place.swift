@@ -923,8 +923,11 @@ struct Place: Identifiable, Codable, Hashable {
     }
 
     var isMapKitMappable: Bool {
-        guard hasValidCoordinate else { return false }
-        switch resolvedCoordinateSystem {
+        hasValidCoordinate && Self.supportsMapProjection(resolvedCoordinateSystem, provider: locationProvider)
+    }
+
+    static func supportsMapProjection(_ system: PlaceCoordinateSystem, provider locationProvider: PlaceMatchProvider?) -> Bool {
+        switch system {
         case .wgs84:
             return true
         case .gcj02:

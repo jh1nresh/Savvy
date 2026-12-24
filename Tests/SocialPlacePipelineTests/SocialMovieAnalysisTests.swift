@@ -58,9 +58,49 @@ final class SocialMovieAnalysisTests: XCTestCase {
         ]).isEmpty)
     }
 
+    func testDiningSubtitleIsNotAnotherVenueAndCannotBorrowAnotherFramesTag() {
+        for (line, name, tag) in [("Dining at Maple Bakery.", "Maple Bakery", "#maplebakery"),
+                                  ("Breakfast at Blue Bottle Coffee.", "Blue Bottle Coffee", "#bluebottlecoffee")] {
+            let hits = Movie.candidates(in: [.init(seconds: 2, lines: [line, tag])])
+            XCTAssertEqual(hits.map(\.place.name), [name])
+            XCTAssertTrue(Movie.candidates(in: [
+                .init(seconds: 0, lines: [line]), .init(seconds: 1, lines: [tag])
+            ]).isEmpty)
+        }
+    }
+
+    func testReviewCategoryStaysWithTheNamedVenue() throws {
+        let hits = Movie.candidates(in: [
+            .init(seconds: 0, lines: ["Dining at Din Tai Fung.", "#dintaifung", "台北 101"]),
+            .init(seconds: 1, lines: ["來到「螺螄福 雙連店」，點了螺螄粉。", "半岛酒店"])
+        ])
+        for (name, fallback, expected) in [
+            ("Din Tai Fung", "attraction", "food"), ("螺螄福 雙連店", "attraction", "food"),
+            ("台北 101", "food", "attraction"), ("半岛酒店", "stay", "stay")
+        ] {
+            let match = try XCTUnwrap(hits.first { $0.place.name == name })
+            XCTAssertEqual(match.place.reviewCategory(fallback: fallback), expected)
+        }
+    }
+
+    func testTitleAndStreetMustBeAdjacentWithoutSocialControls() {
+        let street = "台北市信義區市府路45號"
+        let us = "6640 Washington St, Yountville, CA 94599"
+        for (name, address) in [("The French Laundry", us), ("陳記蚵仔麵線", street), ("Sushi Saito", street)] {
+            let hits = SocialOCRCandidateHeuristics.editableVisualCandidates(from: [name, address])
+            XCTAssertEqual(hits.map(\.name), [name])
+            XCTAssertEqual(hits.map(\.address), [address])
+        }
+        for pair in [[street, us], ["Sushi Saito", "Follow", street], ["查看所有留言", street],
+                     ["View Profile", us], ["Recommended For You", us], ["Weekly Special", us],
+                     ["MENU", "Coffee & Brunch"], ["MUST VISIT", "Coffee & Brunch"]] {
+            XCTAssertTrue(SocialOCRCandidateHeuristics.editableVisualCandidates(from: pair).isEmpty, "\(pair)")
+        }
+    }
+
     func testSharedImageFallbackPreservesExplicitHotelsAndPairedBrands() {
         for pair in [["箱根ゲストハウス", "温泉まで徒歩5分"], ["부산 호텔 라온", "해운대 근처"],
-                     ["TULA", "Tula Basque"], ["高雄洲際酒店", "早餐吃到下午 2:30"]] {
+                     ["TULA", "Tula Basque"], ["TULA", "Coffee & Brunch"], ["高雄洲際酒店", "早餐吃到下午 2:30"]] {
             XCTAssertEqual(SocialOCRCandidateHeuristics.editableVisualCandidates(from: pair).map(\.name), [pair[0]])
         }
         for pair in [["View Profile", "Restaurant"], ["MUST VISIT", "Coffee"], ["登入", "OXCUR"]] {

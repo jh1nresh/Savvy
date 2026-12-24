@@ -5,6 +5,7 @@ struct SocialOCRCandidateResult {
     var confidence: Double
     var supportingLines: [String] = []
     var address: String = ""
+    var hasDiningEvidence = false
 }
 
 enum SocialOCRCandidateHeuristics {
@@ -236,6 +237,11 @@ private extension String {
 }
 
 extension SocialOCRCandidateResult {
+    func reviewCategory(fallback: String) -> String {
+        if isLandmark { return "attraction" }
+        return hasDiningEvidence && fallback == "attraction" ? "food" : fallback
+    }
+
     var isLandmark: Bool {
         name.matchesVisual(#"夜市|老街|大[學学]|博物[館馆院]|公[園园]|美[術术][館馆]|[觀观]景台|^[台臺]北\s*101$"#)
     }
@@ -258,23 +264,62 @@ extension SocialOCRCandidateHeuristics {
             else { return line }
             return "\(match.1) \(match.2)"
         }
-        var found = visualCandidates(from: titles)
+        // A sentence ending in "Bakery" can look like a standalone sign.
+        // Keep its position so removing it cannot make two clues adjacent.
+        let visible = titles.map {
+            $0.matchesVisual(#"(?i)^\s*(?:dining|breakfast|brunch|lunch|dinner|eating)\s+at\b"#) ? "@" : $0
+        }
+        var found = visualCandidates(from: visible)
+        if found.isEmpty {
+            found = adjacentVisualPairs(visible)
+        }
+        for i in found.indices {
+            let name = found[i].name
+            found[i].hasDiningEvidence = lines.contains { line in
+                guard let end = line.range(of: "「\(name)」")?.upperBound else { return false }
+                return String(line[end...].prefix(12)).matchesVisual(#"^[，,、\s]*(?:點了|点了|必點|必点|吃了)"#)
+            }
+        }
         // Require the actual title in the caption and a corroborating tag.
         for line in lines where found.count < 10 {
             guard let match = line.firstMatch(of: #/\b(?i:dining|breakfast|brunch|lunch|dinner|eating) at (?:the )?(?:world-famous |famous )?([A-Z][A-Za-z'-]+(?: [A-Z][A-Za-z'-]+){1,4})(?=[,.!]|$)/#) else { continue }
             let name = String(match.1)
             let key = name.lowercased().replacingOccurrences(of: " ", with: "")
-            guard isVisualName(name), !found.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
-                  tags.contains(where: { $0.contains(key) })
-            else { continue }
-            found.append(SocialOCRCandidateResult(name: name, confidence: 0.48, supportingLines: [name]))
+            guard isVisualName(name), tags.contains(where: { $0.contains(key) }) else { continue }
+            if let index = found.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                found[index].hasDiningEvidence = true
+            } else {
+                found.append(SocialOCRCandidateResult(name: name, confidence: 0.48, supportingLines: [name],
+                                                      hasDiningEvidence: true))
+            }
         }
-        if found.isEmpty, let fallback = candidate(from: lines), isVisualName(fallback.name),
+        if found.isEmpty, let fallback = candidate(from: visible), isVisualName(fallback.name),
            looksLikeCJKVenueName(fallback.name) || fallback.supportingLines.dropFirst().contains(where: {
                $0.localizedCaseInsensitiveContains(fallback.name)
            }) {
             found.append(fallback)
         }
         return found
+    }
+
+    private static func adjacentVisualPairs(_ lines: [String]) -> [SocialOCRCandidateResult] {
+        var result: [SocialOCRCandidateResult] = []
+        for (raw, next) in zip(lines, lines.dropFirst()) where result.count < 10 {
+            let name = cleanLine(raw), clue = cleanLine(next)
+            guard isVisualName(name),
+                  !name.matchesVisual(#"(?i)^(?:save|menu|more|best|like|next|share|about|photos|reviews|directions|view|open|see|show|follow|weekly|recommended|top|new|the best)\b|^(?:查看更多|看更多|開啟|打開|更多|登入|登录|熱門|热门)"#)
+            else { continue }
+            let address = containsAddress(clue) && clue.contains(where: \.isNumber)
+            let wordmark = name.matchesVisual(#"^[A-Z]{3,18}$"#)
+            let title = name.matchesVisual(#"^(?:\p{Han}{3,16}|[A-Z][\p{L}'-]+(?: [A-Z][\p{L}'-]+){1,5})$"#)
+            guard (address && (title || wordmark)) ||
+                    (wordmark && clue.matchesVisual(#"(?i)^(coffee|cafe|bakery) (?:and|&) (brunch|tea|dessert|bakery)$"#))
+            else { continue }
+            let street = address ? clue : ""
+            guard !result.contains(where: { $0.name == name && $0.address == street }) else { continue }
+            result.append(SocialOCRCandidateResult(name: name, confidence: address ? 0.65 : 0.48,
+                                                   supportingLines: [name], address: street))
+        }
+        return result
     }
 }

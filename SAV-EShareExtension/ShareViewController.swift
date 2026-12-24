@@ -4107,7 +4107,7 @@ struct ShareExtensionView: View {
 
     private func visualReviewCandidate(_ match: SocialOCRCandidateResult, seconds: Double? = nil) -> PendingReviewCandidate {
         let input = seconds.map { "Input: shared video frame (\(Int($0))s)" } ?? "Input: shared screenshot"
-        let category = match.isLandmark ? "attraction" : fallbackCategory(from: match.name)
+        let category = match.reviewCategory(fallback: fallbackCategory(from: match.name))
         return PendingReviewCandidate(
             ownerSubject: shareOwnerSubject, candidateName: match.name, address: match.address,
             category: category, sourceURL: nil, sourceText: nil,

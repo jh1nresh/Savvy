@@ -205,9 +205,9 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         await feed.refresh()
         XCTAssertEqual(feed.filtered.count, 1)
         backend.pages[""] = .init(items: [], nextCursor: nil)
-        feed.refreshForSelection()
+        let selection = feed.refreshForSelection()
         XCTAssertTrue(feed.entries.isEmpty)
-        for _ in 0..<20 where feed.isLoading { await Task.yield() }
+        await selection.value
         XCTAssertFalse(feed.isLoading)
         XCTAssertTrue(feed.filtered.isEmpty)
         backend.pages[""] = .init(items: [post()], nextCursor: nil)

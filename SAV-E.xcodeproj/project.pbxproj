@@ -20,6 +20,7 @@
 		09632F369F1160CFB90764EB /* PendingShareStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBA3BE292A002A57D8FC75F7 /* PendingShareStoreTests.swift */; };
 		0965270D136F67D0389E7B11 /* BundledVenuePhotos in Resources */ = {isa = PBXBuildFile; fileRef = 0FB47B8129BC15F98CF460C2 /* BundledVenuePhotos */; };
 		09F4B04B01DFC586C8875868 /* SavvyClipBrandTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54AC85D2D1E23FB9D4DC20CC /* SavvyClipBrandTheme.swift */; };
+		0AF6A8FF16900F65CD90307F /* LiveFriendBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69426B90533620015D17B290 /* LiveFriendBrowser.swift */; };
 		0CCBCF5ACC447AD7BE3D9EB5 /* GooglePlacesPhotoSourceMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E6CE664B7042A9CAE21DF29 /* GooglePlacesPhotoSourceMark.swift */; };
 		0D24EE60767E194008ED66B7 /* LivePublicDiscoveryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9E8C37A95FD1A2599C29CD8 /* LivePublicDiscoveryModel.swift */; };
 		0FEBCEB093E4D8A2DC0F3E9E /* DebugBridgeTouch.m in Sources */ = {isa = PBXBuildFile; fileRef = 76691C29972046D687A86071 /* DebugBridgeTouch.m */; };
@@ -514,6 +515,7 @@
 		67788419CCEDD0FC87C8259C /* LiveRoutePlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveRoutePlan.swift; sourceTree = "<group>"; };
 		6791E7A348909E816148107C /* SaveApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveApp.swift; sourceTree = "<group>"; };
 		690FA8194F5E9857970A233A /* LivePublicGuideModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePublicGuideModel.swift; sourceTree = "<group>"; };
+		69426B90533620015D17B290 /* LiveFriendBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveFriendBrowser.swift; sourceTree = "<group>"; };
 		6981F6BF2B54FD0F0B02248C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		6BFC17A59739B006535A4794 /* SavedPlaceTripRecommender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedPlaceTripRecommender.swift; sourceTree = "<group>"; };
 		6D7E878FC517EC007F32A3F9 /* PlaceVisibilityPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceVisibilityPersistenceTests.swift; sourceTree = "<group>"; };
@@ -842,6 +844,7 @@
 			children = (
 				FFC8B60717A1871504A77BD7 /* LiveBusinessPhoto.swift */,
 				90068B1D8BA180B81C12F6C2 /* LiveBusinessWebsitePhoto.swift */,
+				69426B90533620015D17B290 /* LiveFriendBrowser.swift */,
 				D2F4B8194900DFE494D2EBCB /* LiveFriendMapFeed.swift */,
 				EA47D5C49273E1E98DFC1CD6 /* LiveFriendMapPlaces.swift */,
 				03F3D5BA3629C7195BA48804 /* LiveFriendShareEditor.swift */,
@@ -1921,6 +1924,7 @@
 				89195A151F1B22827C0F20A8 /* GoogleTakeoutImportView.swift in Sources */,
 				2C9C06F9EDA3F392B40A6E6B /* LiveBusinessPhoto.swift in Sources */,
 				C98686A9F0530AB37DA658A7 /* LiveBusinessWebsitePhoto.swift in Sources */,
+				0AF6A8FF16900F65CD90307F /* LiveFriendBrowser.swift in Sources */,
 				7A543FE871B4F9275207AC80 /* LiveFriendMapFeed.swift in Sources */,
 				DAD27B28A6E076BBD9F6B3D4 /* LiveFriendMapPlaces.swift in Sources */,
 				C1482A05BDC14DDF945D5F27 /* LiveFriendShareEditor.swift in Sources */,

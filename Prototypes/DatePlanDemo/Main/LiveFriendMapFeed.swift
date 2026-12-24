@@ -69,11 +69,12 @@ final class LiveFriendMapFeed: ObservableObject {
 
     /// Re-check the full audience without telling the server which pin was tapped.
     /// Keep this read alive if the detail closes, but never cross map lifetimes.
-    func refreshForSelection() {
+    @discardableResult
+    func refreshForSelection() -> Task<Void, Never> {
         clear()
         isLoading = true
         let ticket = revision
-        Task { [weak self] in
+        return Task { [weak self] in
             guard let self, self.revision == ticket else { return }
             await self.refresh()
         }

@@ -717,7 +717,8 @@ struct LiveInteractiveMapSurface: View {
                             : "\(summary) · \(copy("Public", "公開分享", "公开分享", "公開", "공개"))"
                     }
                 } else if let firstFriend = friends.first {
-                    return firstFriend.statusTitle(language.language)
+                    let overflow = friends.count > 1 ? " +\(friends.count - 1)" : ""
+                    return firstFriend.statusTitle(language.language) + overflow
                 }
                 return nil
             }()
@@ -772,7 +773,7 @@ struct LiveInteractiveMapSurface: View {
                 visual: visual,
                 categoryIconName: pin.place.category.iconName,
                 categoryStickerLabel: pin.place.mapStickerLabel(language: language.language),
-                showsDetails: showsDetails,
+                showsDetails: showsDetails || !friends.isEmpty,
                 isActive: isActive,
                 isSaved: isSaved,
                 showsBookmarkBadge: isSaved && pin.origin != .saved,
@@ -2916,11 +2917,15 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
         stickerLayer.contents = sticker.image.cgImage
         stickerLayer.shadowOpacity = descriptor.isActive ? 0.28 : 0.22
 
+        let friendLabel = descriptor.pin.origin == .shared ? descriptor.subtitle : nil
         let name = descriptor.pin.place.name
-        pillLabel.text = "  \(name)  "
-        let fit = pillLabel.sizeThatFits(CGSize(width: 118, height: 19))
-        let w = min(118, max(38, ceil(fit.width)))
-        pillLabel.frame = CGRect(x: (bounds.width - w) / 2, y: sprite.coreRect.maxY + 8, width: w, height: 18)
+        pillLabel.numberOfLines = friendLabel == nil ? 1 : 2
+        pillLabel.text = friendLabel.map { "\(name.prefix(15))\n\($0)" } ?? "  \(name)  "
+        let height: CGFloat = friendLabel == nil ? 18 : 32
+        let maxWidth: CGFloat = friendLabel == nil ? 118 : 156
+        let fit = pillLabel.sizeThatFits(CGSize(width: maxWidth, height: height))
+        let w = min(maxWidth, max(38, ceil(fit.width) + (friendLabel == nil ? 0 : 14)))
+        pillLabel.frame = CGRect(x: (bounds.width - w) / 2, y: sprite.coreRect.maxY + 8, width: w, height: height)
         let initialStickerAlpha: Float = showsDetailsAtRest ? 1 : 0
         let initialLabelAlpha: Float = showsDetailsAtRest ? 1 : 0
         stickerLayer.opacity = initialStickerAlpha

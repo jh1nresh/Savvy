@@ -997,7 +997,6 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertEqual(SavvyAIEyePose.initial(for: .listening, animated: true), .alert)
         XCTAssertEqual(SavvyAIEyePose.initial(for: .searching, animated: true), .reading)
         XCTAssertEqual(SavvyAIEyePose.initial(for: .typing, animated: true), .reading)
-        XCTAssertEqual(SavvyAIEyePose.initial(for: .thinking, animated: true), .left)
         XCTAssertEqual(SavvyAIEyePose.reading.next, .reading)
         XCTAssertEqual(SavvyAIEyePose.initial(for: .happy, animated: true, previous: .thinking), .smile)
         XCTAssertEqual(SavvyAIEyePose.initial(for: .confused, animated: true, previous: .thinking), .unsure)
@@ -1005,8 +1004,6 @@ final class LivePlanningSurfaceTests: XCTestCase {
             XCTAssertEqual(SavvyAIEyePose.initial(for: mood, animated: true, previous: mood), .rest)
             XCTAssertEqual(SavvyAIEyePose.initial(for: mood, animated: true, previous: .searching), .rest)
         }
-        XCTAssertEqual(SavvyAIEyePose.left.next, .right)
-        XCTAssertEqual(SavvyAIEyePose.right.next, .left)
         for mood in [SavvyCompanionMood.listening, .happy, .celebrate, .confused, .failed] {
             let first = SavvyAIEyePose.initial(for: mood, animated: true)
             XCTAssertNotEqual(first, .rest)
@@ -1019,6 +1016,25 @@ final class LivePlanningSurfaceTests: XCTestCase {
         }
         XCTAssertEqual(SavvyAIEyePose.rest.next, .blink)
         XCTAssertEqual(SavvyAIEyePose.blink.next, .rest)
+    }
+
+    func testAssistantGlancesOnceThenWavesUntilTheRequestEnds() {
+        let glance = SavvyAIEyePose.initial(for: .thinking, animated: true)
+        XCTAssertEqual(glance, .glance)
+        XCTAssertNil(glance.activeDot)
+        XCTAssertEqual(glance.hold, .milliseconds(300))
+        var pose = glance.next
+        for step in 0..<300 {
+            XCTAssertEqual(pose.activeDot, step % 3)
+            XCTAssertEqual(pose.hold, .milliseconds(460))
+            XCTAssertEqual(pose.hold, .seconds(pose.transitionDuration))
+            pose = pose.next
+        }
+        for mood in SavvyCompanionMood.allCases where mood != .thinking {
+            let response = SavvyAIEyePose.initial(for: mood, animated: true, previous: .thinking)
+            XCTAssertNil(response.activeDot)
+            XCTAssertNil(response.next.activeDot)
+        }
     }
 
     func testAssistantRendersStableSilhouetteAndCapsuleEyesAtDockAndHeaderSizes() throws {
@@ -1058,7 +1074,24 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 if pose != .rest {
                     XCTAssertTrue(frame.indices.contains { abs(Int(frame[$0]) - Int(rest[$0])) > 64 }, "Missing eye response for \(pose)")
                 }
-                guard [.rest, .reading, .alert, .left, .right].contains(pose) else { continue }
+                if let active = pose.activeDot {
+                    let rows = (side / 4)..<(side * 3 / 4)
+                    for index in 0..<3 {
+                        let x = center + Int((Double(index - 1) * Double(side) * 0.19).rounded())
+                        let column = rows.map { frame[$0 * side + x] }
+                        let peak = try XCTUnwrap(column.max())
+                        XCTAssertGreaterThan(peak, 100, "Missing dot \(index) at \(size) pt")
+                        XCTAssertEqual(peak > 200, index == active, "Exactly one dot should be highlighted")
+                        let dot = rows.filter { frame[$0 * side + x] > 100 }
+                        let midY = try Double(XCTUnwrap(dot.first) + XCTUnwrap(dot.last) + 1) / 2
+                        XCTAssertEqual(midY / Double(side), index == active ? 0.46 : 0.5, accuracy: 0.015)
+                        XCTAssertEqual(Double(dot.count) / Double(side), index == active ? 0.135 : 0.108, accuracy: 0.02)
+                    }
+                    for gap in [center - side / 10, center + side / 10] {
+                        XCTAssertTrue(rows.allSatisfy { frame[$0 * side + gap] < 60 }, "Dots must stay separate")
+                    }
+                }
+                guard [.rest, .reading, .alert, .glance].contains(pose) else { continue }
                 for range in [(side / 5)..<center, center..<(side * 4 / 5)] {
                     let height = (side / 4..<side * 3 / 4).filter { y in
                         range.contains { x in frame[y * side + x] > 160 }

@@ -2691,7 +2691,10 @@ nonisolated private struct SleepyCompanionEyeArc: Shape {
 
 /// SwiftUI interpolates between eye poses. The face stays still between events.
 nonisolated enum SavvyAIEyePose: CaseIterable, Sendable {
-    case rest, blink, alert, reading, left, right, smile, unsure
+    case rest, blink, alert, reading, glance, dotLeft, dotCenter, dotRight, smile, unsure
+
+    // Avatar Lab's thinking wave peaks at the next dot every third of a cycle.
+    static let dotStep: TimeInterval = 0.46
 
     static func initial(for mood: SavvyCompanionMood, animated: Bool, previous: SavvyCompanionMood? = nil) -> Self {
         guard animated else { return .rest }
@@ -2703,7 +2706,7 @@ nonisolated enum SavvyAIEyePose: CaseIterable, Sendable {
         case .idle, .sleeping: return .rest
         case .listening: return .alert
         case .typing, .searching: return .reading
-        case .thinking: return .left
+        case .thinking: return .glance
         case .happy, .celebrate: return .smile
         case .confused, .failed: return .unsure
         }
@@ -2712,8 +2715,9 @@ nonisolated enum SavvyAIEyePose: CaseIterable, Sendable {
     var next: Self {
         switch self {
         case .rest: return .blink
-        case .left: return .right
-        case .right: return .left
+        case .glance, .dotRight: return .dotLeft
+        case .dotLeft: return .dotCenter
+        case .dotCenter: return .dotRight
         case .reading: return .reading
         case .blink, .alert, .smile, .unsure: return .rest
         }
@@ -2723,11 +2727,27 @@ nonisolated enum SavvyAIEyePose: CaseIterable, Sendable {
         switch self {
         case .rest: return .milliseconds(Int.random(in: 5_000...8_000))
         case .blink: return .milliseconds(85)
-        case .alert: return .milliseconds(260)
-        case .left, .right: return .milliseconds(1_300)
+        case .alert: return .milliseconds(540)
+        // A quick answer can interrupt the glance before any progress dots appear.
+        case .glance: return .milliseconds(300)
+        case .dotLeft, .dotCenter, .dotRight: return .seconds(Self.dotStep)
         case .smile, .unsure: return .milliseconds(800)
         case .reading: return .zero
         }
+    }
+
+    var activeDot: Int? {
+        switch self {
+        case .dotLeft: return 0
+        case .dotCenter: return 1
+        case .dotRight: return 2
+        default: return nil
+        }
+    }
+
+    var transitionDuration: TimeInterval {
+        if activeDot != nil { return Self.dotStep }
+        return self == .blink ? 0.075 : 0.20
     }
 }
 
@@ -2749,7 +2769,7 @@ struct SavvyAIAvatar: View {
             if interactive {
                 Button {
                     SaveHaptics.tap()
-                    if animated { pose = .smile }
+                    if animated && mood != .thinking { pose = .smile }
                 } label: {
                     face.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
@@ -2767,8 +2787,8 @@ struct SavvyAIAvatar: View {
             guard current.next != current else { return }
             do { try await Task.sleep(for: current.hold) } catch { return }
             guard !Task.isCancelled, current == pose else { return }
-            if current == .smile && (mood == .thinking || mood == .searching) {
-                pose = .initial(for: mood, animated: true)
+            if current == .smile && mood == .searching {
+                pose = .reading
             } else {
                 pose = current.next
             }
@@ -2776,10 +2796,8 @@ struct SavvyAIAvatar: View {
     }
 
     private var face: some View {
-        let looking = pose == .left || pose == .right
-        let duration = pose == .blink ? 0.075 : (looking ? 0.85 : 0.16)
-        return SavvyAIAvatarFace(size: size, expression: animated ? pose : .rest)
-            .animation(animated ? .easeInOut(duration: duration) : nil, value: pose)
+        SavvyAIAvatarFace(size: size, expression: animated ? pose : .rest)
+            .animation(animated ? .easeInOut(duration: pose.transitionDuration) : nil, value: pose)
     }
 }
 
@@ -2788,35 +2806,56 @@ struct SavvyAIAvatarFace: View {
     let size: CGFloat
     let expression: SavvyAIEyePose
 
+    private var gaze: (tilt: Double, x: CGFloat, y: CGFloat) {
+        switch expression {
+        case .alert: return (-5, 0, 0)
+        case .reading: return (4, 0, size * 0.045)
+        case .glance: return (0, size * 0.045, -size * 0.05)
+        default: return (0, 0, 0)
+        }
+    }
+
     var body: some View {
-        let gazeX: CGFloat = expression == .left ? -0.055 : (expression == .right ? 0.055 : 0)
-        return SavvyLogoAvatarBodyShape()
+        SavvyLogoAvatarBodyShape()
             .fill(SavvyLogoAvatarBodyShape.bodyFill)
             .overlay {
-                HStack(spacing: size * 0.155) {
-                    eye(leading: true)
-                    eye(leading: false)
+                // The two eyes become the outer dots. Only the middle mark fades in.
+                ZStack {
+                    ForEach(0..<3, id: \.self) { index in
+                        mark(at: index)
+                    }
                 }
-                .offset(x: gazeX * size, y: expression == .reading ? size * 0.045 : 0)
+                .rotationEffect(.degrees(gaze.tilt))
+                .offset(x: gaze.x, y: gaze.y)
             }
             .frame(width: size, height: size)
     }
 
-    private func eye(leading: Bool) -> some View {
+    private func mark(at index: Int) -> some View {
+        let thinking = expression.activeDot != nil
+        let elevated = expression.activeDot == index
+        let middle = index == 1
         let smiling = expression == .smile
+        let dimmed = thinking && !elevated
+        let hidden = smiling || (middle && !thinking)
         let openness: CGFloat = expression == .blink ? 0.12 : (expression == .alert ? 1.08 : 1)
+        let scale: CGFloat = middle && !thinking ? 0.4 : (dimmed ? 0.8 : 1)
+        let lift: CGFloat = elevated ? 0.04 : (expression == .unsure && index == 0 ? 0.055 : 0)
         return Capsule()
             .fill(SavvyLogoAvatarBodyShape.eyeFill)
-            .frame(width: size * 0.135, height: size * 0.285)
+            .frame(width: size * 0.135, height: size * (thinking || middle ? 0.135 : 0.285))
             .scaleEffect(y: smiling ? 0.16 : openness)
-            .opacity(smiling ? 0 : 1)
+            .opacity(hidden ? 0 : (dimmed ? 0.56 : 1))
             .overlay {
-                HappyCompanionEyeArc()
-                    .stroke(SavvyLogoAvatarBodyShape.eyeFill, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round))
-                    .frame(width: size * 0.17, height: size * 0.135)
-                    .opacity(smiling ? 1 : 0)
+                if !middle {
+                    HappyCompanionEyeArc()
+                        .stroke(SavvyLogoAvatarBodyShape.eyeFill, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round))
+                        .frame(width: size * 0.17, height: size * 0.135)
+                        .opacity(smiling ? 1 : 0)
+                }
             }
-            .offset(y: expression == .unsure && leading ? -size * 0.055 : 0)
+            .scaleEffect(scale)
+            .offset(x: CGFloat(index - 1) * size * (thinking ? 0.19 : 0.145), y: -size * lift)
     }
 }
 

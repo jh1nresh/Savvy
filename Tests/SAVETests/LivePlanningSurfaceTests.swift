@@ -989,6 +989,114 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(mapRootSource.contains("SavvyPaywallView(trigger: paywallTrigger)"))
     }
 
+    func testAssistantEyesAreQuietAcrossDraftsAndSettleAfterOneReaction() {
+        for mood in SavvyCompanionMood.allCases {
+            XCTAssertEqual(SavvyAIEyePose.initial(for: mood, animated: false), .rest)
+        }
+        XCTAssertEqual(SavvyAIEyePose.initial(for: .idle, animated: true), .rest)
+        XCTAssertEqual(SavvyAIEyePose.initial(for: .listening, animated: true), .alert)
+        XCTAssertEqual(SavvyAIEyePose.initial(for: .searching, animated: true), .reading)
+        XCTAssertEqual(SavvyAIEyePose.initial(for: .typing, animated: true), .reading)
+        XCTAssertEqual(SavvyAIEyePose.initial(for: .thinking, animated: true), .left)
+        XCTAssertEqual(SavvyAIEyePose.reading.next, .reading)
+        XCTAssertEqual(SavvyAIEyePose.initial(for: .happy, animated: true, previous: .thinking), .smile)
+        XCTAssertEqual(SavvyAIEyePose.initial(for: .confused, animated: true, previous: .thinking), .unsure)
+        for mood in [SavvyCompanionMood.happy, .confused] {
+            XCTAssertEqual(SavvyAIEyePose.initial(for: mood, animated: true, previous: mood), .rest)
+            XCTAssertEqual(SavvyAIEyePose.initial(for: mood, animated: true, previous: .searching), .rest)
+        }
+        XCTAssertEqual(SavvyAIEyePose.left.next, .right)
+        XCTAssertEqual(SavvyAIEyePose.right.next, .left)
+        for mood in [SavvyCompanionMood.listening, .happy, .celebrate, .confused, .failed] {
+            let first = SavvyAIEyePose.initial(for: mood, animated: true)
+            XCTAssertNotEqual(first, .rest)
+            XCTAssertEqual(first.next, .rest)
+            var pose = first.next
+            for _ in 0..<30 {
+                XCTAssertTrue(pose == .rest || pose == .blink, "Replayed reaction for \(mood)")
+                pose = pose.next
+            }
+        }
+        XCTAssertEqual(SavvyAIEyePose.rest.next, .blink)
+        XCTAssertEqual(SavvyAIEyePose.blink.next, .rest)
+    }
+
+    func testAssistantRendersStableSilhouetteAndCapsuleEyesAtDockAndHeaderSizes() throws {
+        for size: CGFloat in [52, SavvyAIAvatar.headerSize, 54] {
+            let side = Int(size * 3)
+            func pixels(_ pose: SavvyAIEyePose) throws -> [UInt8] {
+                let renderer = ImageRenderer(content: SavvyAIAvatarFace(size: size, expression: pose).background(.white))
+                renderer.scale = 3
+                var gray = [UInt8](repeating: 0, count: side * side)
+                try gray.withUnsafeMutableBytes { buffer in
+                    let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: side, height: side,
+                                                         bitsPerComponent: 8, bytesPerRow: side,
+                                                         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                    // Draw vectors directly so the first sample never waits on a cold Metal pipeline.
+                    context.scaleBy(x: 3, y: 3)
+                    renderer.render(rasterizationScale: 3) { bounds, draw in
+                        XCTAssertEqual(bounds, CGSize(width: size, height: size))
+                        draw(context)
+                    }
+                }
+                return gray
+            }
+            let rest = try pixels(.rest)
+            let center = side / 2
+            XCTAssertGreaterThan(rest[0], 200)
+            XCTAssertLessThan(rest[center * side + center], 60)
+            for pose in SavvyAIEyePose.allCases {
+                let frame = try pixels(pose)
+                let outerChanged = frame.indices.contains { index in
+                    let dx = abs(index % side - center), dy = abs(index / side - center)
+                    // Antialiasing can round a boundary pixel by one gray level, even on repeated renders.
+                    guard dx > side / 3 || dy > side / 4 else { return false }
+                    let moved = (frame[index] > 128) != (rest[index] > 128)
+                    return moved || abs(Int(frame[index]) - Int(rest[index])) > 1
+                }
+                XCTAssertFalse(outerChanged, "Face moved outside the eye area for \(pose) at \(size) pt")
+                if pose != .rest {
+                    XCTAssertTrue(frame.indices.contains { abs(Int(frame[$0]) - Int(rest[$0])) > 64 }, "Missing eye response for \(pose)")
+                }
+                guard [.rest, .reading, .alert, .left, .right].contains(pose) else { continue }
+                for range in [(side / 5)..<center, center..<(side * 4 / 5)] {
+                    let height = (side / 4..<side * 3 / 4).filter { y in
+                        range.contains { x in frame[y * side + x] > 160 }
+                    }.count
+                    XCTAssertEqual(Double(height) / Double(side), pose == .alert ? 0.308 : 0.285, accuracy: 0.02)
+                }
+            }
+        }
+    }
+
+    func testAssistantUsesOneFaceAcrossSearchAndConversation() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Prototypes/DatePlanDemo/Main")
+        let library = try String(contentsOf: root.appendingPathComponent("LivePlanningLibrary.swift"), encoding: .utf8)
+        let map = try String(contentsOf: root.appendingPathComponent("LivePlanningMapRoot.swift"), encoding: .utf8)
+        let home = try String(contentsOf: root.appendingPathComponent("SavvyMoseyHomeView.swift"), encoding: .utf8)
+        func view(_ name: String, in source: String) throws -> Substring {
+            let start = try XCTUnwrap(source.range(of: "struct \(name): View"))
+            let end = try XCTUnwrap(source.range(of: "\n}", range: start.upperBound..<source.endIndex))
+            return source[start.lowerBound..<end.upperBound]
+        }
+        let bar = try view("LiveUnifiedBottomSearchBar", in: library)
+        let search = try view("LiveUnifiedSearchAIUpwardSheet", in: library)
+        let chat = try view("LiveUnifiedSearchAIConversationSheet", in: map)
+        XCTAssertFalse(bar.contains("Avatar(") || bar.contains("CompanionEyes("))
+        for source in [bar, search, chat] {
+            XCTAssertFalse(source.contains("typingPulse:"))
+        }
+        for source in [search, chat] {
+            XCTAssertEqual(source.components(separatedBy: "SavvyAIAvatar(").count - 1, 1)
+            XCTAssertTrue(source.contains("size: SavvyAIAvatar.headerSize"))
+            XCTAssertFalse(source.contains("SavvyMiniCompanionEyes("), "Extra animated face in the AI sheet")
+        }
+        XCTAssertTrue(home.contains("SavvyAIAvatar(size: circleWidth, mood: primaryAvatarMood)"))
+        XCTAssertEqual(SavvyAIAvatar.headerSize, 36)
+    }
+
     // MARK: - Build 244: Bible-Strong × brand-g4d Savvy Logo Companion Avatar
 
     func testBuild244SavvyLogoAvatarAllExpressionsMoodsAndDockReplacesMagnifyingGlass() throws {
@@ -1118,7 +1226,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertEqual(reducedHappy.offsetYFraction, 0, accuracy: 0.0001)
         XCTAssertEqual(reducedHappy.scaleY, 1.0, accuracy: 0.0001)
 
-        // 6. Source contracts: bottom dock replaces magnifyingglass with SavvyMiniCompanionEyes
+        // 6. The dock opens the assistant with a single interactive target.
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -5838,8 +5946,12 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(librarySource.contains("flame.fill"))
         XCTAssertTrue(librarySource.contains("memoryViewModeRaw = \"streak\""))
         XCTAssertTrue(librarySource.contains("activeMemoryViewMode != \"calendar\" && activeMemoryViewMode != \"streak\""))
-        XCTAssertTrue(librarySource.contains("SavvyMiniCompanionEyes(size: 42, mood: .thinking)"))
-        XCTAssertTrue(librarySource.contains("LiveThinkingDotsWave()"))
+        XCTAssertTrue(librarySource.contains("SavvyAIAvatar(size: SavvyAIAvatar.headerSize, mood: companionMood)"))
+        let thinkingStart = try XCTUnwrap(librarySource.range(of: "private func thinkingContent("))
+        let thinkingEnd = try XCTUnwrap(librarySource.range(of: "private func answeredContent(", range: thinkingStart.upperBound..<librarySource.endIndex))
+        let thinkingRow = librarySource[thinkingStart.lowerBound..<thinkingEnd.lowerBound]
+        XCTAssertFalse(thinkingRow.contains("CompanionEyes("))
+        XCTAssertTrue(thinkingRow.contains("LiveThinkingDotsWave()"))
 
         let profileSource = try String(
             contentsOf: rootDir.appendingPathComponent("SAV-E/Views/Profile/ProfileView.swift"),

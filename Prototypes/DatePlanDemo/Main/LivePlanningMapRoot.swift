@@ -4074,17 +4074,8 @@ struct LivePlanningMapRoot: View {
     }
 
     private var dockAvatarMood: SavvyCompanionMood {
-        if unifiedAIState.isThinking { return .thinking }
-        if unifiedAIState.isFailed { return .confused }
-        if dockRecentlySavedCelebration { return .happy }
-        if isUnifiedAISheetPresented || bottomDockMode == .primary {
-            if unifiedAIState.isAnswered { return .happy }
-            if !unifiedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .searching
-            }
-            return .listening
-        }
-        return .idle
+        // The sheet owns the conversation. Its state must not animate the dock underneath.
+        dockRecentlySavedCelebration && !isUnifiedAISheetPresented ? .happy : .idle
     }
 
     private var dock: some View {
@@ -5975,6 +5966,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var copiedTaxiTurnID: UUID? = nil
 
     private func copy(
@@ -6014,12 +6006,37 @@ struct LiveUnifiedSearchAIConversationSheet: View {
 
     private var headerAvatarMood: SavvyCompanionMood {
         if aiState.isThinking { return .thinking }
+        if let draft = composerQuery?.wrappedValue, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .searching
+        }
         if aiState.isFailed { return .confused }
         if let last = turns.last {
             if last.isDailyAILimitReached || last.isError { return .confused }
             if last.role == .assistant { return .happy }
         }
         return .listening
+    }
+
+    // Keep the avatar anchored when the keyboard adds a fifth action on iPhone.
+    private func headerControl(_ symbol: String, title: String? = nil) -> some View {
+        let visibleTitle = horizontalSizeClass == .regular ? title : nil
+        return HStack(spacing: 3) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+            if let visibleTitle {
+                Text(visibleTitle)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(EditsPalette.ink)
+        .padding(.horizontal, visibleTitle == nil ? 0 : 10)
+        .frame(minWidth: 30, minHeight: 30)
+        .background(EditsPalette.card, in: Capsule())
+        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        .fixedSize()
     }
 
     var body: some View {
@@ -6037,9 +6054,9 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         .accessibilityHidden(true)
                 }
 
-                HStack(spacing: 10) {
-                    SavvyMiniCompanionEyes(
-                        size: 40,
+                HStack(spacing: 6) {
+                    SavvyAIAvatar(
+                        size: SavvyAIAvatar.headerSize,
                         mood: headerAvatarMood,
                         interactive: true
                     )
@@ -6049,13 +6066,21 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         Text("Savvy AI")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(EditsPalette.ink)
-                        Text(headerSubtitle)
-                            .font(.caption2.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(EditsPalette.muted)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        ViewThatFits(in: .horizontal) {
+                            Text(headerSubtitle)
+                            Text(activeCity == .all
+                                ? copy("Trip planner", "行程規劃", "行程规划", "旅行プランナー", "여행 플래너")
+                                : activeCity.displayName(language: language.language))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(EditsPalette.muted)
+                        .lineLimit(1)
+                        .accessibilityLabel(headerSubtitle)
                     }
-                    Spacer(minLength: 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 2) {
                         if isKeyboardFocused, let onDismissKeyboard {
@@ -6063,14 +6088,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onDismissKeyboard()
                             } label: {
-                                Image(systemName: "keyboard.chevron.compact.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("keyboard.chevron.compact.down")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Hide keyboard", "收起鍵盤", "收起键盘", "キーボードを閉じる", "키보드 숨기기"))
@@ -6082,14 +6100,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onOpenHistory()
                             } label: {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("clock.arrow.circlepath")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Chat history (\(savedHistoryCount))", "歷史對話紀錄（\(savedHistoryCount)）", "历史对话记录（\(savedHistoryCount)）", "チャット履歴（\(savedHistoryCount)）", "채팅 기록 (\(savedHistoryCount))"))
@@ -6101,22 +6112,8 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onSwitchToSearch()
                             } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "magnifyingglass")
-                                        .font(.caption2.weight(.bold))
-                                    Text(copy("Search", "搜尋", "搜索", "検索", "검색"))
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(EditsPalette.card, in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                                headerControl("magnifyingglass", title: copy("Search", "搜尋", "搜索", "検索", "검색"))
                             }
-                            .fixedSize()
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Search saved places", "搜尋收藏", "搜索收藏", "保存した場所を検索", "저장한 장소 검색"))
                             .accessibilityIdentifier("live.searchAI.switchToSearch")
@@ -6127,23 +6124,10 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onNewChat()
                             } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "square.and.pencil")
-                                        .font(.caption2.weight(.bold))
-                                    Text(copy("New", "新對話", "新对话", "新規", "새 채팅"))
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(EditsPalette.card, in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                                headerControl("square.and.pencil", title: copy("New", "新對話", "新对话", "新規", "새 채팅"))
                             }
-                            .fixedSize()
                             .savvyPressFeedback()
+                            .accessibilityLabel(copy("New chat", "新對話", "新对话", "新規チャット", "새 채팅"))
                             .accessibilityIdentifier("live.searchAI.newChat")
                         }
 
@@ -6152,14 +6136,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onDismiss()
                             } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("xmark")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Close chat", "關閉對話", "关闭对话", "チャットを閉じる", "채팅 닫기"))
@@ -6167,7 +6144,8 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         }
                     }
                 }
-                .padding(.horizontal, isFullScreenSheet ? 16 : 14)
+                .padding(.leading, isFullScreenSheet ? 12 : 10)
+                .padding(.trailing, isFullScreenSheet ? 16 : 14)
                 .padding(.top, isFullScreenSheet ? 14 : 0)
                 .padding(.bottom, isFullScreenSheet ? 12 : 10)
             }
@@ -6635,7 +6613,6 @@ struct LiveUnifiedSearchAIConversationSheet: View {
             ? copy("Planning around your saves…", "正在整理收藏與路線…", "正在整理收藏与路线…", "保存した場所をもとに計画中…", "저장한 장소로 일정 짜는 중…")
             : copy("Checking neighborhoods & hours…", "比對區域動線與營業時間…", "比对区域动线与营业时间…", "エリアと営業時間を確認中…", "지역 동선과 영업시간 확인 중…")
         return HStack(spacing: 10) {
-            SavvyMiniCompanionEyes(size: 34, mood: .thinking)
             HStack(spacing: 7) {
                 Text(bubbleText)
                     .font(.caption.weight(.bold))

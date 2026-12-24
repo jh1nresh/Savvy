@@ -219,6 +219,45 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertEqual(backend.reads.count, 2)
     }
 
+    func testNearbyTapRechecksTheHttpProjectionWithoutChangingMapFilters() async throws {
+        // Synthetic responses from the authenticated friends-local-fixture HTTP run.
+        let locations = Data(#"""
+        {"items":[{"id":"33333333-3333-4333-8333-333333333333","latitude":25.033,"longitude":121.565,
+          "coordinate_system":"WGS84","location_provider":null,"google_place_id":"local-test-bistro",
+          "provider_place_id":null}],"nextCursor":null}
+        """#.utf8)
+        let posts = Data(#"""
+        {"items":[{"id":"33333333-3333-4333-8333-333333333333","name":"Local Test Bistro","address":"1 Fixture Street",
+          "latitude":25.033,"longitude":121.565,"category":"museum","google_place_id":"local-test-bistro",
+          "coordinate_system":"WGS84","location_provider":null,"provider_place_id":null,"provider_map_url":null,
+          "status":"wantToGo","recommended":true,"stars":null,"caption":"A public caption","shared_at":"2026-12-24T13:52:55.504Z",
+          "photo_count":0,"photo_version":"2026-12-24T13:52:55.511Z","author_id":"friends-http-B","author_name":"Local Friend B",
+          "author_handle":"local-friend-b","author_avatar_url":null,"visible_to_followers":true}],"nextCursor":null}
+        """#.utf8)
+        let point = try XCTUnwrap(JSONDecoder().decode(SaveFriendReminderPage.self, from: locations).items.first)
+        let token = try XCTUnwrap(point.geoPoint(owner: "viewer")?.placeID)
+        let backend = TestFriendPosts()
+        let page = try JSONDecoder().decode(SharedPlacePostsPage.self, from: posts)
+        backend.pages[""] = page
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        feed.filter = .visited
+        feed.authorID = "another-friend"
+        let reader = feed.reminderReader()
+        XCTAssertNil(reader.matchingReminder(token))
+        await reader.refresh()
+        XCTAssertEqual(reader.matchingReminder(token)?.place.name, "Local Test Bistro")
+        XCTAssertFalse(try XCTUnwrap(reader.filtered.first).hasVisited)
+        XCTAssertNil(reader.matchingReminder(try XCTUnwrap(point.geoPoint(owner: "other")?.placeID)))
+        var withdrawn = try XCTUnwrap(page.items.first)
+        withdrawn.recommended = false
+        backend.pages[""] = .init(items: [withdrawn], nextCursor: nil)
+        await reader.refresh()
+        XCTAssertNil(reader.matchingReminder(token))
+        XCTAssertEqual(feed.filter, .visited)
+        XCTAssertEqual(feed.authorID, "another-friend")
+        XCTAssertTrue(feed.entries.isEmpty)
+    }
+
     func testUnfollowDefersResumedFeedUntilWriteSettles() async throws {
         let backend = TestFriendPosts()
         let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })

@@ -598,6 +598,54 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testFriendAuthorAndVisitFilterAndExplicitNearbyOptIn() {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-reviewed-venue-posts", "--preview-tab-map", "-save.appLanguage", "zh-Hant"], launchEnvironment: [
+            "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_FRIENDS": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"
+        ])
+        launch(app)
+        tap(app.buttons["friends.map.open"], in: app)
+        let prefix = "friends.venue.12345678-1234-4000-8000-00000000000"
+        XCTAssertTrue(app.buttons[prefix + "1"].waitForExistence(timeout: stepTimeout))
+        tap(app.segmentedControls["friends.filter"].buttons["去過"], in: app)
+        tap(app.buttons["friends.author"], in: app)
+        tap(app.buttons["阿凱"], in: app)
+        XCTAssertTrue(app.buttons[prefix + "3"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons[prefix + "1"].exists)
+        XCTAssertFalse(app.buttons[prefix + "2"].exists)
+        attach(app, name: "friends-visited")
+        tap(app.buttons["friends.reminders.open"], in: app)
+        let toggle = app.switches["friends.reminders"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(toggle.value as? String, "0")
+        attach(app, name: "friends-reminders-off")
+        toggle.coordinate(withNormalizedOffset: .init(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+    }
+
+    @MainActor
+    func testFriendReminderOpensFreshRecommendationAndCanBeDisabled() {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-reviewed-venue-posts", "--preview-tab-map", "-save.appLanguage", "zh-Hant"], launchEnvironment: [
+            "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_FRIENDS": "1",
+            "SAVE_UI_TEST_FRIEND_ALERT": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"
+        ])
+        launch(app)
+        XCTAssertTrue(app.staticTexts["靠窗的位子很安靜。"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.staticTexts["想試手沖。"].exists)
+        attach(app, name: "friends-alert")
+        tap(app.buttons["friends.detail.close"], in: app)
+        tap(app.buttons["friends.map.open"], in: app)
+        tap(app.buttons["friends.reminders.open"], in: app)
+        let toggle = app.switches["friends.reminders"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(toggle.value as? String, "1")
+        attach(app, name: "friends-reminders")
+        toggle.coordinate(withNormalizedOffset: .init(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+    }
+
+    @MainActor
     func testFriendShareRequiresPublishingAndCanBeWithdrawn() {
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-reviewed-venue-posts", "--preview-tab-saved"], launchEnvironment: [

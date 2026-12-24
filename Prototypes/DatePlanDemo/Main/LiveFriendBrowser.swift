@@ -1,10 +1,12 @@
 #if SAVVY_MAIN_APP
+import MapKit
 import SwiftUI
 
 @MainActor
 struct LiveFriendBrowser: View {
     @ObservedObject var feed: LiveFriendMapFeed
     @ObservedObject var mapVM: MapViewModel
+    let reminders: SaveNearbyWakeupManager?
     let onSelect: (LiveMapPlace) -> Void
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dismiss) private var dismiss
@@ -78,10 +80,15 @@ struct LiveFriendBrowser: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     NavigationLink {
-                        LiveFriendConnections(mapVM: mapVM, feed: feed)
+                        LiveFriendConnections(mapVM: mapVM, feed: feed, reminders: reminders)
                     } label: { Image(systemName: "person.badge.plus") }
                     .accessibilityLabel(copy("Manage following", "管理追蹤", "管理关注", "フォローを管理", "팔로우 관리"))
                     .accessibilityIdentifier("friends.following")
+                }
+                if let reminders {
+                    ToolbarItem(placement: .topBarLeading) {
+                        LiveFriendReminderLink(manager: reminders, owner: feed.owner)
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(copy("Map", "看地圖", "看地图", "地図", "지도")) { dismiss() }
@@ -102,6 +109,7 @@ struct LiveFriendBrowser: View {
 private struct LiveFriendConnections: View {
     @ObservedObject var mapVM: MapViewModel
     let feed: LiveFriendMapFeed
+    let reminders: SaveNearbyWakeupManager?
     @Environment(\.appLanguageSettings) private var language
     @State private var invite = ""
     @State private var busy = false
@@ -153,7 +161,7 @@ private struct LiveFriendConnections: View {
             defer { busy = false }
             guard feed.available else { return }
             do {
-                try await feed.updateFollowing {
+                try await feed.updateFollowing(reminders: reminders) {
                     if let friend { try await mapVM.unfollowFriend(friend) }
                     else { try await mapVM.followReferral(invite); invite = "" }
                 }
@@ -175,6 +183,7 @@ struct LiveFriendVenueSheet: View {
     let saveError: String?
     let onSave: (LiveMapPlace) -> Void
     let onDirections: (LiveMapPlace) -> Void
+    var showMap = false
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dismiss) private var dismiss
 
@@ -185,6 +194,13 @@ struct LiveFriendVenueSheet: View {
                     if let group = feed.venues.first(where: { $0.contains { $0.pin.id == pinID } }),
                        let pin = group.first(where: { $0.pin.id == pinID })?.pin {
                         let saved = alreadySaved(pin)
+                        if showMap {
+                            Map(initialPosition: .region(MKCoordinateRegion(center: pin.coordinate,
+                                span: .init(latitudeDelta: 0.006, longitudeDelta: 0.006)))) {
+                                Marker(pin.place.name, coordinate: pin.coordinate)
+                            }
+                            .frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 16))
+                        }
                         Text(pin.place.name).font(.title2.bold())
                         Text(pin.place.address).foregroundStyle(EditsPalette.muted)
                         ForEach(group) { friend in

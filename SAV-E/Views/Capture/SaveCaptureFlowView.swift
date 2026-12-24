@@ -4,6 +4,13 @@ import PhotosUI
 import Vision
 import ImageIO
 
+struct SavedAddDismissLock: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 /// Modern Edits Monochrome Light + Liquid Glass capture sheet (`存一個地方`).
 /// Preserves the exact import / analyze / single-place confirmation pipeline and all
 /// `capture.*` / `ai.quotaExhausted` accessibility identifiers.
@@ -94,19 +101,18 @@ struct SaveCaptureFlowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var source: AddSource = .link
     @State private var drafts: [AddSource: String] = [:]
-    @State private var addDetent = PresentationDetent.height(276)
 
     private var isAddInput: Bool {
         initialMode == .savedAdd && pendingSingleCandidate == nil && pendingBatchPlan == nil &&
             !isGoogleTakeoutPresented && !showAIConsentSheet
     }
 
-    private var addHeight: PresentationDetent {
-        if dynamicTypeSize.isAccessibilitySize { return .large }
+    private var dockInputHeight: CGFloat {
+        guard isAddInput && !dynamicTypeSize.isAccessibilitySize else { return .infinity }
         if errorMessage != nil || isReadingPhoto || isAIQuotaExhausted || (source == .photo && !trimmedText.isEmpty) {
-            return .height(394)
+            return 368
         }
-        return .height(276)
+        return sharedText.isEmpty ? 240 : 290
     }
 
     private var captureTitle: String {
@@ -281,27 +287,35 @@ struct SaveCaptureFlowView: View {
     }
 
 
+    @ViewBuilder private var captureSurface: some View {
+        if isGoogleTakeoutPresented {
+            NavigationStack {
+                GoogleTakeoutImportView(
+                    existingPlaces: existingPlaces,
+                    onSave: onSaveGoogleTakeoutImport,
+                    onClose: { isGoogleTakeoutPresented = false }
+                )
+            }
+        } else {
+            captureStack
+                .photosPicker(isPresented: $isPhotoPickerPresented, selection: $selectedPhoto, matching: .images)
+        }
+    }
+
     var body: some View {
         Group {
-            if isGoogleTakeoutPresented {
-                NavigationStack {
-                    GoogleTakeoutImportView(
-                        existingPlaces: existingPlaces,
-                        onSave: onSaveGoogleTakeoutImport,
-                        onClose: { isGoogleTakeoutPresented = false }
-                    )
-                }
+            if initialMode == .savedAdd {
+                captureSurface
+                    .frame(maxHeight: dockInputHeight, alignment: .bottom)
+                    .preference(key: SavedAddDismissLock.self, value: isConfirmingSinglePlace || isConfirmingBatch)
             } else {
-                captureStack
-                    .photosPicker(isPresented: $isPhotoPickerPresented, selection: $selectedPhoto, matching: .images)
+                captureSurface
+                    .interactiveDismissDisabled(isConfirmingSinglePlace || isConfirmingBatch)
+                    .presentationDetents([Self.raisedMediumDetent, .large], selection: $detent)
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(Appearance.paper)
             }
         }
-        .interactiveDismissDisabled(isConfirmingSinglePlace || isConfirmingBatch)
-        .presentationDetents(isAddInput ? [addHeight, .large] : [Self.raisedMediumDetent, .large],
-                             selection: isAddInput ? $addDetent : $detent)
-        .onChange(of: addHeight, initial: true) { _, height in addDetent = height }
-        .presentationDragIndicator(.visible)
-        .presentationBackground(isAddInput ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(Appearance.paper))
         .preferredColorScheme(.light)
         .tint(Appearance.ink)
         .replacingWithAIConsent(when: showAIConsentSheet) {
@@ -381,11 +395,19 @@ struct SaveCaptureFlowView: View {
         }
     }
 
-    private var captureStack: some View {
-        NavigationStack {
+    @ViewBuilder private var captureStack: some View {
+        if initialMode == .savedAdd {
+            captureContents
+        } else {
+            NavigationStack { captureContents }
+        }
+    }
+
+    private var captureContents: some View {
+        Group {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                    .padding(.top, 18)
+                    .padding(.top, initialMode == .savedAdd ? 0 : 18)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -495,9 +517,9 @@ struct SaveCaptureFlowView: View {
                     captureSaveBar
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, initialMode == .savedAdd ? 0 : 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background((isAddInput ? Color.clear : Appearance.contentBackground).ignoresSafeArea())
+            .background(initialMode == .savedAdd ? Color.clear : Appearance.contentBackground)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .navigationBar)
         }

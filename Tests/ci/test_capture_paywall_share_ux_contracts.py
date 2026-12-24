@@ -57,6 +57,14 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
             self.assertIn(token, tools)
         self.assertIn("captureMode: .savedAdd", content)
         self.assertIn("onSavedAdd()", map_root)
+        self.assertIn('LiveUpwardGlassSheet(identifier: "live.saved.glass.add")', map_root)
+        self.assertIn('bottomDockMode = .secondary', map_root)
+        self.assertIn('live.saved.dock.add.expanded', map_root)
+        for name in ("capturePresentation", "detailPresentation"):
+            getter = content.split(f"private var {name}:")[1].split("set:")[0]
+            self.assertIn("savedDockRoute == nil", getter)
+        self.assertIn("savedDockRoute != nil", content)
+        self.assertNotIn("addDetent", capture)
         self.assertIn("case .savedAdd", capture)
         self.assertIn('accessibilityIdentifier("capture.mode.', capture)
         self.assertIn('accessibilityIdentifier("capture.fromPhoto")', capture)

@@ -495,6 +495,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(submit, in: app)
         let card = app.descendants(matching: .any)["capture.place.card"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout(20)))
+        assertSavedAddDock(app)
         XCTAssertFalse(app.buttons["live.library.review.showAll"].exists)
         XCTAssertEqual(app.staticTexts["capture.place.title"].label, "Harbor Oven Pizza")
         XCTAssertEqual(savedRows(app).count, 0, "Showing a place card cannot save it")
@@ -621,11 +622,21 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    private func assertSavedAddDock(_ app: XCUIApplication) {
+        let expanded = app.buttons["live.saved.dock.add.expanded"]
+        XCTAssertTrue(expanded.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(expanded.isHittable)
+        XCTAssertTrue(app.descendants(matching: .any)["live.saved.glass.add"].firstMatch.exists)
+        XCTAssertFalse(app.sheets.firstMatch.exists)
+    }
+
+    @MainActor
     func testSavedAddSwitchesSourcesInPlaceAndKeepsToolsSeparate() {
         let app = launchGallery()
         tap(app.buttons["live.saved.capture"], in: app)
         let input = app.textViews["capture.input"]
         XCTAssertTrue(input.waitForExistence(timeout: stepTimeout))
+        assertSavedAddDock(app)
         typeText("Taipei", into: input)
         if app.buttons["capture.keyboardDone"].exists { tap(app.buttons["capture.keyboardDone"], in: app) }
         XCTAssertTrue(app.buttons["capture.analyze"].isEnabled)
@@ -636,10 +647,17 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["capture.mode.list"], in: app)
         XCTAssertTrue(app.buttons["capture.importGoogleTakeout"].waitForExistence(timeout: stepTimeout))
         XCTAssertNotEqual(input.value as? String, "Taipei")
+        assertSavedAddDock(app)
         attach(app, name: "saved-list")
         tap(app.buttons["capture.mode.link"], in: app)
         XCTAssertEqual(input.value as? String, "Taipei")
+        tap(app.buttons["live.saved.dock.add.expanded"], in: app)
+        XCTAssertTrue(input.waitForNonExistence(timeout: stepTimeout))
+        tap(app.buttons["live.saved.capture"], in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(input.value as? String, "Taipei")
         tap(app.buttons["capture.close"], in: app)
+        XCTAssertTrue(input.waitForNonExistence(timeout: stepTimeout))
         tap(app.buttons["live.library.add"], in: app)
         XCTAssertTrue(app.descendants(matching: .any)["live.saved.glass.tools"].firstMatch.waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(app.buttons["live.saved.glass.capture.manual"].exists)

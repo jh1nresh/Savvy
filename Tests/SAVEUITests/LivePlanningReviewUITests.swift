@@ -557,6 +557,34 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         element.tap()
     }
 
+    @MainActor
+    func testFriendShareRequiresPublishingAndCanBeWithdrawn() {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-reviewed-venue-posts", "--preview-tab-saved"], launchEnvironment: [
+            "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_FRIENDS": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"
+        ])
+        launch(app)
+        tap(app.buttons["live.library.place.C77AF9C1-064A-45D0-833D-E0C809C1F013"], in: app)
+        let toggle = app.switches["friends.share.recommend"].firstMatch
+        for step in 0..<3 {
+            tap(app.buttons["live.place.savedMenu"], in: app)
+            tap(app.buttons["live.place.savedMenu.friends"], in: app)
+            XCTAssertTrue(toggle.waitForExistence(timeout: stepTimeout))
+            XCTAssertEqual(toggle.value as? String, step == 1 ? "1" : "0")
+            if step == 0 {
+                // SwiftUI exposes the whole row as a switch. Tap the actual control.
+                toggle.coordinate(withNormalizedOffset: .init(dx: 0.92, dy: 0.5)).tap()
+                XCTAssertEqual(toggle.value as? String, "1")
+                attach(app, name: "friends-share")
+                tap(app.buttons["friends.share.publish"], in: app)
+            } else if step == 1 {
+                tap(app.buttons["friends.share.withdraw"], in: app)
+            } else {
+                XCTAssertFalse(app.buttons["friends.share.withdraw"].exists)
+            }
+        }
+    }
+
     // MARK: - Saved decisions and visit persistence
 
     @MainActor

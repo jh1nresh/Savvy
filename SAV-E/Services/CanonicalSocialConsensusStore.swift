@@ -390,6 +390,11 @@ final class CanonicalSocialConsensusStore: ObservableObject {
         ).flatMap { index.resolvedBySavvyID[$0.savvyPlaceId] }
     }
 
+    /// Return every exact index hit. A confirmation must not break a branch tie by popularity.
+    func screenshotMatches(named name: String) -> [CanonicalPlaceRecord] {
+        index.placesByNormalizedName[Self.normalizedMatchKey(name)] ?? []
+    }
+
     func resolvedPlace(bySavvyID savvyPlaceId: String) -> ResolvedPlaceConsensus? {
         index.resolvedBySavvyID[savvyPlaceId]
     }

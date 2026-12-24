@@ -423,3 +423,226 @@ final class PhotoOCRPlaceExtractionTests: XCTestCase {
         XCTAssertEqual(fallbackCandidates.map(\.candidateName), ["Circum-"])
     }
 }
+
+@MainActor
+final class ScreenshotPlaceExtractionTests: XCTestCase {
+    private func analyze(_ lines: [String]) -> [PendingReviewCandidate] {
+        ScreenshotPromptCaptureClient.localCandidates(lines, note: "weekend", ownerSubject: "test-owner")
+    }
+
+    func testVenueSurvivesSocialChromeAndKeepsItsCategory() {
+        let noise = ["登入", "查看個人檔案", "開啟 Instagram", "追蹤", "1,001 個讚"]
+        for (name, category) in [
+            ("南機場夜市", "attraction"), ("台北101", "attraction"),
+            ("詹記麻辣火鍋", "food"), ("興波咖啡", "cafe"), ("Blue Bottle Coffee", "cafe"),
+            ("故宫博物院", "attraction")
+        ] {
+            for offset in 0...noise.count {
+                var lines = noise
+                lines.insert(name, at: offset)
+                let found = analyze(lines)
+                XCTAssertEqual(found.map(\.candidateName), [name])
+                XCTAssertEqual(found.first?.category, category)
+                XCTAssertEqual(found.first?.ownerSubject, "test-owner")
+                XCTAssertNil(found.first?.latitude)
+            }
+        }
+    }
+
+    func testReelAndRedNoteKeepBranchAndStreet() {
+        let reel = ["原始音訊", "這次來到「螺螄福 雙連店」，點了經典螺螄粉", "9/1~9/30", "新增留言"]
+        XCTAssertEqual(analyze(reel).map(\.candidateName), ["螺螄福 雙連店"])
+        let cover = ["MUST VISIT", "Din Tai Fung", "101 Taipei", "Michelin Star Restaurant", "在 Instagram 觀看"]
+        XCTAssertEqual(analyze(cover).map(\.candidateName), ["Din Tai Fung"])
+        let address = "上海市黄浦区进贤路130号"
+        let places = analyze(["关注", "店名：兰心餐厅（进贤路店）", "地址：\(address)", "人均 ¥88", "收藏"])
+        XCTAssertEqual(places.map(\.candidateName), ["兰心餐厅（进贤路店）"])
+        XCTAssertEqual(places.first?.address, address)
+    }
+
+    func testRedNoteTagsAndRedactedVenue() {
+        XCTAssertEqual(analyze(["关注", "去半岛酒店上了个厕所", "吧！#半岛酒店"]).map(\.candidateName), ["半岛酒店"])
+        XCTAssertEqual(analyze(["遊客好多", "照顧好小朋友 ＃香港大學 #HKU"]).map(\.candidateName), ["香港大學"])
+        XCTAssertTrue(analyze(["避雷香港", "冰室", "很多人排队"]).isEmpty)
+        XCTAssertTrue(analyze(["•••", "追蹤", "個人檔案"]).isEmpty)
+    }
+
+    func testListPreservesBothVenuesWithTheirOwnAddresses() {
+        let lines = ["📍詹記麻辣火鍋 敦南店", "台北市大安區和平東路三段60號", "📍興波咖啡", "台北市中正區忠孝東路二段27號"]
+        let places = analyze(lines)
+        XCTAssertEqual(places.map(\.candidateName), ["詹記麻辣火鍋 敦南店", "興波咖啡"])
+        XCTAssertEqual(places.map(\.address), [lines[1], lines[3]])
+        XCTAssertEqual(analyze(["走訪「南機場夜市」和「九份老街」"]).map(\.candidateName), ["南機場夜市", "九份老街"])
+        XCTAssertEqual(analyze(["• 目前踩點：平溪十分老街", "台北牛肉麵"]).map(\.candidateName), ["平溪十分老街"])
+    }
+
+    func testOneBrandMayRepeatButDistinctBranchesMustNotMerge() {
+        let street = "新北市永和路二段284號"
+        let brand = ["世界豆漿大王一永和豆漿永和原創店", "•世界豆漿大王", "永和世界豆漿大王", "●\(street)"]
+        XCTAssertEqual(analyze(brand).map(\.address), [street])
+        let duplicateTitle = ["詹記麻辣火鍋", "l詹記麻辣火鍋一敦南店"]
+        XCTAssertEqual(analyze(duplicateTitle).map(\.candidateName), ["詹記麻辣火鍋 敦南店"])
+        XCTAssertEqual(analyze(["詹記麻辣火鍋", "｜詹記麻辣火鍋一敦南店|"]).map(\.candidateName), ["詹記麻辣火鍋 敦南店"])
+        XCTAssertEqual(analyze(["COFFEE", "《Moonshine 信義A11店》"]).map(\.candidateName), ["Moonshine 信義A11店"])
+        XCTAssertEqual(analyze(["陽光森林咖啡", "陽光森林咖啡博物館", street]).count, 2)
+        let list = ["詹記麻辣火鍋", "詹記麻辣火鍋 敦南店", "台北市大安區和平東路三段60號", "詹記麻辣火鍋 新莊店"]
+        XCTAssertTrue(Set(analyze(list).map(\.candidateName)).isSuperset(of: [list[1], list[3]]))
+    }
+
+    func testNoVenueFramesNeverPromoteUIOrMenuText() {
+        for lines in [
+            ["MUST VISIT", "REELS", "原始音訊", "NT$ 350", "查看個人檔案"],
+            ["小红书", "当前内容仅支持在小红书 APP 内查看", "打开 APP 查看"],
+            ["安全验证", "AI生成", "拖动箭头完成拼图", "• 换一换", "问题反馈"],
+            ["• ning.example12", "•a山", "•Q山", "1,000個讚"],
+            ["查看所有留宫", "查看所有留宮", "新增留言", "MICHELIN GUIDE"],
+            ["IG", "FOOD", "Michelin Star Restaurant", "分享", "收藏", "登入"],
+            ["@foodie.cafe", "coffeeeee.sharing_• 追蹤", "必吃美食推薦", "追蹤更多咖啡店"],
+            ["午間套餐 NT$2,880 / 套", "喝咖啡", "冰拿鐵 $120", "Café Latte"]
+        ] {
+            XCTAssertTrue(analyze(lines).isEmpty, "\(lines)")
+        }
+    }
+}
+
+@MainActor
+final class ScreenshotMapConfirmationTests: XCTestCase {
+    private let snapshot = SaveActiveOwnerSnapshot(ownerSubject: nil)
+
+    private func withVault(_ block: (SaveLocalVaultService) async throws -> Void) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let auth = PrivyAuthService.shared
+        let previous = auth.authState
+        auth.authState = .unauthenticated
+        defer { auth.authState = previous }
+        try await block(SaveLocalVaultService(overrideVaultURL: file))
+    }
+
+    private func queue(_ vault: SaveLocalVaultService, _ name: String = "南機場夜市") throws -> SaveMemoryRecord {
+        let candidate = try XCTUnwrap(ScreenshotPromptCaptureClient.localCandidates([name], note: "", ownerSubject: nil).first)
+        return try vault.saveReviewCandidate(candidate)
+    }
+
+    func testCancelThenSaveAndReplayUsesTheDisplayedPinOnlyOnce() async throws {
+        try await withVault { vault in
+            let item = try queue(vault)
+            var shown: PlaceReviewCandidate?
+            do {
+                _ = try await ScreenshotMapConfirmation.run(record: item, snapshot: snapshot, vault: vault) {
+                    shown = $0
+                    XCTAssertTrue(try vault.confirmedPlaces().isEmpty)
+                    throw CancellationError()
+                }
+                XCTFail("A cancelled prompt must not save")
+            } catch is CancellationError {}
+            let pin = try XCTUnwrap(shown)
+            XCTAssertTrue(pin.hasReliableCoordinates)
+            XCTAssertFalse(pin.address.isEmpty)
+            XCTAssertEqual(try vault.reviewCandidates().map(\.id), [item.id])
+            XCTAssertTrue(try vault.confirmedPlaces().isEmpty)
+
+            for attempt in 0..<2 {
+                let record = try queue(vault)
+                if attempt == 0 { XCTAssertEqual(record.id, item.id, "Retry after Not now must reuse Review") }
+                XCTAssertEqual(try vault.reviewCandidates().count, 1)
+                let saved = try await ScreenshotMapConfirmation.run(record: record, snapshot: snapshot, vault: vault) { current in
+                    XCTAssertEqual(current.name, pin.name)
+                    XCTAssertEqual(current.address, pin.address)
+                    XCTAssertEqual(current.latitude, pin.latitude)
+                }
+                XCTAssertEqual(saved?.name, pin.name)
+                XCTAssertEqual(saved?.address, pin.address)
+                XCTAssertEqual(saved?.longitude, pin.longitude)
+                XCTAssertEqual(try vault.confirmedPlaces().count, 1)
+            }
+            let replay = try await ScreenshotMapConfirmation.run(record: item, snapshot: snapshot, vault: vault) { _ in
+                XCTFail("A resolved item cannot be replayed")
+            }
+            XCTAssertNil(replay)
+            XCTAssertTrue(try vault.reviewCandidates().isEmpty)
+        }
+    }
+
+    func testOnlyIdenticalPendingScreenshotEvidenceIsReused() async throws {
+        try await withVault { vault in
+            let item = try queue(vault)
+            for (owner, note, name) in [(nil as String?, "Dinner", "南機場夜市"), ("owner2", "", "南機場夜市"),
+                                        (nil, "", "詹記麻辣火鍋 敦南店"), (nil, "", "詹記麻辣火鍋 新莊店")] {
+                let different = try XCTUnwrap(ScreenshotPromptCaptureClient.localCandidates([name], note: note, ownerSubject: owner).first)
+                XCTAssertNotEqual(try vault.saveReviewCandidate(different).id, item.id)
+            }
+            XCTAssertEqual(try queue(vault).id, item.id)
+            XCTAssertEqual(try vault.reviewCandidates().count, 5)
+        }
+    }
+
+    func testOwnerAndEvidenceMustSurviveTheSuspension() async throws {
+        try await withVault { vault in
+            let item = try queue(vault)
+            let wrong = try await ScreenshotMapConfirmation.run(
+                record: item, snapshot: SaveActiveOwnerSnapshot(ownerSubject: "other"), vault: vault
+            ) { _ in XCTFail("Wrong owner") }
+            XCTAssertNil(wrong)
+            do {
+                _ = try await ScreenshotMapConfirmation.run(record: item, snapshot: snapshot, vault: vault) { _ in
+                    PrivyAuthService.shared.authState = .authenticated(userId: "different-test-owner")
+                }
+                XCTFail("A switched account must not receive the pin")
+            } catch SaveActiveOwnerError.ownerChanged {}
+            PrivyAuthService.shared.authState = .unauthenticated
+            XCTAssertTrue(try vault.confirmedPlaces().isEmpty)
+            do {
+                _ = try await ScreenshotMapConfirmation.run(record: item, snapshot: snapshot, vault: vault) { _ in
+                    try vault.removeReviewCandidate(item.id, ownerSubject: nil)
+                }
+                XCTFail("Removed clue was confirmed")
+            } catch SaveLocalVaultError.invalidLocalReviewDecision {}
+            XCTAssertTrue(try vault.confirmedPlaces().isEmpty)
+        }
+    }
+
+    func testOverLimitConfirmationStaysInReview() async throws {
+        try await withVault { vault in
+            let item = try queue(vault)
+            let candidate = try XCTUnwrap(vault.reviewCandidates().first)
+            let limit = SavePlaceLimitHandoff.effectiveFreePlaceLimit()
+            for i in 0..<limit {
+                var place = Place.from(candidate, refinedMatch: nil)
+                place.name = "Test venue \(i)"
+                place.address = "Test Street \(i)"
+                place.latitude = 24 + Double(i) / 100
+                place.longitude = 121
+                place.googlePlaceId = "test-\(i)"
+                _ = try vault.saveConfirmedPlace(place, ownerSubject: nil)
+            }
+            XCTAssertEqual(try vault.confirmedPlaces().count, limit)
+            do {
+                _ = try await ScreenshotMapConfirmation.run(record: item, snapshot: snapshot, vault: vault) { _ in }
+                XCTFail("A confirmation cannot bypass the guest cap")
+            } catch SavePlaceLimitError.parkedInUnplacedInbox {}
+            XCTAssertEqual(try vault.confirmedPlaces().count, limit)
+            XCTAssertEqual(try vault.reviewCandidates().filter(\.isUnplacedInbox).map(\.id), [item.id])
+        }
+    }
+
+    func testNoPinForBrandOnlyWrongAddressOrMultipleCatalogHits() async throws {
+        try await withVault { vault in
+            let store = CanonicalSocialConsensusStore.shared
+            await store.waitForBundledSnapshot()
+            let item = try queue(vault, "詹記麻辣火鍋 敦南店")
+            var candidate = try XCTUnwrap(vault.reviewCandidates().first { $0.id == item.id })
+            let matches = store.screenshotMatches(named: candidate.name)
+            let pin = try XCTUnwrap(ScreenshotMapConfirmation.proposedPin(for: candidate, matches: matches))
+            XCTAssertEqual(pin.name, candidate.name)
+            XCTAssertNil(ScreenshotMapConfirmation.proposedPin(for: candidate, matches: matches + matches))
+            candidate.address = "台北市信義區市府路45號"
+            XCTAssertNil(ScreenshotMapConfirmation.proposedPin(for: candidate, matches: matches))
+            candidate.address = ""
+            candidate.name = "詹記麻辣火鍋"
+            XCTAssertNil(ScreenshotMapConfirmation.proposedPin(for: candidate, matches: store.screenshotMatches(named: candidate.name)))
+            candidate.name = "詹記麻辣火鍋（新莊店）"
+            XCTAssertNil(ScreenshotMapConfirmation.proposedPin(for: candidate, matches: matches))
+        }
+    }
+}

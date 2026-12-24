@@ -24,6 +24,7 @@ final class LiveFriendMapFeed: ObservableObject {
     @Published var filter = Filter.all
     @Published var authorID: String?
     private var revision = 0
+    private var updatingFollowing = false
     private let service: (any LiveFriendPostsAPI)?
     private let owner: String
     private let generation: Int
@@ -84,6 +85,9 @@ final class LiveFriendMapFeed: ObservableObject {
         clear()
         let ticket = revision
         isLoading = true
+        // A resume can race the server's unfollow. Keep the feed empty until
+        // the write settles. A later clear() cancels this pending read.
+        guard !updatingFollowing else { return }
         defer { if revision == ticket { isLoading = false } }
         do {
             var pins: [LiveFriendMapPlace] = []
@@ -106,12 +110,16 @@ final class LiveFriendMapFeed: ObservableObject {
     }
 
     func updateFollowing(_ action: @MainActor () async throws -> Void) async throws {
+        guard !updatingFollowing else { throw CancellationError() }
         clear()
-        let ticket = revision
+        updatingFollowing = true
+        isLoading = true
         let result: Result<Void, Error>
         do { result = .success(try await request { _ in try await action() }) }
         catch { result = .failure(error) }
-        if revision == ticket && available { await refresh() }
+        updatingFollowing = false
+        if isLoading && available && !Task.isCancelled { await refresh() }
+        else { clear() }
         try result.get()
     }
 

@@ -219,6 +219,24 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertEqual(backend.reads.count, 2)
     }
 
+    func testUnfollowDefersResumedFeedUntilWriteSettles() async throws {
+        let backend = TestFriendPosts()
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        await feed.refresh()
+        XCTAssertEqual(feed.entries.count, 1)
+        try await feed.updateFollowing {
+            feed.clear()
+            await feed.refresh()
+            XCTAssertTrue(feed.entries.isEmpty, "A foreground read must not republish a pending unfollow")
+            XCTAssertEqual(backend.reads.count, 1)
+            backend.pages[""] = .init(items: [], nextCursor: nil)
+        }
+        XCTAssertEqual(backend.reads.count, 2)
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertFalse(feed.isLoading)
+    }
+
     private func post(id: UUID? = nil, author: String = "Author", status: PlaceStatus = .wantToGo,
                       visible: Bool = true, avatar: String? = nil, name: String = "Fixture Cafe") -> SharedPlacePost {
         SharedPlacePost(id: id ?? firstID, name: name, address: "Fixture Street 1",

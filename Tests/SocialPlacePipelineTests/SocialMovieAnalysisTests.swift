@@ -98,6 +98,24 @@ final class SocialMovieAnalysisTests: XCTestCase {
         }
     }
 
+    func testMixedListKeepsEachStreetAndDiningCaptionInOrder() {
+        let first = "6640 Washington St, Yountville, CA 94599"
+        let second = "123 Main Street, New York, NY 10001"
+        let tw = "台北市信義區市府路45號"
+        let cases = [("The French Laundry", first, "Blue Bottle Coffee", second),
+                     ("興波咖啡", "台北市中正區忠孝東路二段27號", "Sushi Saito", tw)]
+        for (a, aStreet, b, bStreet) in cases {
+            let hits = SocialOCRCandidateHeuristics.editableVisualCandidates(from: [a, aStreet, b, bStreet])
+            XCTAssertEqual(hits.map(\.name), [a, b])
+            XCTAssertEqual(hits.map(\.address), [aStreet, bStreet])
+        }
+        let hits = SocialOCRCandidateHeuristics.editableVisualCandidates(from:
+            ["TULA", "Coffee & Brunch", "Blue Bottle Coffee", "TULA", tw])
+        XCTAssertEqual(hits.map(\.name), ["TULA", "Blue Bottle Coffee"])
+        XCTAssertEqual(hits.first?.address, tw)
+        XCTAssertEqual(hits.first?.reviewCategory(fallback: "attraction"), "food")
+    }
+
     func testSharedImageFallbackPreservesExplicitHotelsAndPairedBrands() {
         for pair in [["箱根ゲストハウス", "温泉まで徒歩5分"], ["부산 호텔 라온", "해운대 근처"],
                      ["TULA", "Tula Basque"], ["TULA", "Coffee & Brunch"], ["高雄洲際酒店", "早餐吃到下午 2:30"]] {

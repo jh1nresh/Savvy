@@ -270,10 +270,25 @@ extension SocialOCRCandidateHeuristics {
             $0.matchesVisual(#"(?i)^\s*(?:dining|breakfast|brunch|lunch|dinner|eating)\s+at\b"#) ? "@" : $0
         }
         var found = visualCandidates(from: visible)
-        if found.isEmpty {
-            found = adjacentVisualPairs(visible)
+        // A named café and a title with only a street can be in one list.
+        // Enrich a repeated name, but preserve different branch addresses.
+        let pairs = adjacentVisualPairs(visible)
+        for pair in pairs {
+            if let i = found.firstIndex(where: { $0.name.caseInsensitiveCompare(pair.name) == .orderedSame &&
+                ($0.address.isEmpty || pair.address.isEmpty || $0.address == pair.address) }) {
+                if found[i].address.isEmpty { found[i].address = pair.address }
+                if pair.hasDiningEvidence { found[i].hasDiningEvidence = true }
+            } else if found.count < 10 {
+                found.append(pair)
+            }
         }
-        for i in found.indices {
+        if !pairs.isEmpty {
+            func position(_ item: SocialOCRCandidateResult) -> Int {
+                visible.firstIndex(where: { $0.localizedCaseInsensitiveContains(item.name) }) ?? visible.count
+            }
+            found.sort { position($0) < position($1) }
+        }
+        for i in found.indices where !found[i].hasDiningEvidence {
             let name = found[i].name
             found[i].hasDiningEvidence = lines.contains { line in
                 guard let end = line.range(of: "「\(name)」")?.upperBound else { return false }
@@ -318,7 +333,7 @@ extension SocialOCRCandidateHeuristics {
             let street = address ? clue : ""
             guard !result.contains(where: { $0.name == name && $0.address == street }) else { continue }
             result.append(SocialOCRCandidateResult(name: name, confidence: address ? 0.65 : 0.48,
-                                                   supportingLines: [name], address: street))
+                                                   supportingLines: [name], address: street, hasDiningEvidence: !address))
         }
         return result
     }

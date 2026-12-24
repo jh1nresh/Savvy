@@ -105,20 +105,25 @@ extension SocialOCRCandidateHeuristics {
     }
 
     static func visualCandidates(from rawLines: [String]) -> [SocialOCRCandidateResult] {
+        visualCandidates(from: rawLines, editable: false)
+    }
+
+    private static func visualCandidates(from rawLines: [String], editable: Bool) -> [SocialOCRCandidateResult] {
         let lines = rawLines.prefix(80).map {
             cleanLine(String($0.prefix(320))).replacingOccurrences(of: listPrefix, with: "", options: .regularExpression)
         }.filter { !$0.isEmpty }
         var found: [SocialOCRCandidateResult] = []
-        func append(_ name: String, address: String = "") {
+        func append(_ name: String, address: String = "", dining: Bool = false) {
             guard isVisualName(name) else { return }
             if let i = found.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame &&
                 ($0.address.isEmpty || address.isEmpty || $0.address == address) }) {
                 if !address.isEmpty { found[i].address = address }
+                if dining { found[i].hasDiningEvidence = true }
                 return
             }
             guard found.count < 10 else { return }
             found.append(SocialOCRCandidateResult(name: name, confidence: address.isEmpty ? 0.48 : 0.65,
-                                                  supportingLines: [name], address: address))
+                                                  supportingLines: [name], address: address, hasDiningEvidence: dining))
         }
 
         var caption: [String] = []
@@ -141,7 +146,14 @@ extension SocialOCRCandidateHeuristics {
             // descriptor. A descriptor alone is never a restaurant name.
             let cover = name.matchesVisual(#"^[A-Z][a-z]+(?: [A-Z][a-z]+){1,4}$"#)
                 && lines.dropFirst(i + 1).prefix(2).contains(where: isVisualDescriptor)
-            guard labeled || cover || hasVenueSuffix(name) else { continue }
+            // Both an explicit title and a title identified by its adjacent
+            // street must use the same normalized address and deduplication.
+            let next = lines.indices.contains(i + 1) ? lines[i + 1] : ""
+            let address = next.replacingOccurrences(of: #"^(?:[📍📌●◎•]|(?:營業|营业)?地址\s*[:：｜|]?)\s*"#,
+                                                      with: "", options: .regularExpression)
+            let street = containsAddress(address) ? address : ""
+            let pair = editable && supportsAdjacentTitle(name, street: street, next: next)
+            guard labeled || cover || hasVenueSuffix(name) || pair else { continue }
             // OCR often reads the dash in a title as 一, and the left
             // border as l. Require a separately visible brand to repair it.
             if let stem = found.firstIndex(where: { $0.address.isEmpty && $0.name.count >= 3 &&
@@ -156,10 +168,7 @@ extension SocialOCRCandidateHeuristics {
                     name = expanded
                 }
             }
-            let next = lines.indices.contains(i + 1) ? lines[i + 1] : ""
-            let address = next.replacingOccurrences(of: #"^(?:[📍📌●◎•]|(?:營業|营业)?地址\s*[:：｜|]?)\s*"#,
-                                                     with: "", options: .regularExpression)
-            append(name, address: containsAddress(address) ? address : "")
+            append(name, address: street, dining: pair && street.isEmpty)
         }
 
         // Reuse Share's numbered list and prose extraction, but require a
@@ -267,27 +276,10 @@ extension SocialOCRCandidateHeuristics {
         // A sentence ending in "Bakery" can look like a standalone sign.
         // Keep its position so removing it cannot make two clues adjacent.
         let visible = titles.map {
-            $0.matchesVisual(#"(?i)^\s*(?:dining|breakfast|brunch|lunch|dinner|eating)\s+at\b"#) ? "@" : $0
+            if $0.matchesVisual(#"(?i)^\s*(?:dining|breakfast|brunch|lunch|dinner|eating)\s+at\b"#) { return "@" }
+            return $0.replacingOccurrences(of: #"^\s*[📍📌●◎•]\s*(?=(?:營業|营业)?地址)"#, with: "", options: .regularExpression)
         }
-        var found = visualCandidates(from: visible)
-        // A named café and a title with only a street can be in one list.
-        // Enrich a repeated name, but preserve different branch addresses.
-        let pairs = adjacentVisualPairs(visible)
-        for pair in pairs {
-            if let i = found.firstIndex(where: { $0.name.caseInsensitiveCompare(pair.name) == .orderedSame &&
-                ($0.address.isEmpty || pair.address.isEmpty || $0.address == pair.address) }) {
-                if found[i].address.isEmpty { found[i].address = pair.address }
-                if pair.hasDiningEvidence { found[i].hasDiningEvidence = true }
-            } else if found.count < 10 {
-                found.append(pair)
-            }
-        }
-        if !pairs.isEmpty {
-            func position(_ item: SocialOCRCandidateResult) -> Int {
-                visible.firstIndex(where: { $0.localizedCaseInsensitiveContains(item.name) }) ?? visible.count
-            }
-            found.sort { position($0) < position($1) }
-        }
+        var found = visualCandidates(from: visible, editable: true)
         for i in found.indices where !found[i].hasDiningEvidence {
             let name = found[i].name
             found[i].hasDiningEvidence = lines.contains { line in
@@ -317,24 +309,15 @@ extension SocialOCRCandidateHeuristics {
         return found
     }
 
-    private static func adjacentVisualPairs(_ lines: [String]) -> [SocialOCRCandidateResult] {
-        var result: [SocialOCRCandidateResult] = []
-        for (raw, next) in zip(lines, lines.dropFirst()) where result.count < 10 {
-            let name = cleanLine(raw), clue = cleanLine(next)
-            guard isVisualName(name),
-                  !name.matchesVisual(#"(?i)^(?:save|menu|more|best|like|next|share|about|photos|reviews|directions|view|open|see|show|follow|weekly|recommended|top|new|the best)\b|^(?:查看更多|看更多|開啟|打開|更多|登入|登录|熱門|热门)"#)
-            else { continue }
-            let address = containsAddress(clue) && clue.contains(where: \.isNumber)
-            let wordmark = name.matchesVisual(#"^[A-Z]{3,18}$"#)
-            let title = name.matchesVisual(#"^(?:\p{Han}{3,16}|[A-Z][\p{L}'-]+(?: [A-Z][\p{L}'-]+){1,5})$"#)
-            guard (address && (title || wordmark)) ||
-                    (wordmark && clue.matchesVisual(#"(?i)^(coffee|cafe|bakery) (?:and|&) (brunch|tea|dessert|bakery)$"#))
-            else { continue }
-            let street = address ? clue : ""
-            guard !result.contains(where: { $0.name == name && $0.address == street }) else { continue }
-            result.append(SocialOCRCandidateResult(name: name, confidence: address ? 0.65 : 0.48,
-                                                   supportingLines: [name], address: street, hasDiningEvidence: !address))
+    private static func supportsAdjacentTitle(_ name: String, street: String, next: String) -> Bool {
+        guard !next.isEmpty,
+              !name.matchesVisual(#"(?i)^(?:save|menu|more|best|like|next|share|about|photos|reviews|directions|view|open|see|show|follow|weekly|recommended|top|new|the best)\b|^(?:查看更多|看更多|開啟|打開|更多|登入|登录|熱門|热门)"#)
+        else { return false }
+        let wordmark = name.matchesVisual(#"^[A-Z]{3,18}$"#)
+        if street.isEmpty {
+            return wordmark && next.matchesVisual(#"(?i)^(coffee|cafe|bakery) (?:and|&) (brunch|tea|dessert|bakery)$"#)
         }
-        return result
+        let title = name.matchesVisual(#"^(?:\p{Han}{3,16}|[A-Z][\p{L}'-]+(?: [A-Z][\p{L}'-]+){1,5})$"#)
+        return (wordmark || title) && street.contains(where: \.isNumber)
     }
 }

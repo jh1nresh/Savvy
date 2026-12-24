@@ -116,6 +116,22 @@ final class SocialMovieAnalysisTests: XCTestCase {
         XCTAssertEqual(hits.first?.reviewCategory(fallback: "attraction"), "food")
     }
 
+    func testLabeledAndPlainAddressesAgreeWithoutCombiningDifferentBranches() {
+        let a = "台北市中正區忠孝東路二段27號", b = "台北市信義區市府路45號"
+        let us = "123 Main Street, New York, NY 10001"
+        for (name, street) in [("興波咖啡", a), ("Sushi Saito", b), ("Blue Bottle Coffee", us)] {
+            for prefix in ["📍 ", "地址：", "營業地址｜", "📌 地址：", "• ", "营业地址: "] {
+                let hits = SocialOCRCandidateHeuristics.editableVisualCandidates(from:
+                    [name, prefix + street, name, street])
+                XCTAssertEqual(hits.map(\.name), [name], "\(prefix)\(street)")
+                XCTAssertEqual(hits.map(\.address), [street])
+            }
+        }
+        let two = Movie.candidates(in: [.init(seconds: 1, lines:
+            ["興波咖啡", "地址：" + a, "興波咖啡", "📍 " + b])])
+        XCTAssertEqual(two.map(\.place.address), [a, b])
+    }
+
     func testSharedImageFallbackPreservesExplicitHotelsAndPairedBrands() {
         for pair in [["箱根ゲストハウス", "温泉まで徒歩5分"], ["부산 호텔 라온", "해운대 근처"],
                      ["TULA", "Tula Basque"], ["TULA", "Coffee & Brunch"], ["高雄洲際酒店", "早餐吃到下午 2:30"]] {

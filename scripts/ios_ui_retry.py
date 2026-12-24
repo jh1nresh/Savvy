@@ -10,6 +10,7 @@ not deterministic and may use the remaining attempts.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -80,6 +81,16 @@ def never_executed(selected: list[str], text: str) -> list[str]:
     return missing
 
 
+def _class_results(ident: str, executed: dict[str, str]) -> dict[str, str]:
+    """Mirror the live venue XCTSkipUnless only for default suite selection."""
+    methods = {key: result for key, result in executed.items()
+               if key == ident or key.startswith(ident + "/")}
+    live = "SAVEUITests/LivePlanningReviewUITests/testReviewedVenueOriginalsFromSavedAndExplore"
+    if os.environ.get("SAVE_UI_TEST_LIVE_VENUE_ORIGINALS") != "1" and methods.get(live) == "skipped":
+        del methods[live]
+    return methods
+
+
 def unsatisfied(selected: list[str], text: str) -> list[str]:
     """Selected tests that did not run and pass across the combined log."""
     executed = parse_results(text)
@@ -89,11 +100,7 @@ def unsatisfied(selected: list[str], text: str) -> list[str]:
             if executed.get(ident) != "passed":
                 bad.append(ident)
             continue
-        methods = {
-            key: result
-            for key, result in executed.items()
-            if key == ident or key.startswith(ident + "/")
-        }
+        methods = _class_results(ident, executed)
         if (
             not methods
             or not suite_finished(ident, text)
@@ -116,11 +123,7 @@ def retry_selectors(selected: list[str], text: str) -> list[str]:
                 retry.append(ident)
                 seen.add(ident)
             continue
-        methods = {
-            key: result
-            for key, result in executed.items()
-            if key == ident or key.startswith(ident + "/")
-        }
+        methods = _class_results(ident, executed)
         if not methods or not suite_finished(ident, text):
             retry.append(ident)
             seen.add(ident)

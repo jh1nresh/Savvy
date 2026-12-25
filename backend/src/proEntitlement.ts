@@ -35,6 +35,8 @@ export type VerifiedAppleTransaction = {
   expiresDateMs: number | null;
   revocationDateMs: number | null;
   environment: string;
+  /** Analytics only. Never used by statusFor, ownership or entitlement ordering. */
+  trialEvidence?: "trial" | "paid_renewal";
 };
 
 /// Resolve tier from stored entitlement state.
@@ -132,7 +134,20 @@ export function readAppleTransaction(
   if (expiresDateMs <= purchaseDateMs || signedDateMs < purchaseDateMs) return null;
   if (revocationDateMs !== null && revocationDateMs < purchaseDateMs) return null;
 
-  return { originalTransactionId, transactionId, appAccountToken, productId, bundleId,
+  // Only classify signed, purchased periods. Missing optional fields leave
+  // access unchanged and never imply payment from a product ID or offer alone.
+  let trialEvidence: VerifiedAppleTransaction["trialEvidence"];
+  if (environment === "Production" && revocationDateMs === null && payload.inAppOwnershipType === "PURCHASED") {
+    if (transactionId === originalTransactionId && payload.transactionReason === "PURCHASE"
+        && payload.offerType === 1 && payload.offerDiscountType === "FREE_TRIAL" && payload.price === 0) {
+      trialEvidence = "trial";
+    } else if (transactionId !== originalTransactionId && payload.transactionReason === "RENEWAL"
+        && payload.offerDiscountType !== "FREE_TRIAL" && typeof payload.price === "number"
+        && Number.isSafeInteger(payload.price) && payload.price > 0) {
+      trialEvidence = "paid_renewal";
+    }
+  }
+  return { originalTransactionId, transactionId, appAccountToken, productId, bundleId, trialEvidence,
     purchaseDateMs, signedDateMs, expiresDateMs, revocationDateMs, environment };
 }
 

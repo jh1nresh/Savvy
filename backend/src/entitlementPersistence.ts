@@ -116,7 +116,48 @@ async function writeEntitlement(
   return { applied: false, row: existing.rows[0] };
 }
 
-type PendingNotification = {
+type TrialMilestones = {
+  trial_started_ms?: string | null;
+  trial_ends_ms?: string | null;
+  first_paid_renewal_ms?: string | null;
+};
+
+// The subscription lock serializes both input paths. Historical signed periods
+// still matter for reporting even when too old to replace current access.
+// Keep gross milestones across refunds. A refund itself never adds a milestone.
+async function recordTrialMilestones(
+  tx: QueryDatabase, table: "subscription_entitlements" | "pending_subscription_notifications",
+  transaction: VerifiedAppleTransaction, status: ProEntitlementStatus, pending?: PendingNotification,
+): Promise<void> {
+  const evidence = transaction.environment === "Production" && status !== "revoked"
+    && transaction.revocationDateMs === null ? transaction.trialEvidence : undefined;
+  const prior = pending?.environment === "Production" ? pending : undefined;
+  const started = evidence === "trial" ? transaction.purchaseDateMs : prior?.trial_started_ms;
+  const ends = evidence === "trial" ? transaction.expiresDateMs : prior?.trial_ends_ms;
+  const paid = evidence === "paid_renewal" ? transaction.purchaseDateMs : null;
+  if (started == null && paid == null && prior?.first_paid_renewal_ms == null) return;
+
+  // An older schema or analytics-only write failure must not roll back access.
+  await tx.query("savepoint trial_funnel");
+  try {
+    await tx.query(
+      `update ${table} set
+         trial_started_ms = coalesce(trial_started_ms, $2::bigint),
+         trial_ends_ms = coalesce(trial_ends_ms, $3::bigint),
+         first_paid_renewal_ms = least(first_paid_renewal_ms, $4::bigint, $5::bigint)
+       where original_transaction_id = $1 and environment = 'Production'
+         and ((trial_started_ms is null and $2::bigint is not null)
+           or least($4::bigint, $5::bigint) < coalesce(first_paid_renewal_ms, 9223372036854775807))`,
+      [transaction.originalTransactionId, started, ends, paid, prior?.first_paid_renewal_ms],
+    );
+  } catch {
+    await tx.query("rollback to savepoint trial_funnel");
+    console.warn("[trial-funnel] Analytics write skipped. Check subscription-trial-funnel.sql.");
+  }
+  await tx.query("release savepoint trial_funnel");
+}
+
+type PendingNotification = TrialMilestones & {
   original_transaction_id: string; transaction_id: string; app_account_token: string | null;
   product_id: string; status: ProEntitlementStatus; environment: string; expires_at: Date;
   purchase_date_ms: string; signed_date_ms: string; revocation_reversed: boolean;
@@ -155,6 +196,7 @@ export async function storeAppleEntitlement(
         hasSignedBinding, pending.revocation_reversed);
     }
     const result = await writeEntitlement(tx, userId, transaction, statusFor(transaction), transaction.signedDateMs, hasSignedBinding);
+    await recordTrialMilestones(tx, "subscription_entitlements", transaction, statusFor(transaction), pending);
     await tx.query("delete from pending_subscription_notifications where original_transaction_id = $1", [transaction.originalTransactionId]);
     return result;
   });
@@ -201,6 +243,7 @@ export async function applyAppleNotification(
     const signedDateMs = Math.max(transaction.signedDateMs, notificationSignedDateMs);
     if (!owner) {
       await retainPendingNotification(tx, transaction, effect, signedDateMs);
+      await recordTrialMilestones(tx, "pending_subscription_notifications", transaction, effect.status);
       return false;
     }
     if (transaction.appAccountToken !== null && transaction.appAccountToken !== appAccountTokenFor(owner)) {
@@ -218,6 +261,7 @@ export async function applyAppleNotification(
          and ${mayReplace("incoming", effect.revocationReversed === true)}`,
       [...values(transaction, effect.status, signedDateMs), owner],
     );
+    await recordTrialMilestones(tx, "subscription_entitlements", transaction, effect.status);
     return (rowCount ?? 0) > 0;
   });
 }

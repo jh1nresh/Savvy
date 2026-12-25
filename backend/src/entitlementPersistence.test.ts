@@ -525,3 +525,96 @@ test("SAVVY_PRO_ALLOWLIST_USER_IDS grants Pro tier without hitting subscription 
   assert.equal(await entitlementTier(stubDb, "did:privy:other", allowlist), "free");
   assert.equal(queryCount, 1, "Non-allowlisted user must still check subscription_entitlements");
 });
+
+const trialReport = readFileSync(new URL("../scripts/trial-funnel.sql", import.meta.url), "utf8");
+const day = 86_400_000;
+
+function trialPair(start = Date.now() - 40 * day) {
+  const id = randomUUID();
+  const trial = transaction({
+    transactionId: id, originalTransactionId: id, environment: "Production",
+    purchaseDateMs: start, signedDateMs: start + 1, expiresDateMs: start + 7 * day,
+    trialEvidence: "trial",
+  });
+  const paid = transaction({
+    originalTransactionId: id, environment: "Production",
+    purchaseDateMs: start + 7 * day, signedDateMs: start + 7 * day + 1,
+    expiresDateMs: start + 372 * day, trialEvidence: "paid_renewal",
+  });
+  return { trial, paid };
+}
+
+test("one conversion across receipt, pending webhook, stale delivery and concurrent replays", { skip: !connectionString }, async () => {
+  for (const order of ["trial-first", "renewal-first", "both-pending", "race"]) {
+    await withDatabase(async db => {
+      const { trial, paid } = trialPair();
+      const notify = (t: VerifiedAppleTransaction) => applyAppleNotification(db, t, { status: "active" }, t.signedDateMs);
+      const store = (t: VerifiedAppleTransaction) => storeAppleEntitlement(db, "user-a", t);
+      if (order === "trial-first") {
+        await store(trial);
+        assert.equal((await db.query(trialReport)).rows[0].trial_converted_to_paid, 0);
+        await notify(paid);
+      } else if (order === "renewal-first") {
+        await store(paid);
+        assert.deepEqual((await db.query(trialReport)).rows, []);
+        await notify(trial);
+      } else if (order === "both-pending") {
+        await notify(paid);
+        await notify(trial);
+        assert.deepEqual((await db.query(trialReport)).rows, []);
+        await store({ ...paid, trialEvidence: undefined });
+      } else {
+        await Promise.all([notify(paid), store(trial), store(paid), notify(trial)]);
+      }
+      const expected = [{ trial_day: new Date(trial.purchaseDateMs).toISOString().slice(0, 10),
+        trial_started: 1, conversions_observed: 1, mature_trials: 1, trial_converted_to_paid: 1 }];
+      assert.deepEqual((await db.query(trialReport)).rows, expected, order);
+      await Promise.all([notify(paid), store(trial), store(paid), notify(trial)]);
+      await notify({ ...paid, transactionId: randomUUID(), purchaseDateMs: paid.expiresDateMs!,
+        expiresDateMs: paid.expiresDateMs! + 365 * day, signedDateMs: paid.expiresDateMs! + 1 });
+      assert.deepEqual((await db.query(trialReport)).rows, expected);
+      assert.equal(await entitlementTier(db, "user-a"), "pro");
+      await db.query("delete from profiles where id='user-a'");
+      assert.deepEqual((await db.query(trialReport)).rows, []);
+    });
+  }
+});
+
+test("trial reporting excludes unrelated, premature, revoked and late renewals and separates immature cohorts", { skip: !connectionString }, async () => {
+  for (const scenario of ["different", "early", "revoked", "late", "immature", "wrong-owner"]) {
+    await withDatabase(async db => {
+      const immature = scenario === "immature";
+      const { trial, paid } = trialPair(Date.now() - (immature ? 10 : 40) * day);
+      await storeAppleEntitlement(db, "user-a", trial);
+      if (scenario === "different") paid.originalTransactionId = randomUUID();
+      if (scenario === "early") paid.purchaseDateMs--;
+      if (scenario === "late") paid.purchaseDateMs = trial.purchaseDateMs + 30 * day;
+      paid.signedDateMs = paid.purchaseDateMs + 1;
+      if (scenario === "wrong-owner") {
+        await assert.rejects(storeAppleEntitlement(db, "user-b", paid), EntitlementOwnershipError);
+      } else {
+        await applyAppleNotification(db, paid, { status: scenario === "revoked" ? "revoked" : "active" }, paid.signedDateMs);
+      }
+      const [row] = (await db.query(trialReport)).rows;
+      assert.equal(row.trial_started, 1);
+      assert.equal(row.conversions_observed, immature ? 1 : 0);
+      assert.equal(row.mature_trials, immature ? 0 : 1);
+      assert.equal(row.trial_converted_to_paid, 0, scenario);
+    });
+  }
+});
+
+test("missing analytics migration fails open and reapplying it preserves verified milestones", { skip: !connectionString }, async () => {
+  await withDatabase(async db => {
+    const { trial, paid } = trialPair();
+    const migration = readFileSync(new URL("../sql/subscription-trial-funnel.sql", import.meta.url), "utf8");
+    await db.query("alter table subscription_entitlements drop column trial_started_ms");
+    assert.equal((await storeAppleEntitlement(db, "user-a", trial)).row.status, "expired");
+    await db.query(migration);
+    await storeAppleEntitlement(db, "user-a", trial);
+    await storeAppleEntitlement(db, "user-a", paid);
+    await db.query(migration);
+    assert.equal((await db.query(trialReport)).rows[0].trial_converted_to_paid, 1);
+    assert.equal(await entitlementTier(db, "user-a"), "pro");
+  });
+});

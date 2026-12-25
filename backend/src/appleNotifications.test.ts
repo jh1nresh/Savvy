@@ -315,3 +315,14 @@ test("a verified REFUND_REVERSED event explicitly authorizes reversal, but not p
   const expired = notificationEffect(notification("REFUND_REVERSED", { expiresDateMs: 1_760_000_000_000 }), new Date(1_770_000_000_000));
   assert.equal(expired.kind === "update" && expired.status, "expired");
 }));
+
+test("only verified nested renewal evidence qualifies, independently of the outer notification label", withPKI(async pki => {
+  const transaction = { environment: "Production", inAppOwnershipType: "PURCHASED", transactionReason: "RENEWAL", price: 39990 };
+  for (const price of [39990, 0, undefined]) {
+    const token = await signNotification(pki, "DID_RENEW", { transaction: { ...transaction, price } });
+    const notification = await verifyAppleNotification(token, { trustedRootFingerprints: [pki.rootFingerprint] });
+    assert.ok(notification);
+    assert.equal(notification.transaction.trialEvidence, price ? "paid_renewal" : undefined);
+    assert.equal(await verifyAppleNotification(token), null);
+  }
+}));

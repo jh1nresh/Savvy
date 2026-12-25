@@ -5854,51 +5854,20 @@ final class LivePlanningSurfaceTests: XCTestCase {
     }
 
     func testSavedViewModesRolodexGeometryAndJourneyArchCalendarMenuContract() throws {
-        // 1. LiveSavedViewMode enum & storage fallback
+        // 1. LiveSavedViewMode trimmed to 2 editorial modes (.gallery + .cards) with safe persistence migration
         XCTAssertEqual(LiveSavedViewMode.storageKey, "savvy.saved.viewMode")
-        XCTAssertEqual(LiveSavedViewMode.allCases, [.gallery, .bytes, .rolodex, .cards])
+        XCTAssertEqual(LiveSavedViewMode.allCases, [.gallery, .cards])
+        XCTAssertEqual(LiveSavedViewMode.resolved(from: "gallery"), .gallery)
         XCTAssertEqual(LiveSavedViewMode.resolved(from: "cards"), .cards)
-        XCTAssertEqual(LiveSavedViewMode.cards.title(language: .traditionalChinese), "卡片")
-        XCTAssertEqual(LiveSavedViewMode.cards.accessibilityIdentifier, "live.saved.viewMode.cards")
-        XCTAssertEqual(LiveSavedViewMode.resolved(from: "bytes"), .bytes)
-        XCTAssertEqual(LiveSavedViewMode.resolved(from: "rolodex"), .rolodex)
+        XCTAssertEqual(LiveSavedViewMode.resolved(from: "bytes"), .gallery, "Legacy bytes preference migrates safely to gallery")
+        XCTAssertEqual(LiveSavedViewMode.resolved(from: "rolodex"), .cards, "Legacy rolodex preference migrates safely to cards")
         XCTAssertEqual(LiveSavedViewMode.resolved(from: "unknown-value"), .gallery)
         XCTAssertEqual(LiveSavedViewMode.gallery.accessibilityIdentifier, "live.saved.viewMode.gallery")
-        XCTAssertEqual(LiveSavedViewMode.bytes.accessibilityIdentifier, "live.saved.viewMode.bytes")
-        XCTAssertEqual(LiveSavedViewMode.rolodex.accessibilityIdentifier, "live.saved.viewMode.rolodex")
+        XCTAssertEqual(LiveSavedViewMode.cards.accessibilityIdentifier, "live.saved.viewMode.cards")
         XCTAssertEqual(LiveSavedViewMode.gallery.title(language: .traditionalChinese), "畫廊")
-        XCTAssertEqual(LiveSavedViewMode.bytes.title(language: .traditionalChinese), "圓點海")
-        XCTAssertEqual(LiveSavedViewMode.rolodex.title(language: .traditionalChinese), "3D 翻碟")
+        XCTAssertEqual(LiveSavedViewMode.cards.title(language: .traditionalChinese), "卡片")
 
-        // 2. 3D Stack Rolodex geometry: center disc flattens & peeks right (+22pt); off-center discs tilt & fade
-        let center = LiveSavedRolodexGeometry.transform(normalizedOffset: 0.0, reduceMotion: false)
-        XCTAssertEqual(center.tiltDegrees, 0.0, accuracy: 0.001)
-        XCTAssertEqual(center.xOffset, 22.0, accuracy: 0.001)
-        XCTAssertTrue(center.isFocused)
-        XCTAssertGreaterThan(center.scale, 1.0)
-        XCTAssertEqual(center.opacity, 1.0, accuracy: 0.001)
-
-        let above = LiveSavedRolodexGeometry.transform(normalizedOffset: -1.0, reduceMotion: false)
-        let below = LiveSavedRolodexGeometry.transform(normalizedOffset: 1.0, reduceMotion: false)
-        XCTAssertGreaterThan(above.tiltDegrees, 20.0)
-        XCTAssertLessThan(below.tiltDegrees, -20.0)
-        XCTAssertEqual(above.xOffset, 0.0, accuracy: 0.001)
-        XCTAssertEqual(below.xOffset, 0.0, accuracy: 0.001)
-        XCTAssertFalse(above.isFocused)
-        XCTAssertFalse(below.isFocused)
-        XCTAssertLessThan(above.scale, center.scale)
-        XCTAssertLessThan(below.opacity, center.opacity)
-
-        // Strict Reduce Motion fallback: zero tilt, zero lateral offset, flat scale & opacity
-        for offset in [-1.5, -0.5, 0.0, 0.5, 1.5] {
-            let flat = LiveSavedRolodexGeometry.transform(normalizedOffset: offset, reduceMotion: true)
-            XCTAssertEqual(flat.tiltDegrees, 0.0, accuracy: 0.001)
-            XCTAssertEqual(flat.xOffset, 0.0, accuracy: 0.001)
-            XCTAssertEqual(flat.scale, 1.0, accuracy: 0.001)
-            XCTAssertEqual(flat.opacity, 1.0, accuracy: 0.001)
-        }
-
-        // 3. Source contract: picker at top of LiveSavedV2ToolsUpwardSheet + Arch Calendar row in LiveJourneyMenuListSheet
+        // 2. Source contract: 2-mode picker at top of LiveSavedV2ToolsUpwardSheet + Elo cards + Arch Calendar row
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -5909,9 +5878,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
         )
         XCTAssertTrue(librarySource.contains("@AppStorage(LiveSavedViewMode.storageKey)"))
         XCTAssertTrue(librarySource.contains("savedViewModePicker"))
-        XCTAssertTrue(librarySource.contains("live.library.bytes"))
-        XCTAssertTrue(librarySource.contains("live.library.rolodex"))
-        XCTAssertTrue(librarySource.contains("live.library.rolodex.caption"))
+        XCTAssertTrue(librarySource.contains("live.saved.cards"))
         XCTAssertTrue(librarySource.contains("@AppStorage(\"savvy.memory.viewMode\")"))
         XCTAssertTrue(librarySource.contains("live.journey.menu.calendar"))
         XCTAssertTrue(librarySource.contains("拱門月曆"))
@@ -6028,7 +5995,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             }
         }
 
-        let panel1 = phoneFrame(title: "1. Saved Tools · 畫廊｜圓點海｜3D 翻碟") {
+        let panel1 = phoneFrame(title: "1. Saved Tools · 畫廊｜卡片") {
             ZStack(alignment: .bottom) {
                 LivePlanningLibraryView(
                     places: bundledPlaces,
@@ -6053,14 +6020,14 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     onResetFilters: {},
                     onOpenReviewInbox: {},
                     page: .constant(.display),
-                    overrideViewMode: .bytes
+                    overrideViewMode: .cards
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
         }
 
-        let panel2 = phoneFrame(title: "2. 圓點海 · 5-Column Circular Bytes Canvas") {
+        let panel2 = phoneFrame(title: "2. 畫廊 · 2-Column Editorial Photo Grid") {
             LivePlanningLibraryView(
                 places: bundledPlaces,
                 isLoading: false,
@@ -6068,11 +6035,11 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 onCapture: {},
                 sharedQuery: .constant(""),
                 isSearchBarVisible: false,
-                overrideViewMode: .bytes
+                overrideViewMode: .gallery
             )
         }
 
-        let panel3 = phoneFrame(title: "3. 3D 翻碟 · Stack Rolodex + Lateral Peek") {
+        let panel3 = phoneFrame(title: "3. 卡片 · Fluid Elo Card Deck") {
             LivePlanningLibraryView(
                 places: Array(bundledPlaces.prefix(9)),
                 isLoading: false,
@@ -6080,8 +6047,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 onCapture: {},
                 sharedQuery: .constant(""),
                 isSearchBarVisible: false,
-                overrideViewMode: .rolodex,
-                initialRolodexFocusedIndex: 2
+                overrideViewMode: .cards
             )
         }
 
@@ -7269,7 +7235,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             }
         }
 
-        let panel1 = phoneFrame(title: "1. 3D 翻碟 · Caption Pill Lowered Above Navbar") {
+        let panel1 = phoneFrame(title: "1. 卡片 · Fluid Elo Card Deck Above Navbar") {
             VStack(spacing: 0) {
                 HStack {
                     Text("收藏")
@@ -7293,8 +7259,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     onCapture: {},
                     sharedQuery: .constant(""),
                     isSearchBarVisible: false,
-                    overrideViewMode: .rolodex,
-                    initialRolodexFocusedIndex: 0
+                    overrideViewMode: .cards
                 )
 
                 // Simulated bottom navbar so visual spacing right above dock is verified

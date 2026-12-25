@@ -8181,8 +8181,7 @@ nonisolated enum LiveUnifiedSearchSheetRouter {
 }
 
 /// Interactive bottom composer bar embedded directly inside the unified Search / Savvy AI sheet
-/// (also compatible with legacy standalone dock usage):
-/// Left = `SavvyMiniCompanionEyes`, Center = readable `TextField` (`#6E6D6A` prompt), Right = Clear + `#111111` `✨ 問 Savvy` (or red stop).
+/// The sheet header owns the single assistant avatar, even while editing the draft.
 @MainActor
 struct LiveUnifiedBottomSearchBar: View {
     @Binding var query: String
@@ -8212,14 +8211,6 @@ struct LiveUnifiedBottomSearchBar: View {
         )
     }
 
-    private var companionMood: SavvyCompanionMood {
-        if aiState.isThinking { return .thinking }
-        if aiState.isFailed { return .confused }
-        if aiState.isAnswered { return .happy }
-        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .searching }
-        return .listening
-    }
-
     private var placeholderText: String {
         copy("Search places, notes, or ask Savvy…", "搜尋地點、筆記，或問 Savvy…", "搜索地点、笔记，或问 Savvy…", "場所やメモを検索、または Savvy に質問…", "장소, 메모 검색 또는 Savvy에게 묻기…")
     }
@@ -8230,12 +8221,6 @@ struct LiveUnifiedBottomSearchBar: View {
             .foregroundStyle(Color(hex: "6E6D6A"))
 
         HStack(spacing: 10) {
-            SavvyMiniCompanionEyes(
-                size: 26,
-                mood: companionMood,
-                typingPulse: query.count
-            )
-
             Group {
                 if let focusBinding {
                     TextField("", text: $query, prompt: promptView)
@@ -8379,6 +8364,14 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
         )
     }
 
+    private var companionMood: SavvyCompanionMood {
+        if aiState.isThinking { return .thinking }
+        if aiState.isFailed { return .confused }
+        if aiState.isAnswered { return .happy }
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .searching }
+        return .listening
+    }
+
     var body: some View {
         let contentBody = VStack(spacing: 0) {
             // Top header (in legacy floating mode includes grabber + drag-to-dismiss; in native full-screen .sheet uses native drag indicator)
@@ -8392,7 +8385,7 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
                 }
 
                 HStack(spacing: 9) {
-                    SavvyMiniCompanionEyes(size: isFullScreenSheet ? 32 : 28, mood: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .listening : .searching)
+                    SavvyAIAvatar(size: SavvyAIAvatar.headerSize, mood: companionMood)
                     Text(copy("Search your map or ask Savvy", "搜尋你的收藏，或直接問 Savvy", "搜索你的收藏，或直接问 Savvy", "マップを検索、または Savvy に質問", "내 지도 검색 또는 Savvy에게 묻기"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
@@ -8463,7 +8456,8 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
                         onResumeChat()
                     } label: {
                         HStack(spacing: 8) {
-                            SavvyMiniCompanionEyes(size: 22, mood: .happy)
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .accessibilityHidden(true)
                             Text(
                                 copy(
                                     "Resume AI chat (\(resumableChatTurnCount))",
@@ -8922,7 +8916,6 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
             : copy("Comparing venues & routes…", "比對地點與路線…", "比对地点与路线…", "スポットとルートを比較中…", "장소와 동선을 비교하는 중…")
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                SavvyMiniCompanionEyes(size: 42, mood: .thinking)
                 // Mosey-matched crisp black-bordered speech bubble with animated monochrome dots
                 HStack(spacing: 8) {
                     Text(bubbleText)
@@ -8992,7 +8985,6 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
 
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                SavvyMiniCompanionEyes(size: 28, mood: .happy)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(copy("Savvy AI Recommendation", "Savvy AI 推薦", "Savvy AI 推荐", "Savvy AI のおすすめ", "Savvy AI 추천"))
                         .font(.subheadline.weight(.bold))
@@ -9131,7 +9123,9 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
     private func failedContent(query activeQuery: String, message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                SavvyMiniCompanionEyes(size: 28, mood: .confused)
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(EditsPalette.muted)
+                    .accessibilityHidden(true)
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(EditsPalette.muted)

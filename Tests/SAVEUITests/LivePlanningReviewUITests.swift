@@ -327,11 +327,25 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(app.staticTexts["Offline request 1: \(question)"].waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(turns.count, 1)
         XCTAssertEqual(turns.firstMatch.label, question)
+        let headerAvatar = app.buttons["live.searchAI.headerAvatar"]
+        let restingFrame = headerAvatar.frame
+        XCTAssertGreaterThanOrEqual(restingFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(restingFrame.height, 44)
         attach(app, name: "first-ask-auto-sent")
         if declineFirst { return }
 
         tap(field, in: app)
         typeText("more", into: field)
+        for action in ["dismissKeyboard", "history", "switchToSearch", "newChat", "collapse"] {
+            XCTAssertTrue(app.buttons["live.searchAI.\(action)"].isHittable, action)
+        }
+        XCTAssertEqual(headerAvatar.frame.midX, restingFrame.midX, accuracy: 1)
+        XCTAssertEqual(headerAvatar.frame.midY, restingFrame.midY, accuracy: 1)
+        let title = app.staticTexts["Savvy AI"].frame
+        XCTAssertGreaterThan(title.width, title.height * 2, "The assistant title must stay on a single line")
+        attach(app, name: "assistant-editing-follow-up")
+        tap(headerAvatar, in: app)
+        XCTAssertEqual(field.value as? String, "more")
         tap(app.buttons["live.searchAI.ask"], in: app)
         XCTAssertTrue(app.staticTexts["Offline request 2: more"].waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(agree.exists)
@@ -370,6 +384,36 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             XCTAssertTrue(dismiss.waitForNonExistence(timeout: stepTimeout))
             terminate(app)
         }
+    }
+
+    @MainActor
+    func testAssistantStaysAnchoredWhenEachToolMenuExpands() {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline", "--preview-tab-saved"],
+                          launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_LANGUAGE": "zh-Hant"])
+        launch(app)
+        let assistant = app.buttons["live.ai.open"]
+        XCTAssertTrue(assistant.waitForExistence(timeout: launchTimeout))
+        let anchor = assistant.frame
+        XCTAssertEqual(anchor.width, 52, accuracy: 1)
+        XCTAssertEqual(anchor.height, 52, accuracy: 1)
+        for (tab, tools, expanded) in [
+            ("saved", "live.library.add", "live.saved.dock.tools.expanded"),
+            ("map", "live.map.dock.filter", "live.map.dock.filter.expanded"),
+            ("trips", "live.trips.dock.ai", "live.trips.dock.ai.expanded")
+        ] {
+            if tab != "saved" { tap(app.buttons["demo.tab.\(tab)"], in: app) }
+            tap(app.buttons[tools], in: app)
+            XCTAssertTrue(waitUntilHittable(app.buttons[expanded]))
+            XCTAssertTrue(assistant.isHittable)
+            XCTAssertEqual(assistant.frame.midX, anchor.midX, accuracy: 1)
+            XCTAssertEqual(assistant.frame.midY, anchor.midY, accuracy: 1)
+            attach(app, name: "assistant-\(tab)-tools-expanded")
+            tap(app.buttons[expanded], in: app)
+            XCTAssertTrue(waitUntilHittable(app.buttons[tools]))
+        }
+        tap(assistant, in: app)
+        XCTAssertTrue(app.textFields["live.searchAI.field"].waitForExistence(timeout: stepTimeout))
+        attach(app, name: "assistant-search-open")
     }
 
     @MainActor

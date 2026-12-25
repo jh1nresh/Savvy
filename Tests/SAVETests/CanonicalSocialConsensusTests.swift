@@ -1263,6 +1263,31 @@ final class CanonicalSocialConsensusTests: XCTestCase {
                     "Duplicate amap_id \(amapID) across CN_MAINLAND records would collide in placesByAmapID"
                 )
             }
+
+            let badge = place.unbiasedConsensus.antiAdBadge
+            XCTAssertEqual(
+                badge.verifiedSourceCount,
+                place.unbiasedConsensus.sourceCount,
+                "CN_MAINLAND place \(place.savvyPlaceId) verified_source_count disagrees with source_count"
+            )
+            if badge.labelEn.contains("Creator"),
+               let match = badge.labelEn.range(of: #"\d+"#, options: .regularExpression),
+               let badgeCount = Int(badge.labelEn[match]) {
+                XCTAssertEqual(
+                    badgeCount,
+                    place.unbiasedConsensus.creatorCount,
+                    "CN_MAINLAND place \(place.savvyPlaceId) anti_ad_badge.label_en (\(badge.labelEn)) disagrees with creator_count (\(place.unbiasedConsensus.creatorCount))"
+                )
+            }
+            if badge.labelZh.contains("創作者"),
+               let matchZh = badge.labelZh.range(of: #"\d+"#, options: .regularExpression),
+               let badgeCountZh = Int(badge.labelZh[matchZh]) {
+                XCTAssertEqual(
+                    badgeCountZh,
+                    place.unbiasedConsensus.creatorCount,
+                    "CN_MAINLAND place \(place.savvyPlaceId) anti_ad_badge.label_zh (\(badge.labelZh)) disagrees with creator_count (\(place.unbiasedConsensus.creatorCount))"
+                )
+            }
         }
 
         let byID = Dictionary(uniqueKeysWithValues: cnPlaces.map { ($0.savvyPlaceId, $0) })
@@ -1298,14 +1323,37 @@ final class CanonicalSocialConsensusTests: XCTestCase {
         XCTAssertEqual(byID["svp_shanghai_poi_eb2ed5f8"]?.externalRefs.amapId, "B0FFKXLHMM") // 滬西老弄堂麵館（廣東路店）
         let huxiJingan = try XCTUnwrap(byAmapID["B0I3KZ95RQ"])                               // 滬西老弄堂麵館（靜安寺店）
         XCTAssertTrue((huxiJingan.inboundChinaKit?.nearestMetroExit ?? "").contains("静安寺"))
+        let renheJingan = try XCTUnwrap(byAmapID["B0J6CSLTZZ"])                              // 人和館（靜安寺店）
+        XCTAssertFalse(
+            (renheJingan.aliases ?? []).joined(separator: " ").localizedCaseInsensitiveContains("Zhaojiabang"),
+            "Split Jing'an branch must not carry Zhaojiabang sibling branch alias"
+        )
+        XCTAssertFalse(
+            (renheJingan.aliases ?? []).joined(separator: " ").contains("肇嘉浜"),
+            "Split Jing'an branch must not carry Zhaojiabang Chinese branch alias"
+        )
+        XCTAssertFalse(
+            (byID["svp_shanghai_poi_3ab20668"]?.aliases ?? []).joined(separator: " ").localizedCaseInsensitiveContains("Yu Garden"),
+            "Guangdong Rd Dexingguan parent must not retain Yu Garden sibling branch alias"
+        )
+        XCTAssertFalse(
+            (byID["svp_guangzhou_poi_3dd3c4b6"]?.aliases ?? []).joined(separator: " ").contains("惠福"),
+            "Shangjiu Rd Yinji parent must not retain Huifu East sibling branch alias"
+        )
+        XCTAssertFalse(
+            (byID["svp_shenzhen_poi_734acba6"]?.aliases ?? []).joined(separator: " ").contains("OCT"),
+            "Luohu Laurel parent must not retain OCT Portofino sibling branch alias"
+        )
         XCTAssertEqual(byID["svp_beijing_poi_ce7fca84"]?.externalRefs.amapId, "B0FFG9V1R9")  // 四季民福烤鴨店（故宮店） 南池子大街11号
         XCTAssertNotNil(byAmapID["B000A8WB65"])                                              // 四季民福烤鴨店（東四十條店）
         XCTAssertNotNil(byAmapID["B0FFK2MS0Z"])                                              // 四季民福烤鴨店（前門店）
 
-        // Scenic destinations must preserve destination identity & category (never bind to eponymous restaurants or hotels)
+        // Scenic destinations & distinct museums must preserve identity & category (never bind to eponymous restaurants/hotels or merge distinct museums)
         XCTAssertEqual(byID["svp_xiamen_poi_40db6d2c"]?.category, "attraction")   // 鼓浪嶼
         XCTAssertEqual(byID["svp_chengdu_poi_acc1e510"]?.category, "street_walk") // 寬窄巷子
         XCTAssertEqual(byID["svp_hangzhou_poi_2c9ac5c5"]?.category, "attraction") // 曲院風荷
+        XCTAssertEqual(byID["svp_xian_poi_7a9150b5"]?.externalRefs.amapId, "B0FFF9WLTM") // 西安曲江藝術博物院 != 西安博物院 (B001D06AOS)
+        XCTAssertEqual(byID["svp_xian_poi_c2f317c3"]?.externalRefs.amapId, "B001D06AOS") // 西安博物院（小雁塔）
 
         // Brand-only no-address multi-branch card must remain un-collapsed (never forced onto Sichuan Middle Rd branch)
         XCTAssertNil(byID["svp_shanghai_cat_d47a070fb7"]?.externalRefs.amapId)

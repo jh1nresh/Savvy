@@ -176,6 +176,7 @@ struct LivePlanningMapRoot: View {
     @State private var cityFilter: LiveCityFilter = .all
     @State private var statusFilter: PlaceStatus? = nil
     @State private var exploreState = LiveExploreSourceState()
+    @State private var mapQuickScope: LiveMapQuickScope = .all
     @State private var savedQuery = ""
     @State private var savedSearchVisible = false
     @State private var moseyQuery = ""
@@ -1062,7 +1063,10 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleShowsFriendsChange(_ enabled: Bool) {
-        guard !enabled else { return }
+        if enabled {
+            mapQuickScope = .all
+            return
+        }
         showingFriends = false
         browsingFriends = false
         pendingFriendPin = nil
@@ -1125,6 +1129,7 @@ struct LivePlanningMapRoot: View {
         savedCategory = nil
         statusFilter = nil
         activeMapFieldFilters = []
+        mapQuickScope = .all
     }
 
     private func resetSessionScopedFilters() {
@@ -2394,6 +2399,7 @@ struct LivePlanningMapRoot: View {
             trendingSpotlights: unsavedTrendingSpotlights,
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
+            quickScope: $mapQuickScope,
             onSelect: { _ = selectMapPin($0, fromMapFeature: false) },
             onSelectMapFeature: { selectMapPin($0, fromMapFeature: true) },
             onCameraSettled: { _, region in
@@ -4699,11 +4705,11 @@ struct LivePlanningMapRoot: View {
         saveOperation = Task {
             defer { savingPinID = nil; saveOperation = nil }
             do {
-                let place = try await friendFeed.request { try await $0.saveSharedPost(id: friend.postID) }
+                let place = try await friendFeed.savePost(id: friend.postID, into: mapVM)
                 if selected?.id == pin.id { selected = LiveMapPlace.savedDetail(place) }
                 await mapVM.loadPlaces(force: true)
             } catch {
-                guard sessionIsCurrent, !Task.isCancelled else { return }
+                guard !(error is CancellationError), sessionIsCurrent, !Task.isCancelled else { return }
                 if error is SavePlaceLimitError,
                    (try? mapVM.parkPlaceInUnplacedInbox(friend.unplacedVenue(ownerSubject: ownerSubject))) != nil {
                     if selected?.id == pin.id { selected = nil }

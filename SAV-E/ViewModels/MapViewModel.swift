@@ -3392,28 +3392,34 @@ final class MapViewModel: ObservableObject {
 
     /// Accept the authenticated server save result without importing any friend
     /// memory. The server owns dedupe and preserves an existing recipient row.
-    func acceptFriendRestaurantSave(_ place: Place) {
+    @discardableResult
+    func acceptFriendRestaurantSave(
+        _ place: Place,
+        startedBy owner: String? = nil,
+        generation: Int? = nil
+    ) -> Bool {
+        if let owner, authService.currentUserId != owner {
+            return false
+        }
+        if let generation, authService.sessionGeneration != generation {
+            return false
+        }
+        let currentOwner = owner ?? authService.currentUserId
+        let currentGeneration = generation ?? authService.sessionGeneration
         if let index = places.firstIndex(where: { $0.savedIDs.contains(place.id) }) {
             places[index] = place
-        } else if isOverFreeSavedPlaceLimit {
-            do {
-                try parkPlaceInUnplacedInbox(place)
-                return
-            } catch {
-                places.append(place)
-                incrementAuthoritativeSavedPlaceCountIfNeeded()
-                recordPassportFieldActionAfterSavingPlace()
-                recordFirstPlaceSavedFunnelEventIfNeeded(source: "friend_save")
-                syncSavedPlaceLimitCache()
-            }
         } else {
+            if isOverFreeSavedPlaceLimit, (try? parkPlaceInUnplacedInbox(place)) != nil {
+                return true
+            }
             places.append(place)
             incrementAuthoritativeSavedPlaceCountIfNeeded()
             recordPassportFieldActionAfterSavingPlace()
             recordFirstPlaceSavedFunnelEventIfNeeded(source: "friend_save")
             syncSavedPlaceLimitCache()
         }
-        try? mirrorToLocalVault(place, startedBy: authService.currentUserId, generation: authService.sessionGeneration)
+        try? mirrorToLocalVault(place, startedBy: currentOwner, generation: currentGeneration)
+        return true
     }
 
     @discardableResult

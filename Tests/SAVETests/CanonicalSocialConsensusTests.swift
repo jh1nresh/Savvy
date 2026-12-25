@@ -1202,6 +1202,102 @@ final class CanonicalSocialConsensusTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(taipeiHits[i - 1].effectiveSourceCount, taipeiHits[i].effectiveSourceCount)
         }
     }
+
+    func testBundledSnapshotMainlandChinaBilingualAndBranchSafetyInvariants() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let snapshotURL = repoRoot.appendingPathComponent("SAV-E/Resources/CanonicalSocialPackSnapshot.json")
+        let data = try Data(contentsOf: snapshotURL, options: .mappedIfSafe)
+        XCTAssertLessThanOrEqual(data.count, CanonicalSocialConsensusStore.maxBundledSnapshotBytes)
+
+        struct RawLinkRef: Decodable {
+            let linkId: String
+            let savvyPlaceId: String
+            enum CodingKeys: String, CodingKey {
+                case linkId = "link_id"
+                case savvyPlaceId = "savvy_place_id"
+            }
+        }
+        struct SnapshotEnvelope: Decodable {
+            let places: [CanonicalPlaceRecord]
+            let socialLinks: [RawLinkRef]
+            enum CodingKeys: String, CodingKey {
+                case places
+                case socialLinks = "social_links"
+            }
+        }
+
+        let snapshot = try JSONDecoder().decode(SnapshotEnvelope.self, from: data)
+        let allPlaceIDs = Set(snapshot.places.map(\.savvyPlaceId))
+        XCTAssertEqual(allPlaceIDs.count, snapshot.places.count, "Every savvy_place_id must be unique")
+        for link in snapshot.socialLinks {
+            XCTAssertTrue(allPlaceIDs.contains(link.savvyPlaceId), "Orphaned social_link \(link.linkId) -> \(link.savvyPlaceId)")
+        }
+
+        let cnPlaces = snapshot.places.filter { $0.regionJurisdiction == .cnMainland }
+        XCTAssertGreaterThanOrEqual(cnPlaces.count, 2500)
+
+        var seenAmapIDs = Set<String>()
+        for place in cnPlaces {
+            let en = place.localizedNames?.en?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hant = place.localizedNames?.zhHant?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hans = place.localizedNames?.zhHans?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            XCTAssertFalse(en.isEmpty, "CN_MAINLAND place \(place.savvyPlaceId) missing English name")
+            XCTAssertFalse(hant.isEmpty, "CN_MAINLAND place \(place.savvyPlaceId) missing Traditional Chinese name")
+            XCTAssertFalse(hans.isEmpty, "CN_MAINLAND place \(place.savvyPlaceId) missing Simplified Chinese name")
+            XCTAssertTrue(place.unbiasedConsensus.hasEnglishConsensus, "CN_MAINLAND place \(place.savvyPlaceId) missing English consensus")
+            XCTAssertNotNil(place.displayGcj02, "CN_MAINLAND place \(place.savvyPlaceId) missing display_gcj02")
+
+            if place.coordPrecision == "rooftop" {
+                XCTAssertNotNil(
+                    place.inboundChinaKit?.validAmapURL,
+                    "Rooftop CN_MAINLAND place \(place.savvyPlaceId) must expose a valid Amap marker URL"
+                )
+            }
+
+            if let amapID = place.externalRefs.amapId?.trimmingCharacters(in: .whitespacesAndNewlines), !amapID.isEmpty {
+                XCTAssertTrue(
+                    seenAmapIDs.insert(amapID).inserted,
+                    "Duplicate amap_id \(amapID) across CN_MAINLAND records would collide in placesByAmapID"
+                )
+            }
+        }
+
+        let byID = Dictionary(uniqueKeysWithValues: cnPlaces.map { ($0.savvyPlaceId, $0) })
+        let byAmapID = Dictionary(
+            uniqueKeysWithValues: cnPlaces.compactMap { place -> (String, CanonicalPlaceRecord)? in
+                guard let aid = place.externalRefs.amapId?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty else {
+                    return nil
+                }
+                return (aid, place)
+            }
+        )
+
+        // Verified 12/22 Shanghai cross-language benchmark venues must carry exact rooftop Amap POI IDs & categories
+        XCTAssertEqual(byID["svp_shanghai_poi_eb946637"]?.externalRefs.amapId, "B00154YR8Z") // 味香齋（雁蕩路店）
+        XCTAssertEqual(byID["svp_shanghai_poi_eb946637"]?.coordPrecision, "rooftop")
+        XCTAssertEqual(byID["svp_shanghai_poi_8a3b7755"]?.externalRefs.amapId, "B0FFGJN697") // 大壺春（四川中路）
+        XCTAssertEqual(byID["svp_shanghai_poi_8a3b7755"]?.category, "restaurant")
+        XCTAssertEqual(byID["svp_shanghai_poi_7c9aa93e"]?.externalRefs.amapId, "B001557EGG") // 萊萊小籠·喬艾
+        XCTAssertEqual(byID["svp_shanghai_poi_e2989b95"]?.externalRefs.amapId, "B00154YTJR") // 蘭心餐廳（進賢路店）
+        XCTAssertEqual(byID["svp_shanghai_poi_ea7696c2"]?.externalRefs.amapId, "B00154YOWW") // 春餐廳
+
+        // Split mixed-branch & repaired misplanted-address records resolve to distinct Amap branch POIs
+        XCTAssertEqual(byID["svp_shanghai_poi_544381ae"]?.externalRefs.amapId, "B00156E61G") // 小楊生煎（黃河路店） 黄河路97号
+        XCTAssertNotNil(byAmapID["B0FFHWFO0U"])                                              // 小楊生煎（宏伊廣場店）
+        XCTAssertEqual(byID["svp_shanghai_poi_2682c87a"]?.externalRefs.amapId, "B0GRUR6E73") // 佳家湯包（黃河路店） 黄河路127号
+        XCTAssertNotNil(byAmapID["B0FFHOCSCB"])                                              // 佳家湯包（晶品店）
+        XCTAssertEqual(byID["svp_shanghai_poi_eb2ed5f8"]?.externalRefs.amapId, "B0FFKXLHMM") // 滬西老弄堂麵館（廣東路店）
+        XCTAssertNotNil(byAmapID["B0I3KZ95RQ"])                                              // 滬西老弄堂麵館（靜安寺店）
+        XCTAssertEqual(byID["svp_beijing_poi_ce7fca84"]?.externalRefs.amapId, "B0FFG9V1R9")  // 四季民福烤鴨店（故宮店） 南池子大街11号
+        XCTAssertNotNil(byAmapID["B000A8WB65"])                                              // 四季民福烤鴨店（東四十條店）
+        XCTAssertNotNil(byAmapID["B0FFK2MS0Z"])                                              // 四季民福烤鴨店（前門店）
+
+        // Brand-only no-address multi-branch card must remain un-collapsed (never forced onto Sichuan Middle Rd branch)
+        XCTAssertNil(byID["svp_shanghai_cat_d47a070fb7"]?.externalRefs.amapId)
+    }
 }
 
 // MARK: - Isolated Mock URLProtocol & Thread-Safe Counter

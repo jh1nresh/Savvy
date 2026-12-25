@@ -948,7 +948,7 @@ struct LivePlanningMapRoot: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .top)
                     .ignoresSafeArea(edges: .top)
-                    .transition(reduceMotion ? .identity : .opacity)
+                    .transition(.opacity)
                 }
 
                 // Ampersand-style Top-Right Black Corner Cutout flush to (top: 0, right: 0)

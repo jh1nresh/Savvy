@@ -8,6 +8,56 @@ import XCTest
 
 @MainActor
 final class LivePlanningLibraryTests: XCTestCase {
+    func testSavedCardsFollowOnlyFilteredPlaceIDsAndNeverSelectANeighbor() {
+        let west = savedPlace(name: "Cafe", address: "台北市大同區民生西路", lat: 25.058, lon: 121.516,
+                              category: .cafe, status: .visited)
+        let east = savedPlace(name: "Cafe", address: "台北市信義區信義路", lat: 25.035, lon: 121.563,
+                              category: .cafe, status: .wantToGo)
+        let bakery = savedPlace(name: "Flour", address: "台北市中山區", lat: 25.05, lon: 121.52,
+                                category: .food, status: .wantToGo)
+        let places = [west, east, bakery]
+        let cafes = LiveLibraryCollection(places: places, query: "Cafe", regionID: nil, category: nil)
+        let ids = cafes.matches.map(\.id)
+        XCTAssertEqual(Set(ids), Set([west.id, east.id]))
+        guard ids.count == 2 else { return XCTFail("Expected only the two matching cafes") }
+        var deck = LiveSavedCardDeckState()
+        deck.reconcile(ids)
+        XCTAssertEqual(deck.focused, ids.first)
+        XCTAssertFalse(deck.spread)
+        XCTAssertFalse(deck.tap(ids[1]), "A folded card unfolds before detail")
+        XCTAssertTrue(deck.tap(ids[1]))
+        let selected = deck.focused
+        deck.reconcile(Array(ids.reversed()))
+        XCTAssertEqual(deck.focused, selected)
+        deck.spread = true
+        XCTAssertTrue(deck.tap(ids[0]), "All photos are already open when spread")
+        deck.reconcile([bakery.id])
+        XCTAssertEqual(deck.focused, bakery.id)
+        deck.reconcile([])
+        XCTAssertNil(deck.focused)
+        deck.reconcile(ids)
+        XCTAssertEqual(deck.focused, ids.first)
+    }
+
+    func testSavedSignatureScrubsWithoutRequestingUntilNativeRelease() throws {
+        let control = SavedSignatureControl()
+        let mark = try XCTUnwrap(control.subviews.compactMap { $0 as? UIImageView }.first { $0.layer.mask is CAShapeLayer })
+        let mask = try XCTUnwrap(mark.layer.mask as? CAShapeLayer)
+        XCTAssertNotNil(mark.image)
+        var strokes = 0
+        SavedSignatureControl.signature(width: 132).applyWithBlock { element in
+            if element.pointee.type == .moveToPoint { strokes += 1 }
+        }
+        XCTAssertEqual(strokes, 5)
+        for (distance, progress) in [(0.0, 0.0), (50, 0.5), (150, 1), (20, 0.2), (-10, 0)] {
+            control.preview(distance: distance)
+            XCTAssertEqual(mask.strokeEnd, progress, accuracy: 0.001)
+            XCTAssertFalse(control.isRefreshing)
+        }
+        control.reduceMotion = true
+        XCTAssertTrue(mark.isHidden)
+    }
+
     func testOnlyCurrentPendingCandidatesAppearAndResolvedRowsCannotReopen() {
         let review = candidate(status: "review")
         let needsEvidence = candidate(status: "needs_more_evidence")
@@ -1909,26 +1959,38 @@ final class LivePlanningLibraryTests: XCTestCase {
 
         for mode in LiveSavedViewMode.allCases {
             for (dynamicType, maxExpectedSheetHeight) in dynamicTypes {
-                let sheet = LiveSavedV2ToolsUpwardSheet(
-                    selectedCity: .all,
-                    selectedStatus: nil,
-                    selectedCategory: nil,
-                    pendingReviewCount: 84,
-                    onSelectCity: { _ in },
-                    onSelectStatus: { _ in },
-                    onSelectCategory: { _ in },
-                    onResetFilters: {},
-                    onPasteLinkFromClipboard: {},
-                    onCapturePhotoOrManual: {},
-                    onOpenReviewInbox: {},
-                    overrideViewMode: mode
-                )
-                .environment(\.appLanguageSettings, language)
-                .environment(\.dynamicTypeSize, dynamicType)
+                func panel(pending count: Int) -> UIHostingController<some View> {
+                    let sheet = LiveSavedV2ToolsUpwardSheet(
+                        selectedCity: .all,
+                        selectedStatus: nil,
+                        selectedCategory: nil,
+                        pendingReviewCount: count,
+                        onSelectCity: { _ in },
+                        onSelectStatus: { _ in },
+                        onSelectCategory: { _ in },
+                        onResetFilters: {},
+                        onOpenReviewInbox: {},
+                        page: .constant(.overview),
+                        overrideViewMode: mode
+                    )
+                    .environment(\.appLanguageSettings, language)
+                    .environment(\.dynamicTypeSize, dynamicType)
 
-                let host = UIHostingController(rootView: sheet)
+                    return UIHostingController(rootView: sheet)
+                }
+
+                let host = panel(pending: 84)
                 let compactProposal = host.sizeThatFits(in: CGSize(width: 365, height: 700))
                 let tallProposal = host.sizeThatFits(in: CGSize(width: 365, height: 1400))
+                for width: CGFloat in [320, 365, 430] {
+                    let limit = CGSize(width: width, height: 1400)
+                    let empty = panel(pending: 0).sizeThatFits(in: limit)
+                    let one = panel(pending: 1).sizeThatFits(in: limit)
+                    let many = host.sizeThatFits(in: limit)
+                    let context = "\(mode), \(dynamicType), \(width)pt"
+                    XCTAssertGreaterThanOrEqual(one.height - empty.height, 44, "Hide the review row at zero: \(context)")
+                    XCTAssertEqual(one.height, many.height, accuracy: 1, "Use one review row for any count: \(context)")
+                }
 
                 XCTAssertGreaterThan(compactProposal.height, 200, "Sheet should render all tool rows (\(mode), \(dynamicType))")
                 XCTAssertEqual(
@@ -1942,6 +2004,33 @@ final class LivePlanningLibraryTests: XCTestCase {
                     maxExpectedSheetHeight,
                     "Sheet height exploded vertically (\(mode), \(dynamicType)): \(tallProposal.height)"
                 )
+            }
+        }
+    }
+
+    // Render the actual row. A fixed-size container alone cannot stop a Dynamic Type glyph
+    // drawing over its text. Check the gutter instead of snapshotting platform-specific fonts.
+    func testToolRowPreservesSpaceBetweenSymbolAndTextAtAccessibilitySizes() throws {
+        for size in [DynamicTypeSize.large, .accessibility1, .accessibility5] {
+            for icon in ["tray", "square.grid.3x3", "slider.horizontal.3"] {
+                let row = LiveToolRow(icon: icon, title: "View as", value: "Gallery", id: "probe") {}
+                    .frame(width: 300)
+                    .background(.white)
+                    .environment(\.colorScheme, .light)
+                    .environment(\.dynamicTypeSize, size)
+                let renderer = ImageRenderer(content: row)
+                renderer.scale = 1
+                let image = try XCTUnwrap(renderer.cgImage)
+                let w = image.width, h = image.height
+                let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                    bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+                let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                func hasInk(_ columns: Range<Int>) -> Bool {
+                    (0..<h).contains { y in columns.contains { x in pixels[y * context.bytesPerRow + x] < 170 } }
+                }
+                XCTAssertTrue(hasInk(0..<28) && hasInk(40..<220), "Both icon and text must render: \(icon), \(size)")
+                XCTAssertFalse(hasInk(32..<36), "Icon crossed the text gutter: \(icon), \(size)")
             }
         }
     }

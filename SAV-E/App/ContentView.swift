@@ -251,6 +251,7 @@ struct ContentView: View {
     @State private var liveCaptureSession: LiveCaptureSession?
 #endif
     @State private var fullScreenRoute: SaveFullScreenRoute?
+    @State private var savedDockReview = false
     @State private var fullScreenCandidateActionID: UUID?
     @State private var fullScreenMapCandidateActionID: String?
     @State private var fullScreenActionError: String?
@@ -279,6 +280,7 @@ struct ContentView: View {
 #endif
     @State private var presentsClipListConfirmation = false
     @State private var assistantCaptureLink: String? = nil
+    @State private var savedAddDrafts = SaveCaptureDraftState()
 
     init(
         incomingPlaceReceipt: Binding<SharedPlaceReceiptDestination?> = .constant(nil),
@@ -395,6 +397,16 @@ struct ContentView: View {
                     onCapture: {
                         openDrawer(.addLink, tripID: nil)
                     },
+                    onSavedAdd: {
+                        openDrawer(.addLink, tripID: nil, captureMode: .savedAdd)
+                    },
+                    savedAddDock: savedDockRoute.map { AnyView(fullScreenContent(for: $0)) },
+                    onDismissSavedAdd: {
+                        guard savedDockRoute != nil else { return }
+                        suppressPendingOnboardingCaptureResume = true
+                        liveCaptureSession = nil
+                        fullScreenRoute = nil
+                    },
                     onCaptureLink: { link in
                         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty {
@@ -410,6 +422,7 @@ struct ContentView: View {
                         assistantCaptureLink = nil
                         openDrawer(.addLink, tripID: nil, captureMode: .emptyClipboardFeedback)
                     },
+                    tripStore: tripStore,
                     dependencies: livePlanningDependencies
                 )
                 handoffOverlays
@@ -433,10 +446,18 @@ struct ContentView: View {
             .onChange(of: rootOwner) { _, _ in
                 liveCaptureSession = nil
                 assistantCaptureLink = nil
+                savedAddDrafts.clearAll()
             }
             .onChange(of: rootAuthGeneration) { _, _ in
                 liveCaptureSession = nil
                 assistantCaptureLink = nil
+                savedAddDrafts.clearAll()
+            }
+            .onChange(of: savedDockRoute != nil) { wasOpen, isOpen in
+                guard wasOpen && !isOpen else { return }
+                savedDockReview = false
+                // Inline content has no UIKit presentation dismissal callback.
+                handleFullScreenDismiss()
             }
             .onChange(of: fullScreenRoute?.id) { _, routeID in
                 if routeID != nil {
@@ -809,20 +830,36 @@ struct ContentView: View {
         selectedRootTab = .map
     }
 
+    // Keep the existing capture and review session, but mount its content in
+    // exactly one host. Other tabs and external shares still use their modal.
+    private var savedDockRoute: SaveFullScreenRoute? {
+        switch fullScreenRoute {
+        case .capture(.savedAdd): return fullScreenRoute
+        case .placeDetail(.reviewCandidate) where savedDockReview: return fullScreenRoute
+        default: return nil
+        }
+    }
+
     private var capturePresentation: Binding<SaveFullScreenRoute?> {
         Binding(
-            get: { if case .capture = fullScreenRoute { return fullScreenRoute }; return nil },
+            get: {
+                guard savedDockRoute == nil, case .capture = fullScreenRoute else { return nil }
+                return fullScreenRoute
+            },
             set: { value in
-                if case .capture = fullScreenRoute { fullScreenRoute = value }
+                if savedDockRoute == nil, case .capture = fullScreenRoute { fullScreenRoute = value }
             }
         )
     }
 
     private var detailPresentation: Binding<SaveFullScreenRoute?> {
         Binding(
-            get: { if case .placeDetail = fullScreenRoute { return fullScreenRoute }; return nil },
+            get: {
+                guard savedDockRoute == nil, case .placeDetail = fullScreenRoute else { return nil }
+                return fullScreenRoute
+            },
             set: { value in
-                if case .placeDetail = fullScreenRoute { fullScreenRoute = value }
+                if savedDockRoute == nil, case .placeDetail = fullScreenRoute { fullScreenRoute = value }
             }
         )
     }
@@ -945,12 +982,24 @@ struct ContentView: View {
     }
 #endif
 
+    private var savedAddDraftBinding: Binding<SaveCaptureDraftState> {
+        Binding(
+            get: {
+                savedAddDrafts.withLinkDraft(assistantCaptureLink ?? pendingOnboardingClue)
+            },
+            set: { updated in
+                SaveCaptureDraftState.syncExternalLinkDraft(
+                    previousLink: assistantCaptureLink ?? pendingOnboardingClue,
+                    nextLink: updated.text(for: .link),
+                    assistantCaptureLink: &assistantCaptureLink,
+                    pendingOnboardingClue: &pendingOnboardingClue
+                )
+                savedAddDrafts = updated
+            }
+        )
+    }
+
     private func finishCaptureDraftDismissal() {
-        if assistantCaptureLink != nil {
-            assistantCaptureLink = nil
-        } else {
-            pendingOnboardingClue = ""
-        }
         suppressPendingOnboardingCaptureResume = true
 #if SAVVY_MAIN_APP
         liveCaptureSession = nil
@@ -967,11 +1016,12 @@ struct ContentView: View {
                 initialText: assistantCaptureLink ?? pendingOnboardingClue,
                 existingPlaces: mapVM.places,
                 onDraftChange: { draft in
-                    if assistantCaptureLink != nil {
-                        assistantCaptureLink = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft
-                    } else {
-                        pendingOnboardingClue = draft
-                    }
+                    SaveCaptureDraftState.syncExternalLinkDraft(
+                        previousLink: assistantCaptureLink ?? pendingOnboardingClue,
+                        nextLink: draft,
+                        assistantCaptureLink: &assistantCaptureLink,
+                        pendingOnboardingClue: &pendingOnboardingClue
+                    )
                 },
                 onImport: { sharedText in
                     try await mapVM.importSharedTextAsReviewCandidates(sharedText)
@@ -980,11 +1030,7 @@ struct ContentView: View {
                     try await mapVM.saveImportedPlaces(drafts)
                 },
                 onComplete: { candidateIDs in
-                    if assistantCaptureLink != nil {
-                        assistantCaptureLink = nil
-                    } else {
-                        pendingOnboardingClue = ""
-                    }
+                    suppressPendingOnboardingCaptureResume = true
                     selectedRootTab = .home
                     showCaptureResults(candidateIDs)
 #if SAVVY_MAIN_APP
@@ -1029,7 +1075,8 @@ struct ContentView: View {
                 onSavedBatchPlaces: { _ in finishCaptureDraftDismissal() },
                 onDeferSingleCandidate: { _ in finishCaptureDraftDismissal() },
                 onDeferBatchCandidates: { _ in finishCaptureDraftDismissal() },
-                initialMode: initialMode
+                initialMode: initialMode,
+                savedAddDrafts: initialMode == .savedAdd ? savedAddDraftBinding : nil
             )
             .environment(\.appLanguageSettings, languageSettings)
 #if SAVVY_MAIN_APP
@@ -1518,7 +1565,14 @@ struct ContentView: View {
     ) {
         pendingCaptureTripID = tripID
         pendingOriginPlanCandidateID = offerTripAfterConfirmation ? candidate.id : nil
-        presentExclusiveCover(.placeDetail(.reviewCandidate(candidate)))
+        if savedDockRoute != nil {
+            savedDockReview = true
+            withAnimation(.easeInOut(duration: 0.22)) {
+                fullScreenRoute = .placeDetail(.reviewCandidate(candidate))
+            }
+        } else {
+            presentExclusiveCover(.placeDetail(.reviewCandidate(candidate)))
+        }
     }
 
 #if SAVVY_MAIN_APP

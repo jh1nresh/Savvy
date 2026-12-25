@@ -5,6 +5,23 @@ import XCTest
 
 @MainActor
 final class LivePlanningReviewFixtureTests: XCTestCase {
+    func testDiscoveryOnlySuppliesGoogleAliasForAValidGoogleVenueKey() {
+        let place = LivePublicDiscoveryPlace(provider: "apple_maps", providerPlaceID: "FixtureCafe",
+            name: "Cafe", address: "", latitude: 25, longitude: 121, coordinateSystem: "WGS84", category: "food")
+        for provider in ["google_places", "apple_maps", "amap"] {
+            for id in [nil, "", " ", "ChIJFixtureCafe"] as [String?] {
+                let key = LivePublicDiscoveryVenueKey(provider: provider, id: id)
+                let alias = LivePlanningReviewFixture.googleMatch(for: key, place: place)
+                if provider == "google_places", id == "ChIJFixtureCafe" {
+                    XCTAssertEqual(alias?.googlePlaceID, id)
+                    XCTAssertEqual(alias?.providerPlaceID, place.providerPlaceID)
+                } else {
+                    XCTAssertNil(alias)
+                }
+            }
+        }
+    }
+
     func testMemoryWalkCycleProperties() {
         for walking in [false, true] {
             for active in [false, true] {

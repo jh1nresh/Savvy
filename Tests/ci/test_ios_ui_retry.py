@@ -1,6 +1,7 @@
 import importlib.util
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,6 +89,52 @@ class RetryHelperTests(unittest.TestCase):
             retry.retry_selectors(selected, finished),
             ["SAVEUITests/SAVEOnboardingCarouselTests/testCarouselAdvances"],
         )
+
+    def test_coverage_rejects_empty_selection_and_zero_execution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            selected = Path(temp) / "selectors"
+            log = Path(temp) / "zero.log"
+            log.write_text("Executed 0 tests, with 0 failures\n** TEST EXECUTE SUCCEEDED **\n")
+            for line in ("", "  \n", "-only-testing:", "-only-testing:SAVEUITests/LivePlanningReviewUITests"):
+                with self.subTest(line=line):
+                    selected.write_text(line)
+                    self.assertEqual(retry.main(["coverage", str(selected), str(log)]), 2)
+
+    def test_only_default_class_selection_allows_the_opt_in_venue_skip(self):
+        suite = "SAVEUITests/LivePlanningReviewUITests"
+        method = "testReviewedVenueOriginalsFromSavedAndExplore"
+        live = suite + "/" + method
+        normal = "Test Case '-[LivePlanningReviewUITests testPick]' passed (0.1 seconds).\n"
+        gate = f"Test Case '-[LivePlanningReviewUITests {method}]' skipped (0.1 seconds).\n"
+        done = "Test Suite 'LivePlanningReviewUITests' passed.\n"
+        log = normal + gate + done
+        with patch.dict("os.environ", {"SAVE_UI_TEST_LIVE_VENUE_ORIGINALS": "0"}):
+            self.assertEqual(retry.unsatisfied([suite], log), [])
+            self.assertEqual(retry.retry_selectors([suite], log), [])
+            self.assertEqual(retry.unsatisfied([live], log), [live])
+            self.assertEqual(retry.retry_selectors([live], log), [live])
+            self.assertEqual(retry.unsatisfied([suite], gate + done), [suite])
+            self.assertEqual(retry.retry_selectors([suite], gate + done), [suite])
+            failed = log.replace("skipped", "failed")
+            self.assertEqual(retry.unsatisfied([suite], failed), [suite])
+            self.assertEqual(retry.retry_selectors([suite], failed), [live])
+        with patch.dict("os.environ", {"SAVE_UI_TEST_LIVE_VENUE_ORIGINALS": "1"}):
+            self.assertEqual(retry.unsatisfied([suite], log), [suite])
+            self.assertEqual(retry.retry_selectors([suite], log), [live])
+
+    def test_class_with_a_skipped_replay_is_incomplete_until_the_replay_passes(self):
+        suite = "SAVEUITests/LivePlanningReviewUITests"
+        pick = suite + "/testPick"
+        log = (
+            "Test Case '-[SAVEUITests.LivePlanningReviewUITests testVisit]' passed (0.1 seconds).\n"
+            "Test Case '-[SAVEUITests.LivePlanningReviewUITests testPick]' skipped (0.1 seconds).\n"
+            "Test Suite 'LivePlanningReviewUITests' passed.\n"
+        )
+        self.assertEqual(retry.unsatisfied([suite], log), [suite])
+        self.assertEqual(retry.retry_selectors([suite], log), [pick])
+        self.assertEqual(retry.failed_ids(log), [])
+        log += "Test Case '-[SAVEUITests.LivePlanningReviewUITests testPick]' passed (0.1 seconds).\n"
+        self.assertEqual(retry.unsatisfied([suite], log), [])
 
     def test_cli_coverage_fails_when_a_selected_test_never_ran(self):
         with tempfile.TemporaryDirectory() as temp:

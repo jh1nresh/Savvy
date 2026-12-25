@@ -437,7 +437,8 @@ final class SaveLocalVaultService: Sendable {
             hoursRefreshedAt: candidate.hoursRefreshedAt
         )
         guard let recordID else {
-            return try upsertReviewRecord(record, matchSourceIdentity: true)
+            let screenshot = candidate.reviewState == "screenshot_ocr_candidate" || candidate.reviewState == "screenshot_prompt_candidate"
+            return try upsertReviewRecord(record, matchSourceIdentity: true, reuseIdenticalScreenshot: screenshot)
         }
         return try withLock {
             try withCoordinatedVaultWrite { url in
@@ -558,10 +559,23 @@ final class SaveLocalVaultService: Sendable {
         return diagnostic
     }
 
-    private func upsertReviewRecord(_ incoming: SaveMemoryRecord, matchSourceIdentity: Bool) throws -> SaveMemoryRecord {
+    private func upsertReviewRecord(
+        _ incoming: SaveMemoryRecord, matchSourceIdentity: Bool, reuseIdenticalScreenshot: Bool = false
+    ) throws -> SaveMemoryRecord {
         try withLock {
             try withCoordinatedVaultWrite { url in
                 var records = try loadRecords(from: url)
+                // A retry after "Not now" has no source URL. Compare the
+                // whole pending record except its generated ID and timestamp.
+                if reuseIdenticalScreenshot, incoming.state == .reviewCandidate, incoming.sourceURL == nil,
+                   let retry = records.first(where: { existing in
+                       guard existing.ownerSubject == incoming.ownerSubject,
+                             existing.state == .reviewCandidate, existing.placeName == incoming.placeName else { return false }
+                       var comparable = incoming
+                       comparable.id = existing.id
+                       comparable.createdAt = existing.createdAt
+                       return comparable == existing
+                   }) { return retry }
                 let index = records.firstIndex { existing in
                     guard existing.ownerSubject == incoming.ownerSubject else { return false }
                     if existing.id == incoming.id { return true }

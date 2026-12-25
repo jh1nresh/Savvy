@@ -485,8 +485,9 @@ enum LiveMapPinScope {
             uniquingKeysWith: { first, _ in first }
         )
 
+        let overlay = showsFriends && !hasActiveCollaborativeList && (sourceFilter == .saved || sourceFilter == .all)
         func matches(_ pin: LiveMapPlace, friendVisited: Bool? = nil) -> Bool {
-            guard sourceFilter.matches(pin: pin) else { return false }
+            guard (overlay && friendVisited != nil) || sourceFilter.matches(pin: pin) else { return false }
             guard city.matches(address: pin.place.address, coordinate: pin.coordinate) else { return false }
             guard category == nil || pin.place.category == category else { return false }
             if let status {
@@ -521,10 +522,21 @@ enum LiveMapPinScope {
             if !savedOnly || sourceFilter.isSocialPlatform {
                 values += discovery.filter { matches($0) }
             }
-            if (showsFriends || sourceFilter == .friends) && !sourceFilter.isSocialPlatform && sourceFilter != .saved {
-                let groupedFriends = LiveFriendMapPlace.groupedByVenue(friendEntries)
+            if overlay || ((showsFriends || sourceFilter == .friends) && !sourceFilter.isSocialPlatform && sourceFilter != .saved) {
+                let groupedFriends = LiveFriendMapPlace.groupedByVenue(hasActiveCollaborativeList ? [] : friendEntries)
+                // Keep the owned marker and its actions, attaching only the transient post ID.
+                var owned: [String: Int] = [:]
+                if overlay && !groupedFriends.isEmpty {
+                    for index in values.indices where values[index].origin == .saved {
+                        if let key = SaveFriendReminderPoint.key(values[index].place) { owned[key] = index }
+                    }
+                }
                 let friends: [LiveMapPlace] = groupedFriends.compactMap { group in
                     guard let pin = group.first?.pin else { return nil }
+                    if let key = SaveFriendReminderPoint.key(pin.place), let index = owned[key] {
+                        values[index].friendPostID = pin.id
+                        return nil
+                    }
                     let anyVisited = group.contains(where: \.hasVisited)
                     return matches(pin, friendVisited: anyVisited) ? pin : nil
                 }
@@ -553,6 +565,7 @@ struct LiveMapPlace: Identifiable {
     var publicSourceURL: String? = nil
     var publicSourcePlatform: SourcePlatform? = nil
     var publicSourcePlatforms: Set<String> = []
+    var friendPostID: String? = nil
     private let payload: SaveListItem
 
     var mapKitCoordinate: CLLocationCoordinate2D { place.mapKitCoordinate }
@@ -2123,7 +2136,6 @@ struct LiveOpenNearbyCandidate: Identifiable, Equatable {
     var id: UUID { pin.place.id }
     let pin: LiveMapPlace
     let distanceMeters: Double
-    let walkingMinutes: Int
     let closingLabel: String?
     let topDishes: [String]
     let highlight: String?
@@ -2132,7 +2144,6 @@ struct LiveOpenNearbyCandidate: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id
             && lhs.distanceMeters == rhs.distanceMeters
-            && lhs.walkingMinutes == rhs.walkingMinutes
             && lhs.closingLabel == rhs.closingLabel
             && lhs.topDishes == rhs.topDishes
             && lhs.highlight == rhs.highlight
@@ -2140,9 +2151,21 @@ struct LiveOpenNearbyCandidate: Identifiable, Equatable {
     }
 }
 
-/// Deterministic zero-network picker for nearby unvisited saved spots that are open now.
+/// Prefers open saved spots. Callers can explicitly allow a separate, unconfirmed-hours fallback.
 /// Guarantees zero repeats on "Next pick" until every eligible candidate has been seen.
 struct LiveOpenNearbyPickerState: Equatable {
+    private struct Search: Equatable {
+        let latitude: Double
+        let longitude: Double
+        let radius: Double
+        let allowUnknownHours: Bool
+    }
+
+    private let search: Search?
+    var hoursUnconfirmed: Bool {
+        guard let first = candidates.first else { return false }
+        return first.pin.place.openingPeriods?.isEmpty ?? true
+    }
     let candidates: [LiveOpenNearbyCandidate]
     private(set) var currentIndex: Int
     private(set) var seenIDs: Set<UUID>
@@ -2156,14 +2179,13 @@ struct LiveOpenNearbyPickerState: Equatable {
     var canShuffle: Bool { candidates.count > 1 }
     var displayPosition: Int { candidates.isEmpty ? 0 : currentIndex + 1 }
 
-    init(candidates: [LiveOpenNearbyCandidate]) {
+    static var empty: Self { Self(candidates: [], search: nil) }
+
+    private init(candidates: [LiveOpenNearbyCandidate], search: Search?) {
+        self.search = search
         self.candidates = candidates
-        self.currentIndex = 0
-        if let first = candidates.first {
-            self.seenIDs = [first.id]
-        } else {
-            self.seenIDs = []
-        }
+        currentIndex = 0
+        seenIDs = Set(candidates.prefix(1).map(\.id))
     }
 
     @discardableResult
@@ -2189,44 +2211,33 @@ struct LiveOpenNearbyPickerState: Equatable {
         return candidates[restartIndex]
     }
 
-    /// Reconciles captured candidates against the latest saved places and current time: removes deleted,
-    /// visited, closed, or unmappable places and refreshes surviving snapshots. Returns `nil` when none remain.
+    /// Reapply the original area, even if the camera has since centered on a pick.
+    /// Sync may change coordinates, visit status or which hours are known.
     func reconciled(
         with places: [Place],
         now: Date = Date(),
         calendar: Calendar = .current,
         language: AppLanguage = .traditionalChinese
     ) -> Self? {
-        guard let openSlot = Self.timeSlot(at: now, calendar: calendar) else { return nil }
-        let byID = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let previousCurrentID = current?.id
-        let remaining: [LiveOpenNearbyCandidate] = candidates.compactMap { candidate in
-            guard let freshPlace = byID[candidate.id] else { return nil }
-            return Self.makeCandidate(
-                from: freshPlace,
-                distanceMeters: candidate.distanceMeters,
-                walkingMinutes: candidate.walkingMinutes,
-                openSlot: openSlot,
-                now: now,
-                calendar: calendar,
-                language: language
-            )
-        }
-        guard !remaining.isEmpty else { return nil }
-        let remainingIDs = Set(remaining.map(\.id))
-        var updated = Self(candidates: remaining)
-        if let prevID = previousCurrentID,
-           let preservedIdx = remaining.firstIndex(where: { $0.id == prevID }) {
-            updated.currentIndex = preservedIdx
-        } else {
-            updated.currentIndex = min(currentIndex, remaining.count - 1)
-        }
-        updated.seenIDs = seenIDs.intersection(remainingIDs).union([remaining[updated.currentIndex].id])
+        guard let search else { return nil }
+        var updated = Self.build(
+            from: places,
+            referenceCoordinate: .init(latitude: search.latitude, longitude: search.longitude),
+            now: now, calendar: calendar, language: language,
+            maxWalkMeters: search.radius, allowUnknownHoursFallback: search.allowUnknownHours
+        )
+        guard !updated.isEmpty else { return nil }
+        let ids = updated.candidates.map(\.id)
+        updated.currentIndex = ids.firstIndex(where: { $0 == current?.id })
+            ?? ids.firstIndex(where: { !seenIDs.contains($0) })
+            ?? 0
+        updated.seenIDs = seenIDs.intersection(ids)
+        updated.seenIDs.insert(ids[updated.currentIndex])
         return updated
     }
 
     /// Revalidates surviving candidates against `places` and `now` before advancing to the next pick.
-    /// Returns `nil` when no eligible open unvisited candidates remain.
+    /// Returns `nil` when no eligible unvisited candidates remain.
     func advancingPickAfterReconciling(
         with places: [Place],
         now: Date = Date(),
@@ -2234,7 +2245,6 @@ struct LiveOpenNearbyPickerState: Equatable {
         language: AppLanguage = .traditionalChinese
     ) -> (state: Self, picked: LiveOpenNearbyCandidate)? {
         let previousCurrentID = current?.id
-        let previousSeenIDs = seenIDs
         guard var reconciled = reconciled(
             with: places,
             now: now,
@@ -2247,11 +2257,8 @@ struct LiveOpenNearbyPickerState: Equatable {
         let picked: LiveOpenNearbyCandidate?
         if reconciled.current?.id == previousCurrentID {
             picked = reconciled.nextPick()
-        } else if let current = reconciled.current,
-                  !previousSeenIDs.contains(current.id) || !reconciled.canShuffle {
-            picked = current
         } else {
-            picked = reconciled.nextPick()
+            picked = reconciled.current
         }
         guard let picked else { return nil }
         return (reconciled, picked)
@@ -2263,43 +2270,61 @@ struct LiveOpenNearbyPickerState: Equatable {
         now: Date = Date(),
         calendar: Calendar = .current,
         language: AppLanguage = .traditionalChinese,
-        maxWalkMeters: Double = 1_500.0
+        maxWalkMeters: Double = 1_500.0,
+        allowUnknownHoursFallback: Bool = false
     ) -> Self {
-        guard referenceCoordinate.latitude.isFinite,
-              referenceCoordinate.longitude.isFinite,
-              let openSlot = timeSlot(at: now, calendar: calendar) else {
-            return Self(candidates: [])
-        }
-        let cosLat = max(0.2, cos(referenceCoordinate.latitude * .pi / 180.0))
-
-        var eligible: [LiveOpenNearbyCandidate] = []
-        for place in places {
-            if let candidate = makeCandidate(
-                from: place,
-                referenceCoordinate: (referenceCoordinate, cosLat, maxWalkMeters),
-                openSlot: openSlot,
-                now: now,
-                calendar: calendar,
-                language: language
-            ) {
-                eligible.append(candidate)
+        guard CLLocationCoordinate2DIsValid(referenceCoordinate),
+              maxWalkMeters.isFinite, maxWalkMeters >= 0,
+              let slot = timeSlot(at: now, calendar: calendar) else { return .empty }
+        let search = Search(latitude: referenceCoordinate.latitude, longitude: referenceCoordinate.longitude,
+                            radius: maxWalkMeters, allowUnknownHours: allowUnknownHoursFallback)
+        let origin = CLLocation(latitude: search.latitude, longitude: search.longitude)
+        var seen = Set<UUID>()
+        var eligible = [LiveOpenNearbyCandidate]()
+        var unknown = [(index: Int, distance: Double)]()
+        // Deduplicate before filtering. A newer visited or unmappable row invalidates an older pick.
+        for index in places.indices.reversed() {
+            let place = places[index]
+            guard seen.insert(place.id).inserted, place.status == .wantToGo, place.isMapKitMappable else { continue }
+            let periods = place.openingPeriods ?? []
+            let hours = periods.isEmpty ? nil : SavePlaceOpeningHours(periods: periods)
+            if let hours {
+                guard hours.isOpen(day: slot.day, atMinutes: slot.minutes) else { continue }
+            } else if !allowUnknownHoursFallback || !eligible.isEmpty {
+                continue
+            }
+            let coord = place.mapKitCoordinate
+            let distance = origin.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
+            guard distance.isFinite, distance >= 0, distance <= maxWalkMeters else { continue }
+            if let hours {
+                let closing = hours.nextClosingLabel(at: now, calendar: calendar, language: language)
+                eligible.append(makeCandidate(from: place, distance: distance, closingLabel: closing))
+            } else {
+                unknown.append((index, distance))
             }
         }
+        if eligible.isEmpty {
+            eligible = unknown.map { makeCandidate(from: places[$0.index], distance: $0.distance, closingLabel: nil) }
+        }
 
+        // Pairwise "within 25 m" is non-transitive. Fixed bands give a strict ordering.
         eligible.sort { lhs, rhs in
-            if abs(lhs.distanceMeters - rhs.distanceMeters) > 25 {
-                return lhs.distanceMeters < rhs.distanceMeters
-            }
+            let leftBand = floor(lhs.distanceMeters / 25)
+            let rightBand = floor(rhs.distanceMeters / 25)
+            if leftBand != rightBand { return leftBand < rightBand }
             if lhs.sourceCount != rhs.sourceCount {
                 return lhs.sourceCount > rhs.sourceCount
             }
             if lhs.pin.place.createdAt != rhs.pin.place.createdAt {
                 return lhs.pin.place.createdAt > rhs.pin.place.createdAt
             }
+            if lhs.distanceMeters != rhs.distanceMeters {
+                return lhs.distanceMeters < rhs.distanceMeters
+            }
             return lhs.id.uuidString < rhs.id.uuidString
         }
 
-        return Self(candidates: eligible)
+        return Self(candidates: eligible, search: search)
     }
 
     private static func timeSlot(at now: Date, calendar: Calendar) -> (day: Int, minutes: Int)? {
@@ -2312,41 +2337,7 @@ struct LiveOpenNearbyPickerState: Equatable {
         return (day: (weekday - 1 + 7) % 7, minutes: hour * 60 + minute)
     }
 
-    private static func makeCandidate(
-        from place: Place,
-        distanceMeters: Double? = nil,
-        walkingMinutes: Int? = nil,
-        referenceCoordinate: (coord: CLLocationCoordinate2D, cosLat: Double, maxWalkMeters: Double)? = nil,
-        openSlot: (day: Int, minutes: Int),
-        now: Date,
-        calendar: Calendar,
-        language: AppLanguage
-    ) -> LiveOpenNearbyCandidate? {
-        guard place.status == .wantToGo,
-              let periods = place.openingPeriods,
-              !periods.isEmpty else { return nil }
-        let hours = SavePlaceOpeningHours(periods: periods)
-        guard hours.isOpen(day: openSlot.day, atMinutes: openSlot.minutes),
-              let pin = LiveMapPlace.saved(place) else { return nil }
-
-        let resolvedDistance: Double
-        let resolvedWalkMinutes: Int
-        if let distanceMeters, let walkingMinutes {
-            resolvedDistance = distanceMeters
-            resolvedWalkMinutes = walkingMinutes
-        } else if let ref = referenceCoordinate {
-            let coord = pin.coordinate
-            let dLat = (coord.latitude - ref.coord.latitude) * 111_320.0
-            let dLon = (coord.longitude - ref.coord.longitude) * 111_320.0 * ref.cosLat
-            let dist = hypot(dLat, dLon)
-            guard dist.isFinite, dist <= ref.maxWalkMeters else { return nil }
-            resolvedDistance = dist
-            resolvedWalkMinutes = LiveMapFieldFilterEngine.walkingMinutes(forMeters: dist)
-        } else {
-            return nil
-        }
-
-        let closingLabel = hours.nextClosingLabel(at: now, calendar: calendar, language: language)
+    private static func makeCandidate(from place: Place, distance: Double, closingLabel: String?) -> LiveOpenNearbyCandidate {
         let dishes = Array(
             place.savedRecommendedItems
                 .map(\.displayText)
@@ -2354,24 +2345,12 @@ struct LiveOpenNearbyPickerState: Equatable {
                 .filter { !$0.isEmpty }
                 .prefix(3)
         )
-        let highlight: String? = {
-            if let firstHighlight = place.savedPlaceHighlights
-                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-                .first(where: { !$0.isEmpty }) {
-                return firstHighlight
-            }
-            if let note = place.userFacingNote?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !note.isEmpty {
-                let firstLine = note.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return firstLine.isEmpty ? nil : firstLine
-            }
-            return nil
-        }()
-
+        let highlight = place.savedPlaceHighlights.lazy
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
         return LiveOpenNearbyCandidate(
-            pin: pin,
-            distanceMeters: resolvedDistance,
-            walkingMinutes: resolvedWalkMinutes,
+            pin: LiveMapPlace.savedDetail(place),
+            distanceMeters: distance,
             closingLabel: closingLabel,
             topDishes: dishes,
             highlight: highlight,

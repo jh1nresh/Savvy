@@ -12,6 +12,7 @@ struct LivePlaceDetail: View {
         case edit
         case editNote
         case addToList
+        case friends
         var id: String { rawValue }
     }
 
@@ -34,6 +35,7 @@ struct LivePlaceDetail: View {
     let onCreateList: ((String) -> SaveCollaborativeList)?
     let onAddPlaceToList: ((UUID) throws -> Void)?
     let publicVenue: LivePublicDiscoveryVenue?
+    let friendFeed: LiveFriendMapFeed?
     @ObservedObject private var consensusStore = CanonicalSocialConsensusStore.shared
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -61,7 +63,7 @@ struct LivePlaceDetail: View {
     init(pin: LiveMapPlace, isSaving: Bool, saveError: String?,
          ownerSubject: String? = nil, sessionGeneration: Int? = nil,
          informationModel: LivePlaceInformationModel? = nil, websitePhotoModel: LiveBusinessWebsitePhotoModel? = nil,
-         publicVenue: LivePublicDiscoveryVenue? = nil,
+         publicVenue: LivePublicDiscoveryVenue? = nil, friendFeed: LiveFriendMapFeed? = nil,
          onSave: (() -> Void)?,
          onShowOnMap: (() -> Void)? = nil, onDirections: @escaping () -> Void, onAddToOuting: (() -> Void)?,
          canAddToOuting: Bool, onClose: @escaping () -> Void,
@@ -78,6 +80,7 @@ struct LivePlaceDetail: View {
         self.ownerSubject = ownerSubject
         self.sessionGeneration = sessionGeneration
         self.publicVenue = publicVenue
+        self.friendFeed = friendFeed
         _information = StateObject(wrappedValue: informationModel ?? LivePlaceInformationModel())
         _websitePhoto = StateObject(wrappedValue: websitePhotoModel ?? LiveBusinessWebsitePhotoModel())
         self.onSave = onSave
@@ -166,6 +169,11 @@ struct LivePlaceDetail: View {
                         )
                         .environment(\.appLanguageSettings, language)
                     }
+                case .friends:
+                    if let friendFeed {
+                        LiveFriendShareEditor(place: pin.place, feed: friendFeed)
+                            .environment(\.appLanguageSettings, language)
+                    }
                 case .addToList:
                     if let onCreateList, let onAddPlaceToList {
                         LiveAddToSharedListSheet(
@@ -237,14 +245,18 @@ struct LivePlaceDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     identity
+                    if pin.origin == .saved {
+                        visitStatusSection
+                    }
                     actions
+                    if pin.origin == .saved {
+                        personalNoteSection
+                    }
                     if !fulfillment.recommendedDishes.isEmpty {
                         recommendedDishesStrip(fulfillment.recommendedDishes)
                     }
                     businessPhotos
-                    if pin.origin == .saved {
-                        visitStatusSection
-                    } else if let saveError, !saveError.isEmpty {
+                    if pin.origin != .saved, let saveError, !saveError.isEmpty {
                         Label(saveError, systemImage: "exclamationmark.circle.fill")
                             .font(.subheadline.weight(.medium)).foregroundStyle(Color.saveError)
                             .fixedSize(horizontal: false, vertical: true)
@@ -252,9 +264,6 @@ struct LivePlaceDetail: View {
                     }
                     if let guide = guideSummary {
                         guideCard(guide)
-                    }
-                    if pin.origin == .saved {
-                        personalNoteSection
                     }
                     if let summary = socialSummary {
                         fromSocialCard(summary)
@@ -498,7 +507,7 @@ struct LivePlaceDetail: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(EditsPalette.muted)
                         Text(displayedNote.isEmpty
-                             ? copy("Write a personal note…", "寫下你的個人備註…", "写下你的个人备注…", "個人メモを書く…", "개인 메모를 적어보세요…")
+                             ? copy("Who recommended it? What should you try?", "誰推薦的？想試試什麼？", "谁推荐的？想试试什么？", "誰のおすすめ？何を試したい？", "누가 추천했나요? 무엇을 해보고 싶나요?")
                              : displayedNote)
                             .font(.subheadline)
                             .foregroundStyle(displayedNote.isEmpty ? EditsPalette.muted : EditsPalette.ink)
@@ -801,9 +810,6 @@ struct LivePlaceDetail: View {
                 if let bookingURL = fulfillment.bookingURL {
                     bookingFulfillmentLink(url: bookingURL, providerName: fulfillment.bookingProviderName)
                 }
-                if pin.origin == .saved, onChangeVisitStatus != nil {
-                    quickCheckInAction
-                }
                 if let googleMapsURL = fulfillment.googleMapsURL {
                     googleMapsFulfillmentLink(url: googleMapsURL)
                 }
@@ -821,7 +827,6 @@ struct LivePlaceDetail: View {
                 }
 
                 let hasSecondaryFulfillment = fulfillment.bookingURL != nil
-                    || (pin.origin == .saved && onChangeVisitStatus != nil)
                     || fulfillment.googleMapsURL != nil
                     || phoneURL != nil
                     || webURL != nil
@@ -831,9 +836,6 @@ struct LivePlaceDetail: View {
                         HStack(spacing: 8) {
                             if let bookingURL = fulfillment.bookingURL {
                                 bookingFulfillmentLink(url: bookingURL, providerName: fulfillment.bookingProviderName)
-                            }
-                            if pin.origin == .saved, onChangeVisitStatus != nil {
-                                quickCheckInAction
                             }
                             if let googleMapsURL = fulfillment.googleMapsURL {
                                 googleMapsFulfillmentLink(url: googleMapsURL)
@@ -899,33 +901,6 @@ struct LivePlaceDetail: View {
         .accessibilityIdentifier("live.place.booking")
     }
 
-    private var quickCheckInAction: some View {
-        let isVisited = currentStatus == .visited
-        return Button {
-            handleVisitStatusToggle(isVisited ? .wantToGo : .visited)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: isVisited ? "checkmark.circle.fill" : "checkmark")
-                    .font(.caption.weight(.bold))
-                Text(isVisited
-                     ? copy("Visited", "已去過", "已去过", "訪問済み", "방문함")
-                     : copy("Check in", "去過打卡", "去过打卡", "チェックイン", "방문 체크인"))
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isVisited ? Color.white : EditsPalette.ink)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .background(isVisited ? EditsPalette.ink : EditsPalette.searchField, in: Capsule())
-            .overlay(Capsule().stroke(isVisited ? EditsPalette.ink : EditsPalette.hairline, lineWidth: 0.75))
-            .contentShape(Capsule())
-        }
-        .disabled(isSaving || onChangeVisitStatus == nil)
-        .savvyPressFeedback(prominent: isVisited)
-        .accessibilityAddTraits(isVisited ? .isSelected : [])
-        .accessibilityIdentifier("live.place.checkin")
-    }
-
     private func googleMapsFulfillmentLink(url: URL) -> some View {
         Link(destination: url) {
             HStack(spacing: 5) {
@@ -982,6 +957,7 @@ struct LivePlaceDetail: View {
 
     private var hasSavedMenuActions: Bool {
         onUpdatePlace != nil || canAddToSharedList || onDeletePlace != nil
+            || (pin.origin == .saved && friendFeed?.available == true)
     }
 
     @ViewBuilder
@@ -997,6 +973,12 @@ struct LivePlaceDetail: View {
                             Label(copy("Edit details", "編輯地點", "编辑地点", "詳細を編集", "정보 편집"), systemImage: "pencil")
                         }
                         .accessibilityIdentifier("live.place.savedMenu.edit")
+                    }
+                    if friendFeed?.available == true, pin.origin == .saved {
+                        Button { activeChildSheet = .friends } label: {
+                            Label(copy("Share with followers", "分享給追蹤者", "分享给关注者", "フォロワーに共有", "팔로워와 공유"), systemImage: "person.2")
+                        }
+                        .accessibilityIdentifier("live.place.savedMenu.friends")
                     }
                     if canAddToSharedList {
                         Button {

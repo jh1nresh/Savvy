@@ -2093,8 +2093,10 @@ struct MoseyLiquidGlassSurface<S: Shape>: ViewModifier {
 }
 
 /// Pure circular matte silhouette for the Savvy Trip Planner Companion Avatar
-/// (clean, timeless `Circle()` matching Bible Strong Avatar Lab at `26pt` dock & `40pt` header).
 nonisolated struct SavvyLogoAvatarBodyShape: Shape {
+    @MainActor static let bodyFill = Color(hex: "1E1D1B")
+    @MainActor static let eyeFill = Color(hex: "FAF9F4")
+
     func path(in rect: CGRect) -> Path {
         guard rect.width > 0, rect.height > 0 else { return Path() }
 
@@ -2687,6 +2689,176 @@ nonisolated private struct SleepyCompanionEyeArc: Shape {
     }
 }
 
+/// SwiftUI interpolates between eye poses. The face stays still between events.
+nonisolated enum SavvyAIEyePose: CaseIterable, Sendable {
+    case rest, blink, alert, reading, glance, dotLeft, dotCenter, dotRight, smile, unsure
+
+    // Avatar Lab's thinking wave peaks at the next dot every third of a cycle.
+    static let dotStep: TimeInterval = 0.46
+
+    static func initial(for mood: SavvyCompanionMood, animated: Bool, previous: SavvyCompanionMood? = nil) -> Self {
+        guard animated else { return .rest }
+        // Opening history or clearing a follow-up should not replay the last reply.
+        if previous == mood || previous == .searching {
+            if mood == .happy || mood == .confused { return .rest }
+        }
+        switch mood {
+        case .idle, .sleeping: return .rest
+        case .listening: return .alert
+        case .typing, .searching: return .reading
+        case .thinking: return .glance
+        case .happy, .celebrate: return .smile
+        case .confused, .failed: return .unsure
+        }
+    }
+
+    var next: Self {
+        switch self {
+        case .rest: return .blink
+        case .glance, .dotRight: return .dotLeft
+        case .dotLeft: return .dotCenter
+        case .dotCenter: return .dotRight
+        case .reading: return .reading
+        case .blink, .alert, .smile, .unsure: return .rest
+        }
+    }
+
+    var hold: Duration {
+        switch self {
+        case .rest: return .milliseconds(Int.random(in: 5_000...8_000))
+        case .blink: return .milliseconds(85)
+        case .alert: return .milliseconds(540)
+        // A quick answer can interrupt the glance before any progress dots appear.
+        case .glance: return .milliseconds(300)
+        case .dotLeft, .dotCenter, .dotRight: return .seconds(Self.dotStep)
+        case .smile, .unsure: return .milliseconds(800)
+        case .reading: return .zero
+        }
+    }
+
+    var activeDot: Int? {
+        switch self {
+        case .dotLeft: return 0
+        case .dotCenter: return 1
+        case .dotRight: return 2
+        default: return nil
+        }
+    }
+
+    var transitionDuration: TimeInterval {
+        if activeDot != nil { return Self.dotStep }
+        return self == .blink ? 0.075 : 0.20
+    }
+}
+
+@MainActor
+struct SavvyAIAvatar: View {
+    static let headerSize: CGFloat = 36
+    let size: CGFloat
+    let mood: SavvyCompanionMood
+    var interactive = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pose: SavvyAIEyePose = .rest
+
+    private var animated: Bool { !reduceMotion && scenePhase == .active }
+
+    var body: some View {
+        Group {
+            if interactive {
+                Button {
+                    SaveHaptics.tap()
+                    if animated && mood != .thinking { pose = .smile }
+                } label: {
+                    face.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                face.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .onChange(of: animated ? mood : nil, initial: true) { previous, current in
+            pose = .initial(for: mood, animated: current != nil, previous: previous ?? current)
+        }
+        .task(id: animated ? pose : nil) {
+            guard animated else { return }
+            let current = pose
+            guard current.next != current else { return }
+            do { try await Task.sleep(for: current.hold) } catch { return }
+            guard !Task.isCancelled, current == pose else { return }
+            if current == .smile && mood == .searching {
+                pose = .reading
+            } else {
+                pose = current.next
+            }
+        }
+    }
+
+    private var face: some View {
+        SavvyAIAvatarFace(size: size, expression: animated ? pose : .rest)
+            .animation(animated ? .easeInOut(duration: pose.transitionDuration) : nil, value: pose)
+    }
+}
+
+@MainActor
+struct SavvyAIAvatarFace: View {
+    let size: CGFloat
+    let expression: SavvyAIEyePose
+
+    private var gaze: (tilt: Double, x: CGFloat, y: CGFloat) {
+        switch expression {
+        case .alert: return (-5, 0, 0)
+        case .reading: return (4, 0, size * 0.045)
+        case .glance: return (0, size * 0.045, -size * 0.05)
+        default: return (0, 0, 0)
+        }
+    }
+
+    var body: some View {
+        SavvyLogoAvatarBodyShape()
+            .fill(SavvyLogoAvatarBodyShape.bodyFill)
+            .overlay {
+                // The two eyes become the outer dots. Only the middle mark fades in.
+                ZStack {
+                    ForEach(0..<3, id: \.self) { index in
+                        mark(at: index)
+                    }
+                }
+                .rotationEffect(.degrees(gaze.tilt))
+                .offset(x: gaze.x, y: gaze.y)
+            }
+            .frame(width: size, height: size)
+    }
+
+    private func mark(at index: Int) -> some View {
+        let thinking = expression.activeDot != nil
+        let elevated = expression.activeDot == index
+        let middle = index == 1
+        let smiling = expression == .smile
+        let dimmed = thinking && !elevated
+        let hidden = smiling || (middle && !thinking)
+        let openness: CGFloat = expression == .blink ? 0.12 : (expression == .alert ? 1.08 : 1)
+        let scale: CGFloat = middle && !thinking ? 0.4 : (dimmed ? 0.8 : 1)
+        let lift: CGFloat = elevated ? 0.04 : (expression == .unsure && index == 0 ? 0.055 : 0)
+        return Capsule()
+            .fill(SavvyLogoAvatarBodyShape.eyeFill)
+            .frame(width: size * 0.135, height: size * (thinking || middle ? 0.135 : 0.285))
+            .scaleEffect(y: smiling ? 0.16 : openness)
+            .opacity(hidden ? 0 : (dimmed ? 0.56 : 1))
+            .overlay {
+                if !middle {
+                    HappyCompanionEyeArc()
+                        .stroke(SavvyLogoAvatarBodyShape.eyeFill, style: StrokeStyle(lineWidth: size * 0.075, lineCap: .round))
+                        .frame(width: size * 0.17, height: size * 0.135)
+                        .opacity(smiling ? 1 : 0)
+                }
+            }
+            .scaleEffect(scale)
+            .offset(x: CGFloat(index - 1) * size * (thinking ? 0.19 : 0.145), y: -size * lift)
+    }
+}
+
 /// Living 120Hz procedural Savvy Companion Avatar shaped like the `brand-g4d` Savvy logo
 /// (`#1E1D1B` matte sculptural silhouette + clipped `#FAF9F4` procedural eyes),
 /// inspired by Bible Strong Avatar Lab (`avatars.bible-strong.app`).
@@ -2713,8 +2885,8 @@ struct SavvyMiniCompanionEyes: View {
     @State private var impulseStartDate: Date = .distantPast
     @State private var impulseCounter: Int = 0
 
-    private static let bodyFill = Color(hex: "1E1D1B")
-    private static let eyeFill = Color(hex: "FAF9F4")
+    private static let bodyFill = SavvyLogoAvatarBodyShape.bodyFill
+    private static let eyeFill = SavvyLogoAvatarBodyShape.eyeFill
 
     init(
         size: CGFloat = 24,
@@ -4693,7 +4865,7 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
     }
 
     private var glassAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.2) : .interpolatingSpring(mass: 0.9, stiffness: 260, damping: 32)
+        reduceMotion ? .easeOut(duration: 0.2) : SavvyMoseyHomeView.liquidGlassSpring
     }
 
     private func copy(
@@ -4893,13 +5065,9 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
             } label: {
                 ZStack(alignment: .topTrailing) {
                     if let primaryAvatarMood {
-                        SavvyMiniCompanionEyes(
-                            size: circleWidth,
-                            mood: primaryAvatarMood
-                        )
-                        .accessibilityHidden(true)
-                        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
-                        .frame(width: circleWidth, height: 52)
+                        SavvyAIAvatar(size: circleWidth, mood: primaryAvatarMood)
+                            .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                            .frame(width: circleWidth, height: 52)
                     } else {
                         Image(systemName: primaryIcon)
                             .font(.system(size: 17, weight: .semibold))

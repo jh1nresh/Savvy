@@ -11,6 +11,9 @@ struct LivePlanningDependencies {
     let plan: LiveRoutePlan
     let discovery: LivePublicDiscoveryModel
     let sessionIsCurrent: @MainActor () -> Bool
+    var friendPosts: (any LiveFriendPostsAPI)? = nil
+    var friendOverlayDefaults: UserDefaults? = nil
+    var friendReminders: SaveNearbyWakeupManager? = nil
     var mapSearch: LiveMapSearchModel? = nil
     var consensusStore: CanonicalSocialConsensusStore? = nil
 }
@@ -154,13 +157,24 @@ struct LivePlanningMapRoot: View {
     let onOpenAccount: () -> Void
     let onSignOut: (() -> Void)?
     let onCapture: () -> Void
+    let onSavedAdd: () -> Void
+    let savedAddDock: AnyView?
+    let onDismissSavedAdd: () -> Void
+    @State private var savedAddLocked = false
     let onCaptureLink: ((String) -> Void)?
     let onCapturePhoto: (() -> Void)?
     let onCaptureEmptyPaste: (() -> Void)?
+    private let tripStore: TripPackStore?
     private let usesCustomDependencies: Bool
     private let usesCanonicalConsensusDiscovery: Bool
     private let currentSession: @MainActor () -> Bool
     @StateObject private var outing: LiveOutingModel
+    @StateObject private var friendFeed: LiveFriendMapFeed
+    private let friendReminders: SaveNearbyWakeupManager?
+    @State private var showingFriendAlert = false
+    @State private var friendPanel: LiveFriendPanel?
+    @State private var friendSheet: LiveFriendSheet?
+    @State private var pendingFriendPin: LiveMapPlace?
     @StateObject private var plan: LiveRoutePlan
     @StateObject private var microRoutePlan: LiveRoutePlan
     @StateObject private var discovery: LivePublicDiscoveryModel
@@ -171,6 +185,7 @@ struct LivePlanningMapRoot: View {
     @State private var cityFilter: LiveCityFilter = .all
     @State private var statusFilter: PlaceStatus? = nil
     @State private var exploreState = LiveExploreSourceState()
+    @State private var mapQuickScope: LiveMapQuickScope = .all
     @State private var savedQuery = ""
     @State private var savedSearchVisible = false
     @State private var moseyQuery = ""
@@ -180,6 +195,7 @@ struct LivePlanningMapRoot: View {
     @State private var moseySegment: LiveMemorySegment = .timeline
     @State private var moseySelectedBadgeID: String? = nil
     @State private var bottomDockMode: LiveDockExpandMode = .collapsed
+    @State private var savedToolsPage: LiveSavedV2ToolsUpwardSheet.Page = .overview
     @State private var journeySubmode: LiveJourneySubmode = .mosey
     @Namespace private var journeySubmodeNS
     @State private var settingsEarExpanded = false
@@ -231,6 +247,8 @@ struct LivePlanningMapRoot: View {
     @State private var friendsVisitedOnly = false
     @State private var showsHeatZones = LiveMapHeatZoneEngine.defaultEnabled
     @State private var activeMapFieldFilters: Set<LiveMapFieldFilter> = []
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var pickedFromMapCenter = false
     @State private var openNearbyPicker: LiveOpenNearbyPickerState? = nil
     @State private var microRouteDraft: LiveMicroRouteDraft? = nil
     @State private var microRouteSessionID: UUID? = nil
@@ -276,12 +294,20 @@ struct LivePlanningMapRoot: View {
          onOpenAccount: @escaping () -> Void,
          onSignOut: (() -> Void)? = nil,
          onCapture: @escaping () -> Void,
+         onSavedAdd: (() -> Void)? = nil,
+         savedAddDock: AnyView? = nil,
+         onDismissSavedAdd: @escaping () -> Void = {},
          onCaptureLink: ((String) -> Void)? = nil,
          onCapturePhoto: (() -> Void)? = nil,
          onCaptureEmptyPaste: (() -> Void)? = nil,
+         tripStore: TripPackStore? = nil,
          dependencies: LivePlanningDependencies? = nil) {
+        self.tripStore = tripStore
         self.mapVM = mapVM; self.ownerSubject = ownerSubject; self.sessionGeneration = sessionGeneration
         self.onOpenAccount = onOpenAccount; self.onSignOut = onSignOut
+        self.onSavedAdd = onSavedAdd ?? onCapture
+        self.savedAddDock = savedAddDock
+        self.onDismissSavedAdd = onDismissSavedAdd
         self.onCapture = onCapture; self.onCaptureLink = onCaptureLink
         self.onCapturePhoto = onCapturePhoto; self.onCaptureEmptyPaste = onCaptureEmptyPaste
         self.usesCustomDependencies = (dependencies != nil)
@@ -307,6 +333,12 @@ struct LivePlanningMapRoot: View {
                 return auth.currentUserId == ownerSubject && auth.sessionGeneration == sessionGeneration
             }
         }
+        let liveFriends = dependencies == nil && !PrivyAuthService.shared.isReviewerDemo && SupabaseService.shared.isConfigured
+        friendReminders = liveFriends ? .shared : dependencies?.friendReminders
+        let friendService: (any LiveFriendPostsAPI)? = liveFriends ? SupabaseService.shared : dependencies?.friendPosts
+        let session = currentSession
+        _friendFeed = StateObject(wrappedValue: LiveFriendMapFeed(service: friendService, owner: ownerSubject,
+                                                                 generation: sessionGeneration, overlayDefaults: liveFriends ? .standard : dependencies?.friendOverlayDefaults, isCurrent: session))
     }
 
     private var saved: [LiveMapPlace] { mapVM.places.compactMap(LiveMapPlace.saved) }
@@ -384,7 +416,7 @@ struct LivePlanningMapRoot: View {
         case microRoute
     }
 
-    private var mapFieldReferenceCoordinate: CLLocationCoordinate2D {
+    private var freshUserCoordinate: CLLocationCoordinate2D? {
         if let cached = LocationService.shared.currentLocation,
            CLLocationCoordinate2DIsValid(cached.coordinate),
            cached.coordinate.latitude.isFinite,
@@ -392,7 +424,21 @@ struct LivePlanningMapRoot: View {
            !SaveLocationFreshness.shouldRefresh(cached: cached) {
             return cached.coordinate
         }
-        return searchRegion.center
+        return nil
+    }
+
+    private var mapFieldReferenceCoordinate: CLLocationCoordinate2D {
+        freshUserCoordinate ?? searchRegion.center
+    }
+
+    private var canBrowseFriends: Bool {
+        !outing.hasSelectedOrPendingListIntent && guideListToOpen == nil && !teamPresented
+    }
+
+    private var friendsMapActive: Bool {
+        friendFeed.overlayEnabled && friendFeed.available && canBrowseFriends
+            && (exploreState.sourceFilter == .saved || exploreState.sourceFilter == .all)
+            && destination == .map && isMounted && scenePhase == .active && sessionIsCurrent
     }
 
     private var hasActiveCollaborativeList: Bool {
@@ -413,12 +459,12 @@ struct LivePlanningMapRoot: View {
         let scoped = LiveMapPinScope.resolve(
             saved: saved,
             discovery: mergedDiscoveryPins,
-            friendEntries: [],
+            friendEntries: friendsMapActive ? friendFeed.filtered : [],
             groupPlaces: activeList ? groupPlaces : [],
             savedPlaces: mapVM.places,
             searchPin: liveSearchPin,
             savedOnly: exploreState.savedOnly,
-            showsFriends: activeList,
+            showsFriends: activeList || friendsMapActive,
             hasActiveCollaborativeList: activeList,
             broadenActiveList: activeList ? exploreState.broadenActiveList : false,
             city: cityFilter,
@@ -540,7 +586,7 @@ struct LivePlanningMapRoot: View {
             }
             .sheet(item: $selected, onDismiss: finishPlaceDismissal) { pin in
                 placeCard(pin)
-                    .presentationDetents([.fraction(0.58), .large])
+                    .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.fraction(0.58), .large])
                     .presentationDragIndicator(.visible)
                     .modifier(LivePlaceSheetMaterial())
             }
@@ -554,6 +600,19 @@ struct LivePlanningMapRoot: View {
                    LiveMapPlace.activeSearchPin(current, reviewCandidates: updated) == nil {
                     searchPin = nil
                 }
+            }
+            .sheet(item: $friendSheet, onDismiss: finishFriendBrowser) { route in
+                Group {
+                    if route == .list {
+                        LiveFriendBrowser(feed: friendFeed, mapVM: mapVM, reminders: friendReminders) { pin in
+                            pendingFriendPin = pin
+                            friendSheet = nil
+                        }
+                    } else { friendSettings(route) }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .modifier(LivePlaceSheetMaterial())
             }
             .sheet(isPresented: $teamPresented, onDismiss: {
                 reconcilePlan()
@@ -642,6 +701,10 @@ struct LivePlanningMapRoot: View {
                     onPlanMicroRoute: {
                         pendingUnifiedMapAction = .microRoute
                         isUnifiedAISheetPresented = false
+                    },
+                    tripStore: tripStore,
+                    canSave: { ids in
+                        sessionIsCurrent && Set(ids).isSubset(of: Set(mapVM.places.map(\.id)))
                     }
                 )
                 .preferredColorScheme(.light)
@@ -709,7 +772,7 @@ struct LivePlanningMapRoot: View {
             ZStack {
                 EditsPalette.canvas.ignoresSafeArea()
 
-                // Tab 1: Saved (clean empty top-left, photo grid starts directly below top Safe Area)
+                // Tab 1: Saved keeps its gallery mounted across tab changes.
                 savedPage
                     .id([ownerSubject, String(sessionGeneration)])
                     .padding(.top, 8)
@@ -810,7 +873,7 @@ struct LivePlanningMapRoot: View {
                 }
 
                 // Ampersand-style Top-Right Black Corner Cutout flush to (top: 0, right: 0)
-                if destination != .passport {
+                if destination != .passport && savedAddDock == nil {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
                             Spacer(minLength: 0)
@@ -857,6 +920,7 @@ struct LivePlanningMapRoot: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if destination != .passport {
                 dock.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .disabled(savedAddLocked)
                     .simultaneousGesture(pageSwipe)
                     .padding(.horizontal, 16).padding(.vertical, 6)
             }
@@ -877,7 +941,30 @@ struct LivePlanningMapRoot: View {
 
     private var rootNavigationLifecycleView: some View {
         rootCanvasView
+            .onChange(of: savedAddDock != nil) { _, adding in
+                withAnimation(moseyGlassAnimation) {
+                    if adding {
+                        bottomDockMode = .secondary
+                    } else if bottomDockMode == .secondary {
+                        bottomDockMode.dismiss()
+                    }
+                }
+            }
+            .background {
+                if let manager = friendReminders {
+                    LiveFriendReminderHost(manager: manager, owner: ownerSubject, feed: friendFeed,
+                        ready: isMounted && sessionIsCurrent && !hasActiveSiblingSheet && !showProPaywall,
+                        alreadySaved: isOwnedFriendVenue, saving: savingPinID != nil, error: saveError,
+                        save: { saveFriendPost($0, source: $1) }, directions: { openWalkingDirections(to: $0) },
+                        presented: $showingFriendAlert)
+                }
+            }
+            .onChange(of: showingFriendAlert) { _, visible in
+                saveError = nil
+                if !visible { finishSiblingSheetDismissal() }
+            }
             .onChange(of: bottomDockMode) { _, mode in
+                if mode != .secondary && savedAddDock != nil { onDismissSavedAdd() }
                 handleBottomDockModeChange(mode)
             }
             .onAppear(perform: handleRootAppear)
@@ -943,6 +1030,10 @@ struct LivePlanningMapRoot: View {
             .onChange(of: discovery.page?.indexRevision) { _, _ in
                 handleDiscoveryPageIndexChange()
             }
+            .task(id: friendsMapActive) {
+                guard friendsMapActive else { friendFeed.clear(); return }
+                await friendFeed.refresh()
+            }
             .task(id: shouldRefreshOuting) {
                 await refreshOutingIfNeeded()
             }
@@ -955,6 +1046,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleBottomDockModeChange(_ mode: LiveDockExpandMode) {
+        if mode != .collapsed { friendPanel = nil }
         if mode == .primary {
             if LiveUnifiedSearchSheetRouter.shouldOpenDirectlyIntoChat(
                 existingTurnCount: unifiedChatTurns.count,
@@ -1006,7 +1098,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleDestinationChange(old: DemoDestination, next: DemoDestination) {
-        if next == .map { hasOpenedMap = true }
+        if next == .map { hasOpenedMap = true } else { friendPanel = nil; friendSheet = nil }
         if next == .passport, old != .passport { previousRootDestination = old }
         if next != .saved { savedSearchVisible = false }
         if next != .mosey && next != .trips {
@@ -1023,7 +1115,10 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleShowsFriendsChange(_ enabled: Bool) {
-        guard !enabled else { return }
+        if enabled {
+            mapQuickScope = .all
+            return
+        }
         lifecycleRevision &+= 1
         guideAccess.invalidate()
         planOperation?.cancel()
@@ -1082,6 +1177,7 @@ struct LivePlanningMapRoot: View {
         savedCategory = nil
         statusFilter = nil
         activeMapFieldFilters = []
+        mapQuickScope = .all
     }
 
     private func resetSessionScopedFilters() {
@@ -1121,6 +1217,10 @@ struct LivePlanningMapRoot: View {
         pendingTripsLaunchPlace = nil
         pendingTripsLaunchCaptureURL = nil
         exploreState.reset()
+        friendPanel = nil
+        friendSheet = nil
+        pendingFriendPin = nil
+        friendFeed.clear(resetFilters: true)
         reviewInboxPresented = false
         pendingReviewCandidateID = nil
         pendingOpenCaptureFromInbox = false
@@ -1239,7 +1339,14 @@ struct LivePlanningMapRoot: View {
                 Spacer(minLength: 0)
                 if destination == .map {
                     let hasFloatingBottomCard = openNearbyPicker != nil || microRouteDraft != nil || microRouteEmptyPromptVisible
-                    if hasFloatingBottomCard {
+                    if let friendPanel, canBrowseFriends, friendFeed.available,
+                       friendPanel == .filters || friendsMapActive {
+                        friendMapCard(friendPanel)
+                            .id(friendPanel.pinID)
+                            .frame(maxHeight: height * 0.58, alignment: .bottom)
+                            .padding(.bottom, 6)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if hasFloatingBottomCard {
                         VStack(spacing: 10) {
                             HStack {
                                 Spacer()
@@ -1258,7 +1365,10 @@ struct LivePlanningMapRoot: View {
                         }
                         .padding(.bottom, 6)
                     } else {
-                        HStack {
+                        HStack(alignment: .bottom) {
+                            if canPickSavedPlace && !hasActiveCollaborativeList {
+                                pickButton(inMap: true)
+                            }
                             Spacer()
                             mapControls
                         }
@@ -1373,7 +1483,31 @@ struct LivePlanningMapRoot: View {
         .accessibilityIdentifier("live.map.activeFilters")
     }
 
-    private func activateOpenNearbyPicker() {
+    private var canPickSavedPlace: Bool {
+        mapVM.places.contains { $0.status == .wantToGo && $0.isMapKitMappable }
+    }
+
+    private func pickButton(inMap: Bool) -> some View {
+        Button {
+            SaveHaptics.tap()
+            activateOpenNearbyPicker(inMapArea: inMap)
+        } label: {
+            Label(inMap
+                  ? copy("Pick in this area", "在這區找", "在这区找", "このエリアで探す", "이 지역에서 찾기")
+                  : copy("Where to now?", "現在去哪？", "现在去哪？", "今どこ行く？", "지금 어디 갈까?"),
+                  systemImage: inMap ? "map" : "shuffle")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .foregroundStyle(Color.white)
+                .background(EditsPalette.ink, in: Capsule())
+        }
+        .savvyPressFeedback(prominent: true)
+        .accessibilityIdentifier(inMap ? "live.map.pickArea" : "live.saved.pick")
+    }
+
+    private func activateOpenNearbyPicker(inMapArea: Bool = false) {
         guard sessionIsCurrent else { return }
         dismissMicroRoute()
         if bottomDockMode != .collapsed {
@@ -1384,12 +1518,16 @@ struct LivePlanningMapRoot: View {
         if destination != .map {
             navigate(to: .map)
         }
+        // Capture the reference before focusing the map on the chosen pin.
+        let location = inMapArea ? nil : freshUserCoordinate
+        pickedFromMapCenter = location == nil
         let state = LiveOpenNearbyPickerState.build(
             from: mapVM.places,
-            referenceCoordinate: mapFieldReferenceCoordinate,
+            referenceCoordinate: location ?? searchRegion.center,
             now: Date(),
             calendar: .current,
-            language: language.language
+            language: language.language,
+            allowUnknownHoursFallback: true
         )
         if !state.isEmpty {
             clearFilters()
@@ -1420,7 +1558,7 @@ struct LivePlanningMapRoot: View {
             focusCamera(on: picked.pin.coordinate)
         } else {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                openNearbyPicker = LiveOpenNearbyPickerState(candidates: [])
+                openNearbyPicker = .empty
             }
         }
     }
@@ -1571,6 +1709,12 @@ struct LivePlanningMapRoot: View {
         }
     }
 
+    private func openWalkingDirections(to pin: LiveMapPlace) {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: pin.coordinate))
+        item.name = pin.place.name
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
+    }
+
     private func openNearbyFloatingCard(_ state: LiveOpenNearbyPickerState) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -1578,7 +1722,12 @@ struct LivePlanningMapRoot: View {
                     Image(systemName: "clock.fill")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
-                    Text(copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
+                    Text(state.hoursUnconfirmed
+                         ? copy("Hours unconfirmed", "營業時間待確認", "营业时间待确认", "営業時間未確認", "영업시간 미확인")
+                         : state.isEmpty
+                            ? copy("Nearby saves", "附近收藏", "附近收藏", "近くの保存済み", "주변 저장 장소")
+                            : copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
+                        .accessibilityIdentifier("live.map.openNearby.hours")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
                         .lineLimit(1)
@@ -1613,18 +1762,28 @@ struct LivePlanningMapRoot: View {
             if let candidate = state.current {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: candidate.pin.place.name)
+                        .accessibilityIdentifier("live.map.openNearby.name")
                         .font(.headline.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
                         .lineLimit(1)
 
+                    let place = candidate.pin.place
+                    let note = LivePlaceNotePersistence.split(rawNote: place.note, sourceURL: place.sourceUrl)
+                        .personalNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !note.isEmpty {
+                        Label(note, systemImage: "note.text")
+                            .font(.subheadline)
+                            .foregroundStyle(EditsPalette.ink)
+                            .lineLimit(2)
+                            .accessibilityIdentifier("live.map.openNearby.note")
+                    }
+
                     HStack(spacing: 6) {
-                        Label(
-                            copy("Walk \(candidate.walkingMinutes) min", "步行約 \(candidate.walkingMinutes) 分", "步行约 \(candidate.walkingMinutes) 分", "徒歩約 \(candidate.walkingMinutes) 分", "도보 약 \(candidate.walkingMinutes)분"),
-                            systemImage: "figure.walk"
-                        )
-                        .monospacedDigit()
-                        Text("·")
-                        Text("\(Int(round(candidate.distanceMeters)))m")
+                        Label(pickedFromMapCenter
+                              ? copy("From map center", "距選區中心", "距选区中心", "選択エリアの中心から", "선택 영역 중심에서")
+                              : copy("From you", "距你", "距你", "現在地から", "현재 위치에서"),
+                              systemImage: pickedFromMapCenter ? "map" : "location")
+                        Text("≈ \(Int(round(candidate.distanceMeters))) m")
                             .monospacedDigit()
                         if let closing = candidate.closingLabel {
                             Text("·")
@@ -1642,7 +1801,7 @@ struct LivePlanningMapRoot: View {
                     .foregroundStyle(EditsPalette.muted)
                     .lineLimit(1)
 
-                    if !candidate.topDishes.isEmpty {
+                    if note.isEmpty && !candidate.topDishes.isEmpty {
                         ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(candidate.topDishes, id: \.self) { dish in
@@ -1658,7 +1817,7 @@ struct LivePlanningMapRoot: View {
                             }
                         }
                         .scrollIndicators(.hidden)
-                    } else if let highlight = candidate.highlight {
+                    } else if note.isEmpty, let highlight = candidate.highlight {
                         Text(verbatim: highlight)
                             .font(.caption)
                             .foregroundStyle(EditsPalette.muted)
@@ -1680,6 +1839,19 @@ struct LivePlanningMapRoot: View {
                     }
                     .savvyPressFeedback(prominent: true)
                     .accessibilityIdentifier("live.map.openNearby.openDetail")
+
+                    Button {
+                        openWalkingDirections(to: candidate.pin)
+                    } label: {
+                        Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                            .font(.title3)
+                            .frame(width: 44, height: 44)
+                            .foregroundStyle(EditsPalette.ink)
+                            .background(EditsPalette.card, in: Circle())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityLabel(copy("Directions", "導航", "导航", "経路", "길찾기"))
+                    .accessibilityIdentifier("live.map.openNearby.directions")
 
                     if state.canShuffle {
                         Button {
@@ -1705,23 +1877,23 @@ struct LivePlanningMapRoot: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(copy(
-                        "No saved unvisited spots with open hours nearby right now.",
-                        "附近暫時沒有標記「營業中」的想去口袋名單。",
-                        "附近暂时没有标记“营业中”的想去口袋名单。",
-                        "近くに営業中の未訪問保存スポットが見つかりませんでした。",
-                        "주변에 현재 영업 중인 미방문 저장 장소가 없어요."
+                        "No eligible Want to go spots within 1.5 km.",
+                        "1.5 公里內沒有合適的「想去」地點。",
+                        "1.5 公里内没有合适的“想去”地点。",
+                        "1.5 km 以内に条件に合う行きたい場所がありません。",
+                        "1.5 km 안에 조건에 맞는 가고 싶은 장소가 없어요."
                     ))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(EditsPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    Text(copy(
-                        "Save a spot with opening hours or pan the map to another area.",
-                        "收藏有營業時間的地點，或移動地圖查看其他區域。",
-                        "收藏有营业时间的地点，或移动地图查看其他区域。",
-                        "営業時間付きの場所を保存するか、地図を別エリアへ移動してください。",
-                        "영업시간이 있는 장소를 저장하거나 지도를 다른 구역으로 이동해 보세요."
-                    ))
+                    Text(canPickSavedPlace && !hasActiveCollaborativeList ? copy(
+                        "Closed places are excluded. Move the map and pick in another area.",
+                        "已排除休息中的店家。移動地圖後，點「在這區找」。",
+                        "已排除休息中的店家。移动地图后，点“在这区找”。",
+                        "営業時間外の場所は除外されます。地図を移動して別のエリアで探せます。",
+                        "영업이 끝난 곳은 제외했어요. 지도를 옮겨 다른 지역에서 찾아보세요."
+                    ) : copy("Try another saved place or add a place to visit.", "看看其他收藏，或新增想去的地點。", "看看其他收藏，或添加想去的地点。", "他の保存先を見るか、行きたい場所を追加してください。", "다른 저장 장소를 확인하거나 가고 싶은 장소를 추가하세요."))
                     .font(.caption)
                     .foregroundStyle(EditsPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2008,7 +2180,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var mapCanSelect: Bool {
-        LivePlanningModalStateGate.canSelectMapPin(
+        friendSheet == nil && !showingFriendAlert && LivePlanningModalStateGate.canSelectMapPin(
             isMounted: isMounted,
             scenePhaseActive: scenePhase == .active,
             isMapDestination: destination == .map,
@@ -2031,7 +2203,7 @@ struct LivePlanningMapRoot: View {
             unifiedAISheetPresented: isUnifiedAISheetPresented,
             assistantPresented: assistantPresented,
             hasTripsLaunchPlan: tripsLaunchPlan != nil
-        ) || starterBundlePresented
+        ) || starterBundlePresented || friendSheet != nil || showingFriendAlert
     }
 
     private func presentProPaywall(trigger: SavvyPaywallTrigger) {
@@ -2053,6 +2225,8 @@ struct LivePlanningMapRoot: View {
         case .dismissSiblingSheetsThenPresent:
             pendingProPaywallTrigger = trigger
             selected = nil
+            friendSheet = nil
+            showingFriendAlert = false
             searchPresented = false
             teamPresented = false
             reviewInboxPresented = false
@@ -2109,6 +2283,9 @@ struct LivePlanningMapRoot: View {
     }
 
     private func suspendPlanning() {
+        friendFeed.clear()
+        friendPanel = nil
+        pendingFriendPin = nil
         lifecycleRevision &+= 1
         guideAccess.invalidate()
         planOperation?.cancel(); plan.suspendForNavigation(); outing.suspendForNavigation()
@@ -2183,6 +2360,7 @@ struct LivePlanningMapRoot: View {
     @discardableResult
     private func selectMapPin(_ pin: LiveMapPlace, fromMapFeature: Bool = false) -> String? {
         guard sessionIsCurrent, mapCanSelect else { return nil }
+        friendPanel = nil
         if pin.id.hasPrefix("review:") {
             selected = nil
             if let reviewID = UUID(uuidString: String(pin.id.dropFirst("review:".count))),
@@ -2201,6 +2379,13 @@ struct LivePlanningMapRoot: View {
             resolvedPin: resolved,
             fromMapFeature: fromMapFeature
         )
+        if let postID = resolved.friendPostID ?? (resolved.id.hasPrefix("post:") ? resolved.id : nil) {
+            guard friendsMapActive, friendFeed.filtered.contains(where: { $0.pin.id == postID }) else { return nil }
+            friendFeed.refreshForSelection()
+            saveError = nil
+            friendPanel = .place(postID)
+            return resolved.id
+        }
         selected = resolved
         return resolved.id
     }
@@ -2253,7 +2438,8 @@ struct LivePlanningMapRoot: View {
     private var realMap: some View {
         LiveInteractiveMapSurface(
             position: $camera, pins: pins, routes: activeMapRoutes, isInteractive: mapCanSelect,
-            activePinID: selected?.id ?? openNearbyPicker?.current?.pin.id, friends: [],
+            activePinID: selected?.id ?? friendPanel?.pinID ?? openNearbyPicker?.current?.pin.id,
+            friends: friendsMapActive ? friendFeed.filtered : [],
             publicVenues: exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) ? (discovery.page?.venues ?? []) : [],
             consensusStore: usesCanonicalConsensusDiscovery ? consensusStore : nil,
             consensusRevision: usesCanonicalConsensusDiscovery ? consensusStore.revision : 0,
@@ -2261,6 +2447,9 @@ struct LivePlanningMapRoot: View {
             trendingSpotlights: unsavedTrendingSpotlights,
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
+            quickScope: $mapQuickScope,
+            friendVisits: friendFeed.filter == .visited,
+            onTapBackground: friendPanel == nil ? nil : { friendPanel = nil },
             onSelect: { _ = selectMapPin($0, fromMapFeature: false) },
             onSelectMapFeature: { selectMapPin($0, fromMapFeature: true) },
             onCameraSettled: { _, region in
@@ -2667,6 +2856,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func openTripListOnMap(_ listID: UUID) {
+        friendPanel = nil
         activeMapFieldFilters = []
         dismissOpenNearbyPicker()
         dismissMicroRoute()
@@ -2780,6 +2970,52 @@ struct LivePlanningMapRoot: View {
         .background(EditsPalette.canvas.ignoresSafeArea())
     }
 
+    private func friendSettings(_ route: LiveFriendSheet) -> some View {
+        NavigationStack {
+            Group {
+                if route == .connections {
+                    LiveFriendConnections(mapVM: mapVM, feed: friendFeed, reminders: friendReminders)
+                } else if let manager = friendReminders {
+                    LiveFriendReminderSettings(manager: manager, owner: ownerSubject)
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button(copy("Done", "完成", "完成", "完了", "완료")) { friendSheet = nil }
+                    .accessibilityIdentifier("friends.settings.close")
+            }
+        }
+    }
+
+    private var friendFilterAction: (() -> Void)? {
+        guard canBrowseFriends, friendFeed.available else { return nil }
+        return {
+            guard canBrowseFriends, friendFeed.available, sessionIsCurrent else { return }
+            bottomDockMode.dismiss()
+            friendPanel = .filters
+        }
+    }
+
+    private func friendMapCard(_ panel: LiveFriendPanel) -> some View {
+        LiveFriendMapCard(panel: panel, feed: friendFeed, reminders: friendReminders, alreadySaved: isOwnedFriendVenue,
+            isSaving: savingPinID != nil, saveError: saveError, open: { friendSheet = $0 }, close: { friendPanel = nil },
+            onSave: { pin in
+                if let key = SaveFriendReminderPoint.key(pin.place),
+                   let mine = mapVM.places.first(where: { SaveFriendReminderPoint.key($0) == key }) {
+                    friendPanel = nil
+                    selected = LiveMapPlace.savedDetail(mine)
+                } else { saveFriendPost(pin, source: friendFeed) }
+            }, onDirections: { openWalkingDirections(to: $0) })
+    }
+
+    private func finishFriendBrowser() {
+        defer { pendingFriendPin = nil }
+        guard !flushPendingProPaywallIfReady(), friendsMapActive,
+              let pin = pendingFriendPin, friendFeed.filtered.contains(where: { $0.pin.id == pin.id }) else { return }
+        focusCamera(on: pin.coordinate)
+        _ = selectMapPin(pin)
+    }
+
     private var mapControls: some View {
         LiveMapLocationControl(position: $camera, ownerSubject: ownerSubject,
                                sessionGeneration: sessionGeneration)
@@ -2833,8 +3069,38 @@ struct LivePlanningMapRoot: View {
             onClearCity: { cityFilter = .all },
             onClearFilters: clearFilters,
             onImportStarterPack: importStarterPack,
-            isImportingStarterPack: isImportingStarterPack
+            isImportingStarterPack: isImportingStarterPack,
+            onRefresh: {
+                guard sessionIsCurrent, scenePhase == .active, destination == .saved,
+                      saveOperation == nil, !isImportingStarterPack else { return }
+                await mapVM.refreshSavedPlaces()
+            }
         )
+        .safeAreaInset(edge: .top, spacing: 8) {
+            if !savedSearchVisible {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    if canPickSavedPlace { pickButton(inMap: false) }
+                    Button {
+                        SaveHaptics.tap()
+                        onSavedAdd()
+                    } label: {
+                        Label(copy("Add", "新增", "添加", "追加", "추가"), systemImage: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .foregroundStyle(EditsPalette.ink)
+                            .background(EditsPalette.searchField, in: Capsule())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityIdentifier("live.saved.capture")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+            }
+        }
     }
 
     private func importStarterPack() {
@@ -3173,7 +3439,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var activeMapFilterCount: Int {
-        (exploreState.savedOnly ? 1 : 0)
+        (exploreState.savedOnly ? 1 : 0) + (friendsMapActive ? 1 : 0)
             + (statusFilter != nil ? 1 : 0)
             + (savedCategory != nil ? 1 : 0)
             + (showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled ? 1 : 0)
@@ -3636,6 +3902,7 @@ struct LivePlanningMapRoot: View {
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    guard !savedAddLocked else { return }
                     dismissUnifiedSearchAndKeyboard()
                 }
                 .transition(.opacity)
@@ -3778,6 +4045,14 @@ struct LivePlanningMapRoot: View {
                             }
                         )
                     }
+                } else if destination == .saved, let savedAddDock {
+                    LiveUpwardGlassSheet(identifier: "live.saved.glass.add") {
+                        savedAddDock
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    }
+                    .padding(.top, 8)
+                    .onPreferenceChange(SavedAddDismissLock.self) { savedAddLocked = $0 }
+                    .onDisappear { savedAddLocked = false }
                 } else if destination == .saved {
                     LiveSavedV2ToolsUpwardSheet(
                         selectedCity: cityFilter,
@@ -3788,34 +4063,13 @@ struct LivePlanningMapRoot: View {
                         onSelectStatus: { statusFilter = $0 },
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: { clearFilters() },
-                        onPasteLinkFromClipboard: handleSavedPasteLinkTap,
-                        onCapturePastedLink: { value in
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            if let onCaptureLink {
-                                onCaptureLink(value)
-                            } else {
-                                onCapture()
-                            }
-                        },
-                        onCapturePhotoOrManual: {
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            onCapture()
-                        },
-                        onCapturePhoto: {
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            if let onCapturePhoto {
-                                onCapturePhoto()
-                            } else {
-                                onCapture()
-                            }
-                        },
                         onOpenReviewInbox: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             reviewInboxPresented = true
                         },
-                        onImportStarterPack: {
+                        page: $savedToolsPage,
+                        onFinishDisplaySelection: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            importStarterPack()
                         }
                     )
                 } else if destination == .map {
@@ -3856,12 +4110,8 @@ struct LivePlanningMapRoot: View {
                                 activeMapFieldFilters.insert(filter)
                             }
                         },
-                        onPickOpenNearby: {
-                            activateOpenNearbyPicker()
-                        },
-                        onPlanMicroRoute: {
-                            activateMicroRoute()
-                        }
+                        friendLayerEnabled: friendsMapActive,
+                        onOpenFriends: friendFilterAction
                     )
                 } else {
                     LiveJourneyMenuListSheet(
@@ -3900,14 +4150,17 @@ struct LivePlanningMapRoot: View {
                             } else {
                                 teamPresented = true
                             }
-                        }
+                        },
+                        onImportStarterPack: { importStarterPack() },
+                        showsPassport: journeySubmode == .mosey && moseySegment == .badges,
+                        hasSavedPlaces: !mapVM.places.isEmpty
                     )
                 }
             }
             .id("\(destination.key)-\(bottomDockMode.rawValue)")
             .padding(.top, showsLargeChat ? 12 : 0)
             .padding(.horizontal, showsLargeChat ? 12 : 14)
-            .padding(.bottom, bottomDockMode == .primary ? 10 : 10)
+            .padding(.bottom, 10)
             .frame(maxWidth: .infinity, maxHeight: showsLargeChat ? .infinity : nil, alignment: .bottom)
             .transition(LiveUpwardGlassSheet<EmptyView>.upwardTransition(reduceMotion: reduceMotion))
         }
@@ -3940,11 +4193,21 @@ struct LivePlanningMapRoot: View {
     private var activeDockConfiguration: DockConfiguration {
         switch destination {
         case .saved:
+            if savedAddDock != nil {
+                let title = copy("Add to Saved", "新增收藏", "新增收藏", "保存先に追加", "저장 목록에 추가")
+                return DockConfiguration(
+                    collapsedTabIcon: "bookmark.fill", secondaryIcon: "plus",
+                    secondaryLabel: title, secondaryExpandedTitle: title, secondaryHasIndicator: false,
+                    secondaryID: "live.library.add", secondaryExpandedID: "live.saved.dock.add.expanded",
+                    dockID: "live.saved.dock"
+                )
+            }
+            let organize = copy("Organize saves", "整理收藏", "整理收藏", "保存を整理", "저장 정리")
             return DockConfiguration(
                 collapsedTabIcon: "bookmark.fill",
                 secondaryIcon: "slider.horizontal.3",
-                secondaryLabel: copy("Saved tools & capture", "收藏工具與新增", "收藏工具与添加", "保存ツールと追加", "저장 도구 및 추가"),
-                secondaryExpandedTitle: copy("Saved tools", "收藏工具", "收藏工具", "保存ツール", "저장 도구"),
+                secondaryLabel: organize,
+                secondaryExpandedTitle: organize,
                 secondaryHasIndicator: activeSavedFilterCount > 0 || pendingReviewCount > 0,
                 secondaryID: "live.library.add",
                 secondaryExpandedID: "live.saved.dock.tools.expanded",
@@ -3954,10 +4217,10 @@ struct LivePlanningMapRoot: View {
             return DockConfiguration(
                 collapsedTabIcon: "map.fill",
                 secondaryIcon: "slider.horizontal.3",
-                secondaryLabel: copy("Map tools & filters", "地圖工具與篩選", "地图工具与筛选", "地図ツールと絞り込み", "지도 도구 및 필터"),
+                secondaryLabel: copy("Map filters", "地圖篩選", "地图筛选", "地図フィルター", "지도 필터"),
                 secondaryExpandedTitle: activeMapFilterCount > 0
                     ? copy("Map filter · \(activeMapFilterCount)", "地圖篩選 · \(activeMapFilterCount)", "地图筛选 · \(activeMapFilterCount)", "地図フィルター · \(activeMapFilterCount)", "지도 필터 · \(activeMapFilterCount)")
-                    : copy("Map tools", "地圖工具", "地图工具", "地図ツール", "지도 도구"),
+                    : copy("Map filters", "地圖篩選", "地图筛选", "地図フィルター", "지도 필터"),
                 secondaryHasIndicator: activeMapFilterCount > 0,
                 secondaryID: "live.map.dock.filter",
                 secondaryExpandedID: "live.map.dock.filter.expanded",
@@ -3978,17 +4241,8 @@ struct LivePlanningMapRoot: View {
     }
 
     private var dockAvatarMood: SavvyCompanionMood {
-        if unifiedAIState.isThinking { return .thinking }
-        if unifiedAIState.isFailed { return .confused }
-        if dockRecentlySavedCelebration { return .happy }
-        if isUnifiedAISheetPresented || bottomDockMode == .primary {
-            if unifiedAIState.isAnswered { return .happy }
-            if !unifiedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .searching
-            }
-            return .listening
-        }
-        return .idle
+        // The sheet owns the conversation. Its state must not animate the dock underneath.
+        dockRecentlySavedCelebration && !isUnifiedAISheetPresented ? .happy : .idle
     }
 
     private var dock: some View {
@@ -4032,6 +4286,7 @@ struct LivePlanningMapRoot: View {
                 isUnifiedAISheetPresented = true
             },
             onBeforeToggle: {
+                savedToolsPage = .overview
                 moseyQuickCheckInError = nil
                 if settingsEarExpanded {
                     withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : LiveTopRightSettingsEar.earSpring) {
@@ -4092,7 +4347,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func refreshOutingIfNeeded() async {
-        guard shouldRefreshOuting, !Task.isCancelled, sessionIsCurrent else { return }
+        guard shouldRefreshOuting, outing.isConfigured, !Task.isCancelled, sessionIsCurrent else { return }
         outing.resumeAfterNavigation()
         let previousSnapshot = outing.snapshotRevision
         if let listID = guideListToOpen {
@@ -4163,9 +4418,7 @@ struct LivePlanningMapRoot: View {
             saveError: saveError,
             onSave: { save(pin) },
             onDirections: {
-                let item = MKMapItem(placemark: MKPlacemark(coordinate: pin.coordinate))
-                item.name = pin.place.name
-                item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
+                openWalkingDirections(to: pin)
             },
             onClose: { selected = nil },
             discoveryExpiresAt: discovery.page?.expiresAt,
@@ -4249,6 +4502,7 @@ struct LivePlanningMapRoot: View {
             ownerSubject: ownerSubject,
             sessionGeneration: sessionGeneration,
             publicVenue: matchedPublicVenue,
+            friendFeed: pin.origin == .saved && owned != nil ? friendFeed : nil,
             onSave: onSaveAction,
             onShowOnMap: onShowOnMapAction,
             onDirections: onDirectionsAction,
@@ -4492,6 +4746,43 @@ struct LivePlanningMapRoot: View {
         }
     }
 
+    private func isOwnedFriendVenue(_ pin: LiveMapPlace) -> Bool {
+        guard let key = SaveFriendReminderPoint.key(pin.place) else { return false }
+        return mapVM.places.contains { SaveFriendReminderPoint.key($0) == key }
+    }
+
+    private func saveFriendPost(_ pin: LiveMapPlace, source: LiveFriendMapFeed) {
+        guard sessionIsCurrent, scenePhase == .active, friendsMapActive || showingFriendAlert, savingPinID == nil,
+              let friend = source.filtered.first(where: { $0.pin.id == pin.id }) else { return }
+        savingPinID = pin.id
+        saveError = nil
+        saveOperation = Task {
+            defer { savingPinID = nil; saveOperation = nil }
+            do {
+                let place = try await source.savePost(id: friend.postID, into: mapVM)
+                if friendPanel?.pinID == pin.id {
+                    friendPanel = nil
+                    selected = LiveMapPlace.savedDetail(place)
+                } else if selected?.id == pin.id {
+                    selected = LiveMapPlace.savedDetail(place)
+                }
+                await mapVM.loadPlaces(force: true)
+            } catch {
+                guard !(error is CancellationError), sessionIsCurrent, !Task.isCancelled else { return }
+                if error is SavePlaceLimitError,
+                   (try? mapVM.parkPlaceInUnplacedInbox(friend.unplacedVenue(ownerSubject: ownerSubject))) != nil {
+                    if friendPanel?.pinID == pin.id { friendPanel = nil }
+                } else if case SupabaseError.apiError(404, _) = error {
+                    if friendPanel?.pinID == pin.id { friendPanel = nil }
+                    if showingFriendAlert { source.clear() }
+                    else if friendsMapActive { await source.refresh() }
+                } else if showingFriendAlert || friendPanel?.pinID == pin.id {
+                    saveError = copy("Couldn’t save. Try again.", "無法收藏，請重試。", "无法收藏，请重试。", "保存できませんでした。再試行してください。", "저장하지 못했어요. 다시 시도해 주세요.")
+                }
+            }
+        }
+    }
+
     private func save(_ pin: LiveMapPlace) {
         guard sessionIsCurrent, savingPinID == nil,
               let candidate = pin.confirmationCandidate else { return }
@@ -4546,6 +4837,21 @@ struct LivePlanningMapRoot: View {
 
     private var teamSheet: some View {
         NavigationStack {
+            teamForm
+                .scrollContentBackground(.hidden)
+                .background(EditsPalette.canvas)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .navigationTitle(copy("Plan together", "一起出遊", "一起出游", "一緒に計画", "함께 계획하기")).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(copy("Done", "完成", "完成", "完了", "완료")) { teamPresented = false } } }
+        }
+        .preferredColorScheme(.light)
+        .tint(EditsPalette.ink)
+        .foregroundStyle(EditsPalette.ink)
+    }
+
+    @ViewBuilder
+    private var teamForm: some View {
+        if outing.isConfigured && !outing.sharedReadNeedsConnection {
             Form {
                 Section(copy("Shared lists", "共同清單", "共享清单", "共有リスト", "공유 리스트")) {
                     ForEach(outing.lists) { list in
@@ -4657,6 +4963,7 @@ struct LivePlanningMapRoot: View {
                         Button {
                             SaveHaptics.tap()
                             collaborativeCloneFeedback = nil
+                            exploreState.select(.saved)
                             performOutingAction { await outing.selectList(nil) }
                         } label: {
                             Text(copy("Return to personal map", "返回個人地圖", "返回个人地图", "個人マップに戻る", "개인 지도로 돌아가기"))
@@ -4698,15 +5005,27 @@ struct LivePlanningMapRoot: View {
                 }.listRowBackground(EditsPalette.card)
                 Text(copy("Tap the heart to vote on shared spots. Places saved by 2+ people highlight automatically.", "點擊愛心可幫地點投票；雙方都存的地點會自動標示重疊徽章。", "点击爱心可为地点投票；双方都存的地点会自动标出重叠徽章。", "ハートをタップして投票できます。2人以上が保存した場所は自動でハイライトされます。", "하트를 눌러 장소에 투표할 수 있어요. 2명 이상 저장한 장소는 자동으로 강조돼요."))
                     .font(.caption).foregroundStyle(EditsPalette.muted)
-            }.scrollContentBackground(.hidden)
-                .background(EditsPalette.canvas)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .navigationTitle(copy("Plan together", "一起出遊", "一起出游", "一緒に計画", "함께 계획하기")).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(copy("Done", "完成", "完成", "完了", "완료")) { teamPresented = false } } }
+            }
+        } else {
+            Form {
+                Section {
+                    Label(copy("Shared lists unavailable", "目前無法使用共同清單", "当前无法使用共享清单", "共有リストは利用できません", "공유 리스트를 사용할 수 없어요"), systemImage: "person.2")
+                        .font(.headline)
+                    Text(copy("Your personal saves are still available.", "你仍可查看自己的收藏。", "你仍可查看自己的收藏。", "自分の保存済みの場所は引き続き閲覧できます。", "내가 저장한 장소는 계속 볼 수 있어요."))
+                    if outing.sharedReadNeedsConnection && outing.isConfigured {
+                        Button(copy("Check connection and retry", "檢查連線後重試", "检查连接后重试", "接続を確認して再試行", "연결 확인 후 재시도")) {
+                            performOutingAction { await outing.refresh() }
+                        }
+                        .accessibilityIdentifier("live.team.retryRead")
+                    }
+                    Button(copy("View my saves", "查看我的收藏", "查看我的收藏", "保存済みを見る", "내 저장 장소 보기")) {
+                        teamPresented = false
+                        navigate(to: .saved)
+                    }
+                    .accessibilityIdentifier("live.team.viewSaved")
+                }.listRowBackground(EditsPalette.card)
+            }
         }
-        .preferredColorScheme(.light)
-        .tint(EditsPalette.ink)
-        .foregroundStyle(EditsPalette.ink)
     }
 
     private func collaborativeOverlapBadge(count: Int) -> some View {
@@ -5851,9 +6170,12 @@ struct LiveUnifiedSearchAIConversationSheet: View {
     var isFullScreenSheet: Bool = false
     var savedHistoryCount: Int = 0
     var onOpenHistory: (() -> Void)? = nil
+    var avatarSpace: Namespace.ID?
+    var onReviewRoute: (([Place]) -> Void)?
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var copiedTaxiTurnID: UUID? = nil
 
     private func copy(
@@ -5893,12 +6215,37 @@ struct LiveUnifiedSearchAIConversationSheet: View {
 
     private var headerAvatarMood: SavvyCompanionMood {
         if aiState.isThinking { return .thinking }
+        if let draft = composerQuery?.wrappedValue, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .searching
+        }
         if aiState.isFailed { return .confused }
         if let last = turns.last {
             if last.isDailyAILimitReached || last.isError { return .confused }
             if last.role == .assistant { return .happy }
         }
         return .listening
+    }
+
+    // Keep the avatar anchored when the keyboard adds a fifth action on iPhone.
+    private func headerControl(_ symbol: String, title: String? = nil) -> some View {
+        let visibleTitle = horizontalSizeClass == .regular ? title : nil
+        return HStack(spacing: 3) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+            if let visibleTitle {
+                Text(visibleTitle)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(EditsPalette.ink)
+        .padding(.horizontal, visibleTitle == nil ? 0 : 10)
+        .frame(minWidth: 30, minHeight: 30)
+        .background(EditsPalette.card, in: Capsule())
+        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        .fixedSize()
     }
 
     var body: some View {
@@ -5916,25 +6263,34 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         .accessibilityHidden(true)
                 }
 
-                HStack(spacing: 10) {
-                    SavvyMiniCompanionEyes(
-                        size: 40,
+                HStack(spacing: 6) {
+                    SavvyAIAvatar(
+                        size: SavvyAIAvatar.headerSize,
                         mood: headerAvatarMood,
                         interactive: true
                     )
+                    .modifier(SavvyAIAnchor(space: avatarSpace))
                     .accessibilityLabel(copy("Savvy trip planner companion", "Savvy 行程規劃夥伴", "Savvy 行程规划伙伴", "Savvy 旅行プランナー", "Savvy 여행 플래너"))
                     .accessibilityIdentifier("live.searchAI.headerAvatar")
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Savvy AI")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(EditsPalette.ink)
-                        Text(headerSubtitle)
-                            .font(.caption2.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(EditsPalette.muted)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        ViewThatFits(in: .horizontal) {
+                            Text(headerSubtitle)
+                            Text(activeCity == .all
+                                ? copy("Trip planner", "行程規劃", "行程规划", "旅行プランナー", "여행 플래너")
+                                : activeCity.displayName(language: language.language))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(EditsPalette.muted)
+                        .lineLimit(1)
+                        .accessibilityLabel(headerSubtitle)
                     }
-                    Spacer(minLength: 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 2) {
                         if isKeyboardFocused, let onDismissKeyboard {
@@ -5942,14 +6298,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onDismissKeyboard()
                             } label: {
-                                Image(systemName: "keyboard.chevron.compact.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("keyboard.chevron.compact.down")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Hide keyboard", "收起鍵盤", "收起键盘", "キーボードを閉じる", "키보드 숨기기"))
@@ -5961,14 +6310,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onOpenHistory()
                             } label: {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("clock.arrow.circlepath")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Chat history (\(savedHistoryCount))", "歷史對話紀錄（\(savedHistoryCount)）", "历史对话记录（\(savedHistoryCount)）", "チャット履歴（\(savedHistoryCount)）", "채팅 기록 (\(savedHistoryCount))"))
@@ -5980,22 +6322,8 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onSwitchToSearch()
                             } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "magnifyingglass")
-                                        .font(.caption2.weight(.bold))
-                                    Text(copy("Search", "搜尋", "搜索", "検索", "검색"))
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(EditsPalette.card, in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                                headerControl("magnifyingglass", title: copy("Search", "搜尋", "搜索", "検索", "검색"))
                             }
-                            .fixedSize()
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Search saved places", "搜尋收藏", "搜索收藏", "保存した場所を検索", "저장한 장소 검색"))
                             .accessibilityIdentifier("live.searchAI.switchToSearch")
@@ -6006,23 +6334,10 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onNewChat()
                             } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "square.and.pencil")
-                                        .font(.caption2.weight(.bold))
-                                    Text(copy("New", "新對話", "新对话", "新規", "새 채팅"))
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(EditsPalette.card, in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                                headerControl("square.and.pencil", title: copy("New", "新對話", "新对话", "新規", "새 채팅"))
                             }
-                            .fixedSize()
                             .savvyPressFeedback()
+                            .accessibilityLabel(copy("New chat", "新對話", "新对话", "新規チャット", "새 채팅"))
                             .accessibilityIdentifier("live.searchAI.newChat")
                         }
 
@@ -6031,14 +6346,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onDismiss()
                             } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("xmark")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Close chat", "關閉對話", "关闭对话", "チャットを閉じる", "채팅 닫기"))
@@ -6046,7 +6354,8 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         }
                     }
                 }
-                .padding(.horizontal, isFullScreenSheet ? 16 : 14)
+                .padding(.leading, isFullScreenSheet ? 12 : 10)
+                .padding(.trailing, isFullScreenSheet ? 16 : 14)
                 .padding(.top, isFullScreenSheet ? 14 : 0)
                 .padding(.bottom, isFullScreenSheet ? 12 : 10)
             }
@@ -6062,8 +6371,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                     }
             )
 
-            Divider()
-                .overlay(EditsPalette.hairline)
+            if !isFullScreenSheet { Divider().overlay(EditsPalette.hairline) }
 
             // Full-height scrollable conversation history (zero competing gestures)
             ScrollViewReader { proxy in
@@ -6166,28 +6474,6 @@ struct LiveUnifiedSearchAIConversationSheet: View {
             if isFullScreenSheet {
                 sheetBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(EditsPalette.canvas)
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if let composerQuery {
-                            VStack(spacing: 0) {
-                                Rectangle()
-                                    .fill(EditsPalette.hairline)
-                                    .frame(height: 1)
-
-                                LiveUnifiedBottomSearchBar(
-                                    query: composerQuery,
-                                    aiState: aiState,
-                                    focusBinding: composerFocusBinding,
-                                    isEmbeddedInUnifiedSheet: true,
-                                    onClear: onComposerClear ?? {},
-                                    onAskSavvy: onComposerAskSavvy ?? { onSendFollowUp(composerQuery.wrappedValue) },
-                                    onStopAI: onStopAI,
-                                    onDismiss: onDismiss
-                                )
-                            }
-                            .background(EditsPalette.canvas)
-                        }
-                    }
             } else {
                 sheetBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -6222,11 +6508,12 @@ struct LiveUnifiedSearchAIConversationSheet: View {
             Spacer(minLength: 42)
             Text(turn.text)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(EditsPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 9)
-                .background(EditsPalette.ink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("live.searchAI.turn.user")
@@ -6236,7 +6523,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
         _ turn: LiveUnifiedSearchChatTurn,
         placesByID: [UUID: Place]
     ) -> some View {
-        let matchedPlaces = turn.matchedPlaceIDs.compactMap { placesByID[$0] }
+        let matchedPlaces = SavvyAIDayRoute.matches(turn, in: placesByID)
         let validGrounding: [(place: LiveAssistantGroundingPlace, url: URL)] = turn.groundingPlaces.compactMap { item in
             guard let url = LiveGroundedAssistantClient.validatedPublicHTTPSURL(item.uri) else { return nil }
             return (item, url)
@@ -6302,7 +6589,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         }
                     } else {
                         Text(LiveAssistantMarkdownRenderer.attributedText(from: turn.text))
-                            .font(.subheadline)
+                            .font(.body.weight(.medium))
                             .foregroundStyle(EditsPalette.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -6325,17 +6612,15 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         .accessibilityIdentifier("live.searchAI.retry")
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(EditsPalette.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(turn.isError ? Color.saveError.opacity(0.45) : EditsPalette.ink, lineWidth: turn.isError ? 1 : 1.25)
-                )
             }
 
-            // Tappable matched saved place pills
             if !matchedPlaces.isEmpty {
+                if isFullScreenSheet {
+                    SavvyAIPhotoFan(places: matchedPlaces, onOpen: onOpenPlace)
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
                         ForEach(matchedPlaces) { place in
@@ -6363,6 +6648,19 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                             .savvyPressFeedback(prominent: true)
                         }
                     }
+                }
+                if let onReviewRoute, (2...100).contains(matchedPlaces.count) {
+                    Button {
+                        onReviewRoute(matchedPlaces)
+                    } label: {
+                        Label(copy("Review day trip", "預覽一日行程", "预览一日行程", "日帰りプランを見る", "당일 코스 보기"),
+                              systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(EditsPalette.ink, in: Capsule())
+                    }
+                    .accessibilityIdentifier("live.searchAI.reviewRoute")
                 }
             }
 
@@ -6514,12 +6812,13 @@ struct LiveUnifiedSearchAIConversationSheet: View {
             ? copy("Planning around your saves…", "正在整理收藏與路線…", "正在整理收藏与路线…", "保存した場所をもとに計画中…", "저장한 장소로 일정 짜는 중…")
             : copy("Checking neighborhoods & hours…", "比對區域動線與營業時間…", "比对区域动线与营业时间…", "エリアと営業時間を確認中…", "지역 동선과 영업시간 확인 중…")
         return HStack(spacing: 10) {
-            SavvyMiniCompanionEyes(size: 34, mood: .thinking)
             HStack(spacing: 7) {
                 Text(bubbleText)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(EditsPalette.ink)
                     .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: phase)
                 UnifiedChatThinkingDots()
             }
             .padding(.horizontal, 12)
@@ -6614,7 +6913,30 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     var onPlanMicroRoute: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var tripStore: TripPackStore?
+    var canSave: ([UUID]) -> Bool = { _ in false }
+
+    @Environment(\.appLanguageSettings) private var language
+    @Namespace private var avatarSpace
+    @State private var mode: SavvyAIMode?
+    @State private var showTools = false
+    @State private var route: SavvyAIDayRoute?
+    @State private var showTrips = false
     @FocusState private var composerFocused: Bool
+
+    private var selectedMode: SavvyAIMode { mode ?? (prefersTripPrompts ? .planner : .explore) }
+    private var welcome: Bool { !showsConversation && !showTools && query.isEmpty && turns.isEmpty }
+
+    private func send(_ text: String) {
+        composerFocused = false
+        onSendFollowUp(text)
+    }
+
+    private func newChat() {
+        composerFocused = false
+        showTools = false
+        onNewChat()
+    }
 
     private var sheetTransitionAnimation: Animation? {
         reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86)
@@ -6625,7 +6947,7 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if isShowingHistory.wrappedValue {
                 LiveUnifiedChatHistoryView(
                     threads: savedThreads,
@@ -6639,11 +6961,7 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                         withAnimation(sheetTransitionAnimation) {
                             isShowingHistory.wrappedValue = false
                         }
-                        onNewChat()
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(120))
-                            composerFocused = true
-                        }
+                        newChat()
                     },
                     onSelectThread: { thread in
                         composerFocused = false
@@ -6672,13 +6990,10 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                     },
                     onStopAI: onStopAI,
                     onNewChat: {
-                        onNewChat()
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(120))
-                            composerFocused = true
-                        }
+                        newChat()
                     },
                     onSwitchToSearch: {
+                        showTools = true
                         withAnimation(sheetTransitionAnimation) {
                             isChatExpanded = false
                         }
@@ -6710,6 +7025,24 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                         withAnimation(sheetTransitionAnimation) {
                             isShowingHistory.wrappedValue = true
                         }
+                    },
+                    avatarSpace: reduceMotion ? nil : avatarSpace,
+                    onReviewRoute: tripStore == nil ? nil : { matches in
+                        composerFocused = false
+                        route = SavvyAIDayRoute(places: matches)
+                    }
+                )
+                .transition(.opacity)
+            } else if welcome {
+                SavvyAIWelcome(
+                    mode: Binding(get: { selectedMode }, set: { mode = $0 }),
+                    prompt: selectedMode.prompt(language.language, hasPlaces: !places.isEmpty),
+                    namespace: avatarSpace,
+                    onAsk: { send(selectedMode.prompt(language.language, hasPlaces: !places.isEmpty)) },
+                    onClose: onDismiss,
+                    onHistory: savedThreads.isEmpty ? nil : {
+                        composerFocused = false
+                        isShowingHistory.wrappedValue = true
                     }
                 )
                 .transition(.opacity)
@@ -6775,20 +7108,54 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                             handler()
                         }
-                    }
+                    },
+                    avatarSpace: reduceMotion ? nil : avatarSpace
                 )
                 .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(EditsPalette.canvas)
-        .task {
-            // Avoid premature synchronous keyboard-focus bounce during native .sheet presentation:
-            // only focus after the .large detent settles when opening fresh empty Search.
-            guard !isShowingHistory.wrappedValue, !showsConversation, turns.isEmpty else { return }
-            try? await Task.sleep(for: .milliseconds(320))
-            guard !Task.isCancelled, !isShowingHistory.wrappedValue, !showsConversation else { return }
-            composerFocused = true
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isShowingHistory.wrappedValue {
+                LiveUnifiedBottomSearchBar(
+                    query: $query,
+                    aiState: aiState,
+                    focusBinding: $composerFocused,
+                    isEmbeddedInUnifiedSheet: true,
+                    onClear: onClearQuery,
+                    onAskSavvy: { send(query) },
+                    onStopAI: onStopAI,
+                    onDismiss: onDismiss,
+                    onTools: showsConversation || !turns.isEmpty ? nil : {
+                        composerFocused = false
+                        showTools.toggle()
+                    },
+                    onTrips: tripStore == nil ? nil : {
+                        composerFocused = false
+                        showTrips = true
+                    },
+                    suggestedPrompt: welcome ? selectedMode.prompt(language.language, hasPlaces: !places.isEmpty) : nil
+                )
+                .background(.white, in: .rect(cornerRadius: 26))
+                .shadow(color: .black.opacity(0.09), radius: 12, y: 4)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+        }
+        .background(SavvyAISky(mode: selectedMode, compact: !welcome))
+        .animation(sheetTransitionAnimation, value: welcome)
+        .animation(sheetTransitionAnimation, value: showsConversation)
+        .sheet(item: $route) { selection in
+            if let tripStore {
+                SavvyAITripReview(route: selection, mode: selectedMode, store: tripStore, canSave: canSave)
+                    .environment(\.appLanguageSettings, language)
+            }
+        }
+        .sheet(isPresented: $showTrips) {
+            if let tripStore {
+                SavvyAITrips(store: tripStore)
+                    .environment(\.appLanguageSettings, language)
+            }
         }
     }
 }

@@ -113,7 +113,7 @@ extension SocialOCRCandidateHeuristics {
             cleanLine(String($0.prefix(320))).replacingOccurrences(of: listPrefix, with: "", options: .regularExpression)
         }.filter { !$0.isEmpty }
         var found: [SocialOCRCandidateResult] = []
-        func append(_ name: String, address: String = "", dining: Bool = false) {
+        func append(_ name: String, address: String = "", supporting: [String] = [], dining: Bool = false) {
             guard isVisualName(name) else { return }
             if let i = found.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame &&
                 ($0.address.isEmpty || address.isEmpty || $0.address == address) }) {
@@ -123,7 +123,7 @@ extension SocialOCRCandidateHeuristics {
             }
             guard found.count < 10 else { return }
             found.append(SocialOCRCandidateResult(name: name, confidence: address.isEmpty ? 0.48 : 0.65,
-                                                  supportingLines: [name], address: address, hasDiningEvidence: dining))
+                                                  supportingLines: [name] + supporting, address: address, hasDiningEvidence: dining))
         }
 
         var caption: [String] = []
@@ -146,6 +146,9 @@ extension SocialOCRCandidateHeuristics {
             // descriptor. A descriptor alone is never a restaurant name.
             let cover = name.matchesVisual(#"^[A-Z][a-z]+(?: [A-Z][a-z]+){1,4}$"#)
                 && lines.dropFirst(i + 1).prefix(2).contains(where: isVisualDescriptor)
+            let pairedDescriptor = name.matchesVisual(#"^[\p{Lu}][\p{Lu}\d &'.-]{2,30}$"#)
+                ? [i - 1, i + 1].filter { lines.indices.contains($0) }.map { lines[$0] }.first(where: isBrandDescriptor)
+                : nil
             // Both an explicit title and a title identified by its adjacent
             // street must use the same normalized address and deduplication.
             let next = lines.indices.contains(i + 1) ? lines[i + 1] : ""
@@ -153,7 +156,7 @@ extension SocialOCRCandidateHeuristics {
                                                       with: "", options: .regularExpression)
             let street = containsAddress(address) ? address : ""
             let pair = editable && supportsAdjacentTitle(name, street: street, next: next)
-            guard labeled || cover || hasVenueSuffix(name) || pair else { continue }
+            guard labeled || cover || pairedDescriptor != nil || hasVenueSuffix(name) || pair else { continue }
             // OCR often reads the dash in a title as 一, and the left
             // border as l. Require a separately visible brand to repair it.
             if let stem = found.firstIndex(where: { $0.address.isEmpty && $0.name.count >= 3 &&
@@ -168,7 +171,7 @@ extension SocialOCRCandidateHeuristics {
                     name = expanded
                 }
             }
-            append(name, address: street, dining: pair && street.isEmpty)
+            append(name, address: street, supporting: pairedDescriptor.map { [$0] } ?? [], dining: pair && street.isEmpty)
         }
 
         // Reuse Share's numbered list and prose extraction, but require a
@@ -212,29 +215,51 @@ extension SocialOCRCandidateHeuristics {
     }
 
     private static func hasVenueSuffix(_ name: String) -> Bool {
-        let venue = #"咖啡[館馆廳厅店]?|火[鍋锅]|餐[廳厅]|茶[樓楼]|冰室|豆[漿浆]大王|牛肉[麵面]|拉[麵面]|酒店|旅[館馆]|民宿|店"#
+        let venue = #"咖啡[館馆廳厅店]?|火[鍋锅]|餐[廳厅]|茶[樓楼]|冰室|豆[漿浆]大王|牛肉[麵面]|拉[麵面]|酒店|[飯饭]店|旅[館馆店宿]|民宿|客[棧栈]|度假村|店"#
         let landmark = #"夜市|老街|博物[館馆院]|美[術术][館馆]|公[園园]|[觀观]景台|[宮宫]|寺|廟|大[學学]|古[鎮镇]|廣場|广场"#
         return name.matchesVisual(#"[\p{Han}].*(?:"# + venue + "|" + landmark + #")(?:[（(][^()（）]+[）)])?$|^[台臺]北\s*101$"#)
             || name.matchesVisual(#"(?i)^[\p{L}\d][\p{L}\d '&.-]+ (?:coffee|café|cafe|bakery|bistro|restaurant|bar|hotel|museum|park)$"#)
-            || (looksLikeCJKVenueName(name) && name.matchesVisual(#"(?:酒店|旅宿|度假村|ホテル|ゲストハウス|호텔|여관|리조트)$"#))
+            || isCJKLodgingName(name)
+    }
+
+    private static func isCJKLodgingName(_ name: String) -> Bool {
+        guard looksLikeCJKVenueName(name) else { return false }
+        // Japanese, Korean, and CJK+English lodging names often place the stay
+        // keyword before or inside the brand (e.g. "부산 호텔 라온", "ホテル日航大阪").
+        // Han-only lodging names require a suffix match above so Chinese prose
+        // mentioning a hotel is not promoted as a venue name.
+        return name.matchesVisual(#"[\u3040-\u30FF\uAC00-\uD7AF]|(?i)\b(?:hotel|resort|inn|guest ?house|ryokan|motel)\b"#)
     }
 
     private static func isInterfaceText(_ line: String) -> Bool {
         line.matchesVisual(#"(?i)使用條款|使用条款|隱私政策|隐私政策|追蹤|关注|[個个]讚|評論|留言|instagram|安全验证|打开\s*app|^(?:查看|顯示所有|显示所有|新增留|[@#＃])|https?://"#)
             || line.matchesVisual(#"(?i)^(?:view (?:profile|all|more)|(?:see|watch|read|show|learn) more|open app|log in|sign up|follow|original audio)\b"#)
+            || line.matchesVisual(#"(?i)^(?:reels?|shorts?|stor(?:y|ies)|explore|profile|posts?|saved?|share|more|sponsored|advertisement|link in bio)$"#)
     }
 
     private static func isVisualDescriptor(_ value: String) -> Bool {
-        value.matchesVisual(#"(?i)^(?:(?:michelin|star|starred|best|specialty|coffee|fine|dining) )*(restaurant|cafe|coffee|bar|bakery|hotel|museum)$"#)
+        value.matchesVisual(#"(?i)^(?:(?:michelin|star|starred|best|specialty|coffee|fine|dining) )*(restaurant|cafe|café|coffee|bar|bakery|bistro|brunch|roastery|hotel|museum)$"#)
+    }
+
+    private static func isBrandDescriptor(_ value: String) -> Bool {
+        isVisualDescriptor(value) || (
+            !hasVenueSuffix(value) &&
+            looksLikeVenueDescriptor(value) &&
+            value.count <= 40 &&
+            !isInterfaceText(value) &&
+            !SocialPlaceEvidenceScorer.looksLikeMenuOrPriceLine(value) &&
+            !SocialPlaceEvidenceScorer.looksLikeContactLine(value) &&
+            !value.matchesVisual(#"[!?！？]"#)
+        )
     }
 
     private static func isVisualName(_ name: String) -> Bool {
         (2...48).contains(name.count) && name.filter(\.isLetter).count >= 2 &&
             !isVisualDescriptor(name) && !isInterfaceText(name) &&
-            !name.matchesVisual(#"(?i)[@#＃_!?！？。。，、$￥¥:：/／]|^address-only|^must (visit|try)|^(?:café|cafe) latte"#) &&
+            !name.matchesVisual(#"(?i)[@#＃_!?！？。。，、$￥¥:：/／]|^address-only|^must (visit|try)|^(?:café|cafe) latte|^(?:michelin guide|guide|best|new|hot|top \d+)$"#) &&
             !name.matchesVisual(#"^(?:台北|台灣|台湾|臺北|臺灣)?(?:牛肉[麵面]|拉[麵面]|麻辣火[鍋锅]|咖啡|老街)$"#) &&
-            !name.matchesVisual(#"必吃|推薦|推荐|攻略|附近|這家|这家|分享|一起|很多|這間|这间|收藏|打卡|好吃|探店|怎麼|怎么"#) &&
-            !name.matchesVisual(#"^(?:我|你|去|喝|吃|找|到|在|來|来|逛|這|这|今天)|^(?:酒店|餐厅|餐廳|咖啡店|冰室|夜市|公園|公园|大學|大学|茶餐廳|茶餐厅)$"#) &&
+            !name.matchesVisual(#"必吃|推薦|推荐|攻略|附近|這家|这家|分享|一起|很多|這間|这间|收藏|打卡|好吃|探店|怎麼|怎么|추천|근처|おすすめ|周辺|予約|朝食"#) &&
+            !name.matchesVisual(#"^(?:我|你|去|喝|吃|找|到|在|來|来|逛|這|这|今天)|^(?:酒店|[飯饭]店|旅[館馆店宿]|民宿|客[棧栈]|度假村|ホテル|ゲストハウス|료칸|호텔|리조트|모텔|여관|여인숙|게스트하우스|餐厅|餐廳|咖啡店|冰室|夜市|公園|公园|大學|大学|茶餐廳|茶餐厅)$"#) &&
             !SocialPlaceEvidenceScorer.isRejectedTitle(name)
     }
 }

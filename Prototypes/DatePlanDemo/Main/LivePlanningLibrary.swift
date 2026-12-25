@@ -312,48 +312,10 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// Five Elo card arrangements rendered on one persistent GPU-transform canvas.
-enum LiveSavedCardArrangement: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case stacked
-    case cascade
-    case carousel3D
-    case collage
-    case list
-
-    var id: String { rawValue }
-
-    var symbolName: String {
-        switch self {
-        case .stacked: "square.stack"
-        case .cascade: "rectangle.stack"
-        case .carousel3D: "square.3.layers.3d"
-        case .collage: "sparkles.rectangle.stack"
-        case .list: "rectangle.grid.1x2"
-        }
-    }
-
-    var usesNativeScroll: Bool {
-        self == .cascade || self == .list
-    }
-
-    var showsScrubber: Bool {
-        self == .cascade || self == .list || self == .carousel3D
-    }
-
-    var accessibilityIdentifier: String {
-        self == .list ? "live.saved.cards.layout" : "live.saved.cards.arrangement.\(rawValue)"
-    }
-}
-
 /// Selection belongs to the filtered collection. Changing a view never writes a place.
 struct LiveSavedCardDeckState: Equatable, Sendable {
     var focused: UUID?
-    var arrangement: LiveSavedCardArrangement = .cascade
-
-    var spread: Bool {
-        get { arrangement == .list }
-        set { arrangement = newValue ? .list : .cascade }
-    }
+    var spread: Bool = false
 
     mutating func reconcile(_ ids: [UUID]) {
         reconcile(ids, preferredIndex: nil)
@@ -376,10 +338,10 @@ struct LiveSavedCardDeckState: Equatable, Sendable {
     }
 
     func wouldOpenOnTap(_ id: UUID) -> Bool {
-        arrangement == .list || id == focused
+        spread || id == focused
     }
 
-    /// A partially covered or background card focuses first; an already-open card opens detail.
+    /// A partially covered card focuses first; an already-open card opens detail.
     mutating func tap(_ id: UUID) -> Bool {
         let open = wouldOpenOnTap(id)
         focused = id
@@ -387,13 +349,12 @@ struct LiveSavedCardDeckState: Equatable, Sendable {
     }
 }
 
-/// Pure GPU-transform descriptor for one card on the Elo persistent canvas.
+/// Pure GPU-transform descriptor for one card on the single-view Elo Wallet Cascade canvas.
 struct LiveSavedCardTransform: Equatable, Sendable {
     let x: CGFloat
     let y: CGFloat
     let scale: CGFloat
-    let rotationZ: Double
-    let rotationY: Double
+    let rotationX: Double
     let opacity: Double
     let dimOpacity: Double
     let zIndex: Double
@@ -404,20 +365,23 @@ struct LiveSavedCardTransform: Equatable, Sendable {
 
     var isFinite: Bool {
         x.isFinite && y.isFinite && scale.isFinite && scale > 0
-            && rotationZ.isFinite && rotationY.isFinite
+            && rotationX.isFinite
             && opacity.isFinite && dimOpacity.isFinite && zIndex.isFinite
             && shadowRadius.isFinite && shadowY.isFinite && shadowOpacity.isFinite
     }
 }
 
-/// Pure, deterministic continuous layout math for all 5 Elo card arrangements.
+/// Pure, O(1), deterministic layout & motion math for the single-view Elo Wallet Cascade deck.
 enum LiveSavedCardLayoutMath {
     static let defaultCascadeLip: CGFloat = 78
     static let listSpacing: CGFloat = 14
     static let topPadding: CGFloat = 12
     static let bottomPadding: CGFloat = 128
-    static let fanCommitThreshold: CGFloat = 0.34
-    static let carouselDragPitch: CGFloat = 138
+    static let focusedScale: CGFloat = 1.012
+    static let neighborScale: CGFloat = 0.988
+    static let topPocketZone: CGFloat = 60
+    static let topPocketMinScale: CGFloat = 0.955
+    static let maxAirTiltDegrees: Double = 2.5
 
     static func finite(_ value: CGFloat, fallback: CGFloat = 0) -> CGFloat {
         value.isFinite ? value : fallback
@@ -434,7 +398,14 @@ enum LiveSavedCardLayoutMath {
         return Swift.min(hi, Swift.max(lo, v))
     }
 
-    /// Fixed editorial postcard geometry shared across all 5 arrangements (zero height mutation).
+    static func clamp(_ value: Double, min lower: Double, max upper: Double) -> Double {
+        let v = finite(value, fallback: lower)
+        let lo = finite(lower, fallback: 0)
+        let hi = max(lo, finite(upper, fallback: lo))
+        return Swift.min(hi, Swift.max(lo, v))
+    }
+
+    /// Fixed editorial postcard geometry (zero height mutation across tap/scroll).
     static func cardSize(containerWidth: CGFloat) -> CGSize {
         let safeContainer = max(64, finite(containerWidth, fallback: 360))
         let width = max(1, min(540, safeContainer - 32))
@@ -453,68 +424,46 @@ enum LiveSavedCardLayoutMath {
         return lower..<upper
     }
 
-    /// Mounted indices for `arrangement`, preserving wrapped peeking cards in `.stacked` even at `count >= 16`.
-    static func visibleIndices(
-        arrangement: LiveSavedCardArrangement,
-        count: Int,
-        activeIndex: Int,
-        leading: Int = 10,
-        trailing: Int = 14
-    ) -> [Int] {
-        guard count > 0 else { return [] }
-        let base = visibleWindow(count: count, activeIndex: activeIndex, leading: leading, trailing: trailing)
-        guard arrangement == .stacked, count > 1 else {
-            return Array(base)
-        }
-        let clampedActive = Swift.min(Swift.max(0, activeIndex), count - 1)
-        var included = Set(base)
-        for delta in [-1, 1, 2, 3] {
-            let wrapped = ((clampedActive + delta) % count + count) % count
-            included.insert(wrapped)
-        }
-        return included.sorted()
+    /// Low-pass EMA velocity smoother so scroll-coupled breathing & paper air-tilt never jitter frame-to-frame.
+    static func filteredVelocity(previous: CGFloat, raw: CGFloat, alpha: CGFloat = 0.26) -> CGFloat {
+        let prev = clamp(previous, min: -4000, max: 4000)
+        let next = clamp(raw, min: -4000, max: 4000)
+        let a = clamp(alpha, min: 0.05, max: 1.0)
+        return prev * (1.0 - a) + next * a
     }
 
-    /// Picks the anchor card when switching arrangements so on-screen cards stay mounted and morph in place.
-    static func transitionFocusIndex(
-        from current: LiveSavedCardArrangement,
-        focusedIndex: Int,
-        carouselPosition: CGFloat,
-        scrollWindowAnchor: Int,
-        count: Int
-    ) -> Int {
-        guard count > 0 else { return 0 }
-        let maxIdx = count - 1
-        let safeFocus = Swift.min(Swift.max(0, focusedIndex), maxIdx)
-        if current == .carousel3D {
-            let rounded = Int(finite(carouselPosition, fallback: CGFloat(safeFocus)).rounded())
-            return Swift.min(Swift.max(0, rounded), maxIdx)
-        }
-        if current.usesNativeScroll {
-            let safeAnchor = Swift.min(Swift.max(0, scrollWindowAnchor), maxIdx)
-            if abs(safeFocus - safeAnchor) > 3 {
-                return safeAnchor
-            }
-        }
-        return safeFocus
-    }
-
-    /// Smooth asymptotic rubber-band resistance for overscroll and carousel endpoints.
-    static func rubberBand(_ overshoot: CGFloat, limit: CGFloat) -> CGFloat {
-        let d = Swift.max(0, finite(overshoot, fallback: 0))
-        let c = Swift.max(0.001, finite(limit, fallback: 0.45))
-        return (c * d) / (c + d)
-    }
-
-    /// Clamped velocity-coupled elastic breathing amplitude for `.cascade` and `.list`.
-    static func elasticBreath(velocityY: CGFloat, arrangement: LiveSavedCardArrangement) -> CGFloat {
+    /// Clamped velocity-coupled elastic inter-card breathing amplitude `[0, 14]`.
+    static func elasticBreath(velocityY: CGFloat) -> CGFloat {
         let v = abs(finite(velocityY, fallback: 0))
         let normalized = Swift.min(1, v / 1400)
-        switch arrangement {
-        case .cascade: return normalized * 14
-        case .list: return normalized * 10
-        case .stacked, .carousel3D, .collage: return 0
-        }
+        return normalized * 14
+    }
+
+    /// Whisper-subtle paper pitch tilt (`±2.5°` max) driven by smoothed scroll velocity; always `0°` under `reduceMotion`.
+    static func airTiltDegrees(velocityY: CGFloat, reduceMotion: Bool = false) -> Double {
+        guard !reduceMotion else { return 0 }
+        let v = finite(velocityY, fallback: 0)
+        return clamp(-Double(v) / 900.0 * maxAirTiltDegrees, min: -maxAirTiltDegrees, max: maxAirTiltDegrees)
+    }
+
+    /// Multiplicative Wallet pocket tuck factor (`1.0 -> 0.955` over `60pt` as a card scrolls past `topPadding`).
+    /// At rest (`minYInViewport >= topPadding`), returns `1.0` so the top focused card keeps full foreground lift.
+    static func topPocketFactor(minYInViewport: CGFloat) -> CGFloat {
+        let relY = finite(minYInViewport, fallback: topPadding)
+        guard relY < topPadding else { return 1.0 }
+        let t = clamp((topPadding - relY) / topPocketZone, min: 0, max: 1)
+        let smooth = t * t * (3.0 - 2.0 * t)
+        return 1.0 + (topPocketMinScale - 1.0) * smooth
+    }
+
+    /// Smooth top-edge Wallet pocket compression: eases card scale toward `0.955` over `60pt` past `topPadding`.
+    static func topPocketScale(cardY: CGFloat, scrollOffsetY: CGFloat, baseScale: CGFloat) -> CGFloat {
+        let safeBase = clamp(baseScale, min: topPocketMinScale, max: 1.05)
+        let relY = finite(cardY, fallback: topPadding) - Swift.max(0, finite(scrollOffsetY, fallback: 0))
+        guard relY < topPadding else { return safeBase }
+        let t = clamp((topPadding - relY) / topPocketZone, min: 0, max: 1)
+        let smooth = t * t * (3.0 - 2.0 * t)
+        return safeBase + (topPocketMinScale - safeBase) * smooth
     }
 
     /// Center-anchored elastic spacing offset so cards breathe around the user's thumb without diverging.
@@ -539,40 +488,22 @@ enum LiveSavedCardLayoutMath {
         return base
     }
 
-    static func listCardY(index: Int, cardHeight: CGFloat, spacing: CGFloat = listSpacing) -> CGFloat {
-        let safeIndex = Swift.max(0, index)
-        let step = Swift.max(120, finite(cardHeight, fallback: 220)) + Swift.max(0, finite(spacing, fallback: listSpacing))
-        return topPadding + CGFloat(safeIndex) * step
-    }
-
     static func contentHeight(
-        arrangement: LiveSavedCardArrangement,
         count: Int,
         cardHeight: CGFloat,
         lip: CGFloat,
         focusedIndex: Int,
-        viewportHeight: CGFloat,
-        minRetainedHeight: CGFloat = 0
+        viewportHeight: CGFloat
     ) -> CGFloat {
         let safeViewport = Swift.max(240, finite(viewportHeight, fallback: 600))
         let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
         let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
-        let safeRetained = Swift.max(safeViewport, finite(minRetainedHeight, fallback: safeViewport))
         guard count > 1 else { return safeViewport }
-        switch arrangement {
-        case .cascade:
-            let lastY = cascadeCardY(index: count - 1, focusedIndex: focusedIndex, count: count, cardHeight: safeCardH, lip: safeLip)
-            return Swift.max(safeViewport, lastY + safeCardH + bottomPadding)
-        case .list:
-            let lastY = listCardY(index: count - 1, cardHeight: safeCardH)
-            return Swift.max(safeViewport, lastY + safeCardH + bottomPadding)
-        case .stacked, .carousel3D, .collage:
-            return safeRetained
-        }
+        let lastY = cascadeCardY(index: count - 1, focusedIndex: focusedIndex, count: count, cardHeight: safeCardH, lip: safeLip)
+        return Swift.max(safeViewport, lastY + safeCardH + bottomPadding)
     }
 
     static func anchorIndex(
-        arrangement: LiveSavedCardArrangement,
         scrollOffsetY: CGFloat,
         viewportHeight: CGFloat,
         cardHeight: CGFloat,
@@ -586,25 +517,15 @@ enum LiveSavedCardLayoutMath {
         let probeY = safeScroll + safeViewport * 0.36
         let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
         let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
-        switch arrangement {
-        case .cascade:
-            let focusY = cascadeCardY(index: Swift.min(Swift.max(0, focusedIndex), count - 1),
-                                      focusedIndex: focusedIndex, count: count, cardHeight: safeCardH, lip: safeLip)
-            let reveal = (focusedIndex >= 0 && focusedIndex < count - 1) ? cascadeRevealShift(cardHeight: safeCardH, lip: safeLip) : 0
-            let adjusted = probeY > focusY + safeLip ? Swift.max(focusY, probeY - reveal) : probeY
-            let raw = (adjusted - topPadding) / safeLip
-            return clamp(raw, min: 0, max: CGFloat(count - 1))
-        case .list:
-            let step = safeCardH + listSpacing
-            let raw = (probeY - topPadding) / Swift.max(1, step)
-            return clamp(raw, min: 0, max: CGFloat(count - 1))
-        case .stacked, .carousel3D, .collage:
-            return clamp(CGFloat(focusedIndex), min: 0, max: CGFloat(count - 1))
-        }
+        let focusY = cascadeCardY(index: Swift.min(Swift.max(0, focusedIndex), count - 1),
+                                  focusedIndex: focusedIndex, count: count, cardHeight: safeCardH, lip: safeLip)
+        let reveal = (focusedIndex >= 0 && focusedIndex < count - 1) ? cascadeRevealShift(cardHeight: safeCardH, lip: safeLip) : 0
+        let adjusted = probeY > focusY + safeLip ? Swift.max(focusY, probeY - reveal) : probeY
+        let raw = (adjusted - topPadding) / safeLip
+        return clamp(raw, min: 0, max: CGFloat(count - 1))
     }
 
     static func targetScrollOffset(
-        arrangement: LiveSavedCardArrangement,
         targetIndex: Int,
         focusedIndex: Int,
         count: Int,
@@ -612,286 +533,67 @@ enum LiveSavedCardLayoutMath {
         lip: CGFloat,
         viewportHeight: CGFloat
     ) -> CGFloat {
-        guard count > 1, arrangement.usesNativeScroll else { return 0 }
+        guard count > 1 else { return 0 }
         let safeTarget = Swift.min(Swift.max(0, targetIndex), count - 1)
         let safeFocus = Swift.min(Swift.max(0, focusedIndex), count - 1)
         let safeViewport = Swift.max(240, finite(viewportHeight, fallback: 600))
         let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
         let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
-        let total = contentHeight(arrangement: arrangement, count: count, cardHeight: safeCardH,
+        let total = contentHeight(count: count, cardHeight: safeCardH,
                                   lip: safeLip, focusedIndex: safeFocus, viewportHeight: safeViewport)
         let maxScroll = Swift.max(0, total - safeViewport)
-        let cardY: CGFloat = arrangement == .list
-            ? listCardY(index: safeTarget, cardHeight: safeCardH)
-            : cascadeCardY(index: safeTarget, focusedIndex: safeFocus, count: count, cardHeight: safeCardH, lip: safeLip)
+        let cardY = cascadeCardY(index: safeTarget, focusedIndex: safeFocus, count: count, cardHeight: safeCardH, lip: safeLip)
         let desired = cardY - Swift.max(topPadding, safeViewport * 0.22)
         return clamp(desired, min: 0, max: maxScroll)
     }
 
-    static func projectedCarouselTarget(currentPosition: CGFloat, velocityCards: CGFloat, count: Int) -> Int {
-        guard count > 0 else { return 0 }
-        let pos = finite(currentPosition, fallback: 0)
-        let momentum = clamp(finite(velocityCards, fallback: 0) * 0.65, min: -4, max: 4)
-        let projected = clamp(pos + momentum, min: 0, max: CGFloat(count - 1))
-        return Swift.min(count - 1, Swift.max(0, Int(projected.rounded())))
-    }
-
-    /// Deterministic SplitMix64 hash in `[0, 1]` for organic, flicker-free collage placement.
-    static func deterministicUnit(index: Int, salt: UInt64) -> Double {
-        var z = UInt64(bitPattern: Int64(index)) &+ salt &+ 0x9E3779B97F4A7C15
-        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
-        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
-        z = z ^ (z >> 31)
-        return Double(z >> 11) / Double(1 << 53)
-    }
-
     static func transform(
-        arrangement: LiveSavedCardArrangement,
         index: Int,
         count: Int,
         focusedIndex: Int,
-        continuousPosition: CGFloat,
-        containerSize: CGSize,
+        viewportHeight: CGFloat,
         cardSize: CGSize,
         lip: CGFloat = defaultCascadeLip,
         scrollOffsetY: CGFloat = 0,
         elasticBreath: CGFloat = 0,
-        fanProgress: CGFloat = 0,
-        stackDragOffset: CGSize = .zero
+        airTiltDegrees: Double = 0
     ) -> LiveSavedCardTransform {
         guard count > 0 else {
             return LiveSavedCardTransform(
-                x: 0, y: 0, scale: 1, rotationZ: 0, rotationY: 0,
+                x: 0, y: 0, scale: 1, rotationX: 0,
                 opacity: 0, dimOpacity: 0, zIndex: 0,
                 shadowRadius: 0, shadowY: 0, shadowOpacity: 0, isInteractive: false
             )
         }
         let safeIndex = Swift.min(Swift.max(0, index), count - 1)
         let safeFocus = Swift.min(Swift.max(0, focusedIndex), count - 1)
-        let safeWidth = Swift.max(64, finite(containerSize.width, fallback: 360))
-        let safeHeight = Swift.max(240, finite(containerSize.height, fallback: 600))
-        let safeCardW = Swift.max(1, finite(cardSize.width, fallback: 328))
+        let safeHeight = Swift.max(240, finite(viewportHeight, fallback: 600))
         let safeCardH = Swift.max(196, finite(cardSize.height, fallback: 220))
         let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
         let safeScrollY = Swift.max(0, finite(scrollOffsetY, fallback: 0))
-        let viewportCenterCardTop = safeScrollY + Swift.max(24, (safeHeight - safeCardH) * 0.40)
 
-        switch arrangement {
-        case .stacked:
-            let stacked = stackedTransform(
-                index: safeIndex,
-                count: count,
-                focusedIndex: safeFocus,
-                centerTopY: viewportCenterCardTop,
-                stackDragOffset: stackDragOffset
-            )
-            let clampedFan = clamp(fanProgress, min: 0, max: 1)
-            guard clampedFan > 0.001 else { return stacked }
-            let previewAnchorY = safeScrollY + topPadding
-            let relSlot = safeIndex - safeFocus
-            let cascadePreviewY = previewAnchorY + CGFloat(relSlot) * safeLip
-                + (relSlot > 0 ? cascadeRevealShift(cardHeight: safeCardH, lip: safeLip) : 0)
-            let cascadeTarget = LiveSavedCardTransform(
-                x: 0,
-                y: cascadePreviewY,
-                scale: 1,
-                rotationZ: 0,
-                rotationY: 0,
-                opacity: relSlot >= -1 && relSlot <= 8 ? 1 : 0,
-                dimOpacity: 0,
-                zIndex: Double(safeIndex + 1),
-                shadowRadius: 10,
-                shadowY: 4,
-                shadowOpacity: 0.16,
-                isInteractive: true
-            )
-            return interpolate(from: stacked, to: cascadeTarget, t: clampedFan)
+        let baseY = cascadeCardY(index: safeIndex, focusedIndex: safeFocus, count: count, cardHeight: safeCardH, lip: safeLip)
+        let anchor = anchorIndex(scrollOffsetY: safeScrollY, viewportHeight: safeHeight,
+                                 cardHeight: safeCardH, lip: safeLip, focusedIndex: safeFocus, count: count)
+        let elastic = elasticDeltaY(index: safeIndex, anchorIndex: anchor, breath: elasticBreath)
+        let resolvedY = baseY + elastic
+        let isFocused = safeIndex == safeFocus
+        let baseScale: CGFloat = count <= 1 ? 1.0 : (isFocused ? focusedScale : neighborScale)
+        let pocketScale = topPocketScale(cardY: resolvedY, scrollOffsetY: safeScrollY, baseScale: baseScale)
+        let tilt = clamp(airTiltDegrees, min: -maxAirTiltDegrees, max: maxAirTiltDegrees)
 
-        case .cascade:
-            let baseY = cascadeCardY(index: safeIndex, focusedIndex: safeFocus, count: count, cardHeight: safeCardH, lip: safeLip)
-            let anchor = anchorIndex(arrangement: .cascade, scrollOffsetY: safeScrollY, viewportHeight: safeHeight,
-                                     cardHeight: safeCardH, lip: safeLip, focusedIndex: safeFocus, count: count)
-            let elastic = elasticDeltaY(index: safeIndex, anchorIndex: anchor, breath: elasticBreath)
-            let isFocused = safeIndex == safeFocus
-            return LiveSavedCardTransform(
-                x: 0,
-                y: baseY + elastic,
-                scale: 1,
-                rotationZ: 0,
-                rotationY: 0,
-                opacity: 1,
-                dimOpacity: isFocused || safeIndex == count - 1 ? 0 : 0.04,
-                zIndex: Double(safeIndex + 1),
-                shadowRadius: isFocused ? 16 : 8,
-                shadowY: isFocused ? 6 : -2,
-                shadowOpacity: isFocused ? 0.22 : 0.14,
-                isInteractive: true
-            )
-
-        case .carousel3D:
-            let safePos = clamp(continuousPosition, min: -0.6, max: CGFloat(count - 1) + 0.6)
-            let d = CGFloat(safeIndex) - safePos
-            let ad = abs(d)
-            let x: CGFloat = d < 0 ? d * 42 : d * 36
-            let y: CGFloat = viewportCenterCardTop + (d < 0 ? d * 88 : d * 82)
-            let rotationY: Double = d < 0
-                ? Swift.max(-46.0, Double(d) * 24.0)
-                : Swift.min(42.0, Double(d) * 22.0)
-            let scale: CGFloat = d < 0
-                ? Swift.max(0.72, 1.0 + d * 0.08)
-                : Swift.max(0.74, 1.0 - d * 0.075)
-            let opacity: Double = ad >= 3.2 ? 0 : Swift.max(0, 1.0 - pow(Double(ad) / 3.2, 1.8))
-            let dimOpacity = Swift.min(0.24, Double(ad) * 0.07)
-            let focusWeight = Swift.max(0, 1.0 - Double(ad))
-            return LiveSavedCardTransform(
-                x: x,
-                y: y,
-                scale: scale,
-                rotationZ: 0,
-                rotationY: rotationY,
-                opacity: opacity,
-                dimOpacity: dimOpacity,
-                zIndex: 100.0 - Double(ad) * 10.0,
-                shadowRadius: CGFloat(8.0 + focusWeight * 16.0),
-                shadowY: CGFloat(4.0 + focusWeight * 10.0),
-                shadowOpacity: 0.10 + focusWeight * 0.16,
-                isInteractive: opacity > 0.15
-            )
-
-        case .collage:
-            if safeIndex == safeFocus {
-                return LiveSavedCardTransform(
-                    x: 0,
-                    y: viewportCenterCardTop - 12,
-                    scale: 1,
-                    rotationZ: 0,
-                    rotationY: 0,
-                    opacity: 1,
-                    dimOpacity: 0,
-                    zIndex: 200,
-                    shadowRadius: 24,
-                    shadowY: 14,
-                    shadowOpacity: 0.28,
-                    isInteractive: true
-                )
-            }
-            let dist = abs(safeIndex - safeFocus)
-            let goldenAngle = 2.399963229728653
-            let angle = Double(safeIndex) * goldenAngle + 0.55
-            let u1 = deterministicUnit(index: safeIndex, salt: 0xA1B2C3D4)
-            let u2 = deterministicUnit(index: safeIndex, salt: 0x5E6F7A8B)
-            let radial = 0.54 + 0.46 * sqrt(Double((safeIndex % 9) + 1) / 9.0)
-            let maxX = Swift.max(44, (safeWidth - safeCardW * 0.72) * 0.5 + safeCardW * 0.22)
-            let maxY = Swift.max(96, (safeHeight - safeCardH * 0.74) * 0.42)
-            let x = CGFloat(cos(angle) * radial) * maxX
-            let y = viewportCenterCardTop + CGFloat(sin(angle) * radial) * maxY
-            let rotationZ = (u1 * 2.0 - 1.0) * 16.0
-            let scale = CGFloat(0.72 + u2 * 0.10)
-            let opacity: Double = dist <= 8 ? 1.0 : (dist >= 12 ? 0.0 : Double(12 - dist) / 4.0)
-            return LiveSavedCardTransform(
-                x: x,
-                y: y,
-                scale: scale,
-                rotationZ: rotationZ,
-                rotationY: 0,
-                opacity: opacity,
-                dimOpacity: 0.10,
-                zIndex: 50.0 + Double(Swift.max(0, 12 - dist)),
-                shadowRadius: 10,
-                shadowY: 6,
-                shadowOpacity: 0.16,
-                isInteractive: opacity > 0.15
-            )
-
-        case .list:
-            let baseY = listCardY(index: safeIndex, cardHeight: safeCardH)
-            let anchor = anchorIndex(arrangement: .list, scrollOffsetY: safeScrollY, viewportHeight: safeHeight,
-                                     cardHeight: safeCardH, lip: safeLip, focusedIndex: safeFocus, count: count)
-            let elastic = elasticDeltaY(index: safeIndex, anchorIndex: anchor, breath: elasticBreath)
-            return LiveSavedCardTransform(
-                x: 0,
-                y: baseY + elastic,
-                scale: 1,
-                rotationZ: 0,
-                rotationY: 0,
-                opacity: 1,
-                dimOpacity: 0,
-                zIndex: Double(safeIndex + 1),
-                shadowRadius: 12,
-                shadowY: 5,
-                shadowOpacity: 0.16,
-                isInteractive: true
-            )
-        }
-    }
-
-    private static func stackedTransform(
-        index: Int,
-        count: Int,
-        focusedIndex: Int,
-        centerTopY: CGFloat,
-        stackDragOffset: CGSize
-    ) -> LiveSavedCardTransform {
-        let slot = (index - focusedIndex + count) % count
-        let dragX = finite(stackDragOffset.width, fallback: 0)
-        let dragY = finite(stackDragOffset.height, fallback: 0)
-        let dragProgress = clamp(hypot(dragX, dragY) / 140, min: 0, max: 1)
-
-        if slot == 0 {
-            let tilt = clamp(dragX * 0.035, min: -12, max: 12)
-            return LiveSavedCardTransform(
-                x: dragX,
-                y: centerTopY + dragY,
-                scale: 1.0,
-                rotationZ: Double(tilt),
-                rotationY: 0,
-                opacity: 1.0,
-                dimOpacity: 0,
-                zIndex: 100,
-                shadowRadius: 20,
-                shadowY: 11,
-                shadowOpacity: 0.24,
-                isInteractive: true
-            )
-        }
-
-        let effectiveDepth = Swift.max(0, CGFloat(slot) - dragProgress * 0.85)
-        let peekY: CGFloat = -(12.0 * effectiveDepth - 0.5 * effectiveDepth * Swift.max(0, effectiveDepth - 1))
-        let scale = Swift.max(0.82, 1.0 - effectiveDepth * 0.045)
-        let dim = Swift.min(0.28, Double(effectiveDepth) * 0.08)
-        let visible = slot <= 3
         return LiveSavedCardTransform(
             x: 0,
-            y: centerTopY + peekY,
-            scale: scale,
-            rotationZ: 0,
-            rotationY: 0,
-            opacity: visible ? 1.0 : 0.0,
-            dimOpacity: dim,
-            zIndex: 100.0 - Double(slot),
-            shadowRadius: Swift.max(4, 14 - CGFloat(slot) * 3),
-            shadowY: Swift.max(1, 5 - CGFloat(slot)),
-            shadowOpacity: Swift.max(0.05, 0.16 - Double(slot) * 0.03),
-            isInteractive: false
-        )
-    }
-
-    private static func interpolate(from a: LiveSavedCardTransform, to b: LiveSavedCardTransform, t rawT: CGFloat) -> LiveSavedCardTransform {
-        let t = clamp(rawT, min: 0, max: 1)
-        let td = Double(t)
-        return LiveSavedCardTransform(
-            x: a.x + (b.x - a.x) * t,
-            y: a.y + (b.y - a.y) * t,
-            scale: a.scale + (b.scale - a.scale) * t,
-            rotationZ: a.rotationZ + (b.rotationZ - a.rotationZ) * td,
-            rotationY: a.rotationY + (b.rotationY - a.rotationY) * td,
-            opacity: a.opacity + (b.opacity - a.opacity) * td,
-            dimOpacity: a.dimOpacity + (b.dimOpacity - a.dimOpacity) * td,
-            zIndex: t < 0.5 ? a.zIndex : b.zIndex,
-            shadowRadius: a.shadowRadius + (b.shadowRadius - a.shadowRadius) * t,
-            shadowY: a.shadowY + (b.shadowY - a.shadowY) * t,
-            shadowOpacity: a.shadowOpacity + (b.shadowOpacity - a.shadowOpacity) * td,
-            isInteractive: b.isInteractive
+            y: resolvedY,
+            scale: pocketScale,
+            rotationX: tilt,
+            opacity: 1,
+            dimOpacity: isFocused || safeIndex == count - 1 ? 0 : 0.04,
+            zIndex: Double(safeIndex + 1) + (isFocused ? 0.5 : 0),
+            shadowRadius: isFocused ? 14 : 8,
+            shadowY: isFocused ? 6 : -2,
+            shadowOpacity: isFocused ? 0.22 : 0.14,
+            isInteractive: true
         )
     }
 }
@@ -905,6 +607,7 @@ private struct EloScrollCommand: Equatable {
 @MainActor
 private final class EloScrollTracker {
     var offsetY: CGFloat = 0
+    var smoothedVelocityY: CGFloat = 0
 }
 
 private struct EloScrollContainer<Content: View>: View {
@@ -1089,45 +792,24 @@ private struct LiveSavedPlaceCards: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @ScaledMetric(relativeTo: .headline) private var lip: CGFloat = LiveSavedCardLayoutMath.defaultCascadeLip
 
-    @Namespace private var switcherNamespace
     @State private var deck = LiveSavedCardDeckState()
     @State private var lastFocusedIndex: Int = 0
     @State private var removal = LiveSavedGalleryRemovalState()
     @State private var disarmTask: Task<Void, Never>?
 
-    // Continuous GPU-transform engine state (non-reactive tracker avoids 120Hz full-body invalidation)
+    // Continuous GPU-transform cascade state (non-reactive tracker avoids 120Hz full-body invalidation)
     @State private var scrollTracker = EloScrollTracker()
-    @State private var pinnedScrollY: CGFloat = 0
     @State private var scrollWindowAnchor: Int = 0
     @State private var elasticBreath: CGFloat = 0
-    @State private var retainedContentHeight: CGFloat = 600
+    @State private var airTiltDegrees: Double = 0
     @State private var scrollCommand: EloScrollCommand?
-
-    // Direct-manipulation gesture state (.stacked, .carousel3D, .collage)
-    @State private var carouselPosition: CGFloat = 0
-    @State private var carouselDragStart: CGFloat?
-    @State private var lastCarouselHapticIndex: Int = 0
-    @State private var fanProgress: CGFloat = 0
-    @State private var fanDidHaptic = false
-    @State private var stackDragOffset: CGSize = .zero
-    @State private var activeDragMode: ActiveDragMode = .none
 
     // Right-edge scrubber state
     @State private var isScrubbing = false
     @State private var scrubIndex: Int = 0
 
-    private enum ActiveDragMode {
-        case none
-        case stackedFan
-        case stackedCycle
-        case carouselScrub
-        case collageSwipe
-    }
-
     private var useAccessibleList: Bool { typeSize.isAccessibilitySize || voiceOver || reduceMotion }
-    private var morphSpring: Animation { .spring(response: 0.46, dampingFraction: 0.80) }
-    private var collageSpring: Animation { .spring(response: 0.44, dampingFraction: 0.78) }
-    private var carouselSnapSpring: Animation { .interpolatingSpring(stiffness: 280, damping: 26) }
+    private var cascadeSpring: Animation { .interpolatingSpring(mass: 0.82, stiffness: 220, damping: 21) }
 
     private var focusedIndex: Int {
         guard !entries.isEmpty else { return 0 }
@@ -1142,14 +824,14 @@ private struct LiveSavedPlaceCards: View {
             if useAccessibleList {
                 accessibleListBody
             } else {
-                eloCanvasBody
+                cascadeCanvasBody
             }
         }
         .onChange(of: entries.map(\.id), initial: true) { _, ids in
             let lostFocus = deck.focused.map { !ids.contains($0) } ?? false
             let preferred = lostFocus ? lastFocusedIndex : nil
             if lostFocus && !reduceMotion {
-                withAnimation(morphSpring) {
+                withAnimation(cascadeSpring) {
                     deck.reconcile(ids, preferredIndex: preferred)
                 }
             } else {
@@ -1157,27 +839,16 @@ private struct LiveSavedPlaceCards: View {
             }
             scrollWindowAnchor = Swift.min(scrollWindowAnchor, Swift.max(0, ids.count - 1))
             if ids.count <= 1 {
-                pinnedScrollY = 0
                 scrollTracker.offsetY = 0
-                retainedContentHeight = 0
+                scrollTracker.smoothedVelocityY = 0
                 elasticBreath = 0
+                airTiltDegrees = 0
                 scrollCommand = EloScrollCommand(targetY: 0, animated: false)
             }
             if let focused = deck.focused, let idx = ids.firstIndex(of: focused) {
                 lastFocusedIndex = idx
-                let target = CGFloat(idx)
-                if abs(carouselPosition - target) > 0.01 {
-                    if lostFocus && !reduceMotion {
-                        withAnimation(morphSpring) { carouselPosition = target }
-                    } else {
-                        carouselPosition = target
-                    }
-                }
-                lastCarouselHapticIndex = idx
             } else {
                 lastFocusedIndex = 0
-                carouselPosition = 0
-                lastCarouselHapticIndex = 0
             }
         }
         .onChange(of: deck.focused) { _, _ in
@@ -1236,255 +907,113 @@ private struct LiveSavedPlaceCards: View {
         }
     }
 
-    // MARK: - Persistent Single-Canvas Elo Card Engine
+    // MARK: - Single-View Elo Wallet Cascade Canvas
 
-    private var eloCanvasBody: some View {
+    private var cascadeCanvasBody: some View {
         GeometryReader { space in
             let cardSize = LiveSavedCardLayoutMath.cardSize(containerWidth: space.size.width)
-            let headerHeight: CGFloat = entries.count > 1 ? 46 : 0
-            let viewportHeight = Swift.max(260, space.size.height - headerHeight)
+            let viewportHeight = Swift.max(260, space.size.height)
             let safeFocus = focusedIndex
             let contentHeight = LiveSavedCardLayoutMath.contentHeight(
-                arrangement: deck.arrangement,
                 count: entries.count,
                 cardHeight: cardSize.height,
                 lip: lip,
                 focusedIndex: safeFocus,
-                viewportHeight: viewportHeight,
-                minRetainedHeight: Swift.max(retainedContentHeight, pinnedScrollY + viewportHeight)
+                viewportHeight: viewportHeight
             )
-            let windowAnchor: Int = {
-                switch deck.arrangement {
-                case .stacked, .collage:
-                    return safeFocus
-                case .carousel3D:
-                    return Swift.min(Swift.max(0, Int(carouselPosition.rounded())), Swift.max(0, entries.count - 1))
-                case .cascade, .list:
-                    return Swift.min(Swift.max(0, scrollWindowAnchor), Swift.max(0, entries.count - 1))
-                }
-            }()
-            let mountedIndices = LiveSavedCardLayoutMath.visibleIndices(
-                arrangement: deck.arrangement,
+            let windowAnchor = Swift.min(Swift.max(0, scrollWindowAnchor), Swift.max(0, entries.count - 1))
+            let window = LiveSavedCardLayoutMath.visibleWindow(
                 count: entries.count,
                 activeIndex: windowAnchor,
                 leading: 10,
                 trailing: 14
             )
-            let visibleEntries = mountedIndices.map { (offset: $0, entry: entries[$0]) }
+            let visibleEntries = window.map { (offset: $0, entry: entries[$0]) }
 
-            VStack(spacing: 6) {
-                if entries.count > 1 {
-                    arrangementHeaderBar(cardWidth: cardSize.width, cardSize: cardSize, viewportHeight: viewportHeight)
-                }
+            ZStack(alignment: .trailing) {
+                SavedPullToRefreshHost(onRefresh: onRefresh) {
+                    EloScrollContainer(
+                        isScrollEnabled: !isScrubbing,
+                        scrollCommand: scrollCommand,
+                        onScrollMetrics: { offsetY, velocityY, isIdle in
+                            handleScrollMetrics(
+                                offsetY: offsetY,
+                                velocityY: velocityY,
+                                isIdle: isIdle,
+                                viewportHeight: viewportHeight,
+                                cardHeight: cardSize.height
+                            )
+                        }
+                    ) {
+                        ZStack(alignment: .top) {
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: contentHeight)
 
-                ZStack(alignment: .trailing) {
-                    SavedPullToRefreshHost(onRefresh: onRefresh) {
-                        EloScrollContainer(
-                            isScrollEnabled: deck.arrangement.usesNativeScroll && !isScrubbing,
-                            scrollCommand: scrollCommand,
-                            onScrollMetrics: { offsetY, velocityY, isIdle in
-                                handleScrollMetrics(
-                                    offsetY: offsetY,
-                                    velocityY: velocityY,
-                                    isIdle: isIdle,
+                            ForEach(visibleEntries, id: \.entry.id) { item in
+                                let index = item.offset
+                                let entry = item.entry
+                                let t = LiveSavedCardLayoutMath.transform(
+                                    index: index,
+                                    count: entries.count,
+                                    focusedIndex: safeFocus,
                                     viewportHeight: viewportHeight,
-                                    cardHeight: cardSize.height
+                                    cardSize: cardSize,
+                                    lip: lip,
+                                    scrollOffsetY: scrollTracker.offsetY,
+                                    elasticBreath: elasticBreath,
+                                    airTiltDegrees: airTiltDegrees
                                 )
-                            }
-                        ) {
-                            ZStack(alignment: .top) {
-                                Color.clear
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: contentHeight)
+                                let isOpen = deck.focused == entry.id
+                                let isRemoving = removal.removingID == entry.id
+                                let baseScale: CGFloat = entries.count <= 1 ? 1.0 : (index == safeFocus ? LiveSavedCardLayoutMath.focusedScale : LiveSavedCardLayoutMath.neighborScale)
 
-                                ForEach(visibleEntries, id: \.entry.id) { item in
-                                    let index = item.offset
-                                    let entry = item.entry
-                                    let t = LiveSavedCardLayoutMath.transform(
-                                        arrangement: deck.arrangement,
-                                        index: index,
-                                        count: entries.count,
-                                        focusedIndex: safeFocus,
-                                        continuousPosition: carouselPosition,
-                                        containerSize: CGSize(width: space.size.width, height: viewportHeight),
-                                        cardSize: cardSize,
-                                        lip: lip,
-                                        scrollOffsetY: deck.arrangement.usesNativeScroll ? scrollTracker.offsetY : pinnedScrollY,
-                                        elasticBreath: elasticBreath,
-                                        fanProgress: fanProgress,
-                                        stackDragOffset: stackDragOffset
-                                    )
-                                    let isOpen = isCardOpen(index: index, entry: entry)
-                                    let isRemoving = removal.removingID == entry.id
-
-                                    eloCardUnit(
-                                        entry: entry,
-                                        cardSize: cardSize,
-                                        isOpen: isOpen,
-                                        dimOpacity: t.dimOpacity,
-                                        shadowRadius: t.shadowRadius,
-                                        shadowY: t.shadowY,
-                                        shadowOpacity: t.shadowOpacity,
-                                        onCardTap: {
-                                            handleCardTap(
-                                                entry: entry,
-                                                index: index,
-                                                cardSize: cardSize,
-                                                viewportHeight: viewportHeight
-                                            )
-                                        }
-                                    )
-                                    .scaleEffect(isRemoving ? 0.82 : t.scale)
-                                    .rotationEffect(.degrees(t.rotationZ))
-                                    .rotation3DEffect(
-                                        .degrees(t.rotationY),
-                                        axis: (x: 0, y: 1, z: 0),
-                                        perspective: 0.45
-                                    )
-                                    .offset(x: t.x, y: t.y)
-                                    .opacity(isRemoving ? 0 : t.opacity)
-                                    .zIndex(t.zIndex)
-                                    .allowsHitTesting(t.isInteractive && !isRemoving)
+                                eloCardUnit(
+                                    entry: entry,
+                                    cardSize: cardSize,
+                                    isOpen: isOpen,
+                                    dimOpacity: t.dimOpacity,
+                                    shadowRadius: t.shadowRadius,
+                                    shadowY: t.shadowY,
+                                    shadowOpacity: t.shadowOpacity,
+                                    onCardTap: {
+                                        handleCardTap(
+                                            entry: entry,
+                                            index: index,
+                                            cardSize: cardSize,
+                                            viewportHeight: viewportHeight
+                                        )
+                                    }
+                                )
+                                .scaleEffect(isRemoving ? 0.82 : baseScale, anchor: .top)
+                                .visualEffect { content, proxy in
+                                    let cardMinY = proxy.frame(in: .named("elo.cascade.scroll")).minY + t.y
+                                    let pocket = LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: cardMinY)
+                                    return content.scaleEffect(pocket, anchor: .top)
                                 }
+                                .rotation3DEffect(
+                                    .degrees(reduceMotion ? 0 : t.rotationX),
+                                    axis: (x: 1, y: 0, z: 0),
+                                    perspective: 0.55
+                                )
+                                .offset(x: t.x, y: t.y)
+                                .opacity(isRemoving ? 0 : t.opacity)
+                                .zIndex(t.zIndex)
+                                .allowsHitTesting(t.isInteractive && !isRemoving)
                             }
-                            .frame(maxWidth: .infinity, alignment: .top)
                         }
+                        .frame(maxWidth: .infinity, alignment: .top)
                     }
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(
-                        canvasDragGesture(cardSize: cardSize, viewportHeight: viewportHeight),
-                        including: deck.arrangement.usesNativeScroll ? .none : .all
+                    .coordinateSpace(name: "elo.cascade.scroll")
+                }
+
+                if entries.count > 2 {
+                    rightEdgeScrubber(
+                        viewportHeight: viewportHeight,
+                        cardSize: cardSize,
+                        activeIndex: windowAnchor
                     )
-
-                    if deck.arrangement.showsScrubber && entries.count > 2 {
-                        rightEdgeScrubber(
-                            viewportHeight: viewportHeight,
-                            cardSize: cardSize,
-                            activeIndex: windowAnchor
-                        )
-                    }
                 }
-            }
-            .onChange(of: contentHeight, initial: true) { _, newHeight in
-                if deck.arrangement.usesNativeScroll {
-                    retainedContentHeight = Swift.max(viewportHeight, newHeight)
-                }
-            }
-        }
-    }
-
-    // MARK: - Top Arrangement Switcher Bar
-
-    private func arrangementHeaderBar(cardWidth: CGFloat, cardSize: CGSize, viewportHeight: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            Text(copy(
-                "\(entries.count) places",
-                "\(entries.count) 個地點",
-                "\(entries.count) 个地点",
-                "\(entries.count) 件",
-                "장소 \(entries.count)곳"
-            ))
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(EditsPalette.muted)
-            .monospacedDigit()
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 2) {
-                ForEach(LiveSavedCardArrangement.allCases) { option in
-                    let isSelected = deck.arrangement == option
-                    Button {
-                        let target: LiveSavedCardArrangement = (option == .list && deck.arrangement == .list) ? .cascade : option
-                        switchArrangement(to: target, cardSize: cardSize, viewportHeight: viewportHeight)
-                    } label: {
-                        ZStack {
-                            if isSelected {
-                                Circle()
-                                    .fill(EditsPalette.ink)
-                                    .frame(width: 32, height: 32)
-                                    .matchedGeometryEffect(id: "elo.arrangement.active", in: switcherNamespace)
-                            }
-                            Image(systemName: option.symbolName)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(isSelected ? Color.white : EditsPalette.muted)
-                        }
-                        .frame(width: 36, height: 40)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(arrangementLabel(option))
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .accessibilityIdentifier(option.accessibilityIdentifier)
-                }
-            }
-            .padding(.horizontal, 4)
-            .background(EditsPalette.activePill, in: Capsule())
-            .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.6))
-        }
-        .frame(width: cardWidth)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func switchArrangement(
-        to target: LiveSavedCardArrangement,
-        cardSize: CGSize,
-        viewportHeight: CGFloat
-    ) {
-        guard target != deck.arrangement else { return }
-        SaveHaptics.select()
-        disarmRemoval()
-        let activeIdx = LiveSavedCardLayoutMath.transitionFocusIndex(
-            from: deck.arrangement,
-            focusedIndex: focusedIndex,
-            carouselPosition: carouselPosition,
-            scrollWindowAnchor: scrollWindowAnchor,
-            count: entries.count
-        )
-        if entries.indices.contains(activeIdx) {
-            deck.focused = entries[activeIdx].id
-            lastFocusedIndex = activeIdx
-        }
-        carouselPosition = CGFloat(activeIdx)
-        lastCarouselHapticIndex = activeIdx
-        fanProgress = 0
-        fanDidHaptic = false
-        stackDragOffset = .zero
-        activeDragMode = .none
-        elasticBreath = 0
-
-        if target.usesNativeScroll {
-            let desiredY = LiveSavedCardLayoutMath.targetScrollOffset(
-                arrangement: target,
-                targetIndex: activeIdx,
-                focusedIndex: activeIdx,
-                count: entries.count,
-                cardHeight: cardSize.height,
-                lip: lip,
-                viewportHeight: viewportHeight
-            )
-            retainedContentHeight = Swift.max(
-                viewportHeight,
-                LiveSavedCardLayoutMath.contentHeight(
-                    arrangement: target,
-                    count: entries.count,
-                    cardHeight: cardSize.height,
-                    lip: lip,
-                    focusedIndex: activeIdx,
-                    viewportHeight: viewportHeight
-                )
-            )
-            withAnimation(morphSpring) {
-                deck.arrangement = target
-            }
-            scrollTracker.offsetY = desiredY
-            scrollWindowAnchor = activeIdx
-            scrollCommand = EloScrollCommand(targetY: desiredY, animated: true)
-        } else {
-            let currentY = Swift.max(0, scrollTracker.offsetY)
-            pinnedScrollY = currentY
-            retainedContentHeight = Swift.max(retainedContentHeight, currentY + viewportHeight)
-            withAnimation(morphSpring) {
-                deck.arrangement = target
             }
         }
     }
@@ -1704,18 +1233,7 @@ private struct LiveSavedPlaceCards: View {
         removal.disarm()
     }
 
-    // MARK: - Card Tap & Gesture Mechanics
-
-    private func isCardOpen(index: Int, entry: LiveLibraryCollection.Entry) -> Bool {
-        switch deck.arrangement {
-        case .list:
-            return true
-        case .carousel3D:
-            return abs(CGFloat(index) - carouselPosition) < 0.35
-        case .stacked, .cascade, .collage:
-            return deck.focused == entry.id
-        }
-    }
+    // MARK: - Card Tap & Scroll Motion Mechanics
 
     private func handleCardTap(
         entry: LiveLibraryCollection.Entry,
@@ -1723,82 +1241,35 @@ private struct LiveSavedPlaceCards: View {
         cardSize: CGSize,
         viewportHeight: CGFloat
     ) {
-        guard activeDragMode == .none else { return }
         disarmRemoval()
-        switch deck.arrangement {
-        case .list:
+        if deck.wouldOpenOnTap(entry.id) {
+            _ = deck.tap(entry.id)
             SaveHaptics.tap()
-            deck.focused = entry.id
             onOpen(entry.place)
-        case .stacked:
-            if index == focusedIndex {
-                SaveHaptics.tap()
-                onOpen(entry.place)
-            } else {
-                SaveHaptics.select()
-                withAnimation(morphSpring) {
-                    deck.focused = entry.id
-                    carouselPosition = CGFloat(index)
-                }
-            }
-        case .cascade:
-            if deck.wouldOpenOnTap(entry.id) {
+        } else {
+            SaveHaptics.select()
+            withAnimation(cascadeSpring) {
                 _ = deck.tap(entry.id)
-                SaveHaptics.tap()
-                onOpen(entry.place)
-            } else {
-                SaveHaptics.select()
-                withAnimation(morphSpring) {
-                    _ = deck.tap(entry.id)
-                    carouselPosition = CGFloat(index)
-                }
-                let cardY = LiveSavedCardLayoutMath.cascadeCardY(
-                    index: index,
+            }
+            let cardY = LiveSavedCardLayoutMath.cascadeCardY(
+                index: index,
+                focusedIndex: index,
+                count: entries.count,
+                cardHeight: cardSize.height,
+                lip: lip
+            )
+            let visibleTop = scrollTracker.offsetY + 12
+            let visibleBottom = scrollTracker.offsetY + viewportHeight - cardSize.height - 24
+            if cardY < visibleTop || cardY > visibleBottom {
+                let targetY = LiveSavedCardLayoutMath.targetScrollOffset(
+                    targetIndex: index,
                     focusedIndex: index,
                     count: entries.count,
                     cardHeight: cardSize.height,
-                    lip: lip
+                    lip: lip,
+                    viewportHeight: viewportHeight
                 )
-                let visibleTop = scrollTracker.offsetY + 12
-                let visibleBottom = scrollTracker.offsetY + viewportHeight - cardSize.height - 24
-                if cardY < visibleTop || cardY > visibleBottom {
-                    let targetY = LiveSavedCardLayoutMath.targetScrollOffset(
-                        arrangement: .cascade,
-                        targetIndex: index,
-                        focusedIndex: index,
-                        count: entries.count,
-                        cardHeight: cardSize.height,
-                        lip: lip,
-                        viewportHeight: viewportHeight
-                    )
-                    scrollCommand = EloScrollCommand(targetY: targetY, animated: true)
-                }
-            }
-        case .carousel3D:
-            let currentCenter = Swift.min(Swift.max(0, Int(carouselPosition.rounded())), Swift.max(0, entries.count - 1))
-            if index == currentCenter {
-                SaveHaptics.tap()
-                deck.focused = entry.id
-                onOpen(entry.place)
-            } else {
-                SaveHaptics.select()
-                deck.focused = entry.id
-                lastCarouselHapticIndex = index
-                withAnimation(carouselSnapSpring) {
-                    carouselPosition = CGFloat(index)
-                }
-            }
-        case .collage:
-            if deck.wouldOpenOnTap(entry.id) {
-                _ = deck.tap(entry.id)
-                SaveHaptics.tap()
-                onOpen(entry.place)
-            } else {
-                SaveHaptics.select()
-                withAnimation(collageSpring) {
-                    _ = deck.tap(entry.id)
-                    carouselPosition = CGFloat(index)
-                }
+                scrollCommand = EloScrollCommand(targetY: targetY, animated: true)
             }
         }
     }
@@ -1812,10 +1283,8 @@ private struct LiveSavedPlaceCards: View {
     ) {
         let clampedOffset = Swift.max(0, offsetY)
         scrollTracker.offsetY = clampedOffset
-        guard deck.arrangement.usesNativeScroll else { return }
 
         let nextAnchor = Int(LiveSavedCardLayoutMath.anchorIndex(
-            arrangement: deck.arrangement,
             scrollOffsetY: clampedOffset,
             viewportHeight: viewportHeight,
             cardHeight: cardHeight,
@@ -1828,167 +1297,34 @@ private struct LiveSavedPlaceCards: View {
         }
 
         if isIdle {
-            if elasticBreath > 0.05 {
+            scrollTracker.smoothedVelocityY = 0
+            if elasticBreath > 0.05 || abs(airTiltDegrees) > 0.05 {
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
                     elasticBreath = 0
+                    airTiltDegrees = 0
                 }
-            } else if elasticBreath != 0 {
+            } else if elasticBreath != 0 || airTiltDegrees != 0 {
                 elasticBreath = 0
+                airTiltDegrees = 0
             }
             return
         }
-        let targetBreath = LiveSavedCardLayoutMath.elasticBreath(velocityY: velocityY, arrangement: deck.arrangement)
-        let smoothed = elasticBreath * 0.72 + targetBreath * 0.28
-        if abs(smoothed - elasticBreath) >= 0.6 {
-            elasticBreath = smoothed
+
+        let emaVelocity = LiveSavedCardLayoutMath.filteredVelocity(
+            previous: scrollTracker.smoothedVelocityY,
+            raw: velocityY
+        )
+        scrollTracker.smoothedVelocityY = emaVelocity
+
+        let nextBreath = LiveSavedCardLayoutMath.elasticBreath(velocityY: emaVelocity)
+        if abs(nextBreath - elasticBreath) >= 1.0 {
+            elasticBreath = nextBreath
         }
-    }
 
-    private func canvasDragGesture(cardSize: CGSize, viewportHeight: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .local)
-            .onChanged { value in
-                guard entries.count > 1 else { return }
-                let tx = value.translation.width
-                let ty = value.translation.height
-
-                switch deck.arrangement {
-                case .stacked:
-                    if activeDragMode == .none {
-                        if ty > 10 && ty > abs(tx) * 1.1 {
-                            activeDragMode = .stackedFan
-                            fanDidHaptic = false
-                        } else {
-                            activeDragMode = .stackedCycle
-                        }
-                    }
-                    if activeDragMode == .stackedFan {
-                        let raw = Swift.max(0, ty / 175)
-                        let bounded = raw <= 1 ? raw : 1 + LiveSavedCardLayoutMath.rubberBand(raw - 1, limit: 0.18)
-                        fanProgress = bounded
-                        if bounded >= LiveSavedCardLayoutMath.fanCommitThreshold && !fanDidHaptic {
-                            fanDidHaptic = true
-                            SaveHaptics.select()
-                        } else if bounded < LiveSavedCardLayoutMath.fanCommitThreshold * 0.8 {
-                            fanDidHaptic = false
-                        }
-                    } else if activeDragMode == .stackedCycle {
-                        stackDragOffset = CGSize(width: tx, height: Swift.min(28, ty))
-                    }
-
-                case .carousel3D:
-                    if activeDragMode == .none {
-                        activeDragMode = .carouselScrub
-                        carouselDragStart = carouselPosition
-                        lastCarouselHapticIndex = Swift.min(Swift.max(0, Int(carouselPosition.rounded())), entries.count - 1)
-                    }
-                    let base = carouselDragStart ?? carouselPosition
-                    let rawPos = base - ty / LiveSavedCardLayoutMath.carouselDragPitch
-                    let maxPos = CGFloat(entries.count - 1)
-                    let boundedPos: CGFloat
-                    if rawPos < 0 {
-                        boundedPos = -LiveSavedCardLayoutMath.rubberBand(-rawPos, limit: 0.45)
-                    } else if rawPos > maxPos {
-                        boundedPos = maxPos + LiveSavedCardLayoutMath.rubberBand(rawPos - maxPos, limit: 0.45)
-                    } else {
-                        boundedPos = rawPos
-                    }
-                    carouselPosition = boundedPos
-                    let nearest = Swift.min(Swift.max(0, Int(boundedPos.rounded())), entries.count - 1)
-                    if nearest != lastCarouselHapticIndex {
-                        lastCarouselHapticIndex = nearest
-                        SaveHaptics.select()
-                    }
-
-                case .collage:
-                    if activeDragMode == .none && abs(tx) > abs(ty) * 1.1 {
-                        activeDragMode = .collageSwipe
-                    }
-
-                case .cascade, .list:
-                    break
-                }
-            }
-            .onEnded { value in
-                let mode = activeDragMode
-                activeDragMode = .none
-                carouselDragStart = nil
-                guard entries.count > 1 else {
-                    fanProgress = 0
-                    stackDragOffset = .zero
-                    return
-                }
-
-                switch mode {
-                case .stackedFan:
-                    let predictedDown = value.predictedEndTranslation.height
-                    if fanProgress >= LiveSavedCardLayoutMath.fanCommitThreshold || predictedDown >= 135 {
-                        fanProgress = 0
-                        fanDidHaptic = false
-                        switchArrangement(to: .cascade, cardSize: cardSize, viewportHeight: viewportHeight)
-                    } else {
-                        withAnimation(morphSpring) {
-                            fanProgress = 0
-                        }
-                        fanDidHaptic = false
-                    }
-
-                case .stackedCycle:
-                    let px = value.predictedEndTranslation.width
-                    let py = value.predictedEndTranslation.height
-                    let current = focusedIndex
-                    var nextIndex = current
-                    if px < -85 || py < -85 {
-                        nextIndex = (current + 1) % entries.count
-                    } else if px > 85 {
-                        nextIndex = (current - 1 + entries.count) % entries.count
-                    }
-                    if nextIndex != current {
-                        SaveHaptics.select()
-                    }
-                    withAnimation(morphSpring) {
-                        stackDragOffset = .zero
-                        deck.focused = entries[nextIndex].id
-                        carouselPosition = CGFloat(nextIndex)
-                        lastCarouselHapticIndex = nextIndex
-                    }
-
-                case .carouselScrub:
-                    let velocityCards = -(value.predictedEndTranslation.height - value.translation.height) / LiveSavedCardLayoutMath.carouselDragPitch
-                    let targetIndex = LiveSavedCardLayoutMath.projectedCarouselTarget(
-                        currentPosition: carouselPosition,
-                        velocityCards: velocityCards,
-                        count: entries.count
-                    )
-                    if targetIndex != lastCarouselHapticIndex {
-                        SaveHaptics.select()
-                        lastCarouselHapticIndex = targetIndex
-                    }
-                    deck.focused = entries[targetIndex].id
-                    withAnimation(carouselSnapSpring) {
-                        carouselPosition = CGFloat(targetIndex)
-                    }
-
-                case .collageSwipe:
-                    let px = value.predictedEndTranslation.width
-                    let current = focusedIndex
-                    var nextIndex = current
-                    if px < -80 {
-                        nextIndex = (current + 1) % entries.count
-                    } else if px > 80 {
-                        nextIndex = (current - 1 + entries.count) % entries.count
-                    }
-                    if nextIndex != current {
-                        SaveHaptics.select()
-                        withAnimation(collageSpring) {
-                            deck.focused = entries[nextIndex].id
-                            carouselPosition = CGFloat(nextIndex)
-                        }
-                    }
-
-                case .none:
-                    break
-                }
-            }
+        let nextTilt = LiveSavedCardLayoutMath.airTiltDegrees(velocityY: emaVelocity, reduceMotion: reduceMotion)
+        if abs(nextTilt - airTiltDegrees) >= 0.25 {
+            airTiltDegrees = nextTilt
+        }
     }
 
     // MARK: - Right-Edge Vertical Index Scrubber
@@ -2042,31 +1378,17 @@ private struct LiveSavedPlaceCards: View {
                             scrubIndex = idx
                             SaveHaptics.select()
                         }
-                        if deck.arrangement == .carousel3D {
-                            carouselPosition = continuous
-                            deck.focused = entries[idx].id
-                            lastCarouselHapticIndex = idx
-                        } else if deck.arrangement.usesNativeScroll {
-                            let targetY = LiveSavedCardLayoutMath.targetScrollOffset(
-                                arrangement: deck.arrangement,
-                                targetIndex: idx,
-                                focusedIndex: focusedIndex,
-                                count: entries.count,
-                                cardHeight: cardSize.height,
-                                lip: lip,
-                                viewportHeight: viewportHeight
-                            )
-                            scrollCommand = EloScrollCommand(targetY: targetY, animated: false)
-                        }
+                        let targetY = LiveSavedCardLayoutMath.targetScrollOffset(
+                            targetIndex: idx,
+                            focusedIndex: focusedIndex,
+                            count: entries.count,
+                            cardHeight: cardSize.height,
+                            lip: lip,
+                            viewportHeight: viewportHeight
+                        )
+                        scrollCommand = EloScrollCommand(targetY: targetY, animated: false)
                     }
                     .onEnded { _ in
-                        if deck.arrangement == .carousel3D {
-                            let snapped = Swift.min(entries.count - 1, Swift.max(0, scrubIndex))
-                            deck.focused = entries[snapped].id
-                            withAnimation(carouselSnapSpring) {
-                                carouselPosition = CGFloat(snapped)
-                            }
-                        }
                         withAnimation(.snappy(duration: 0.2)) {
                             isScrubbing = false
                         }
@@ -2079,16 +1401,6 @@ private struct LiveSavedPlaceCards: View {
     }
 
     // MARK: - Localization & Formatting
-
-    private func arrangementLabel(_ option: LiveSavedCardArrangement) -> String {
-        switch option {
-        case .stacked: copy("Stacked deck", "疊放卡片", "叠放卡片", "重ねる", "스택 보기")
-        case .cascade: copy("Cascade stack", "展開層疊", "展开层叠", "カスケード", "계단 보기")
-        case .carousel3D: copy("3D flow", "3D 瀏覽", "3D 浏览", "3D フロー", "3D 흐름")
-        case .collage: copy("Postcard desk", "拼貼桌面", "拼贴桌面", "コラージュ", "콜라주")
-        case .list: copy("Expanded list", "完整列表", "完整列表", "リスト表示", "펼쳐 보기")
-        }
-    }
 
     private func status(_ place: Place) -> String {
         place.status == .visited

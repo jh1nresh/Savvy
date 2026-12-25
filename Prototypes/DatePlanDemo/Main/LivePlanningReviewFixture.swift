@@ -404,7 +404,8 @@ private final class OfflineFriendPosts: LiveFriendPostsAPI {
                           _ recommended: Bool, _ caption: String, id: UUID? = nil) -> SharedPlacePost {
         SharedPlacePost(id: id ?? UUID(uuidString: "12345678-1234-4000-8000-00000000000\(n)")!,
                         name: name, address: "台北市大安區", latitude: n == 3 ? 25.041 : 25.039,
-                        longitude: n == 3 ? 121.541 : 121.54, coordinate_system: .wgs84, category: "cafe",
+                        longitude: n == 3 ? 121.541 : 121.54, google_place_id: n == 3 ? "ChIJBook" : "ChIJCoffee",
+                        coordinate_system: .wgs84, category: n == 3 ? "shopping" : "cafe",
                         status: status, stars: nil, caption: caption, shared_at: "2026-12-12T00:00:00Z",
                         author_id: author, author_name: author, author_handle: nil, author_avatar_url: nil,
                         visible_to_followers: true, recommended: recommended)

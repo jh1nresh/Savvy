@@ -558,6 +558,46 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testFriendsMapGroupsFiltersAndReturnsToPersonalMap() {
+        // The map accepts simulator taps only in the existing isolated venue fixture.
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-reviewed-venue-posts", "--preview-tab-map", "-save.appLanguage", "zh-Hant"], launchEnvironment: [
+            "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_FRIENDS": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"
+        ])
+        launch(app)
+        let prefix = "12345678-1234-4000-8000-00000000000"
+        let first = app.buttons["friends.venue." + prefix + "1"]
+        let visited = app.buttons["friends.venue." + prefix + "3"]
+        tap(app.buttons["friends.map.open"], in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(visited.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["friends.venue." + prefix + "2"].exists)
+        attach(app, name: "friends-all")
+        tap(first, in: app)
+        XCTAssertTrue(app.staticTexts["靠窗的位子很安靜。"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.staticTexts["想試手沖。"].exists)
+        XCTAssertTrue(app.buttons["friends.place.save"].isEnabled)
+        attach(app, name: "friends-place")
+        tap(app.buttons["friends.detail.close"], in: app)
+        tap(app.buttons["friends.map.open"], in: app)
+        tap(app.segmentedControls["friends.filter"].buttons["推薦"], in: app)
+        XCTAssertTrue(first.exists)
+        XCTAssertFalse(visited.exists)
+        tap(app.buttons["friends.showMap"], in: app)
+        let pin = app.buttons["live.map.pin.post:" + prefix + "1"]
+        XCTAssertTrue(pin.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(pin.label.contains("米亞・去過・推薦"))
+        XCTAssertFalse(app.buttons["live.map.pin.post:" + prefix + "3"].exists)
+        attach(app, name: "friends-map")
+        tap(pin, in: app)
+        XCTAssertTrue(app.staticTexts["靠窗的位子很安靜。"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.staticTexts["想試手沖。"].exists)
+        tap(app.buttons["friends.detail.close"], in: app)
+        tap(app.buttons["friends.map.close"], in: app)
+        XCTAssertTrue(pin.waitForNonExistence(timeout: stepTimeout))
+    }
+
+    @MainActor
     func testFriendShareRequiresPublishingAndCanBeWithdrawn() {
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-reviewed-venue-posts", "--preview-tab-saved"], launchEnvironment: [

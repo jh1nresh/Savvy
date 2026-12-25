@@ -13,18 +13,13 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let add = app.buttons["live.saved.capture"]
         XCTAssertTrue(add.waitForExistence(timeout: launchTimeout))
         XCTAssertFalse(app.buttons["live.saved.pick"].exists, "Redundant top 'Where to now?' pill must be removed")
-        let circles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.library.byte."))
-        if circles.firstMatch.exists {
-            tap(tools, in: app)
-            tap(app.buttons["live.saved.viewMode.gallery"], in: app)
-        }
         attach(app, name: "saved-home")
         tap(tools, in: app)
         let galleryMode = app.buttons["live.saved.viewMode.gallery"]
         XCTAssertTrue(galleryMode.waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(app.buttons["live.saved.viewMode.bytes"].isHittable)
         XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].isHittable)
-        XCTAssertTrue(app.buttons["live.saved.viewMode.rolodex"].isHittable)
+        XCTAssertFalse(app.buttons["live.saved.viewMode.bytes"].exists)
+        XCTAssertFalse(app.buttons["live.saved.viewMode.rolodex"].exists)
         XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
         let review = app.buttons["live.saved.glass.tools.review"]
         XCTAssertTrue(review.isHittable)
@@ -46,13 +41,12 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["live.saved.glass.tools.reset"], in: app)
         XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
         XCTAssertTrue(app.buttons["live.saved.glass.status.all"].isSelected)
-        tap(app.buttons["live.saved.viewMode.bytes"], in: app)
-        let byte = circles.firstMatch
-        XCTAssertTrue(byte.waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(byte.isHittable)
-        attach(app, name: "saved-bytes")
+        tap(app.buttons["live.saved.viewMode.cards"], in: app)
+        let firstCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.saved.cards.")).firstMatch
+        XCTAssertTrue(firstCard.waitForExistence(timeout: stepTimeout))
+        attach(app, name: "saved-cards")
         tap(tools, in: app)
-        XCTAssertTrue(app.buttons["live.saved.viewMode.bytes"].isSelected)
+        XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].isSelected)
         tap(app.buttons["live.saved.viewMode.gallery"], in: app)
         if close.exists { tap(close, in: app) }
         tap(add, in: app)

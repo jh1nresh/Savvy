@@ -269,6 +269,7 @@ struct SaveAIConsentSheet: View {
             title: SaveAIConsentCopy.heading(language: lang),
             spokenTitle: SaveAIConsentCopy.title(language: lang),
             message: disclosure.leadMessage,
+            showsAssistantAvatar: true,
             details: disclosure.detailItems,
             note: disclosure.controlNote,
             privacy: SAVEProAccessPolicy.Legal.privacyURL(languageCode: lang.rawValue).map {

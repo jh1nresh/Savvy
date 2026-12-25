@@ -23,7 +23,7 @@ const visible = `r.shared_at is not null and ${venue} and ${audience}
   and exists (select 1 from follows f where f.follower_id = $1 and f.following_id = r.user_id)`;
 const projection = `p.id, p.name, p.address, p.latitude, p.longitude, p.category,
   p.google_place_id, p.coordinate_system, p.location_provider, p.provider_place_id, p.provider_map_url,
-  r.shared_status as status, r.stars, r.caption, r.shared_at,
+  r.shared_status as status, r.recommended, r.stars, r.caption, r.shared_at,
   cardinality(r.photo_data) as photo_count, r.updated_at as photo_version,
   actor.id as author_id, coalesce(actor.display_name, actor.handle, 'Savvy User') as author_name,
   actor.handle as author_handle, actor.avatar_url as author_avatar_url,
@@ -50,7 +50,7 @@ function pageOptions(user: string, route: string, url: URL) {
   return { user, route, status, limit, date, id };
 }
 
-export async function listSharedPosts(pool: Queryable, userId: string, url: URL, mode: "feed" | "mine" = "feed", authorId?: string) {
+export async function listSharedPosts(pool: Queryable, userId: string, url: URL, mode: "feed" | "mine" | "reminders" = "feed", authorId?: string) {
   const options = pageOptions(userId, authorId === undefined ? mode : `passport:${authorId}`, url);
   // Mine includes paused posts for the owner. Author passports show only active
   // audience-visible posts, including when the owner previews their passport.
@@ -59,14 +59,21 @@ export async function listSharedPosts(pool: Queryable, userId: string, url: URL,
     : authorId === userId
       ? `r.shared_at is not null and r.user_id = $1 and ${venue} and ${audience}`
       : visible;
-  const { rows } = await pool.query(`select ${projection} ${joins} where ${access}
+  // The device checks proximity locally. Return the same compact, paged set
+  // regardless of the user's location, without authors or post contents.
+  const fields = mode === "reminders"
+    ? "p.id, p.latitude, p.longitude, p.coordinate_system, p.location_provider, p.google_place_id, p.provider_place_id, r.shared_at"
+    : projection;
+  const { rows } = await pool.query(`select ${fields} ${joins} where ${access}
+    ${mode === "reminders" ? "and r.recommended and r.user_id <> $1" : ""}
     and ($2::text = 'all' or r.shared_status = $2)
     and ($3::timestamptz is null or (r.shared_at, p.id) < ($3::timestamptz, $4::uuid))
     and ($5::text is null or r.user_id = $5)
     order by r.shared_at desc, p.id desc limit $6`,
   [userId, options.status, options.date, options.id, authorId ?? null, options.limit + 1]);
   const items = rows.slice(0, options.limit), last = items.at(-1);
-  return { items, nextCursor: rows.length > options.limit && last
+  const page = mode === "reminders" ? items.map(({ shared_at: _, ...point }) => point) : items;
+  return { items: page, nextCursor: rows.length > options.limit && last
     ? Buffer.from(JSON.stringify({ user: userId, route: options.route, status: options.status, date: last.shared_at, id: last.id })).toString("base64url") : null };
 }
 
@@ -92,7 +99,8 @@ export async function getSharedPostPhoto(pool: Queryable, userId: string, placeI
 
 export async function putSharedPost(pool: Pool, userId: string, placeID: string, body: Record<string, unknown>) {
   requireID(placeID);
-  if (Object.keys(body).some(key => !["status", "stars", "caption", "photos"].includes(key))
+  if (Object.keys(body).some(key => !["status", "stars", "caption", "photos", "recommended"].includes(key))
+    || (body.recommended !== undefined && typeof body.recommended !== "boolean")
     || typeof body.status !== "string" || !["wantToGo", "visited"].includes(body.status)
     || (body.stars !== null && (typeof body.stars !== "number" || !Number.isFinite(body.stars) || body.stars < 1 || body.stars > 5))
     || (body.status === "wantToGo" && body.stars !== null)
@@ -103,13 +111,13 @@ export async function putSharedPost(pool: Pool, userId: string, placeID: string,
   return transaction(pool, async client => {
     const { rows } = await client.query(`select p.id from places p where p.id = $1 and p.user_id = $2 and ${venue} for update`, [placeID, userId]);
     if (!rows[0]) throw new FriendRatingError("Confirmed place not found", 404);
-    await client.query(`insert into friend_restaurant_ratings (place_id, user_id, stars, caption, shared_status, shared_at, photo_data)
-      values ($1,$2,$3,$4,$5,date_trunc('milliseconds', now()),coalesce($6::bytea[], '{}'::bytea[]))
+    await client.query(`insert into friend_restaurant_ratings (place_id, user_id, stars, caption, shared_status, shared_at, photo_data, recommended)
+      values ($1,$2,$3,$4,$5,date_trunc('milliseconds', now()),coalesce($6::bytea[], '{}'::bytea[]),$7)
       on conflict (place_id) do update set stars = excluded.stars, caption = excluded.caption,
-        shared_status = excluded.shared_status,
+        shared_status = excluded.shared_status, recommended = excluded.recommended,
         photo_data = coalesce($6::bytea[], friend_restaurant_ratings.photo_data),
         shared_at = coalesce(friend_restaurant_ratings.shared_at, excluded.shared_at), updated_at = now()`,
-    [placeID, userId, body.stars, body.caption, body.status, photos ?? null]);
+    [placeID, userId, body.stars, body.caption, body.status, photos ?? null, body.recommended === true]);
     await client.query(`insert into place_visibility (place_id, user_id, visibility, allow_friend_signal, published_at)
       values ($1,$2,'friends',true,now()) on conflict (place_id) do update set
       visibility = case when place_visibility.visibility = 'private' then 'friends' else place_visibility.visibility end,

@@ -167,6 +167,14 @@ final class LiveFriendMapFeed: ObservableObject {
         try result.get()
     }
 
+    func savePost(id: UUID, into mapVM: MapViewModel) async throws -> Place {
+        let place = try await request { try await $0.saveSharedPost(id: id) }
+        guard mapVM.acceptFriendRestaurantSave(place, startedBy: owner, generation: generation) else {
+            throw CancellationError()
+        }
+        return place
+    }
+
     // Bind every operation before token retrieval and again before accepting a response.
     func request<T>(_ action: @MainActor (any LiveFriendPostsAPI) async throws -> T) async throws -> T {
         guard isCurrent(), !Task.isCancelled, let service else { throw CancellationError() }

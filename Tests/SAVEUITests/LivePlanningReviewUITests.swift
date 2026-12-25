@@ -6,6 +6,46 @@ import UIKit
 final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
+    func testSavedSystemPaste() {
+        verifySystemPaste(fromSaved: true, link: "https://www.instagram.com/reel/AbC_123/?igsh=YQ==")
+    }
+
+    @MainActor
+    func testCaptureSystemPaste() {
+        verifySystemPaste(fromSaved: false, link: "https://www.instagram.com/p/AbC_123/?img_index=1&igsh=YQ==")
+    }
+
+    @MainActor
+    private func verifySystemPaste(fromSaved: Bool, link: String) {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--preview-tab-saved", "--map-mode-personal", "--uitest-location-denied", "-save.appLanguage", "en"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString])
+        UIPasteboard.general.setItems([["public.utf8-plain-text": link]], options: [.localOnly: true])
+        launch(app)
+        tap(app.buttons["live.library.add"], in: app)
+        if !fromSaved { tap(app.buttons["live.saved.glass.capture.manual"], in: app) }
+        let id = fromSaved ? "live.saved.glass.capture.pasteButton" : "capture.clipboardURLPasteButton"
+        let paste = app.buttons[id]
+        guard waitUntilHittable(paste) else {
+            XCTFail("Missing native paste button: \(id)\n\(app.debugDescription)")
+            return
+        }
+        attach(app, name: id + "-before")
+        paste.tap()
+        let input = app.textViews["capture.input"]
+        let filled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND value BEGINSWITH 'https://'"),
+            object: input
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: stepTimeout), .completed)
+        XCTAssertEqual(input.value as? String, link)
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(input.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)["capture.place.card"].firstMatch.exists)
+        attach(app, name: id + "-after")
+    }
+
+    @MainActor
     func testBusinessCoverWithoutGoogleIDCanOpenDiscoveryMap() {
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-reviewed-venue-posts", "--preview-tab-saved"], launchEnvironment: [
@@ -239,6 +279,34 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testAssistantCompanionSwitchesModeWithoutSubmitting() {
+        executionTimeAllowance = 100
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--uitest-require-ai-consent", "--preview-tab-saved", "-save.appLanguage", "en"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_LANGUAGE": "en"])
+        launch(app)
+        tap(app.buttons["live.ai.open"], in: app)
+        let field = app.textFields["live.searchAI.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["live.searchAI.companion"].isHittable)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        attach(app, name: "companion-welcome")
+        for mode in ["Date", "Foodie", "Planner", "Explore"] {
+            let item = app.buttons["live.searchAI.mode." + mode]
+            tap(item, in: app)
+            XCTAssertTrue(item.isSelected)
+            XCTAssertFalse(app.buttons["aiConsent.agree"].exists)
+            attach(app, name: "companion-" + mode)
+        }
+        tap(app.buttons["live.searchAI.fill"], in: app)
+        XCTAssertTrue(app.buttons["live.searchAI.clear"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["aiConsent.agree"].exists)
+        tap(app.buttons["live.searchAI.clear"], in: app)
+        tap(app.buttons["live.searchAI.prompts"], in: app)
+        XCTAssertTrue(app.buttons["live.searchAI.quick.microRoute"].waitForExistence(timeout: stepTimeout))
+    }
+
+    @MainActor
     func testFirstAskConsentResumesOriginalQuestionOnce() {
         verifyFirstAsk(declineFirst: false)
     }
@@ -287,11 +355,25 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(app.staticTexts["Offline request 1: \(question)"].waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(turns.count, 1)
         XCTAssertEqual(turns.firstMatch.label, question)
+        let headerAvatar = app.buttons["live.searchAI.headerAvatar"]
+        let restingFrame = headerAvatar.frame
+        XCTAssertGreaterThanOrEqual(restingFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(restingFrame.height, 44)
         attach(app, name: "first-ask-auto-sent")
         if declineFirst { return }
 
         tap(field, in: app)
         typeText("more", into: field)
+        for action in ["dismissKeyboard", "history", "switchToSearch", "newChat", "collapse"] {
+            XCTAssertTrue(app.buttons["live.searchAI.\(action)"].isHittable, action)
+        }
+        XCTAssertEqual(headerAvatar.frame.midX, restingFrame.midX, accuracy: 1)
+        XCTAssertEqual(headerAvatar.frame.midY, restingFrame.midY, accuracy: 1)
+        let title = app.staticTexts["Savvy AI"].frame
+        XCTAssertGreaterThan(title.width, title.height * 2, "The assistant title must stay on a single line")
+        attach(app, name: "assistant-editing-follow-up")
+        tap(headerAvatar, in: app)
+        XCTAssertEqual(field.value as? String, "more")
         tap(app.buttons["live.searchAI.ask"], in: app)
         XCTAssertTrue(app.staticTexts["Offline request 2: more"].waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(agree.exists)
@@ -330,6 +412,36 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             XCTAssertTrue(dismiss.waitForNonExistence(timeout: stepTimeout))
             terminate(app)
         }
+    }
+
+    @MainActor
+    func testAssistantStaysAnchoredWhenEachToolMenuExpands() {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline", "--preview-tab-saved"],
+                          launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_LANGUAGE": "zh-Hant"])
+        launch(app)
+        let assistant = app.buttons["live.ai.open"]
+        XCTAssertTrue(assistant.waitForExistence(timeout: launchTimeout))
+        let anchor = assistant.frame
+        XCTAssertEqual(anchor.width, 52, accuracy: 1)
+        XCTAssertEqual(anchor.height, 52, accuracy: 1)
+        for (tab, tools, expanded) in [
+            ("saved", "live.library.add", "live.saved.dock.tools.expanded"),
+            ("map", "live.map.dock.filter", "live.map.dock.filter.expanded"),
+            ("trips", "live.trips.dock.ai", "live.trips.dock.ai.expanded")
+        ] {
+            if tab != "saved" { tap(app.buttons["demo.tab.\(tab)"], in: app) }
+            tap(app.buttons[tools], in: app)
+            XCTAssertTrue(waitUntilHittable(app.buttons[expanded]))
+            XCTAssertTrue(assistant.isHittable)
+            XCTAssertEqual(assistant.frame.midX, anchor.midX, accuracy: 1)
+            XCTAssertEqual(assistant.frame.midY, anchor.midY, accuracy: 1)
+            attach(app, name: "assistant-\(tab)-tools-expanded")
+            tap(app.buttons[expanded], in: app)
+            XCTAssertTrue(waitUntilHittable(app.buttons[tools]))
+        }
+        tap(assistant, in: app)
+        XCTAssertTrue(app.textFields["live.searchAI.field"].waitForExistence(timeout: stepTimeout))
+        attach(app, name: "assistant-search-open")
     }
 
     @MainActor

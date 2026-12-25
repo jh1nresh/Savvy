@@ -37,6 +37,7 @@ struct SavvyPermissionSheet: View {
     let title: String
     var spokenTitle: String? = nil
     let message: String
+    var showsAssistantAvatar = false
     var details: [DetailItem] = []
     var note: String? = nil
     var privacy: Privacy? = nil
@@ -107,7 +108,11 @@ struct SavvyPermissionSheet: View {
         ScrollView {
             VStack(spacing: 0) {
 #if SAVVY_MAIN_APP
-                SavvyMiniCompanionEyes(size: 54, mood: .idle)
+                if showsAssistantAvatar {
+                    SavvyAIAvatar(size: 54, mood: .idle)
+                } else {
+                    SavvyMiniCompanionEyes(size: 54, mood: .idle)
+                }
 #else
                 ShareSavvyCompanionEyes(size: 54)
 #endif

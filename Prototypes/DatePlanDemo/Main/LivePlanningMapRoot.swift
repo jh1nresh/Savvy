@@ -850,6 +850,7 @@ struct LivePlanningMapRoot: View {
 
                 // Tab 3: Independent Snapchat-style Friends Hub (stories strip, feed, local buzz)
                 friendsPage(width: canvasWidth, height: canvasHeight)
+                    .clipShape(LiveHorizontalPageClip())
                     .offset(x: pageOffset(for: .friends, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting(destination == .friends && isCanvasInteractive)
@@ -4494,6 +4495,7 @@ struct LivePlanningMapRoot: View {
                 switch destination {
                 case .saved: "bookmark.fill"
                 case .map: "map.fill"
+                case .friends: "person.2.fill"
                 case .trips, .mosey, .passport: "suitcase.fill"
                 }
             }()
@@ -4501,6 +4503,7 @@ struct LivePlanningMapRoot: View {
                 switch destination {
                 case .saved: "live.saved.dock"
                 case .map: "live.map.dock"
+                case .friends: "live.friends.dock"
                 case .trips, .mosey, .passport: "live.trips.dock"
                 }
             }()

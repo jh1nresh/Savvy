@@ -13,6 +13,7 @@ const url = new URL("http://localhost/v0/shared-posts?limit=1");
 
 test("posts reject spoofed authors, private fields, invalid status/rating/caption before database access", async () => {
   for (const input of [
+    { ...body, recommended: "true" }, { ...body, recommended: null }, { ...body, recommended: 1 },
     { ...body, user_id: B }, { ...body, note: "private" }, { ...body, status: "unknown" },
     { ...body, stars: 4 }, { ...body, status: "visited", stars: 6 }, { ...body, stars: undefined },
     { ...body, caption: "😀".repeat(501) }, { ...body, caption: {} },
@@ -54,7 +55,7 @@ test("PostgreSQL: generalized posts preserve private memory and all live audienc
   assert.equal(database.pathname, "/savvy_friends_test");
   const pool = new pg.Pool({ connectionString: databaseURL });
   try {
-    for (const path of ["../sql/schema.sql", "../../supabase/migrations/20260815010000_places_provider_coordinates.sql", "../sql/friend-ratings.sql", "../sql/shared-posts.sql", "../sql/shared-post-photos.sql"])
+    for (const path of ["../sql/schema.sql", "../../supabase/migrations/20260815010000_places_provider_coordinates.sql", "../sql/friend-ratings.sql", "../sql/shared-posts.sql", "../sql/shared-post-photos.sql", "../sql/shared-post-recommendations.sql"])
       await pool.query(await readFile(new URL(path, import.meta.url), "utf8"));
     await pool.query("delete from profiles where id = any($1)", [[A, B, C]]);
     for (const user of [A, B, C]) await pool.query("insert into profiles(id,display_name,handle,email) values($1,$1,$1,'PRIVATE@example.invalid')", [user]);
@@ -65,6 +66,7 @@ test("PostgreSQL: generalized posts preserve private memory and all live audienc
     await assert.rejects(putSharedPost(pool, A, first, body), { status: 404 });
     assert.equal((await listSharedPosts(pool, A, url)).items.length, 0);
     const shared = await putSharedPost(pool, B, first, body);
+    assert.equal(shared.recommended, false, "legacy shares are never endorsements");
     assert.equal(shared.status, "wantToGo"); assert.equal(shared.stars, null);
     assert.equal((await getSharedPost(pool, A, first)).author_id, B);
     assert.doesNotMatch(JSON.stringify(shared), /PRIVATE|email|note|visited_at|source_image|photo_data|created_at|rating"/);
@@ -83,6 +85,12 @@ test("PostgreSQL: generalized posts preserve private memory and all live audienc
     await assert.rejects(putSharedPost(pool, A, first, { ...body, photos: [] }), { status: 404 });
     assert.equal((await getSharedPost(pool, B, first)).photo_count, 2, "unauthorized edits cannot remove photos");
     const edited = await putSharedPost(pool, B, first, { status: "visited", stars: 4, caption: "Seen it" });
+    assert.equal(edited.recommended, false, "neither visits nor high stars imply endorsement");
+    const recommendation = await putSharedPost(pool, B, first, { ...body, recommended: true });
+    assert.equal(recommendation.status, "wantToGo", "recommendation never implies a visit");
+    assert.equal((await getSharedPost(pool, A, first)).recommended, true);
+    assert.equal((await listSharedPosts(pool, A, url)).items[0].recommended, true);
+    assert.equal((await putSharedPost(pool, B, first, { ...body, recommended: false })).recommended, false);
     assert.equal(edited.photo_count, 2, "legacy caption-only edits preserve media");
     assert.deepEqual(await getSharedPostPhoto(pool, A, first, "1"), image);
     await putSharedPost(pool, B, first, { ...body, photos: [photo.toString("base64")] });
@@ -90,11 +98,23 @@ test("PostgreSQL: generalized posts preserve private memory and all live audienc
     await putSharedPost(pool, B, first, { status: "visited", stars: 4, caption: "Seen it" });
     assert.equal(new Date(edited.shared_at).getTime(), new Date(shared.shared_at).getTime());
     assert.equal((await pool.query("select status from places where id = $1", [first])).rows[0].status, "wantToGo");
-    await putSharedPost(pool, B, second, body);
+    await putSharedPost(pool, B, first, { status: "visited", stars: 4, caption: "Seen it", recommended: true });
+    await putSharedPost(pool, B, second, { ...body, recommended: true });
     await pool.query("update friend_restaurant_ratings set shared_at = '2026-09-16T00:00:00Z' where user_id=$1", [B]);
     const page = await listSharedPosts(pool, A, url); assert.equal(page.items[0].id, second);
     const next = new URL(url); next.searchParams.set("cursor", page.nextCursor!);
     assert.equal((await listSharedPosts(pool, A, next)).items[0].id, first);
+    const points = await listSharedPosts(pool, A, url, "reminders");
+    assert.deepEqual(Object.keys(points.items[0]).sort(),
+      ["coordinate_system", "google_place_id", "id", "latitude", "location_provider", "longitude", "provider_place_id"]);
+    const nextPoints = new URL(url); nextPoints.searchParams.set("cursor", points.nextCursor!);
+    assert.deepEqual((await listSharedPosts(pool, A, nextPoints, "reminders")).items.map(x => x.id), [first]);
+    await assert.rejects(listSharedPosts(pool, A, nextPoints), { status: 400 });
+    await assert.rejects(listSharedPosts(pool, C, nextPoints, "reminders"), { status: 400 });
+    assert.deepEqual((await listSharedPosts(pool, C, url, "reminders")).items, []);
+    await pool.query("update place_visibility set allow_friend_signal=false where place_id=$1", [second]);
+    assert.deepEqual((await listSharedPosts(pool, A, url, "reminders")).items.map(x => x.id), [first]);
+    await pool.query("update place_visibility set allow_friend_signal=true where place_id=$1", [second]);
     const filtered = new URL(url); filtered.searchParams.set("status", "wantToGo");
     assert.deepEqual((await listSharedPosts(pool, A, filtered)).items.map(x => x.id), [second]);
     assert.equal((await getPassport(pool, A, B, url)).profile.postCount, 2);
@@ -149,6 +169,9 @@ test("PostgreSQL: generalized posts preserve private memory and all live audienc
     await pool.query("insert into follows(follower_id,following_id) values($1,$2)", [A, B]);
     assert.equal((await getFriendRating(pool, A, second)).stars, 4.5);
     assert.equal((await ownFriendRatings(pool, B)).length, 1);
+    await putSharedPost(pool, B, second, { status: "visited", stars: 5, caption: "", recommended: true });
+    await putFriendRating(pool, B, second, { stars: 1, eaten: true, shared: true });
+    assert.equal((await getSharedPost(pool, A, second)).recommended, false, "legacy rating edits cannot retain an endorsement");
     // The settings withdrawal route and older clients must not resurrect photos.
     for (const unshare of [
       () => withdrawFriendRating(pool, B, second),
@@ -158,10 +181,12 @@ test("PostgreSQL: generalized posts preserve private memory and all live audienc
         () => putFriendRating(pool, B, second, { stars: 4, eaten: true, shared: true }),
         () => putSharedPost(pool, B, second, { status: "visited", stars: 4, caption: "" }),
       ]) {
-        await putSharedPost(pool, B, second, { status: "visited", stars: 4, caption: "", photos: [photo.toString("base64")] });
+        await putSharedPost(pool, B, second, { status: "visited", stars: 4, caption: "", recommended: true, photos: [photo.toString("base64")] });
         await unshare();
+        assert.equal((await pool.query("select recommended from friend_restaurant_ratings where place_id=$1", [second])).rows[0].recommended, false);
         await assert.rejects(getSharedPostPhoto(pool, A, second, "0"), { status: 404 });
         await reshare();
+        assert.equal((await getSharedPost(pool, A, second)).recommended, false);
         assert.equal((await getSharedPost(pool, B, second)).photo_count, 0, "legacy withdrawal clears media before either reshare path");
         await assert.rejects(getSharedPostPhoto(pool, A, second, "0"), { status: 404 });
       }

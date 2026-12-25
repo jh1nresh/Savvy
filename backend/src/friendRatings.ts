@@ -99,10 +99,13 @@ export async function putFriendRating(pool: Pool, userId: string, placeID: strin
       where id = $1 and user_id = $2`, [placeID, userId]);
     // Keep legacy clients usable before and after the additive post migration.
     const columns = await client.query(`select exists (select 1 from pg_attribute
-      where attrelid = 'friend_restaurant_ratings'::regclass and attname = 'shared_status' and not attisdropped) as posts`);
+      where attrelid = 'friend_restaurant_ratings'::regclass and attname = 'shared_status' and not attisdropped) as posts,
+      exists (select 1 from pg_attribute where attrelid = 'friend_restaurant_ratings'::regclass
+        and attname = 'recommended' and not attisdropped) as recommendations`);
     const statusColumn = columns.rows[0]?.posts ? ", shared_status" : "";
     const statusValue = columns.rows[0]?.posts ? ", 'visited'" : "";
-    const statusUpdate = columns.rows[0]?.posts ? "shared_status = 'visited'," : "";
+    const statusUpdate = (columns.rows[0]?.posts ? "shared_status = 'visited'," : "")
+      + (columns.rows[0]?.recommendations ? " recommended = false," : "");
     await client.query(`insert into friend_restaurant_ratings (place_id, user_id, stars, shared_at${statusColumn})
       values ($1, $2, $3, case when $4 then date_trunc('milliseconds', now()) else null end${statusValue})
       on conflict (place_id) do update set stars = excluded.stars, ${statusUpdate}

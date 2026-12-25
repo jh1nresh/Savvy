@@ -1719,12 +1719,22 @@ struct LivePlanningLibraryView: View {
                     case .bytes:
                         circularBytesGrid(feed)
                     case .cards:
-                        LiveSavedPlaceCards(items: feed.items, onOpen: onOpen, onOpenReview: onOpenReview)
+                        LiveSavedPlaceCards(
+                            items: feed.items,
+                            onOpen: onOpen,
+                            onOpenReview: { id in
+                                guard activeBulkOperation == nil else { return }
+                                onOpenReview(id)
+                            }
+                        )
                     case .rolodex:
                         LiveSavedRolodexView(
                             items: feed.items,
                             onOpen: onOpen,
-                            onOpenReview: onOpenReview,
+                            onOpenReview: { id in
+                                guard activeBulkOperation == nil else { return }
+                                onOpenReview(id)
+                            },
                             initialFocusedIndex: initialRolodexFocusedIndex,
                             onRefresh: activeRefresh
                         )
@@ -1907,6 +1917,7 @@ struct LivePlanningLibraryView: View {
                 .contentShape(Circle())
         }
         .savvyPressFeedback()
+        .disabled(activeBulkOperation != nil)
         .accessibilityLabel([title, location.isEmpty ? nil : location, state.title(language)].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(statusLabel)
         .accessibilityIdentifier("live.library.review.byte.\(candidate.id.uuidString)")
@@ -1997,9 +2008,10 @@ struct LivePlanningLibraryView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .savvyPressFeedback()
+        .disabled(activeBulkOperation != nil)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityValue(statusPillText)
-        .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才会收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
+        .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才會收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
         .accessibilityIdentifier(cardID)
         .overlay(alignment: .topTrailing) {
             let symbol = showTrash ? "trash.fill" : state.badgeSymbol
@@ -2014,6 +2026,7 @@ struct LivePlanningLibraryView: View {
                 .padding(8)
             if let onDeleteReview = resolvedDeleteReview {
                 Button {
+                    guard activeBulkOperation == nil else { return }
                     var next = removal
                     switch next.tapBadge(for: candidate.id, isVisited: false) {
                     case .ignore:
@@ -2047,7 +2060,7 @@ struct LivePlanningLibraryView: View {
                         .contentShape(Rectangle())
                 }
                 .savvyPressFeedback()
-                .disabled(removal.removingID != nil)
+                .disabled(removal.removingID != nil || activeBulkOperation != nil)
                 .accessibilityLabel((showTrash
                     ? copy("Remove from To review", "從待確認移除", "从待确认移除", "確認待ちから削除", "확인 대기에서 삭제")
                     : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시")) + ", " + title)
@@ -2421,7 +2434,7 @@ struct LivePlanningLibraryView: View {
     private func reviewBulkActionBar(matches: [PlaceReviewCandidate]) -> some View {
         let ready = LiveReviewBulkActionPolicy.readyToSave(in: matches)
         let clearable = LiveReviewBulkActionPolicy.clearable(in: matches)
-        let isBusy = activeBulkOperation != nil || !deletingReviewIDs.isEmpty
+        let isBusy = activeBulkOperation != nil || !deletingReviewIDs.isEmpty || removal.removingID != nil
         if !clearable.isEmpty {
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -2430,6 +2443,7 @@ struct LivePlanningLibraryView: View {
                 if !ready.isEmpty {
                     Button {
                         SaveHaptics.tap()
+                        removal.disarm()
                         bulkStatusNotice = nil
                         pendingBulkConfirmation = .saveReady(ready)
                     } label: {
@@ -2462,6 +2476,7 @@ struct LivePlanningLibraryView: View {
 
                 Button {
                     SaveHaptics.warning()
+                    removal.disarm()
                     bulkStatusNotice = nil
                     pendingBulkConfirmation = .clearAll(clearable)
                 } label: {

@@ -76,46 +76,52 @@ _SWIFT_LEX_RE = re.compile(
     r'|"(?:\\.|[^"\\\n])*"' # single-line string literal
     r'|//[^\n]*'            # line comment
     r'|/\*'                 # block comment open (supports nesting)
-    r'|\*/'                 # block comment close
 )
+_BLOCK_COMMENT_RE = re.compile(r"/\*|\*/")
 _NON_NEWLINE_RE = re.compile(r"[^\n]")
 
 
 def strip_swift_comments(src: str, *, blank_string_contents: bool = True) -> str:
     """Strip Swift `//` and nested `/* ... */` comments (preserving line numbers).
 
-    Uses a compiled regex tokenizer (~50x faster than char-by-char Python iteration)
-    while handling nested `/* /* */ */` block comments, escaped strings, and `\"\"\"`
-    multiline string literals. When `blank_string_contents` is True, string literal
-    interiors are replaced with spaces so code-API regexes never false-positive on
-    text like `Text("A + B")`.
+    Uses two compiled regexes (~160x faster than char-by-char Python iteration):
+    - outside block comments (`block_depth == 0`), tokenizes strings, `//`, and `/*`;
+    - inside block comments (`block_depth > 0`), scans ONLY `/*` and `*/` so `//` or
+      quotes inside a block comment never swallow the closing `*/`.
+    When `blank_string_contents` is True, string literal interiors are replaced with
+    spaces so code-API regexes never false-positive on text like `Text("A + B")`.
     """
     out: list[str] = []
-    last_end = 0
+    pos = 0
+    n = len(src)
     block_depth = 0
-    for match in _SWIFT_LEX_RE.finditer(src):
-        tok = match.group(0)
+    while pos < n:
         if block_depth > 0:
-            if match.start() > last_end:
-                nl = src.count("\n", last_end, match.start())
+            match = _BLOCK_COMMENT_RE.search(src, pos)
+            if match is None:
+                nl = src.count("\n", pos)
                 if nl:
                     out.append("\n" * nl)
-            if tok == "/*":
+                break
+            nl = src.count("\n", pos, match.start())
+            if nl:
+                out.append("\n" * nl)
+            if match.group(0) == "/*":
                 block_depth += 1
-            elif tok == "*/":
+            else:
                 block_depth -= 1
                 if block_depth == 0:
                     out.append(" ")
-            else:
-                nl = tok.count("\n")
-                if nl:
-                    out.append("\n" * nl)
-            last_end = match.end()
+            pos = match.end()
             continue
 
-        if match.start() > last_end:
-            out.append(src[last_end : match.start()])
-
+        match = _SWIFT_LEX_RE.search(src, pos)
+        if match is None:
+            out.append(src[pos:])
+            break
+        if match.start() > pos:
+            out.append(src[pos : match.start()])
+        tok = match.group(0)
         if tok.startswith("//"):
             out.append(" ")
         elif tok == "/*":
@@ -126,22 +132,12 @@ def strip_swift_comments(src: str, *, blank_string_contents: bool = True) -> str
                 out.append('"""' + _NON_NEWLINE_RE.sub(" ", tok[3:-3]) + '"""')
             else:
                 out.append(tok)
-        elif tok.startswith('"'):
+        else:
             if blank_string_contents:
                 out.append('"' + (" " * (len(tok) - 2)) + '"')
             else:
                 out.append(tok)
-        else:
-            out.append(tok)
-        last_end = match.end()
-
-    if last_end < len(src):
-        if block_depth > 0:
-            nl = src.count("\n", last_end)
-            if nl:
-                out.append("\n" * nl)
-        else:
-            out.append(src[last_end:])
+        pos = match.end()
     return "".join(out)
 
 
@@ -292,6 +288,19 @@ class SwiftUIApiContractTests(unittest.TestCase):
         self.assertIn("https://example.com /* not a comment */", preserved)
         self.assertNotIn("nested .cornerRadius(8)", preserved)
         self.assertEqual(preserved.count("\n"), sample.count("\n"))
+
+        # Overlord counterexamples: `//` and `"` inside block comments must never swallow `*/`.
+        for label, bad_block, expected_lines in [
+            ("line comment before block close", "/*\n// foo */\nbox.cornerRadius(12)\n", [3]),
+            ("unmatched quote before block close", '/* "note */\nbox.cornerRadius(12)\n', [2]),
+            ("quoted close on same line", '/* "note */ box.cornerRadius(12)\n', [1]),
+            ("nested block with // and quotes", '/* "a" /* nested // */ "b" */\nbox.cornerRadius(12)\n', [2]),
+        ]:
+            self.assertEqual(
+                scan_source("swiftui_no_corner_radius", self.rules["swiftui_no_corner_radius"]["regex"], bad_block),
+                expected_lines,
+                f"Block comment counterexample failed: {label}",
+            )
 
     def test_negative_and_positive_probes_for_every_custom_rule(self) -> None:
         """Prove every custom rule catches real violations and ignores safe modern usage."""

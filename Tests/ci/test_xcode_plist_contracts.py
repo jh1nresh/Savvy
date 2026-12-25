@@ -205,9 +205,10 @@ def extract_project_yml_swift_source_specs(project_yml: str) -> list[tuple[str, 
 
 def find_unregistered_swift_files(project_yml: str, pbxproj: str, repo_root: Path) -> list[str]:
     """Catch `.swift` files under `project.yml` source directories missing from `project.pbxproj`."""
-    pbx_swift_refs = set(
-        re.findall(r'\bpath\s*=\s*"?([^";\n/]+\.swift)"?;', pbxproj)
-    )
+    pbx_swift_refs = {
+        Path(ref).name
+        for ref in re.findall(r'\bpath\s*=\s*"?([^";\n]+\.swift)"?;', pbxproj)
+    }
     violations: list[str] = []
     seen_files: set[Path] = set()
     for rel_dir, excludes in extract_project_yml_swift_source_specs(project_yml):

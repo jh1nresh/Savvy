@@ -1250,11 +1250,22 @@ final class CanonicalSocialConsensusTests: XCTestCase {
             XCTAssertTrue(place.unbiasedConsensus.hasEnglishConsensus, "CN_MAINLAND place \(place.savvyPlaceId) missing English consensus")
             XCTAssertNotNil(place.displayGcj02, "CN_MAINLAND place \(place.savvyPlaceId) missing display_gcj02")
 
-            if place.coordPrecision == "rooftop" {
+            if place.coordPrecision == "rooftop" || place.coordPrecision == "street" {
                 XCTAssertNotNil(
                     place.inboundChinaKit?.validAmapURL,
-                    "Rooftop CN_MAINLAND place \(place.savvyPlaceId) must expose a valid Amap marker URL"
+                    "Rooftop/street CN_MAINLAND place \(place.savvyPlaceId) must expose a valid Amap marker URL"
                 )
+            }
+            if let gcj = place.displayGcj02,
+               let amapURL = place.inboundChinaKit?.validAmapURL,
+               let comps = URLComponents(url: amapURL, resolvingAgainstBaseURL: false),
+               let pos = comps.queryItems?.first(where: { $0.name == "position" })?.value {
+                let parts = pos.split(separator: ",")
+                XCTAssertEqual(parts.count, 2, "Malformed Amap position query on \(place.savvyPlaceId): \(pos)")
+                if parts.count == 2, let urlLng = Double(parts[0]), let urlLat = Double(parts[1]) {
+                    XCTAssertEqual(urlLat, gcj.lat, accuracy: 0.0001, "Stale Amap URL latitude on \(place.savvyPlaceId)")
+                    XCTAssertEqual(urlLng, gcj.lng, accuracy: 0.0001, "Stale Amap URL longitude on \(place.savvyPlaceId)")
+                }
             }
 
             if place.savvyPlaceId.contains("_amap_") || place.savvyPlaceId.contains("_branch_") {

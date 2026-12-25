@@ -2230,7 +2230,7 @@ final class SavvyPaywallTests: XCTestCase {
         let highHeadlines = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.headline(language: $0)) })
         let highSubtitles = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map { ($0, nilVM.subtitle(language: $0)) })
 
-        // Verify distinct, concrete backlog framing against the 15-place free cap across all 5 locales.
+        // Verify distinct, concrete backlog framing against the 50-place free cap across all 5 locales.
         for language in AppLanguage.allCases {
             XCTAssertTrue(under20Subtitles[language]!.contains("\(limit)"))
             XCTAssertTrue(midHeadlines[language]!.contains("20") && midHeadlines[language]!.contains("100"))

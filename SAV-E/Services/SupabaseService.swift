@@ -1495,7 +1495,7 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
     }
 
     /// Clones collaborative list items into the caller's personal map
-    /// (`POST /v0/lists/:id/clone-to-my-map`), respecting the 15-place free cap.
+    /// (`POST /v0/lists/:id/clone-to-my-map`), respecting the 50-place free cap.
     func cloneCollaborativeListToMyMap(listID: UUID, itemIDs: [UUID]? = nil) async throws -> SaveListCloneToMyMapResponse {
         guard isConfigured else { throw SupabaseError.notConfigured }
 

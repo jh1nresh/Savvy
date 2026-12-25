@@ -1790,8 +1790,8 @@ final class SaveCollaborativeListTests: XCTestCase {
     @MainActor
     func testCloneToMyMapCapAccountingAndServerDecode() throws {
         let listID = UUID()
-        // 13 existing places, free cap = 15, cloning 5 items (1 already saved + 4 new) -> 2 saved, 1 already, 2 over cap, 0 remaining.
-        let existing: [Place] = (0..<13).map { index in
+        // 48 existing places, free cap = 50, cloning 5 items (1 already saved + 4 new) -> 2 saved, 1 already, 2 over cap, 0 remaining.
+        let existing: [Place] = (0..<48).map { index in
             var p = place(name: "Saved Spot \(index)", category: .food)
             p.latitude = 25.01 + Double(index) * 0.01
             p.longitude = 121.50 + Double(index) * 0.01
@@ -1818,13 +1818,13 @@ final class SaveCollaborativeListTests: XCTestCase {
             items: allItems,
             existingPlaces: existing,
             isPro: false,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(freePlan.response.newlySaved, 2)
         XCTAssertEqual(freePlan.response.alreadySaved, 1)
         XCTAssertEqual(freePlan.response.overCap, 2)
         XCTAssertEqual(freePlan.response.remaining, 0)
-        XCTAssertEqual(freePlan.response.limit, 15)
+        XCTAssertEqual(freePlan.response.limit, 50)
         XCTAssertEqual(freePlan.toSave.count, 2)
         XCTAssertEqual(
             freePlan.response.newlySaved + freePlan.response.alreadySaved + freePlan.response.overCap,
@@ -1836,7 +1836,7 @@ final class SaveCollaborativeListTests: XCTestCase {
             items: allItems,
             existingPlaces: existing,
             isPro: true,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(proPlan.response.newlySaved, 4)
         XCTAssertEqual(proPlan.response.alreadySaved, 1)
@@ -1846,14 +1846,14 @@ final class SaveCollaborativeListTests: XCTestCase {
 
         // Verify server response snake_case decode matches backend contract (free + Pro unlimited).
         let serverJSON = """
-        {"listId":"\(listID.uuidString.lowercased())","newly_saved":2,"already_saved":1,"over_cap":1,"remaining":0,"limit":15}
+        {"listId":"\(listID.uuidString.lowercased())","newly_saved":2,"already_saved":1,"over_cap":1,"remaining":0,"limit":50}
         """
         let decoded = try JSONDecoder().decode(SaveListCloneToMyMapResponse.self, from: Data(serverJSON.utf8))
         XCTAssertEqual(decoded.newlySaved, 2)
         XCTAssertEqual(decoded.alreadySaved, 1)
         XCTAssertEqual(decoded.overCap, 1)
         XCTAssertEqual(decoded.remaining, 0)
-        XCTAssertEqual(decoded.limit, 15)
+        XCTAssertEqual(decoded.limit, 50)
 
         let proServerJSON = """
         {"listId":"\(listID.uuidString.lowercased())","newly_saved":4,"already_saved":1,"over_cap":0,"remaining":null,"limit":null}

@@ -132,7 +132,7 @@ final class SaveFunnelAnalyticsTests: XCTestCase {
         let (analytics, recorder) = makeAnalytics()
 
         let accepted = await analytics.trackAndFlush(
-            .paywallViewed(trigger: "saved_place_limit", savedPlaceCount: 15, freeLimit: 15),
+            .paywallViewed(trigger: "saved_place_limit", savedPlaceCount: 50, freeLimit: 50),
             accountID: "did:privy:secret-user-id"
         )
         XCTAssertTrue(accepted)
@@ -158,8 +158,8 @@ final class SaveFunnelAnalyticsTests: XCTestCase {
         XCTAssertEqual(postHogProps["build_number"] as? String, "253")
         XCTAssertEqual(postHogProps["locale"] as? String, "zh-Hant")
         XCTAssertEqual(postHogProps["trigger"] as? String, "saved_place_limit")
-        XCTAssertEqual(postHogProps["saved_place_count"] as? Int, 15)
-        XCTAssertEqual(postHogProps["free_limit"] as? Int, 15)
+        XCTAssertEqual(postHogProps["saved_place_count"] as? Int, 50)
+        XCTAssertEqual(postHogProps["free_limit"] as? Int, 50)
 
         let mirrorReq = try XCTUnwrap(requests.first { $0.url?.absoluteString == "https://api.example.com/v0/analytics/events" })
         XCTAssertEqual(mirrorReq.httpMethod, "POST")
@@ -169,8 +169,8 @@ final class SaveFunnelAnalyticsTests: XCTestCase {
         XCTAssertEqual(mirrorJSON["distinct_id"] as? String, distinctID)
         let mirrorProps = try XCTUnwrap(mirrorJSON["properties"] as? [String: Any])
         XCTAssertEqual(mirrorProps["trigger"] as? String, "saved_place_limit")
-        XCTAssertEqual(mirrorProps["saved_place_count"] as? Int, 15)
-        XCTAssertEqual(mirrorProps["free_limit"] as? Int, 15)
+        XCTAssertEqual(mirrorProps["saved_place_count"] as? Int, 50)
+        XCTAssertEqual(mirrorProps["free_limit"] as? Int, 50)
     }
 
     func testAllFunnelEventNamesAndProperties() async throws {
@@ -233,8 +233,8 @@ final class SaveFunnelAnalyticsTests: XCTestCase {
         XCTAssertEqual(SavvyPaywallTrigger.onboardingOffer.analyticsKey, "onboarding_offer")
         XCTAssertNil(SavvyPaywallTrigger.onboardingOffer.analyticsSavedPlaceCount)
         XCTAssertEqual(SavvyPaywallTrigger.passport.analyticsKey, "passport")
-        XCTAssertEqual(SavvyPaywallTrigger.savedPlaceLimit(currentCount: 15).analyticsKey, "saved_place_limit")
-        XCTAssertEqual(SavvyPaywallTrigger.savedPlaceLimit(currentCount: 15).analyticsSavedPlaceCount, 15)
+        XCTAssertEqual(SavvyPaywallTrigger.savedPlaceLimit(currentCount: 50).analyticsKey, "saved_place_limit")
+        XCTAssertEqual(SavvyPaywallTrigger.savedPlaceLimit(currentCount: 50).analyticsSavedPlaceCount, 50)
         XCTAssertEqual(SavvyPaywallTrigger.dailyAILimitReached().analyticsKey, "daily_ai_limit")
     }
 
@@ -285,7 +285,7 @@ final class SaveFunnelAnalyticsTests: XCTestCase {
         // 3. Subsequent paywall/purchase events with `accountID: nil` inherit the active `acct_...`
         //    distinct ID and still carry `install_id`.
         _ = await analytics.trackAndFlush(
-            .paywallViewed(trigger: "onboarding_offer", savedPlaceCount: nil, freeLimit: 15),
+            .paywallViewed(trigger: "onboarding_offer", savedPlaceCount: nil, freeLimit: 50),
             accountID: nil
         )
         let postAuthRequests = recorder.snapshot()

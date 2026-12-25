@@ -17,8 +17,8 @@ test("normalizeFunnelEventPayload accepts valid 5-step funnel events and strips 
       timestamp: "2026-12-10T11:59:00Z",
       properties: {
         trigger: "saved_place_limit",
-        saved_place_count: 15,
-        free_limit: 15,
+        saved_place_count: 50,
+        free_limit: 50,
         has_free_trial: true,
         api_key: "phc_should_be_stripped",
         email: "user@example.com",
@@ -36,8 +36,8 @@ test("normalizeFunnelEventPayload accepts valid 5-step funnel events and strips 
   assert.equal(result.value.timestamp, "2026-12-10T11:59:00.000Z");
   assert.deepEqual(result.value.properties, {
     trigger: "saved_place_limit",
-    saved_place_count: 15,
-    free_limit: 15,
+    saved_place_count: 50,
+    free_limit: 50,
     has_free_trial: true,
   });
 });

@@ -5675,7 +5675,7 @@ final class SAVEProductionConfigTests: XCTestCase {
         let listing = try source(at: "specs/app-store-listing.md")
         XCTAssertTrue(
             listing.contains(
-                "Savvy Pro is an optional auto-renewing subscription for unlimited saved places and Savvy AI. Free includes 15 saved places and 10 daily Savvy AI requests."
+                "Savvy Pro is an optional auto-renewing subscription for unlimited saved places and Savvy AI. Free includes 50 saved places and 10 daily Savvy AI requests."
             )
         )
         XCTAssertFalse(listing.contains("AI-assist"))

@@ -2544,12 +2544,12 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertEqual(plan?.eligibleCandidates.count, 5)
         XCTAssertEqual(plan?.needsReviewCandidates.count, 1)
 
-        // Free user with 2 saved places (limit 15) -> all 5 pre-selected, 0 parked.
+        // Free user with 2 saved places (limit 50) -> all 5 pre-selected, 0 parked.
         let underCapDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
             for: plan!,
             existingSavedCount: 2,
             isPro: false,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(underCapDefault.count, 5)
         let underCapBudget = SaveCaptureBatchConfirmPolicy.budget(
@@ -2557,27 +2557,27 @@ final class LivePlanningLibraryTests: XCTestCase {
             plan: plan!,
             existingSavedCount: 2,
             isPro: false,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(underCapBudget.willConfirmDirectlyCount, 5)
         XCTAssertEqual(underCapBudget.willParkInReviewCount, 0)
         XCTAssertFalse(underCapBudget.exceedsFreeCap)
 
-        // Free user with 12 saved places (3 slots left) -> default selects 3; selecting all 5 discloses 3 direct + 2 parked.
+        // Free user with 47 saved places (3 slots left) -> default selects 3; selecting all 5 discloses 3 direct + 2 parked.
         let nearCapDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
             for: plan!,
-            existingSavedCount: 12,
+            existingSavedCount: 47,
             isPro: false,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(nearCapDefault.count, 3)
         let allFiveSelected = Set([c1.id, c2.id, c3.id, c4.id, c5.id])
         let overCapBudget = SaveCaptureBatchConfirmPolicy.budget(
             selectedIDs: allFiveSelected,
             plan: plan!,
-            existingSavedCount: 12,
+            existingSavedCount: 47,
             isPro: false,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(overCapBudget.willConfirmDirectlyCount, 3)
         XCTAssertEqual(overCapBudget.willParkInReviewCount, 2)
@@ -2593,9 +2593,9 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertTrue(planWithMerge.alreadySavedIDs.contains(c1.id))
         let mergeCapDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
             for: planWithMerge,
-            existingSavedCount: 13,
+            existingSavedCount: 48,
             isPro: false,
-            freeLimit: 15
+            freeLimit: 50
         )
         // 1 merge (0 slots) + 2 remaining new slots = 3 selected!
         XCTAssertEqual(mergeCapDefault.count, 3)
@@ -2603,28 +2603,28 @@ final class LivePlanningLibraryTests: XCTestCase {
         let mergeBudget = SaveCaptureBatchConfirmPolicy.budget(
             selectedIDs: mergeCapDefault,
             plan: planWithMerge,
-            existingSavedCount: 13,
+            existingSavedCount: 48,
             isPro: false,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(mergeBudget.newSlotsNeeded, 2)
         XCTAssertEqual(mergeBudget.willConfirmDirectlyCount, 3)
         XCTAssertEqual(mergeBudget.willParkInReviewCount, 0)
 
-        // Pro user past 15 places -> all 5 pre-selected, 0 parked.
+        // Pro user past 50 places -> all 5 pre-selected, 0 parked.
         let proDefault = SaveCaptureBatchConfirmPolicy.defaultSelectedIDs(
             for: plan!,
-            existingSavedCount: 25,
+            existingSavedCount: 60,
             isPro: true,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(proDefault.count, 5)
         let proBudget = SaveCaptureBatchConfirmPolicy.budget(
             selectedIDs: proDefault,
             plan: plan!,
-            existingSavedCount: 25,
+            existingSavedCount: 60,
             isPro: true,
-            freeLimit: 15
+            freeLimit: 50
         )
         XCTAssertEqual(proBudget.willConfirmDirectlyCount, 5)
         XCTAssertEqual(proBudget.willParkInReviewCount, 0)

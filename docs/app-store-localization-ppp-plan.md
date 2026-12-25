@@ -18,7 +18,7 @@ Every script and config in this playbook is pinned to Savvy's real codebase (`pr
 | Subscription Group | `Savvy Pro` |
 | Annual Product ID | `savvy.pro.annual` (`P1Y`, US base `$39.99`, **7-day free trial `P7D`**) |
 | Monthly Product ID | `savvy.pro.monthly` (`P1M`, US base `$6.99`, no introductory offer) |
-| Free Plan Limits | `15` confirmed saved places · `10` Savvy AI requests/day |
+| Free Plan Limits | `50` confirmed saved places · `10` Savvy AI requests/day |
 | In-App Languages (Wave 1 Core) | `en`, `zh-Hant`, `zh-Hans`, `ja`, `ko` |
 | Design System | Pure Edits Monochrome Light (`#FFFFFF` / `#FAF9F4`, `#111111` ink, `#FF4D6D` Rose-Coral subtle dot only) |
 

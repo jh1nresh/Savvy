@@ -7723,6 +7723,44 @@ final class MapReviewLocationRepairTests: XCTestCase {
         }
     }
 
+    func testSavedPullReadsOnceAndPreservesNewerChangesAndFailedReads() async throws {
+        let auth = PrivyAuthService.shared
+        let original = auth.authState
+        defer { auth.authState = original }
+        auth.authState = .authenticated(userId: "saved-refresh-owner")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("saved-refresh-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let service = RecordingSupabaseService()
+        let map = MapViewModel(supabaseService: service, saveLocalVaultService: SaveLocalVaultService(overrideVaultURL: url))
+        let remote = savedPlace(name: "Cafe", address: "Taipei", coordinate: taipei)
+        let newer = savedPlace(name: "Ramen", address: "Osaka", coordinate: osaka)
+        let gate = ClipHandoffSuspension()
+        service.fetchPlacesHandler = { _ in await gate.suspend(); return [remote] }
+        let pending = Task { await map.refreshSavedPlaces() }
+        await gate.waitUntilStarted()
+        await map.refreshSavedPlaces()
+        XCTAssertEqual(service.fetchPlacesCalls, 1)
+        map.places = [newer]
+        gate.resume()
+        await pending.value
+        XCTAssertEqual(map.places.map(\.id), [newer.id])
+
+        service.fetchPlacesHandler = { _ in [remote] }
+        await map.refreshSavedPlaces()
+        XCTAssertEqual(map.places.map(\.id), [remote.id])
+        XCTAssertTrue(map.isSavedCollectionReady)
+        service.fetchPlacesError = URLError(.notConnectedToInternet)
+        await map.refreshSavedPlaces()
+        XCTAssertEqual(map.places.map(\.id), [remote.id])
+
+        service.fetchPlacesError = nil
+        service.onFetchPlaces = { auth.authState = .authenticated(userId: "other-owner") }
+        service.fetchPlacesHandler = { _ in [newer] }
+        await map.refreshSavedPlaces()
+        XCTAssertFalse(map.places.contains { $0.id == newer.id })
+        XCTAssertTrue(service.savedPlaces.isEmpty)
+    }
+
     func testConfirmedPlaceReadbackCannotApplyAfterAccountSwitch() async throws {
         let auth = PrivyAuthService.shared
         let original = auth.authState

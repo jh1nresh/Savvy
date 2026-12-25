@@ -70,7 +70,7 @@ def check_pro_access_policy(swift_text: str) -> list[str]:
 
 
 def check_storekit_config(raw_json: str) -> list[str]:
-    """Verify SAVEPro.storekit is valid JSON with P7D annual trial and 15/10 copy parity."""
+    """Verify SAVEPro.storekit is valid JSON with P7D annual trial and 50/10 copy parity."""
     violations: list[str] = []
     try:
         data = json.loads(raw_json)
@@ -156,13 +156,13 @@ def check_free_cap_parity(
     backend_limit_ts: str,
     backend_ai_quota_ts: str,
 ) -> list[str]:
-    """Verify cross-repo parity for freeSavedPlaceLimit (15), freeDailyAILimit (10), and trial (7d)."""
+    """Verify cross-repo parity for freeSavedPlaceLimit (50), freeDailyAILimit (10), and trial (7d)."""
     violations: list[str] = []
 
     violations.extend(check_pro_access_policy(policy_swift))
     violations.extend(check_storekit_config(storekit_json))
 
-    # SAV-E/Models/PendingShareStore.swift: delegates to SAVEProAccessPolicy.freeSavedPlaceLimit or equals 15
+    # SAV-E/Models/PendingShareStore.swift: delegates to SAVEProAccessPolicy.freeSavedPlaceLimit or equals 50
     if not re.search(
         rf"\bstatic\s+let\s+freeLimit\s*=\s*(?:SAVEProAccessPolicy\.freeSavedPlaceLimit|{EXPECTED_FREE_SAVED_PLACE_LIMIT})\b",
         pending_share_swift,
@@ -188,7 +188,7 @@ def check_free_cap_parity(
             "SavvyClipPolicyConfig.default showsAutomaticLaunchPaywall must be false"
         )
 
-    # SAV-EClip/ClipListSavePlanner.swift: ClipListSaveCounts.freeLimit = 15
+    # SAV-EClip/ClipListSavePlanner.swift: ClipListSaveCounts.freeLimit = 50
     clip_counts_cap = re.search(r"\bstatic\s+let\s+freeLimit\s*=\s*(\d+)\b", clip_planner_swift)
     if not clip_counts_cap or int(clip_counts_cap.group(1)) != EXPECTED_FREE_SAVED_PLACE_LIMIT:
         violations.append(
@@ -521,6 +521,11 @@ class MonetizationContractLiveTests(unittest.TestCase):
             backend_ai_quota_ts=(ROOT / "backend/src/aiQuota.ts").read_text(encoding="utf-8"),
         )
         self.assertEqual(violations, [], f"Monetization/cap parity violations: {violations}")
+
+    def test_store_listing_matches_free_saved_place_limit(self):
+        listing = (ROOT / "specs/app-store-listing.md").read_text(encoding="utf-8")
+        self.assertIn(f"Free includes {EXPECTED_FREE_SAVED_PLACE_LIMIT} saved places", listing)
+        self.assertNotRegex(listing, r"\b15(?: saved places|-place Free)")
 
     def test_live_onboarding_paywall_once_only_gate(self):
         violations = check_onboarding_paywall_gate(

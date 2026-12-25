@@ -23,7 +23,7 @@ python3 scripts/verify_evidence.py --contracts --ui-test SAV-EUITests/<Class>/<m
 | Saved / Map root switch | `Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift` | `Tests/ci/test_swiftui_api_contracts.py` |
 | Saved Library & Photo Wall | `Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift`, `SavedGalleryWall.swift` | `Tests/ci/test_gallery_photo_catalog.py` |
 | Embedded Pocket City Map | `Prototypes/TaipeiPocketCity/` | `scripts/run-map-peek-motion-evidence.sh` |
-| Paywall, 15-place cap & StoreKit 2 | `backend/src/savedPlaceLimit.ts`, StoreKit/Paywall Swift views | `Tests/ci/test_monetization_contracts.py`, `Tests/ci/test_capture_paywall_share_ux_contracts.py` |
+| Paywall, 50-place cap & StoreKit 2 | `backend/src/savedPlaceLimit.ts`, StoreKit/Paywall Swift views | `Tests/ci/test_monetization_contracts.py`, `Tests/ci/test_capture_paywall_share_ux_contracts.py` |
 | Unified Search & Savvy AI | `backend/src/assistantQuery.ts` | `Tests/ci/test_agent_contracts.py` |
 | SQL schema & cross-stack config | `backend/`, Info.plist / entitlements | `Tests/ci/test_sql_schema_contracts.py`, `Tests/ci/test_cross_stack_config_contracts.py`, `Tests/ci/test_xcode_plist_contracts.py` |
 

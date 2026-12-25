@@ -147,7 +147,7 @@ Check each contact sheet before upload. App icon:
 Day-1 monetization posture (PR `jh1nresh/SAV-E#652`; see `ios/docs/asc-pricing-and-paywall-checklist.md` for PPP regional overrides such as Taiwan `NT$490/yr` / `NT$90/mo`, Japan `¥3,800/yr`, Korea `₩39,000/yr`, and SEA/IN/LatAm tiers): US base pricing is monthly **$6.99** (`savvy.pro.monthly`) and annual **$39.99** with a **7-day free trial (`P7D`)** (`savvy.pro.annual`). `SAVEPro.storekit` is local sandbox config and does **not** update App Store Connect — create and attach both subscriptions in ASC before submitting.
 
 ```
-Savvy Pro is an optional auto-renewing subscription for unlimited saved places and Savvy AI. Free includes 15 saved places and 10 daily Savvy AI requests.
+Savvy Pro is an optional auto-renewing subscription for unlimited saved places and Savvy AI. Free includes 50 saved places and 10 daily Savvy AI requests.
 
 • Monthly: $6.99
 • Annual: $39.99 (7-day free trial)
@@ -157,6 +157,6 @@ Payment is charged to your Apple Account. Subscriptions renew automatically unle
 ### Pre-Launch ASC Sync Gate (2026-12-14 Audit)
 
 Before releasing `1.0.1` on **`2026-12-22`** (`2026-12-22T08:00:00Z` / Dec 22 16:00 UTC+8, matching the live Apple App Store Pre-Order release timestamp):
-- [ ] Sync US & TW App Store descriptions above into ASC (`id6769216556`) so `Instagram Reels`, `TikTok`, `Threads`, `小紅書`, and the 15-place Free / 7-day Pro trial terms are live (currently missing from live Pre-Order copy).
+- [ ] Sync US & TW App Store descriptions above into ASC (`id6769216556`) so `Instagram Reels`, `TikTok`, `Threads`, `小紅書`, and the 50-place Free / 7-day Pro trial terms are live (currently missing from live Pre-Order copy).
 - [ ] Verify Privacy (`https://savvy.jeezlabs.io/privacy`), Support (`https://savvy.jeezlabs.io/support`), and US Marketing URL (`https://savvy.jeezlabs.io/?lang=en`) in ASC.
 - [x] Launch date aligned across docs & comms to **`2026-12-22` (`2026-12-22T08:00:00Z` / Dec 22 16:00 UTC+8)** matching live ASC Pre-Order Lookup. Trial billing mechanics: annual (`savvy.pro.annual`) 7-day free trial started on Dec 22 converts to paid billing on **Dec 29**; monthly (`savvy.pro.monthly`) has no trial and bills immediately on **Dec 22**.

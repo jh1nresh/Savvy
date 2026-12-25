@@ -3789,7 +3789,7 @@ final class MapViewModel: ObservableObject {
     }
 
     /// Pure local cap-accounting planner matching `POST /v0/lists/:id/clone-to-my-map`
-    /// semantics (15-place free cap, Pro unlimited, deduplication against existing places).
+    /// semantics (50-place free cap, Pro unlimited, deduplication against existing places).
     static func planLocalCloneToMyMap(
         listID: UUID,
         items: [SaveListItem],
@@ -3829,7 +3829,7 @@ final class MapViewModel: ObservableObject {
     }
 
     /// Clones a collaborative list (or selected subset of item IDs) into the caller's
-    /// personal map (`POST /v0/lists/:id/clone-to-my-map`), respecting the 15-place free cap.
+    /// personal map (`POST /v0/lists/:id/clone-to-my-map`), respecting the 50-place free cap.
     @discardableResult
     func cloneCollaborativeListToMyMap(
         listID: UUID,

@@ -1257,6 +1257,15 @@ final class CanonicalSocialConsensusTests: XCTestCase {
                 )
             }
 
+            if place.savvyPlaceId.contains("_amap_") || place.savvyPlaceId.contains("_branch_") {
+                let splitAmap = place.externalRefs.amapId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                XCTAssertFalse(
+                    splitAmap.isEmpty,
+                    "Split branch place \(place.savvyPlaceId) must carry its own verified Amap POI ID rather than ungrounded parent coordinates"
+                )
+                XCTAssertEqual(place.coordPrecision, "rooftop")
+            }
+
             if let amapID = place.externalRefs.amapId?.trimmingCharacters(in: .whitespacesAndNewlines), !amapID.isEmpty {
                 XCTAssertTrue(
                     seenAmapIDs.insert(amapID).inserted,
@@ -1344,6 +1353,7 @@ final class CanonicalSocialConsensusTests: XCTestCase {
             (byID["svp_shenzhen_poi_734acba6"]?.aliases ?? []).joined(separator: " ").contains("OCT"),
             "Luohu Laurel parent must not retain OCT Portofino sibling branch alias"
         )
+        XCTAssertNil(byID["svp_beijing_branch_quanjude_jiayi"], "Closed ungrounded Jiayi Quanjude branch must not emit a spatial card with borrowed Wangfujing coordinates")
         XCTAssertEqual(byID["svp_beijing_poi_ce7fca84"]?.externalRefs.amapId, "B0FFG9V1R9")  // 四季民福烤鴨店（故宮店） 南池子大街11号
         XCTAssertNotNil(byAmapID["B000A8WB65"])                                              // 四季民福烤鴨店（東四十條店）
         XCTAssertNotNil(byAmapID["B0FFK2MS0Z"])                                              // 四季民福烤鴨店（前門店）

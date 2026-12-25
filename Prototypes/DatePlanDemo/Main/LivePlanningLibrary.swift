@@ -406,10 +406,9 @@ struct LiveSavedSkeletonGrid: View {
 
 @MainActor
 /// Saved Tab (`收藏`) visual presentation mode, persisted via `@AppStorage("savvy.saved.viewMode")`.
+/// Trimmed to 2 editorial modes (`畫廊` / `卡片`), with safe persistence migration for legacy stored values.
 enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     case gallery
-    case bytes
-    case rolodex
     case cards
 
     static let storageKey = "savvy.saved.viewMode"
@@ -419,8 +418,6 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     var iconName: String {
         switch self {
         case .gallery: return "square.grid.2x2"
-        case .bytes: return "circle.grid.3x3"
-        case .rolodex: return "square.stack.3d.up"
         case .cards: return "rectangle.stack"
         }
     }
@@ -428,8 +425,6 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     var selectedIconName: String {
         switch self {
         case .gallery: return "square.grid.2x2.fill"
-        case .bytes: return "circle.grid.3x3.fill"
-        case .rolodex: return "square.stack.3d.up.fill"
         case .cards: return "rectangle.stack.fill"
         }
     }
@@ -444,24 +439,13 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
                 japanese: "ギャラリー",
                 korean: "갤러리"
             )
-        case .bytes:
-            return language.localized(
-                english: "Bytes",
-                traditionalChinese: "圓點海",
-                simplifiedChinese: "圆点海",
-                japanese: "ドット",
-                korean: "도트"
-            )
         case .cards:
-            return language.localized(english: "Cards", traditionalChinese: "卡片", simplifiedChinese: "卡片",
-                                      japanese: "カード", korean: "카드")
-        case .rolodex:
             return language.localized(
-                english: "3D Stack",
-                traditionalChinese: "3D 翻碟",
-                simplifiedChinese: "3D 叠卡",
-                japanese: "3D スタック",
-                korean: "3D 스택"
+                english: "Cards",
+                traditionalChinese: "卡片",
+                simplifiedChinese: "卡片",
+                japanese: "カード",
+                korean: "카드"
             )
         }
     }
@@ -471,23 +455,49 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 
     static func resolved(from raw: String) -> LiveSavedViewMode {
-        LiveSavedViewMode(rawValue: raw) ?? .gallery
+        switch raw {
+        case "cards", "rolodex":
+            return .cards
+        case "gallery", "bytes":
+            return .gallery
+        default:
+            return LiveSavedViewMode(rawValue: raw) ?? .gallery
+        }
     }
 }
 
 /// Selection belongs to the filtered collection. Changing a view never writes a place.
-struct LiveSavedCardDeckState {
+struct LiveSavedCardDeckState: Equatable, Sendable {
     var focused: UUID?
-    var spread = false
+    var spread: Bool = false
 
     mutating func reconcile(_ ids: [UUID]) {
-        if let focused, ids.contains(focused) { return }
-        focused = ids.first
+        reconcile(ids, preferredIndex: nil)
     }
 
-    /// The exposed edge unfolds first. An open card leads to its existing detail.
+    /// Reconciles focus after deletion/filtering; when the focused card disappears and a prior index
+    /// is known, preserves local context by focusing `min(preferredIndex, ids.count - 1)`.
+    mutating func reconcile(_ ids: [UUID], preferredIndex: Int?) {
+        if let focused, ids.contains(focused) { return }
+        guard !ids.isEmpty else {
+            focused = nil
+            return
+        }
+        if let preferredIndex {
+            let clamped = Swift.min(Swift.max(0, preferredIndex), ids.count - 1)
+            focused = ids[clamped]
+        } else {
+            focused = ids.first
+        }
+    }
+
+    func wouldOpenOnTap(_ id: UUID) -> Bool {
+        spread || id == focused
+    }
+
+    /// A partially covered card focuses first; an already-open card opens detail.
     mutating func tap(_ id: UUID) -> Bool {
-        let open = spread || id == focused
+        let open = wouldOpenOnTap(id)
         focused = id
         return open
     }
@@ -543,6 +553,64 @@ enum LiveSavedLibraryItem: Identifiable {
     func pendingStateLabel(in language: AppLanguage) -> String? {
         guard case .pending(let candidate, _) = self else { return nil }
         return LiveLibraryReviewState(candidate).shortLabel(in: language)
+    }
+}
+
+/// Shared presentation model ensuring pending cards preserve the Source Clue vs located
+/// Review Candidate distinction identically across both Gallery and Wallet Cascade Cards.
+@MainActor
+struct LiveSavedPendingCardPresentation: Equatable {
+    let title: String
+    let state: LiveLibraryReviewState
+    let statusPillText: String
+    let subtitle: String
+    let coverSymbol: String
+    let badgeSymbol: String
+    let accessibilityLabel: String
+
+    static func make(
+        candidate: PlaceReviewCandidate,
+        location: String,
+        language: AppLanguageSettings
+    ) -> LiveSavedPendingCardPresentation {
+        let title = candidate.name.isEmpty
+            ? language.localized(
+                english: "Untitled clue",
+                traditionalChinese: "未命名線索",
+                simplifiedChinese: "未命名线索",
+                japanese: "無題の手がかり",
+                korean: "제목 없는 단서"
+            )
+            : candidate.name
+        let state = LiveLibraryReviewState(candidate)
+        let statusPillText = state.shortLabel(in: language.language)
+        let stateTitle = state.title(language)
+        let subtitle: String
+        if state == .sourceClue || state == .analysisPending {
+            subtitle = location.isEmpty ? stateTitle : "\(stateTitle) · \(location)"
+        } else {
+            subtitle = location.isEmpty ? stateTitle : location
+        }
+        let separator = language.localized(
+            english: ", ",
+            traditionalChinese: "，",
+            simplifiedChinese: "，",
+            japanese: "、",
+            korean: ", "
+        )
+        let accessibilityLabel = [title, stateTitle, location.isEmpty ? nil : location]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: separator)
+        return LiveSavedPendingCardPresentation(
+            title: title,
+            state: state,
+            statusPillText: statusPillText,
+            subtitle: subtitle,
+            coverSymbol: state.coverSymbol(category: candidate.category),
+            badgeSymbol: state.badgeSymbol,
+            accessibilityLabel: accessibilityLabel
+        )
     }
 }
 
@@ -676,201 +744,661 @@ struct LiveSavedLibraryFeed {
     }
 }
 
+/// Pure layout descriptor for one card on the single-view Elo Wallet Cascade deck.
+struct LiveSavedCardTransform: Equatable, Sendable {
+    let x: CGFloat
+    let y: CGFloat
+    let scale: CGFloat
+    let opacity: Double
+    let dimOpacity: Double
+    let zIndex: Double
+    let shadowRadius: CGFloat
+    let shadowY: CGFloat
+    let shadowOpacity: Double
+    let isInteractive: Bool
+
+    var isFinite: Bool {
+        x.isFinite && y.isFinite && scale.isFinite && scale > 0
+            && opacity.isFinite && dimOpacity.isFinite && zIndex.isFinite
+            && shadowRadius.isFinite && shadowY.isFinite && shadowOpacity.isFinite
+    }
+}
+
+/// Pure, O(1), deterministic layout math for the single-view Elo Wallet Cascade deck.
+/// Drives native 120Hz `ScrollView` + `LazyVStack` scrolling with zero per-frame state writes
+/// and zero 3D perspective passes.
+nonisolated enum LiveSavedCardLayoutMath {
+    static let defaultCascadeLip: CGFloat = 78
+    static let listSpacing: CGFloat = 14
+    static let topPadding: CGFloat = 12
+    static let bottomPadding: CGFloat = 128
+    static let topPocketZone: CGFloat = 60
+    static let topPocketMinScale: CGFloat = 0.97
+    static let cardShadowRadius: CGFloat = 5
+    static let cardShadowY: CGFloat = -1
+    static let cardShadowOpacity: Double = 0.14
+
+    static func finite(_ value: CGFloat, fallback: CGFloat = 0) -> CGFloat {
+        value.isFinite ? value : fallback
+    }
+
+    static func finite(_ value: Double, fallback: Double = 0) -> Double {
+        value.isFinite ? value : fallback
+    }
+
+    static func clamp(_ value: CGFloat, min lower: CGFloat, max upper: CGFloat) -> CGFloat {
+        let v = finite(value, fallback: lower)
+        let lo = finite(lower, fallback: 0)
+        let hi = max(lo, finite(upper, fallback: lo))
+        return Swift.min(hi, Swift.max(lo, v))
+    }
+
+    static func clamp(_ value: Double, min lower: Double, max upper: Double) -> Double {
+        let v = finite(value, fallback: lower)
+        let lo = finite(lower, fallback: 0)
+        let hi = max(lo, finite(upper, fallback: lo))
+        return Swift.min(hi, Swift.max(lo, v))
+    }
+
+    /// Fixed editorial postcard geometry (zero height mutation across tap/scroll).
+    static func cardSize(containerWidth: CGFloat) -> CGSize {
+        let safeContainer = max(64, finite(containerWidth, fallback: 360))
+        let width = max(1, min(540, safeContainer - 32))
+        let height = max(196, (width * 0.615).rounded())
+        return CGSize(width: width, height: height)
+    }
+
+    /// Bounded rendering window around `activeIndex`.
+    static func visibleWindow(count: Int, activeIndex: Int, leading: Int = 10, trailing: Int = 14) -> Range<Int> {
+        guard count > 0 else { return 0..<0 }
+        let clampedActive = Swift.min(Swift.max(0, activeIndex), count - 1)
+        let safeLeading = Swift.max(0, leading)
+        let safeTrailing = Swift.max(0, trailing)
+        let lower = Swift.max(0, clampedActive - safeLeading)
+        let upper = Swift.min(count, clampedActive + safeTrailing + 1)
+        return lower..<upper
+    }
+
+    /// Gentle GPU-only top-edge pocket tuck (`0.97...1.0` over `60pt` past `topPadding`).
+    /// At rest (`minYInViewport >= topPadding`), returns `1.0`.
+    static func topPocketFactor(minYInViewport: CGFloat) -> CGFloat {
+        let relY = finite(minYInViewport, fallback: topPadding)
+        guard relY < topPadding else { return 1.0 }
+        let t = clamp((topPadding - relY) / topPocketZone, min: 0, max: 1)
+        let smooth = t * t * (3.0 - 2.0 * t)
+        return 1.0 + (topPocketMinScale - 1.0) * smooth
+    }
+
+    /// Smooth top-edge Wallet pocket compression: eases card scale toward `0.97` over `60pt` past `topPadding`.
+    static func topPocketScale(cardY: CGFloat, scrollOffsetY: CGFloat, baseScale: CGFloat) -> CGFloat {
+        let safeBase = clamp(baseScale, min: topPocketMinScale, max: 1.05)
+        let relY = finite(cardY, fallback: topPadding) - Swift.max(0, finite(scrollOffsetY, fallback: 0))
+        guard relY < topPadding else { return safeBase }
+        let t = clamp((topPadding - relY) / topPocketZone, min: 0, max: 1)
+        let smooth = t * t * (3.0 - 2.0 * t)
+        return safeBase + (topPocketMinScale - safeBase) * smooth
+    }
+
+    static func cascadeRevealShift(cardHeight: CGFloat, lip: CGFloat) -> CGFloat {
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        let safeLip = Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
+        return Swift.max(0, safeCardH - safeLip + listSpacing)
+    }
+
+    /// Visible, unoccluded slot height for a card in the Wallet Cascade `LazyVStack`:
+    /// collapsed non-trailing cards expose only their `lip` (`78pt`) as their hit-test / accessibility
+    /// frame (while rendering the full `cardHeight` visual postcard tucked behind the next card),
+    /// preventing the next card's higher `zIndex` from intercepting center taps on collapsed cards.
+    static func visibleSlotHeight(
+        index: Int,
+        focusedIndex: Int,
+        count: Int,
+        cardHeight: CGFloat,
+        lip: CGFloat
+    ) -> CGFloat {
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        guard count > 1, index >= 0, index < count - 1, index != focusedIndex else {
+            return safeCardH
+        }
+        return Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
+    }
+
+    /// Bottom padding per card in `LazyVStack(spacing: 0)`:
+    /// negative overlap for stacked cards (`-(cardHeight - lip)`), `+14pt` breathing gap for the
+    /// unfolded focused card, and `0` for the trailing card.
+    static func cascadeBottomPadding(
+        index: Int,
+        focusedIndex: Int,
+        count: Int,
+        cardHeight: CGFloat,
+        lip: CGFloat
+    ) -> CGFloat {
+        guard count > 1, index >= 0, index < count - 1 else { return 0 }
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        let safeLip = Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
+        if index == focusedIndex {
+            return listSpacing
+        }
+        return -Swift.max(0, safeCardH - safeLip)
+    }
+
+    static func cascadeCardY(index: Int, focusedIndex: Int, count: Int, cardHeight: CGFloat, lip: CGFloat) -> CGFloat {
+        let safeIndex = Swift.max(0, index)
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        let safeLip = Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
+        let base = topPadding + CGFloat(safeIndex) * safeLip
+        if count > 1 && focusedIndex >= 0 && focusedIndex < count - 1 && safeIndex > focusedIndex {
+            return base + cascadeRevealShift(cardHeight: safeCardH, lip: safeLip)
+        }
+        return base
+    }
+
+    static func contentHeight(
+        count: Int,
+        cardHeight: CGFloat,
+        lip: CGFloat,
+        focusedIndex: Int,
+        viewportHeight: CGFloat
+    ) -> CGFloat {
+        let safeViewport = Swift.max(240, finite(viewportHeight, fallback: 600))
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        let safeLip = Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
+        guard count > 1 else { return safeViewport }
+        let lastY = cascadeCardY(index: count - 1, focusedIndex: focusedIndex, count: count, cardHeight: safeCardH, lip: safeLip)
+        return Swift.max(safeViewport, lastY + safeCardH + bottomPadding)
+    }
+
+    static func targetScrollOffset(
+        targetIndex: Int,
+        focusedIndex: Int,
+        count: Int,
+        cardHeight: CGFloat,
+        lip: CGFloat,
+        viewportHeight: CGFloat
+    ) -> CGFloat {
+        guard count > 1 else { return 0 }
+        let safeTarget = Swift.min(Swift.max(0, targetIndex), count - 1)
+        let safeFocus = Swift.min(Swift.max(0, focusedIndex), count - 1)
+        let safeViewport = Swift.max(240, finite(viewportHeight, fallback: 600))
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
+        let total = contentHeight(count: count, cardHeight: safeCardH,
+                                  lip: safeLip, focusedIndex: safeFocus, viewportHeight: safeViewport)
+        let maxScroll = Swift.max(0, total - safeViewport)
+        let cardY = cascadeCardY(index: safeTarget, focusedIndex: safeFocus, count: count, cardHeight: safeCardH, lip: safeLip)
+        let desired = cardY - Swift.max(topPadding, safeViewport * 0.22)
+        return clamp(desired, min: 0, max: maxScroll)
+    }
+
+    static func transform(
+        index: Int,
+        count: Int,
+        focusedIndex: Int,
+        viewportHeight: CGFloat,
+        cardSize: CGSize,
+        lip: CGFloat = defaultCascadeLip,
+        scrollOffsetY: CGFloat = 0
+    ) -> LiveSavedCardTransform {
+        guard count > 0 else {
+            return LiveSavedCardTransform(
+                x: 0, y: 0, scale: 1,
+                opacity: 0, dimOpacity: 0, zIndex: 0,
+                shadowRadius: 0, shadowY: 0, shadowOpacity: 0, isInteractive: false
+            )
+        }
+        let safeIndex = Swift.min(Swift.max(0, index), count - 1)
+        let safeFocus = Swift.min(Swift.max(0, focusedIndex), count - 1)
+        let safeCardH = Swift.max(196, finite(cardSize.height, fallback: 220))
+        let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
+        let safeScrollY = Swift.max(0, finite(scrollOffsetY, fallback: 0))
+
+        let resolvedY = cascadeCardY(index: safeIndex, focusedIndex: safeFocus, count: count, cardHeight: safeCardH, lip: safeLip)
+        let isFocused = safeIndex == safeFocus
+        let pocketScale = topPocketScale(cardY: resolvedY, scrollOffsetY: safeScrollY, baseScale: 1.0)
+
+        return LiveSavedCardTransform(
+            x: 0,
+            y: resolvedY,
+            scale: pocketScale,
+            opacity: 1,
+            dimOpacity: isFocused || safeIndex == count - 1 ? 0 : 0.04,
+            zIndex: Double(safeIndex + 1),
+            shadowRadius: cardShadowRadius,
+            shadowY: cardShadowY,
+            shadowOpacity: cardShadowOpacity,
+            isInteractive: true
+        )
+    }
+}
+
+private struct EloCardPressStyle: ButtonStyle {
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.985 : 1.0, anchor: .top)
+            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.92), value: configuration.isPressed)
+    }
+}
+
 @MainActor
 private struct LiveSavedPlaceCards: View {
     let items: [LiveSavedLibraryItem]
     let onOpen: (Place) -> Void
     let onOpenReview: (UUID) -> Void
+    var onDeletePlace: ((Place) async throws -> Void)? = nil
+    var onDeleteReview: ((PlaceReviewCandidate) async throws -> Void)? = nil
+    @Binding var deletingReviewIDs: Set<UUID>
+    var isBulkOperationActive: Bool = false
+    var onRefresh: (@MainActor () async -> Void)? = nil
+
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @ScaledMetric(relativeTo: .headline) private var lip: CGFloat = 72
-    @State private var deck = LiveSavedCardDeckState()
+    @ScaledMetric(relativeTo: .headline) private var lip: CGFloat = LiveSavedCardLayoutMath.defaultCascadeLip
 
-    private var useList: Bool { typeSize.isAccessibilitySize || voiceOver }
-    private var spread: Bool { deck.spread || useList }
-    private var motion: Animation? { reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86) }
+    @State private var deck = LiveSavedCardDeckState()
+    @State private var lastFocusedIndex: Int = 0
+    @State private var removal = LiveSavedGalleryRemovalState()
+    @State private var disarmTask: Task<Void, Never>?
+
+    private var useAccessibleList: Bool { typeSize.isAccessibilitySize || voiceOver || reduceMotion }
+    private var cascadeSpring: Animation { .spring(response: 0.32, dampingFraction: 0.92) }
+
+    private var focusedIndex: Int {
+        guard !items.isEmpty else { return 0 }
+        if let focused = deck.focused, let idx = items.firstIndex(where: { $0.id == focused }) {
+            return idx
+        }
+        return 0
+    }
 
     var body: some View {
-        GeometryReader { space in
-            let width = max(1, min(540, space.size.width - 32))
-            let height = max(188, width * 0.61)
-            ScrollViewReader { proxy in
-                VStack(spacing: 8) {
-                    if !useList && items.count > 1 {
-                        HStack {
-                            Text(copy("\(items.count) places", "\(items.count) 個地點", "\(items.count) 个地点",
-                                      "\(items.count) 件", "장소 \(items.count)곳"))
-                                .font(.subheadline.weight(.semibold)).foregroundStyle(EditsPalette.muted)
-                            Spacer()
-                            Button {
-                                SaveHaptics.select()
-                                withAnimation(motion) {
-                                    deck.spread.toggle()
-                                    if let id = deck.focused { proxy.scrollTo(id, anchor: .center) }
-                                }
-                            } label: {
-                                Label(spread ? copy("Stack", "疊起", "叠放", "重ねる", "모아 보기")
-                                      : copy("Expand", "展開", "展开", "広げる", "펼치기"),
-                                      systemImage: spread ? "square.stack" : "rectangle.grid.1x2")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(minHeight: 44).contentShape(Rectangle())
-                            }
-                            .accessibilityIdentifier("live.saved.cards.layout")
-                        }
-                        .frame(width: width)
-                    }
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(items) { item in
-                                let open = spread || deck.focused == item.id
-                                Button {
-                                    if useList || deck.tap(item.id) {
-                                        SaveHaptics.tap()
-                                        switch item {
-                                        case .pending(let candidate, _): onOpenReview(candidate.id)
-                                        case .saved(let entry): onOpen(entry.place)
-                                        }
-                                    } else {
-                                        SaveHaptics.select()
-                                        withAnimation(motion) { proxy.scrollTo(item.id, anchor: .center) }
-                                    }
-                                } label: {
-                                    postcard(item, open: open, width: width, height: height)
-                                }
-                                .buttonStyle(.plain)
-                                .id(item.id)
-                                .accessibilityLabel(accessibleName(item))
-                                .accessibilityValue(open
-                                                    ? (item.isPending
-                                                       ? copy("Review clue", "確認線索", "确认线索", "手がかりを確認", "단서 확인")
-                                                       : copy("Open place", "查看地點", "查看地点", "場所を開く", "장소 보기"))
-                                                    : copy("Unfold", "展開卡片", "展开卡片", "カードを開く", "카드 펼치기"))
-                                .accessibilityIdentifier(item.isPending
-                                                         ? "live.library.review.card.\(item.id.uuidString)"
-                                                         : "live.saved.cards.\(item.id.uuidString)")
-                            }
-                        }
-                        .animation(motion, value: deck.focused)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 112)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .scrollIndicators(.hidden)
+        Group {
+            if useAccessibleList {
+                accessibleListBody
+            } else {
+                cascadeCanvasBody
+            }
+        }
+        .onChange(of: items.map(\.id), initial: true) { _, ids in
+            let lostFocus = deck.focused.map { !ids.contains($0) } ?? false
+            let preferred = lostFocus ? lastFocusedIndex : nil
+            if lostFocus && !reduceMotion {
+                withAnimation(cascadeSpring) {
+                    deck.reconcile(ids, preferredIndex: preferred)
                 }
-                .onChange(of: items.map(\.id), initial: true) { _, ids in deck.reconcile(ids) }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("live.saved.cards")
+            } else {
+                deck.reconcile(ids, preferredIndex: preferred)
+            }
+            if let focused = deck.focused, let idx = ids.firstIndex(of: focused) {
+                lastFocusedIndex = idx
+            } else {
+                lastFocusedIndex = 0
+            }
+        }
+        .onChange(of: deck.focused) { _, _ in
+            lastFocusedIndex = focusedIndex
+        }
+        .onChange(of: isBulkOperationActive) { _, active in
+            if active {
+                disarmRemoval()
+            }
+        }
+        .onDisappear {
+            disarmTask?.cancel()
+            disarmTask = nil
+            removal.disarm()
+        }
+        .alert(
+            copy(
+                "Couldn’t remove this place right now. Please try again.",
+                "暫時無法移除這個地點，請稍後再試。",
+                "暂时无法移除该地点，请稍后再试。",
+                "現在この場所を削除できませんでした。もう一度お試しください。",
+                "지금은 이 장소를 삭제할 수 없어요. 다시 시도해 주세요."
+            ),
+            isPresented: $removal.removalFailed
+        ) {}
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live.saved.cards")
+    }
+
+    // MARK: - Safe Accessible / Reduce-Motion List Fallback
+
+    private var accessibleListBody: some View {
+        GeometryReader { space in
+            let cardSize = LiveSavedCardLayoutMath.cardSize(containerWidth: space.size.width)
+            SavedPullToRefreshHost(onRefresh: onRefresh) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: LiveSavedCardLayoutMath.listSpacing) {
+                        ForEach(items) { item in
+                            cardUnit(
+                                item: item,
+                                cardSize: cardSize,
+                                isOpen: true,
+                                dimOpacity: 0,
+                                onCardTap: {
+                                    open(item)
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 120)
+                    .background { SavedLegacyOverscrollContentAnchor() }
+                }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
     }
 
+    // MARK: - Pure 120Hz Native Wallet Cascade (Zero State Writes During Scroll)
+
+    private var cascadeCanvasBody: some View {
+        GeometryReader { space in
+            let cardSize = LiveSavedCardLayoutMath.cardSize(containerWidth: space.size.width)
+            let safeFocus = focusedIndex
+            let count = items.count
+            let allowPocketTuck = !reduceMotion
+
+            ScrollViewReader { scrollProxy in
+                SavedPullToRefreshHost(onRefresh: onRefresh) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                let isOpen = deck.focused == item.id
+                                let isRemoving = removal.removingID == item.id
+                                let slotHeight = LiveSavedCardLayoutMath.visibleSlotHeight(
+                                    index: index,
+                                    focusedIndex: safeFocus,
+                                    count: count,
+                                    cardHeight: cardSize.height,
+                                    lip: lip
+                                )
+                                let bottomGap: CGFloat = (isOpen && index < count - 1)
+                                    ? LiveSavedCardLayoutMath.listSpacing
+                                    : 0
+
+                                cardUnit(
+                                    item: item,
+                                    cardSize: cardSize,
+                                    slotHeight: slotHeight,
+                                    isOpen: isOpen,
+                                    dimOpacity: (isOpen || index == count - 1) ? 0 : 0.04,
+                                    onCardTap: {
+                                        handleCardTap(item: item, scrollProxy: scrollProxy)
+                                    }
+                                )
+                                .visualEffect { content, proxy in
+                                    let minY = proxy.frame(in: .scrollView(axis: .vertical)).minY
+                                    let pocket = allowPocketTuck ? LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: minY) : 1.0
+                                    return content.scaleEffect(pocket, anchor: .top)
+                                }
+                                .scaleEffect(isRemoving ? 0.88 : 1.0, anchor: .top)
+                                .opacity(isRemoving ? 0 : 1)
+                                .padding(.bottom, bottomGap)
+                                .zIndex(Double(index + 1))
+                                .allowsHitTesting(!isRemoving)
+                                .id(item.id)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, LiveSavedCardLayoutMath.topPadding)
+                        .padding(.bottom, LiveSavedCardLayoutMath.bottomPadding)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                        .background { SavedLegacyOverscrollContentAnchor() }
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                }
+            }
+        }
+    }
+
+    // MARK: - Editorial Postcard + Pending Clue Card Units
+
     @ViewBuilder
-    private func postcard(_ item: LiveSavedLibraryItem, open: Bool, width: CGFloat, height: CGFloat) -> some View {
-        let overlap: CGFloat = !open && item.id != items.last?.id ? 18 : 0
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    private func cardUnit(
+        item: LiveSavedLibraryItem,
+        cardSize: CGSize,
+        slotHeight: CGFloat? = nil,
+        isOpen: Bool,
+        dimOpacity: Double,
+        onCardTap: @escaping () -> Void
+    ) -> some View {
         switch item {
         case .saved(let entry):
-            let place = entry.place
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: place.name)
-                            .font(.title3.bold()).lineLimit(useList ? nil : (open ? 2 : 1))
-                        Text(verbatim: subtitle(item))
-                            .font(.subheadline.weight(.medium)).lineLimit(useList ? nil : 1)
-                    }
-                    Spacer(minLength: 0)
-                    if !open {
-                        Image(systemName: item.statusBadgeSymbol)
-                            .font(.headline).frame(width: 24, height: 24)
-                    }
-                }
-                if open {
-                    Spacer(minLength: 4)
-                    HStack {
-                        Label(status(item), systemImage: place.status == .visited ? "checkmark" : "bookmark")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(.black.opacity(0.52), in: Capsule())
-                        Spacer()
-                        Image(systemName: "arrow.up.right").font(.body.bold())
-                            .frame(width: 34, height: 34).background(.black.opacity(0.52), in: Circle())
-                    }
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, open ? 16 : overlap)
-            .frame(width: width, alignment: .topLeading)
-            .frame(minHeight: open ? height : lip + overlap, alignment: .topLeading)
-            .foregroundStyle(.white)
-            .background {
-                GeometryReader { rect in
-                    LiveSavedPlaceCover(place: place)
-                        .frame(width: width, height: max(height, rect.size.height))
-                        .overlay(alignment: .top) {
-                            LinearGradient(colors: [.black.opacity(0.72), .black.opacity(0.4), .clear],
-                                           startPoint: .top, endPoint: .bottom)
-                                .frame(height: useList ? rect.size.height : max(132, lip * 1.7))
-                        }
-                }
-            }
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.35), lineWidth: 0.8))
-            .shadow(color: .black.opacity(0.14), radius: 5, y: -1)
-            .contentShape(shape)
-            .padding(.bottom, open ? 12 : -overlap)
+            eloCardUnit(
+                entry: entry,
+                cardSize: cardSize,
+                slotHeight: slotHeight,
+                isOpen: isOpen,
+                dimOpacity: dimOpacity,
+                onCardTap: onCardTap
+            )
+        case .pending(let candidate, let location):
+            pendingCardUnit(
+                candidate: candidate,
+                location: location,
+                cardSize: cardSize,
+                slotHeight: slotHeight,
+                isOpen: isOpen,
+                dimOpacity: dimOpacity,
+                onCardTap: onCardTap
+            )
+        }
+    }
 
-        case .pending(let candidate, _):
-            let title = candidate.name.isEmpty
-                ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
-                : candidate.name
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 8) {
+    private func eloCardUnit(
+        entry: LiveLibraryCollection.Entry,
+        cardSize: CGSize,
+        slotHeight: CGFloat? = nil,
+        isOpen: Bool,
+        dimOpacity: Double,
+        onCardTap: @escaping () -> Void
+    ) -> some View {
+        let resolvedSlotHeight = slotHeight ?? cardSize.height
+        let place = entry.place
+        let isVisited = place.status == .visited
+        let showTrash = removal.showsTrash(for: entry.id, isVisited: isVisited)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let title = place.name.isEmpty
+            ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소")
+            : place.name
+        let item = LiveSavedLibraryItem.saved(entry)
+
+        return Button(action: onCardTap) {
+            ZStack(alignment: .topLeading) {
+                LiveSavedPlaceCover(place: place)
+                    .frame(width: cardSize.width, height: cardSize.height)
+                    .clipped()
+
+                // Soft top + bottom editorial scrims for crisp legibility on any photograph.
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [.black.opacity(0.62), .black.opacity(0.24), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: cardSize.height * 0.48)
+                    Spacer(minLength: 0)
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.46)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: cardSize.height * 0.40)
+                }
+
+                if dimOpacity > 0.001 {
+                    Color.black.opacity(dimOpacity)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: title)
-                            .font(.title3.bold())
-                            .foregroundStyle(EditsPalette.ink)
-                            .lineLimit(useList ? nil : (open ? 2 : 1))
-                        Text(verbatim: subtitle(item))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(EditsPalette.muted)
-                            .lineLimit(useList ? nil : 1)
-                    }
-                    Spacer(minLength: 0)
-                    if !open {
-                        Image(systemName: item.statusBadgeSymbol)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.title3.weight(.bold))
                             .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(EditsPalette.pendingBadge, in: Circle())
+                            .lineLimit(useAccessibleList ? nil : (isOpen ? 2 : 1))
+                            .multilineTextAlignment(.leading)
+                            .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+
+                        let sub = subtitle(item)
+                        if !sub.isEmpty {
+                            Text(verbatim: sub)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.88))
+                                .lineLimit(useAccessibleList ? nil : 1)
+                                .multilineTextAlignment(.leading)
+                        }
                     }
+                    .padding(.trailing, 46)
+
+                    Spacer(minLength: 6)
+
+                    HStack(alignment: .center, spacing: 8) {
+                        Label(
+                            status(item),
+                            systemImage: isVisited ? "checkmark" : "bookmark"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.46), in: Capsule())
+
+                        Spacer(minLength: 4)
+
+                        if isOpen {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(.black.opacity(0.46), in: Circle())
+                                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        }
+                    }
+                    .opacity(isOpen ? 1 : 0.72)
                 }
-                if open {
-                    Spacer(minLength: 4)
-                    HStack {
-                        Label(status(item), systemImage: item.statusBadgeSymbol)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(EditsPalette.pendingBadge, in: Capsule())
-                        Spacer()
-                        Image(systemName: "arrow.up.right").font(.body.bold())
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(EditsPalette.pendingBadge, in: Circle())
-                    }
-                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 14)
+                .frame(width: cardSize.width, height: cardSize.height, alignment: .topLeading)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, open ? 16 : overlap)
-            .frame(width: width, alignment: .topLeading)
-            .frame(minHeight: open ? height : lip + overlap, alignment: .topLeading)
-            .background(EditsPalette.pendingSurface)
+            .frame(width: cardSize.width, height: cardSize.height)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.28), lineWidth: 0.6))
+            .compositingGroup()
+            .shadow(
+                color: .black.opacity(LiveSavedCardLayoutMath.cardShadowOpacity),
+                radius: LiveSavedCardLayoutMath.cardShadowRadius,
+                x: 0,
+                y: LiveSavedCardLayoutMath.cardShadowY
+            )
+            .frame(width: cardSize.width, height: resolvedSlotHeight, alignment: .top)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(EloCardPressStyle(reduceMotion: reduceMotion))
+        .accessibilityLabel(accessibleName(item))
+        .accessibilityValue(
+            isOpen
+                ? copy("Open place", "查看地點", "查看地点", "場所を開く", "장소 보기")
+                : copy("Unfold", "展開卡片", "展开卡片", "カードを開く", "카드 펼치기")
+        )
+        .accessibilityIdentifier("live.saved.cards.\(entry.id.uuidString)")
+        .overlay(alignment: .topTrailing) {
+            bookmarkDeleteBadge(entry: entry, title: title, isVisited: isVisited, showTrash: showTrash)
+        }
+    }
+
+    private func pendingCardUnit(
+        candidate: PlaceReviewCandidate,
+        location: String,
+        cardSize: CGSize,
+        slotHeight: CGFloat? = nil,
+        isOpen: Bool,
+        dimOpacity: Double,
+        onCardTap: @escaping () -> Void
+    ) -> some View {
+        let resolvedSlotHeight = slotHeight ?? cardSize.height
+        let presentation = LiveSavedPendingCardPresentation.make(
+            candidate: candidate,
+            location: location,
+            language: language
+        )
+        let showTrash = removal.showsTrash(for: candidate.id, isVisited: false)
+        let isPendingDisabled = isBulkOperationActive || deletingReviewIDs.contains(candidate.id)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+        return Button(action: onCardTap) {
+            ZStack(alignment: .topLeading) {
+                EditsPalette.pendingSurface
+                    .frame(width: cardSize.width, height: cardSize.height)
+
+                Image(systemName: presentation.coverSymbol)
+                    .font(.system(size: 38, weight: .semibold))
+                    .foregroundStyle(EditsPalette.pendingInk.opacity(0.14))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 24)
+                    .padding(.bottom, 54)
+                    .accessibilityHidden(true)
+
+                if dimOpacity > 0.001 {
+                    Color.black.opacity(dimOpacity * 0.5)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: presentation.title)
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(EditsPalette.ink)
+                            .lineLimit(useAccessibleList ? nil : (isOpen ? 2 : 1))
+                            .multilineTextAlignment(.leading)
+
+                        if !presentation.subtitle.isEmpty {
+                            Text(verbatim: presentation.subtitle)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(EditsPalette.muted)
+                                .lineLimit(useAccessibleList ? nil : (isOpen ? 2 : 1))
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    .padding(.trailing, 46)
+
+                    Spacer(minLength: 6)
+
+                    HStack(alignment: .center, spacing: 8) {
+                        Label(
+                            presentation.statusPillText,
+                            systemImage: presentation.badgeSymbol
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(EditsPalette.pendingBadge, in: Capsule())
+
+                        Spacer(minLength: 4)
+
+                        if isOpen {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(EditsPalette.pendingBadge, in: Circle())
+                                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        }
+                    }
+                    .opacity(isOpen ? 1 : 0.78)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 14)
+                .frame(width: cardSize.width, height: cardSize.height, alignment: .topLeading)
+            }
+            .frame(width: cardSize.width, height: cardSize.height)
             .clipShape(shape)
             .overlay(
                 shape.strokeBorder(
@@ -878,11 +1406,261 @@ private struct LiveSavedPlaceCards: View {
                     style: StrokeStyle(lineWidth: 1.25, dash: [6, 4])
                 )
             )
-            .shadow(color: .black.opacity(0.08), radius: 5, y: -1)
-            .contentShape(shape)
-            .padding(.bottom, open ? 12 : -overlap)
+            .compositingGroup()
+            .shadow(
+                color: .black.opacity(0.08),
+                radius: LiveSavedCardLayoutMath.cardShadowRadius,
+                x: 0,
+                y: LiveSavedCardLayoutMath.cardShadowY
+            )
+            .frame(width: cardSize.width, height: resolvedSlotHeight, alignment: .top)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(EloCardPressStyle(reduceMotion: reduceMotion))
+        .disabled(isPendingDisabled)
+        .accessibilityLabel("\(presentation.accessibilityLabel), \(presentation.statusPillText)")
+        .accessibilityValue(
+            isOpen
+                ? copy("Review clue", "確認線索", "确认线索", "手がかりを確認", "단서 확인")
+                : copy("Unfold", "展開卡片", "展开卡片", "カードを開く", "카드 펼치기")
+        )
+        .accessibilityIdentifier("live.library.review.card.\(candidate.id.uuidString)")
+        .overlay(alignment: .topTrailing) {
+            pendingDeleteBadge(candidate: candidate, presentation: presentation, showTrash: showTrash)
         }
     }
+
+    @ViewBuilder
+    private func pendingDeleteBadge(
+        candidate: PlaceReviewCandidate,
+        presentation: LiveSavedPendingCardPresentation,
+        showTrash: Bool
+    ) -> some View {
+        let symbol = showTrash ? "trash.fill" : presentation.badgeSymbol
+        let badge = Image(systemName: symbol)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            .frame(width: 28, height: 28)
+            .background(showTrash ? Color.red : EditsPalette.pendingBadge, in: Circle())
+            .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.6))
+            .scaleEffect(showTrash && !reduceMotion ? 1.14 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: showTrash)
+            .padding(10)
+
+        if let onDeleteReview {
+            Button {
+                handlePendingBadgeTap(candidate: candidate, onDeleteReview: onDeleteReview)
+            } label: {
+                badge
+                    .frame(width: 48, height: 48, alignment: .topTrailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(removal.removingID != nil || isBulkOperationActive || !deletingReviewIDs.isEmpty)
+            .accessibilityLabel(
+                (showTrash
+                    ? copy("Remove from To review", "從待確認移除", "从待确认移除", "確認待ちから削除", "확인 대기에서 삭제")
+                    : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시"))
+                    + ", " + presentation.title
+            )
+            .accessibilityIdentifier("live.saved.cards.review.\(showTrash ? "trash" : "pending").\(candidate.id.uuidString)")
+            .onDisappear {
+                removal.disarmIfMatching(candidate.id)
+            }
+        } else {
+            badge
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func bookmarkDeleteBadge(
+        entry: LiveLibraryCollection.Entry,
+        title: String,
+        isVisited: Bool,
+        showTrash: Bool
+    ) -> some View {
+        let symbol = isVisited ? "checkmark.circle.fill" : (showTrash ? "trash.fill" : "bookmark.fill")
+        let badge = Image(systemName: symbol)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            .frame(width: 28, height: 28)
+            .background(showTrash ? Color.red : .black.opacity(0.46), in: Circle())
+            .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.6))
+            .scaleEffect(showTrash && !reduceMotion ? 1.14 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: showTrash)
+            .padding(10)
+
+        if !isVisited, let onDeletePlace {
+            Button {
+                handleBookmarkTap(entry: entry, isVisited: isVisited, onDeletePlace: onDeletePlace)
+            } label: {
+                badge
+                    .frame(width: 48, height: 48, alignment: .topTrailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(removal.removingID != nil)
+            .accessibilityLabel(
+                (showTrash
+                    ? copy("Remove from Saved", "取消收藏", "取消收藏", "保存から削除", "저장 취소")
+                    : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시"))
+                    + ", " + title
+            )
+            .accessibilityIdentifier("live.saved.cards.\(showTrash ? "trash" : "bookmark").\(entry.id.uuidString)")
+            .onDisappear {
+                removal.disarmIfMatching(entry.id)
+            }
+        } else {
+            badge
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func handlePendingBadgeTap(
+        candidate: PlaceReviewCandidate,
+        onDeleteReview: @escaping (PlaceReviewCandidate) async throws -> Void
+    ) {
+        guard !isBulkOperationActive, deletingReviewIDs.isEmpty else { return }
+        var next = removal
+        switch next.tapBadge(for: candidate.id, isVisited: false) {
+        case .ignore:
+            return
+        case .armed(let armedID):
+            SaveHaptics.tap()
+            removal = next
+            disarmTask?.cancel()
+            disarmTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                    removal.disarmIfMatching(armedID)
+                }
+            }
+        case .beginRemoval:
+            disarmTask?.cancel()
+            disarmTask = nil
+            SaveHaptics.tap()
+            deletingReviewIDs.insert(candidate.id)
+            withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+                removal = next
+            } completion: {
+                removal.beginDeletionRequest()
+                Task { @MainActor in
+                    defer { deletingReviewIDs.remove(candidate.id) }
+                    var failed = false
+                    var cancelled = false
+                    do {
+                        try await onDeleteReview(candidate)
+                    } catch is CancellationError {
+                        cancelled = true
+                    } catch {
+                        failed = true
+                    }
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                        removal.finishDeletion(failed: failed, isCancelled: cancelled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleBookmarkTap(
+        entry: LiveLibraryCollection.Entry,
+        isVisited: Bool,
+        onDeletePlace: @escaping (Place) async throws -> Void
+    ) {
+        var next = removal
+        switch next.tapBadge(for: entry.id, isVisited: isVisited) {
+        case .ignore:
+            return
+        case .armed(let armedID):
+            SaveHaptics.tap()
+            removal = next
+            disarmTask?.cancel()
+            disarmTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                    removal.disarmIfMatching(armedID)
+                }
+            }
+        case .beginRemoval:
+            disarmTask?.cancel()
+            disarmTask = nil
+            SaveHaptics.tap()
+            withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+                removal = next
+            } completion: {
+                removal.beginDeletionRequest()
+                Task {
+                    var failed = false
+                    var cancelled = false
+                    do {
+                        try await onDeletePlace(entry.place)
+                    } catch is CancellationError {
+                        cancelled = true
+                    } catch {
+                        failed = true
+                    }
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                        removal.finishDeletion(failed: failed, isCancelled: cancelled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func disarmRemoval() {
+        disarmTask?.cancel()
+        disarmTask = nil
+        removal.disarm()
+    }
+
+    private func open(_ item: LiveSavedLibraryItem) {
+        disarmRemoval()
+        switch item {
+        case .saved(let entry):
+            SaveHaptics.tap()
+            onOpen(entry.place)
+        case .pending(let candidate, _):
+            guard !isBulkOperationActive, !deletingReviewIDs.contains(candidate.id) else { return }
+            SaveHaptics.tap()
+            onOpenReview(candidate.id)
+        }
+    }
+
+    // MARK: - Card Tap Unfold / Open
+
+    private func handleCardTap(
+        item: LiveSavedLibraryItem,
+        scrollProxy: ScrollViewProxy
+    ) {
+        disarmRemoval()
+        if deck.wouldOpenOnTap(item.id) {
+            if case .pending(let candidate, _) = item, isBulkOperationActive || deletingReviewIDs.contains(candidate.id) {
+                return
+            }
+            _ = deck.tap(item.id)
+            SaveHaptics.tap()
+            switch item {
+            case .saved(let entry): onOpen(entry.place)
+            case .pending(let candidate, _): onOpenReview(candidate.id)
+            }
+        } else {
+            SaveHaptics.select()
+            withAnimation(cascadeSpring) {
+                _ = deck.tap(item.id)
+                scrollProxy.scrollTo(item.id, anchor: .center)
+            }
+        }
+    }
+
+    // MARK: - Localization & Formatting
 
     private func status(_ item: LiveSavedLibraryItem) -> String {
         switch item {
@@ -901,17 +1679,11 @@ private struct LiveSavedPlaceCards: View {
             return [entry.location, entry.place.category.displayName(language: language.language)]
                 .filter { !$0.isEmpty }.joined(separator: " · ")
         case .pending(let candidate, let location):
-            let state = LiveLibraryReviewState(candidate)
-            if state == .sourceClue || state == .analysisPending {
-                return [state.title(language), location.isEmpty ? nil : location]
-                    .compactMap { $0 }
-                    .joined(separator: " · ")
-            }
-            let fallback = state.title(language)
-            return [location.isEmpty ? fallback : location, candidate.category?.displayName(language: language.language)]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: " · ")
+            return LiveSavedPendingCardPresentation.make(
+                candidate: candidate,
+                location: location,
+                language: language
+            ).subtitle
         }
     }
 
@@ -928,444 +1700,6 @@ private struct LiveSavedPlaceCards: View {
 
     private func copy(_ en: String, _ tw: String, _ cn: String, _ ja: String, _ ko: String) -> String {
         language.localized(english: en, traditionalChinese: tw, simplifiedChinese: cn, japanese: ja, korean: ko)
-    }
-}
-
-/// Pure, unit-testable 3D perspective + lateral "Peek" geometry for `LiveSavedRolodexView`.
-enum LiveSavedRolodexGeometry {
-    static let discDiameter: CGFloat = 168
-    static let slotPitch: CGFloat = 116
-    static let maxLateralPeek: CGFloat = 22
-
-    struct DiscTransform: Equatable, Sendable {
-        let tiltDegrees: Double
-        let scale: CGFloat
-        let opacity: Double
-        let xOffset: CGFloat
-        let shadowRadius: CGFloat
-        let shadowOpacity: Double
-        let zIndex: Double
-        let isFocused: Bool
-    }
-
-    /// Computes perspective tilt, depth falloff, and lateral peek for a disc at `normalizedOffset`
-    /// slots from viewport center (`0.0` = dead center, negative = above, positive = below).
-    static func transform(normalizedOffset: Double, reduceMotion: Bool) -> DiscTransform {
-        let clamped = max(-2.2, min(2.2, normalizedOffset))
-        let distance = abs(clamped)
-        let focusFactor = max(0.0, 1.0 - min(1.0, distance / 0.72))
-        let isFocused = distance < 0.45
-
-        if reduceMotion {
-            return DiscTransform(
-                tiltDegrees: 0,
-                scale: 1.0,
-                opacity: 1.0,
-                xOffset: 0,
-                shadowRadius: isFocused ? 10 : 4,
-                shadowOpacity: isFocused ? 0.14 : 0.06,
-                zIndex: 10.0 - distance,
-                isFocused: isFocused
-            )
-        }
-
-        return DiscTransform(
-            tiltDegrees: -clamped * 32.0,
-            scale: CGFloat(1.06 - min(0.34, distance * 0.16)),
-            opacity: max(0.42, 1.0 - distance * 0.24),
-            xOffset: CGFloat(focusFactor) * maxLateralPeek,
-            shadowRadius: CGFloat(6.0 + focusFactor * 18.0),
-            shadowOpacity: 0.08 + focusFactor * 0.16,
-            zIndex: 20.0 - distance,
-            isFocused: isFocused
-        )
-    }
-}
-
-private struct LiveRolodexCenterPreference: Equatable {
-    let id: UUID
-    let distance: CGFloat
-}
-
-private struct LiveRolodexCenterPreferenceKey: PreferenceKey {
-    static var defaultValue: [LiveRolodexCenterPreference] = []
-
-    static func reduce(value: inout [LiveRolodexCenterPreference], nextValue: () -> [LiveRolodexCenterPreference]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
-/// 3D vertical circular disc stack with X-axis perspective tilt, center lateral pop-out "Peek",
-/// haptic selection ticks, floating Liquid Glass Focused Byte Caption Pill, and Reduce Motion fallback.
-@MainActor
-struct LiveSavedRolodexView: View {
-    let items: [LiveSavedLibraryItem]
-    let onOpen: (Place) -> Void
-    let onOpenReview: (UUID) -> Void
-    var initialFocusedIndex: Int? = nil
-    var onRefresh: (@MainActor () async -> Void)?
-
-    @State private var focusedItemID: UUID?
-    @State private var lastHapticItemID: UUID?
-    @Environment(\.appLanguageSettings) private var language
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private func copy(
-        _ english: String,
-        _ traditionalChinese: String,
-        _ simplifiedChinese: String,
-        _ japanese: String,
-        _ korean: String
-    ) -> String {
-        language.localized(
-            english: english,
-            traditionalChinese: traditionalChinese,
-            simplifiedChinese: simplifiedChinese,
-            japanese: japanese,
-            korean: korean
-        )
-    }
-
-    private var resolvedFocusedItem: LiveSavedLibraryItem? {
-        if let focusedItemID, let match = items.first(where: { $0.id == focusedItemID }) {
-            return match
-        }
-        if let idx = initialFocusedIndex, items.indices.contains(idx) {
-            return items[idx]
-        }
-        return items.first
-    }
-
-    private var resolvedFocusedIndex: Int {
-        guard let focused = resolvedFocusedItem,
-              let idx = items.firstIndex(where: { $0.id == focused.id }) else {
-            return 0
-        }
-        return idx
-    }
-
-    private func open(_ item: LiveSavedLibraryItem) {
-        switch item {
-        case .pending(let candidate, _): onOpenReview(candidate.id)
-        case .saved(let entry): onOpen(entry.place)
-        }
-    }
-
-    private func displayTitle(for item: LiveSavedLibraryItem) -> String {
-        switch item {
-        case .saved(let entry):
-            return entry.place.name.isEmpty
-                ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소")
-                : entry.place.name
-        case .pending(let candidate, _):
-            return candidate.name.isEmpty
-                ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
-                : candidate.name
-        }
-    }
-
-    @ViewBuilder
-    private func circularThumb(for item: LiveSavedLibraryItem, diameter: CGFloat, iconFont: Font) -> some View {
-        switch item {
-        case .saved(let entry):
-            LiveSavedPlaceCover(place: entry.place)
-                .frame(width: diameter, height: diameter)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(Color(hex: "E5E5EA"), lineWidth: 0.75))
-        case .pending(let candidate, _):
-            let state = LiveLibraryReviewState(candidate)
-            ZStack {
-                Circle().fill(EditsPalette.pendingSurface)
-                Image(systemName: state.coverSymbol(category: candidate.category))
-                    .font(iconFont)
-                    .foregroundStyle(EditsPalette.pendingInk)
-            }
-            .frame(width: diameter, height: diameter)
-            .overlay(
-                Circle().strokeBorder(
-                    EditsPalette.pendingBorder,
-                    style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
-                )
-            )
-        }
-    }
-
-    var body: some View {
-        if reduceMotion {
-            reduceMotionList
-        } else {
-            rolodexStage
-        }
-    }
-
-    private var reduceMotionList: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                ForEach(items) { item in
-                    Button { open(item) } label: {
-                        HStack(spacing: 12) {
-                            circularThumb(for: item, diameter: 58, iconFont: .title3.weight(.semibold))
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(displayTitle(for: item))
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .lineLimit(1)
-                                Text(captionSubtitle(for: item))
-                                    .font(.caption)
-                                    .foregroundStyle(item.isPending ? EditsPalette.pendingInk : EditsPalette.muted)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 8)
-                            Image(systemName: item.isPending ? item.statusBadgeSymbol : "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(item.isPending ? EditsPalette.pendingBadge : EditsPalette.muted)
-                        }
-                        .padding(12)
-                        .background(item.isPending ? EditsPalette.pendingSurface : EditsPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(
-                                    item.isPending ? EditsPalette.pendingBorder : Color(hex: "E5E5EA"),
-                                    style: item.isPending ? StrokeStyle(lineWidth: 1.25, dash: [6, 4]) : StrokeStyle(lineWidth: 0.5)
-                                )
-                        )
-                    }
-                    .savvyPressFeedback()
-                    .accessibilityIdentifier(item.isPending
-                                             ? "live.library.review.rolodex.\(item.id.uuidString)"
-                                             : "live.library.rolodex.row.\(item.id.uuidString)")
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 120)
-            .background { SavedRefreshAnchor(refresh: onRefresh) }
-        }
-        .scrollIndicators(.hidden)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("live.library.rolodex")
-    }
-
-    private var rolodexStage: some View {
-        GeometryReader { outer in
-            let viewportHeight = max(320, outer.size.height)
-            let focalFraction: CGFloat = 0.44
-            let focalY = viewportHeight * focalFraction
-            let discSize = LiveSavedRolodexGeometry.discDiameter
-            let topPad = max(24, focalY - discSize * 0.5)
-            let bottomPad = max(180, viewportHeight - focalY - discSize * 0.5 + 80)
-
-            ZStack(alignment: .bottom) {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(spacing: -52) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                rolodexDiscRow(
-                                    item: item,
-                                    index: index,
-                                    focalY: focalY
-                                )
-                                .id(item.id)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, topPad)
-                        .padding(.bottom, bottomPad)
-                        .background { SavedRefreshAnchor(refresh: onRefresh) }
-                    }
-                    .coordinateSpace(name: "live.rolodex.scroll")
-                    .scrollDismissesKeyboard(.interactively)
-                    .onPreferenceChange(LiveRolodexCenterPreferenceKey.self) { candidates in
-                        guard let nearest = candidates.min(by: { $0.distance < $1.distance }) else { return }
-                        if focusedItemID != nearest.id {
-                            focusedItemID = nearest.id
-                            if lastHapticItemID != nil && lastHapticItemID != nearest.id {
-                                SaveHaptics.select()
-                            }
-                            lastHapticItemID = nearest.id
-                        }
-                    }
-                    .onAppear {
-                        if focusedItemID == nil {
-                            let targetIndex = min(max(0, initialFocusedIndex ?? 0), max(0, items.count - 1))
-                            if items.indices.contains(targetIndex) {
-                                let targetID = items[targetIndex].id
-                                focusedItemID = targetID
-                                lastHapticItemID = targetID
-                                if targetIndex > 0 {
-                                    let anchor = UnitPoint(x: 0.5, y: focalFraction)
-                                    proxy.scrollTo(targetID, anchor: anchor)
-                                    DispatchQueue.main.async {
-                                        proxy.scrollTo(targetID, anchor: anchor)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let focused = resolvedFocusedItem {
-                    focusedCaptionPill(focused)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                        .transition(.opacity)
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("live.library.rolodex")
-    }
-
-    private func rolodexDiscRow(
-        item: LiveSavedLibraryItem,
-        index: Int,
-        focalY: CGFloat
-    ) -> some View {
-        let discSize = LiveSavedRolodexGeometry.discDiameter
-
-        return GeometryReader { geo in
-            let frame = geo.frame(in: .named("live.rolodex.scroll"))
-            let centerY = frame.midY
-            let deltaY = centerY - focalY
-            let normalized = Double(deltaY / LiveSavedRolodexGeometry.slotPitch)
-            let t = LiveSavedRolodexGeometry.transform(normalizedOffset: normalized, reduceMotion: false)
-
-            Button {
-                SaveHaptics.tap()
-                open(item)
-            } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    circularThumb(for: item, diameter: discSize, iconFont: .largeTitle.weight(.semibold))
-                        .overlay(
-                            Circle()
-                                .stroke(Color.white, lineWidth: t.isFocused ? 3.5 : 2)
-                        )
-
-                    if item.isPending {
-                        Image(systemName: item.statusBadgeSymbol)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(EditsPalette.pendingBadge, in: Circle())
-                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                            .offset(x: -8, y: -8)
-                    } else if item.isVisited {
-                        Image(systemName: "checkmark")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(EditsPalette.ink, in: Circle())
-                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
-                            .offset(x: -8, y: -8)
-                    }
-                }
-                .frame(width: discSize, height: discSize)
-                .shadow(color: Color.black.opacity(t.shadowOpacity), radius: t.shadowRadius, x: t.isFocused ? 6 : 0, y: 10)
-                .rotation3DEffect(
-                    .degrees(t.tiltDegrees),
-                    axis: (x: 1, y: 0, z: 0),
-                    perspective: 0.45
-                )
-                .scaleEffect(t.scale)
-                .opacity(t.opacity)
-                .offset(x: t.xOffset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .preference(
-                key: LiveRolodexCenterPreferenceKey.self,
-                value: [LiveRolodexCenterPreference(id: item.id, distance: abs(deltaY))]
-            )
-            .accessibilityLabel("\(displayTitle(for: item)), \(captionSubtitle(for: item))")
-            .accessibilityIdentifier(item.isPending
-                                     ? "live.library.review.rolodex.\(item.id.uuidString)"
-                                     : "live.library.rolodex.disc.\(item.id.uuidString)")
-            .zIndex(t.zIndex)
-        }
-        .frame(height: discSize)
-        .zIndex(Double(items.count - abs(index - resolvedFocusedIndex)))
-    }
-
-    @ViewBuilder
-    private func focusedCaptionPill(_ item: LiveSavedLibraryItem) -> some View {
-        let title = displayTitle(for: item)
-        let subtitle = captionSubtitle(for: item)
-        let counter = "\(resolvedFocusedIndex + 1)/\(max(1, items.count))"
-
-        let pillContent = Button {
-            SaveHaptics.tap()
-            open(item)
-        } label: {
-            HStack(spacing: 10) {
-                circularThumb(for: item, diameter: 36, iconFont: .footnote.weight(.semibold))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(EditsPalette.ink)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(item.isPending ? EditsPalette.pendingInk : EditsPalette.muted)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-
-                Text(counter)
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(EditsPalette.muted)
-
-                Image(systemName: item.isPending ? item.statusBadgeSymbol : "arrow.right")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 30, height: 30)
-                    .background(item.isPending ? EditsPalette.pendingBadge : EditsPalette.ink, in: Circle())
-            }
-            .padding(.leading, 8)
-            .padding(.trailing, 8)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .contentShape(Capsule())
-        }
-        .savvyPressFeedback()
-        .accessibilityIdentifier("live.library.rolodex.caption")
-
-        if #available(iOS 26.0, *) {
-            pillContent
-                .glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            pillContent
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color(hex: "E5E5EA"), lineWidth: 0.75))
-                .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 6)
-        }
-    }
-
-    private func captionSubtitle(for item: LiveSavedLibraryItem) -> String {
-        switch item {
-        case .pending(let candidate, let location):
-            let statusLabel = LiveLibraryReviewState(candidate).shortLabel(in: language.language)
-            return location.isEmpty ? statusLabel : "\(location) · \(statusLabel)"
-        case .saved(let entry):
-            let cityLabel = LiveCityFilter.detect(
-                address: entry.place.address,
-                coordinate: entry.place.hasValidCoordinate ? entry.place.coordinate : nil
-            )?.displayName(language: language.language)
-            let statusLabel = entry.place.status == .visited
-                ? copy("Visited", "去過", "去过", "訪問済み", "방문함")
-                : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음")
-            if let cityLabel, !cityLabel.isEmpty {
-                return "\(cityLabel) · \(statusLabel)"
-            }
-            if !entry.location.isEmpty {
-                return "\(entry.location) · \(statusLabel)"
-            }
-            return statusLabel
-        }
     }
 }
 
@@ -1417,120 +1751,134 @@ struct LiveSavedGalleryRemovalState: Equatable {
 
 // MARK: - Saved pull to refresh
 
-/// Attach to the scroll content, not the page. UIKit owns the pull threshold,
-/// cancellation, bounce and release; no extra drag recognizer competes with paging.
-private struct SavedRefreshAnchor: UIViewRepresentable {
-    let refresh: (@MainActor () async -> Void)?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeUIView(context: Context) -> Anchor { Anchor() }
-
-    func updateUIView(_ view: Anchor, context: Context) {
-        view.control.refresh = refresh
-        view.control.reduceMotion = reduceMotion
-        view.connect()
+/// Pure, deterministic state machine for the Saved tab's Savvy wordmark pull-to-refresh.
+/// Zero work when scrolling downward (`rawDistance <= 0` while idle), smooth scrub during both
+/// pull and bounce-back, haptic detent on crossing threshold, and clean reset on cancel/completion.
+struct SavedPullToRefreshState: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case idle
+        case pulling
+        case armed
+        case refreshing
     }
 
-    static func dismantleUIView(_ view: Anchor, coordinator: ()) {
-        view.disconnect()
+    enum Event: Equatable, Sendable {
+        case none
+        case crossedThreshold
+        case triggerRefresh
+        case reset
     }
 
-    final class Anchor: UIView {
-        let control = SavedSignatureControl()
-        private weak var scroll: UIScrollView?
-        private var previousBounce = false
+    static let startDistance: CGFloat = 6
+    static let threshold: CGFloat = 88
 
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            connect()
-        }
+    private(set) var phase: Phase = .idle
+    private(set) var pullDistance: CGFloat = 0
+    private(set) var progress: CGFloat = 0
 
-        func connect() {
-            guard window != nil, control.refresh != nil else {
-                disconnect()
-                return
+    var isRefreshing: Bool { phase == .refreshing }
+    var isVisible: Bool { phase == .refreshing || pullDistance > 2 }
+
+    var stageOpacity: Double {
+        if phase == .refreshing { return 1 }
+        let normalized = pullDistance / Self.threshold
+        return Double(min(1, max(0, (normalized - 0.08) * 5)))
+    }
+
+    var stageScale: CGFloat {
+        if phase == .refreshing { return 1 }
+        let normalized = pullDistance / Self.threshold
+        return 0.76 + 0.24 * min(1, max(0, normalized * 1.5))
+    }
+
+    var stageOffsetY: CGFloat {
+        let travel = phase == .refreshing ? Self.threshold * 0.85 : min(Self.threshold * 1.15, pullDistance)
+        return max(-6, (travel - 58) * 0.35)
+    }
+
+    mutating func updateOverscroll(_ rawDistance: CGFloat, isDragging: Bool) -> Event {
+        guard phase != .refreshing else { return .none }
+        let clamped = rawDistance.isFinite ? max(0, rawDistance) : 0
+        if clamped <= 0 {
+            if phase == .armed && !isDragging {
+                phase = .refreshing
+                pullDistance = Self.threshold
+                progress = 1
+                return .triggerRefresh
             }
-            var ancestor = superview
-            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-            guard let owner = ancestor as? UIScrollView, owner !== scroll else { return }
-            disconnect()
-            guard owner.refreshControl == nil else { return }
-            scroll = owner
-            previousBounce = owner.alwaysBounceVertical
-            owner.alwaysBounceVertical = true
-            owner.refreshControl = control
-            owner.panGestureRecognizer.addTarget(self, action: #selector(trackPull))
+            guard pullDistance > 0 || phase != .idle || progress > 0 else { return .none }
+            phase = .idle
+            pullDistance = 0
+            progress = 0
+            return .reset
         }
 
-        @objc private func trackPull() {
-            guard let scroll, !control.isRefreshing else { return }
-            control.preview(distance: -scroll.contentOffset.y - scroll.adjustedContentInset.top)
-        }
+        let nextProgress = min(1, max(0, (clamped - Self.startDistance) / (Self.threshold - Self.startDistance)))
 
-        func disconnect() {
-            guard let scroll else { return }
-            scroll.panGestureRecognizer.removeTarget(self, action: #selector(trackPull))
-            control.cancel()
-            if scroll.refreshControl === control {
-                scroll.refreshControl = nil
-                scroll.alwaysBounceVertical = previousBounce
+        if isDragging {
+            let wasArmed = phase == .armed
+            pullDistance = clamped
+            progress = nextProgress
+            if clamped >= Self.threshold {
+                phase = .armed
+                return wasArmed ? .none : .crossedThreshold
+            } else {
+                phase = .pulling
+                return .none
             }
-            self.scroll = nil
+        } else {
+            if phase == .armed {
+                phase = .refreshing
+                pullDistance = Self.threshold
+                progress = 1
+                return .triggerRefresh
+            }
+            pullDistance = clamped
+            progress = nextProgress
+            phase = clamped > Self.startDistance ? .pulling : .idle
+            return .none
         }
+    }
+
+    mutating func handleDragEnded() -> Event {
+        guard phase == .armed else { return .none }
+        phase = .refreshing
+        pullDistance = Self.threshold
+        progress = 1
+        return .triggerRefresh
+    }
+
+    mutating func finishRefresh() {
+        phase = .idle
+        pullDistance = 0
+        progress = 0
+    }
+
+    mutating func cancel() {
+        phase = .idle
+        pullDistance = 0
+        progress = 0
     }
 }
 
-final class SavedSignatureControl: UIRefreshControl {
-    var refresh: (@MainActor () async -> Void)?
-    var reduceMotion = false {
-        didSet {
-            tintColor = reduceMotion ? .secondaryLabel : .clear
-            mark.isHidden = reduceMotion
-        }
-    }
-    private let mark = UIImageView(image: UIImage(named: "SavvyWordmark"))
-    private let brush = CAShapeLayer()
-    private var task: Task<Void, Never>?
+/// 5-stroke brush mask matching `/pull-preview/index.html` (`viewBox 0 0 2172 724`).
+/// One continuous subpath order reveals S -> a -> v -> v -> y without drawing across pen lifts.
+/// Caches both the unscaled `CGPath` and the standard 136pt SwiftUI `Path` as `static let`
+/// for zero per-frame `CGMutablePath` allocation while scrubbing pull-to-refresh.
+nonisolated struct SavedSignatureMaskShape: Shape {
+    static let sourceWidth: CGFloat = 2172
+    static let sourceHeight: CGFloat = 724
+    static let sourceStrokeWidth: CGFloat = 148
+    static let cachedWordmarkWidth: CGFloat = 136
 
-    override init() {
-        super.init()
-        tintColor = .clear
-        mark.isAccessibilityElement = false
-        mark.isUserInteractionEnabled = false
-        addSubview(mark)
-        mark.layer.mask = brush
-        brush.fillColor = nil
-        brush.strokeColor = UIColor.black.cgColor
-        brush.lineCap = .round
-        brush.lineJoin = .round
-        brush.strokeEnd = 0
-        addTarget(self, action: #selector(released), for: .valueChanged)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = min(132, bounds.width)
-        let size = CGSize(width: width, height: width / 3)
-        mark.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        guard mark.bounds.size != size else { return }
-        mark.bounds = CGRect(origin: .zero, size: size)
-        brush.frame = mark.bounds
-        brush.lineWidth = width * 148 / 2172
-        brush.path = Self.signature(width: width)
-    }
-
-    // Source pixels of the bundled 2172 × 724 brush lettering. One path
-    // advances through all five letters without drawing across the pen lifts.
-    static func signature(width: CGFloat) -> CGPath {
-        let path = UIBezierPath()
+    private static let cachedSourcePath: Path = {
+        let path = CGMutablePath()
         func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: CGPoint(x: x, y: y)) }
         func curve(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ x: CGFloat, _ y: CGFloat) {
-            path.addCurve(to: CGPoint(x: x, y: y), controlPoint1: CGPoint(x: a, y: b), controlPoint2: CGPoint(x: c, y: d))
+            path.addCurve(to: CGPoint(x: x, y: y), control1: CGPoint(x: a, y: b), control2: CGPoint(x: c, y: d))
         }
         func quad(_ a: CGFloat, _ b: CGFloat, _ x: CGFloat, _ y: CGFloat) {
-            path.addQuadCurve(to: CGPoint(x: x, y: y), controlPoint: CGPoint(x: a, y: b))
+            path.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: a, y: b))
         }
         move(499, 142)
         curve(555, 14, 293, 63, 276, 212)
@@ -1551,50 +1899,417 @@ final class SavedSignatureControl: UIRefreshControl {
         curve(1614, 558, 1773, 478, 1975, 116)
         curve(1912, 552, 1763, 690, 1603, 686)
         quad(1484, 683, 1486, 592)
-        path.apply(CGAffineTransform(scaleX: width / 2172, y: width / 2172))
-        return path.cgPath
-    }
+        return Path(path.copy() ?? path)
+    }()
 
-    func preview(distance: CGFloat) {
-        guard task == nil else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        brush.strokeEnd = min(1, max(0, distance / 100))
-        CATransaction.commit()
-    }
+    static let cachedWordmarkPath: Path = cachedSourcePath.applying(
+        CGAffineTransform(scaleX: cachedWordmarkWidth / sourceWidth, y: cachedWordmarkWidth / sourceWidth)
+    )
 
-    @objc private func released() {
-        guard task == nil else { return }
-        guard let refresh else { endRefreshing(); return }
-        let remaining = 1 - brush.strokeEnd
-        if !reduceMotion && remaining > 0 {
-            let finish = CABasicAnimation(keyPath: "strokeEnd")
-            finish.fromValue = brush.strokeEnd
-            finish.toValue = 1
-            finish.duration = 0.39 * remaining
-            brush.add(finish, forKey: "finish")
+    func path(in rect: CGRect) -> Path {
+        if abs(rect.width - Self.cachedWordmarkWidth) < 0.5 {
+            return Self.cachedWordmarkPath
         }
-        preview(distance: 100)
-        task = Task { [weak self] in
+        let scale = rect.width / Self.sourceWidth
+        return Self.cachedSourcePath.applying(CGAffineTransform(scaleX: scale, y: scale))
+    }
+
+    static func signature(width: CGFloat) -> CGPath {
+        let scale = width / sourceWidth
+        return cachedSourcePath.applying(CGAffineTransform(scaleX: scale, y: scale)).cgPath
+    }
+}
+
+/// Isolated overscroll & refresh state model observed ONLY by `SavedPullToRefreshStageOverlay`,
+/// keeping `SavedPullToRefreshHost` and the wrapped `ScrollView` / `LazyVGrid` completely free of
+/// per-frame SwiftUI body re-evaluations.
+@MainActor
+final class SavedPullToRefreshModel: ObservableObject {
+    @Published private(set) var state = SavedPullToRefreshState()
+    @Published private(set) var isFadingOut = false
+
+    private var isDragging = false
+    private var refreshTask: Task<Void, Never>?
+    var onRefreshingPinnedChanged: ((Bool) -> Void)?
+
+    func setDragging(_ dragging: Bool) {
+        isDragging = dragging
+    }
+
+    func handleOverscroll(
+        _ distance: CGFloat,
+        reduceMotion: Bool,
+        onRefresh: (@MainActor () async -> Void)?
+    ) {
+        guard !isFadingOut else { return }
+        // Fast path: ignore non-finite or zero overscroll when already completely idle so zero objectWillChange fires.
+        if (!distance.isFinite || distance <= 0) && state.phase == .idle && state.pullDistance == 0 && state.progress == 0 {
+            return
+        }
+        var next = state
+        let event = next.updateOverscroll(distance, isDragging: isDragging)
+        if next != state {
+            state = next
+        }
+        switch event {
+        case .none, .reset:
+            break
+        case .crossedThreshold:
+            SaveHaptics.select()
+        case .triggerRefresh:
+            startRefresh(reduceMotion: reduceMotion, onRefresh: onRefresh)
+        }
+    }
+
+    func handleDragEnded(
+        reduceMotion: Bool,
+        onRefresh: (@MainActor () async -> Void)?
+    ) {
+        guard !isFadingOut else { return }
+        var next = state
+        let event = next.handleDragEnded()
+        if next != state {
+            state = next
+        }
+        if event == .triggerRefresh {
+            startRefresh(reduceMotion: reduceMotion, onRefresh: onRefresh)
+        }
+    }
+
+    private func startRefresh(
+        reduceMotion: Bool,
+        onRefresh: (@MainActor () async -> Void)?
+    ) {
+        guard refreshTask == nil, let onRefresh else {
+            state.finishRefresh()
+            onRefreshingPinnedChanged?(false)
+            return
+        }
+        SaveHaptics.tap()
+        isFadingOut = false
+        onRefreshingPinnedChanged?(true)
+        refreshTask = Task { @MainActor [weak self] in
             let start = ContinuousClock.now
-            guard !Task.isCancelled else { return }
-            await refresh()
-            guard !Task.isCancelled, let self else { return }
+            await onRefresh()
+            guard let self, !Task.isCancelled else { return }
             if !reduceMotion {
-                try? await Task.sleep(until: start + .milliseconds(500), clock: .continuous)
+                try? await Task.sleep(until: start + .milliseconds(460), clock: .continuous)
             }
             guard !Task.isCancelled else { return }
-            task = nil
-            endRefreshing()
+            self.onRefreshingPinnedChanged?(false)
+            if reduceMotion {
+                self.state.finishRefresh()
+                self.isFadingOut = false
+            } else {
+                // Fade opacity smoothly to 0 BEFORE resetting progress so the wordmark never flashes.
+                withAnimation(.easeOut(duration: 0.22)) {
+                    self.isFadingOut = true
+                }
+                try? await Task.sleep(for: .milliseconds(230))
+                guard !Task.isCancelled else { return }
+                self.state.finishRefresh()
+                self.isFadingOut = false
+            }
+            self.refreshTask = nil
         }
     }
 
     func cancel() {
-        task?.cancel()
-        task = nil
-        brush.removeAllAnimations()
-        endRefreshing()
-        preview(distance: 0)
+        refreshTask?.cancel()
+        refreshTask = nil
+        isDragging = false
+        isFadingOut = false
+        if state.phase != .idle || state.pullDistance != 0 || state.progress != 0 {
+            state.cancel()
+        }
+        onRefreshingPinnedChanged?(false)
+    }
+}
+
+/// Permanently mounted wordmark overlay — never inserted/removed mid-gesture so zero 1-frame flash occurs.
+@MainActor
+private struct SavedPullToRefreshStageOverlay: View {
+    @ObservedObject var model: SavedPullToRefreshModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appLanguageSettings) private var language
+    @State private var isBreathingDim = false
+
+    private let wordmarkWidth: CGFloat = SavedSignatureMaskShape.cachedWordmarkWidth
+
+    var body: some View {
+        let state = model.state
+        let resolvedOpacity: Double = {
+            if model.isFadingOut { return 0 }
+            if state.isRefreshing {
+                return reduceMotion ? 1.0 : (isBreathingDim ? 0.56 : 1.0)
+            }
+            return state.stageOpacity
+        }()
+
+        Group {
+            if reduceMotion {
+                HStack(spacing: 8) {
+                    if state.isRefreshing {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(
+                        state.isRefreshing
+                            ? language.localized(english: "Updating…", traditionalChinese: "更新中…", simplifiedChinese: "更新中…", japanese: "更新中…", korean: "업데이트 중…")
+                            : (state.phase == .armed
+                               ? language.localized(english: "Release to refresh", traditionalChinese: "放開更新", simplifiedChinese: "放开更新", japanese: "離して更新", korean: "놓아서 새로고침")
+                               : language.localized(english: "Pull to refresh", traditionalChinese: "下拉更新", simplifiedChinese: "下拉更新", japanese: "引っ張って更新", korean: "당겨서 새로고침"))
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(EditsPalette.muted)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(EditsPalette.canvas.opacity(0.92), in: Capsule())
+                .frame(height: 52)
+                .opacity(resolvedOpacity)
+                .accessibilityIdentifier("live.saved.refresh.stage")
+            } else {
+                let wordmarkHeight = wordmarkWidth * SavedSignatureMaskShape.sourceHeight / SavedSignatureMaskShape.sourceWidth
+                let strokeWidth = wordmarkWidth * SavedSignatureMaskShape.sourceStrokeWidth / SavedSignatureMaskShape.sourceWidth
+                Image("SavvyWordmark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: wordmarkWidth, height: wordmarkHeight)
+                    .mask {
+                        SavedSignatureMaskShape()
+                            .trim(from: 0, to: state.progress)
+                            .stroke(
+                                Color.black,
+                                style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
+                            )
+                            .frame(width: wordmarkWidth, height: wordmarkHeight)
+                    }
+                    .scaleEffect(state.stageScale)
+                    .opacity(resolvedOpacity)
+                    .offset(y: state.stageOffsetY)
+                    .frame(height: 56)
+                    .accessibilityIdentifier("live.saved.refresh.stage")
+            }
+        }
+        .onChange(of: state.isRefreshing) { _, refreshing in
+            guard !reduceMotion else {
+                isBreathingDim = false
+                return
+            }
+            if refreshing {
+                withAnimation(.easeInOut(duration: 0.72).repeatForever(autoreverses: true)) {
+                    isBreathingDim = true
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isBreathingDim = false
+                }
+            }
+        }
+    }
+}
+
+private struct SavedLegacyOverscrollCallbacks {
+    let onOverscroll: @MainActor (CGFloat, Bool) -> Void
+    let onDragEnded: @MainActor () -> Void
+}
+
+private extension EnvironmentValues {
+    @Entry var savedLegacyOverscrollCallbacks: SavedLegacyOverscrollCallbacks? = nil
+}
+
+/// Native SwiftUI Savvy wordmark signature pull-to-refresh stage driven by real scroll overscroll.
+/// Works identically across `.gallery`, `.cards`, and empty state.
+/// Holds `SavedPullToRefreshModel` via `@State` (not `@StateObject`) so per-frame overscroll updates
+/// only invalidate `SavedPullToRefreshStageOverlay`, never the wrapped `ScrollView` / `LazyVGrid`.
+/// Keeps `content()` mounted in ONE structural SwiftUI branch even when `onRefresh` flips to `nil`
+/// (tab switch, detail open, scene inactive) so the `ScrollView` never loses its scroll position.
+@MainActor
+private struct SavedPullToRefreshHost<Content: View>: View {
+    let onRefresh: (@MainActor () async -> Void)?
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var model = SavedPullToRefreshModel()
+    @State private var isRefreshingPinned = false
+
+    private var isEnabled: Bool { onRefresh != nil }
+
+    private var legacyCallbacks: SavedLegacyOverscrollCallbacks? {
+        guard isEnabled else { return nil }
+        return SavedLegacyOverscrollCallbacks(
+            onOverscroll: { distance, dragging in
+                model.setDragging(dragging)
+                model.handleOverscroll(distance, reduceMotion: reduceMotion, onRefresh: onRefresh)
+            },
+            onDragEnded: {
+                model.handleDragEnded(reduceMotion: reduceMotion, onRefresh: onRefresh)
+            }
+        )
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            content()
+                .environment(\.savedLegacyOverscrollCallbacks, legacyCallbacks)
+                .scrollBounceBehavior(isEnabled ? .always : .basedOnSize)
+                .modifier(SavedScrollOverscrollObserver(
+                    isEnabled: isEnabled,
+                    onDraggingChanged: { dragging in
+                        guard isEnabled else { return }
+                        model.setDragging(dragging)
+                    },
+                    onOverscroll: { distance in
+                        guard isEnabled else { return }
+                        model.handleOverscroll(distance, reduceMotion: reduceMotion, onRefresh: onRefresh)
+                    },
+                    onDragEnded: {
+                        guard isEnabled else { return }
+                        model.handleDragEnded(reduceMotion: reduceMotion, onRefresh: onRefresh)
+                    }
+                ))
+                .offset(y: isRefreshingPinned ? 56 : 0)
+                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.92), value: isRefreshingPinned)
+
+            SavedPullToRefreshStageOverlay(model: model)
+                .padding(.top, 4)
+                .opacity(isEnabled ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .zIndex(5)
+        }
+        .onAppear {
+            model.onRefreshingPinnedChanged = { pinned in
+                if isRefreshingPinned != pinned {
+                    isRefreshingPinned = pinned
+                }
+            }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled {
+                model.cancel()
+            }
+        }
+        .onDisappear {
+            model.cancel()
+        }
+    }
+}
+
+/// Drives real scroll overscroll on iOS 18+ via native `onScrollGeometryChange` + `onScrollPhaseChange`.
+/// On iOS 17, `SavedLegacyOverscrollContentAnchor` mounted inside each `ScrollView`'s scrolling content
+/// reads `\.savedLegacyOverscrollCallbacks` so its superview walk always resolves the exact `UIScrollView`.
+private struct SavedScrollOverscrollObserver: ViewModifier {
+    let isEnabled: Bool
+    let onDraggingChanged: (Bool) -> Void
+    let onOverscroll: (CGFloat) -> Void
+    let onDragEnded: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { oldPhase, newPhase in
+                    guard isEnabled else { return }
+                    let dragging = newPhase == .interacting
+                    onDraggingChanged(dragging)
+                    if oldPhase == .interacting && !dragging {
+                        onDragEnded()
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    max(0, -(geometry.contentOffset.y + geometry.contentInsets.top))
+                } action: { _, overscroll in
+                    guard isEnabled else { return }
+                    onOverscroll(overscroll)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// Mounts `SavedLegacyOverscrollAnchor` inside a `ScrollView`'s scrolling content on iOS 17 so
+/// walking `superview` deterministically finds that exact `UIScrollView`. No-op on iOS 18+.
+private struct SavedLegacyOverscrollContentAnchor: View {
+    @Environment(\.savedLegacyOverscrollCallbacks) private var callbacks
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            EmptyView()
+        } else if let callbacks {
+            SavedLegacyOverscrollAnchor(
+                onOverscroll: callbacks.onOverscroll,
+                onDragEnded: callbacks.onDragEnded
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+struct SavedLegacyOverscrollAnchor: UIViewRepresentable {
+    let onOverscroll: (CGFloat, Bool) -> Void
+    let onDragEnded: () -> Void
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.onOverscroll = onOverscroll
+        view.onDragEnded = onDragEnded
+        view.connectIfNeeded()
+    }
+
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) {
+        view.disconnect()
+    }
+
+    final class Anchor: UIView {
+        var onOverscroll: ((CGFloat, Bool) -> Void)?
+        var onDragEnded: (() -> Void)?
+        private(set) weak var scroll: UIScrollView?
+        private var offsetObservation: NSKeyValueObservation?
+        private var lastOverscroll: CGFloat = 0
+        private var wasDragging = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            connectIfNeeded()
+        }
+
+        func connectIfNeeded() {
+            guard window != nil else { disconnect(); return }
+            if scroll != nil { return }
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            guard let owner = ancestor as? UIScrollView else { return }
+            scroll = owner
+            offsetObservation = owner.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let overscroll = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
+                    let dragging = scrollView.isDragging
+                    if overscroll <= 0 && self.lastOverscroll <= 0 && !self.wasDragging {
+                        return
+                    }
+                    let endedDrag = self.wasDragging && !dragging
+                    self.wasDragging = dragging
+                    self.lastOverscroll = overscroll
+                    self.onOverscroll?(overscroll, dragging)
+                    if endedDrag {
+                        self.onDragEnded?()
+                    }
+                }
+            }
+        }
+
+        func disconnect() {
+            offsetObservation?.invalidate()
+            offsetObservation = nil
+            scroll = nil
+            lastOverscroll = 0
+            wasDragging = false
+        }
     }
 }
 
@@ -1633,7 +2348,6 @@ struct LivePlanningLibraryView: View {
     let onImportStarterPack: (() -> Void)?
     let isImportingStarterPack: Bool
     let overrideViewMode: LiveSavedViewMode?
-    let initialRolodexFocusedIndex: Int?
     @AppStorage(LiveSavedViewMode.storageKey) private var savedViewModeRaw: String = LiveSavedViewMode.gallery.rawValue
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1671,7 +2385,6 @@ struct LivePlanningLibraryView: View {
          onImportStarterPack: (() -> Void)? = nil,
          isImportingStarterPack: Bool = false,
          overrideViewMode: LiveSavedViewMode? = nil,
-         initialRolodexFocusedIndex: Int? = nil,
          onRefresh: (@MainActor () async -> Void)? = nil) {
         self.onRefresh = onRefresh
         self.places = places
@@ -1703,7 +2416,6 @@ struct LivePlanningLibraryView: View {
         self.onImportStarterPack = onImportStarterPack
         self.isImportingStarterPack = isImportingStarterPack
         self.overrideViewMode = overrideViewMode
-        self.initialRolodexFocusedIndex = initialRolodexFocusedIndex
     }
 
     private var activeViewMode: LiveSavedViewMode {
@@ -1831,9 +2543,13 @@ struct LivePlanningLibraryView: View {
                         accessibilityText: copy("Loading saved places", "正在載入收藏", "正在加载收藏", "保存済みの場所を読み込み中", "저장한 장소 불러오는 중")
                     )
                 } else if feed.items.isEmpty {
-                    ScrollView {
-                        emptyState(hasAnyUnfilteredContent: feed.hasAnyUnfilteredContent).padding(.horizontal, 16)
-                            .background { SavedRefreshAnchor(refresh: activeRefresh) }
+                    SavedPullToRefreshHost(onRefresh: activeRefresh) {
+                        ScrollView {
+                            emptyState(hasAnyUnfilteredContent: feed.hasAnyUnfilteredContent)
+                                .padding(.horizontal, 16)
+                                .background { SavedLegacyOverscrollContentAnchor() }
+                        }
+                        .scrollIndicators(.hidden)
                     }
                 } else {
                     if feed.items.contains(where: \.isUnplacedInbox) {
@@ -1844,26 +2560,18 @@ struct LivePlanningLibraryView: View {
                     switch activeViewMode {
                     case .gallery:
                         editsPhotoGrid(feed)
-                    case .bytes:
-                        circularBytesGrid(feed)
                     case .cards:
                         LiveSavedPlaceCards(
                             items: feed.items,
                             onOpen: onOpen,
                             onOpenReview: { id in
-                                guard activeBulkOperation == nil else { return }
-                                onOpenReview(id)
-                            }
-                        )
-                    case .rolodex:
-                        LiveSavedRolodexView(
-                            items: feed.items,
-                            onOpen: onOpen,
-                            onOpenReview: { id in
-                                guard activeBulkOperation == nil else { return }
+                                guard activeBulkOperation == nil, deletingReviewIDs.isEmpty else { return }
                                 onOpenReview(id)
                             },
-                            initialFocusedIndex: initialRolodexFocusedIndex,
+                            onDeletePlace: onDeletePlace,
+                            onDeleteReview: resolvedDeleteReview,
+                            deletingReviewIDs: $deletingReviewIDs,
+                            isBulkOperationActive: activeBulkOperation != nil,
                             onRefresh: activeRefresh
                         )
                     }
@@ -1894,6 +2602,11 @@ struct LivePlanningLibraryView: View {
         .onChange(of: isSearchBarVisible) { _, visible in
             if visible && isActive { searchFocused = true }
             else if !visible { searchFocused = false }
+        }
+        .onChange(of: activeBulkOperation) { _, op in
+            if op != nil {
+                removal.disarm()
+            }
         }
         .onDisappear {
             removal.disarm()
@@ -1951,132 +2664,51 @@ struct LivePlanningLibraryView: View {
         let columns = dynamicTypeSize.isAccessibilitySize
             ? [GridItem(.flexible())]
             : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-        return ScrollView {
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(feed.items) { item in
-                    Group {
-                        switch item {
-                        case .pending(let candidate, let location):
-                            editsPendingCard(candidate: candidate, location: location)
-                        case .saved(let entry):
-                            editsPhotoCard(entry)
+        return SavedPullToRefreshHost(onRefresh: activeRefresh) {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(feed.items) { item in
+                        Group {
+                            switch item {
+                            case .pending(let candidate, let location):
+                                editsPendingCard(candidate: candidate, location: location)
+                            case .saved(let entry):
+                                editsPhotoCard(entry)
+                            }
                         }
+                        .scaleEffect(!reduceMotion && removal.removingID == item.id ? 0.76 : 1)
+                        .opacity(removal.removingID == item.id ? 0 : 1)
+                        .allowsHitTesting(removal.removingID != item.id)
+                        .disabled(removal.removingID == item.id)
                     }
-                    .scaleEffect(!reduceMotion && removal.removingID == item.id ? 0.76 : 1)
-                    .opacity(removal.removingID == item.id ? 0 : 1)
-                    .allowsHitTesting(removal.removingID != item.id)
-                    .disabled(removal.removingID == item.id)
                 }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: feed.items.map(\.id))
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
+                .padding(.bottom, 120)
+                .background { SavedLegacyOverscrollContentAnchor() }
             }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: feed.items.map(\.id))
-            .padding(.horizontal, 16)
-            .padding(.top, 2)
-            .padding(.bottom, 120)
-            .background { SavedRefreshAnchor(refresh: activeRefresh) }
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-    }
-
-    private func circularBytesGrid(_ feed: LiveSavedLibraryFeed) -> some View {
-        let columnCount = dynamicTypeSize.isAccessibilitySize ? 3 : 5
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount)
-        return ScrollView {
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(feed.items) { item in
-                    switch item {
-                    case .pending(let candidate, let location):
-                        circularPendingByteCell(candidate: candidate, location: location)
-                    case .saved(let entry):
-                        circularByteCell(entry)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 120)
-            .background { SavedRefreshAnchor(refresh: activeRefresh) }
-        }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("live.library.bytes")
-    }
-
-    private func circularPendingByteCell(candidate: PlaceReviewCandidate, location: String) -> some View {
-        let title = candidate.name.isEmpty
-            ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
-            : candidate.name
-        let state = LiveLibraryReviewState(candidate)
-        let statusLabel = state.shortLabel(in: language.language)
-        let iconName = state.coverSymbol(category: candidate.category)
-        return Button {
-            SaveHaptics.tap()
-            onOpenReview(candidate.id)
-        } label: {
-            Color.clear
-                .aspectRatio(1.0, contentMode: .fit)
-                .overlay {
-                    ZStack {
-                        Circle().fill(EditsPalette.pendingSurface)
-                        Image(systemName: iconName)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(EditsPalette.pendingInk)
-                    }
-                }
-                .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            EditsPalette.pendingBorder,
-                            style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
-                        )
-                )
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: state.badgeSymbol)
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 17, height: 17)
-                        .background(EditsPalette.pendingBadge, in: Circle())
-                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-                        .offset(x: -1, y: -1)
-                        .accessibilityHidden(true)
-                }
-                .contentShape(Circle())
-        }
-        .savvyPressFeedback()
-        .disabled(activeBulkOperation != nil)
-        .accessibilityLabel([title, location.isEmpty ? nil : location, state.title(language)].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityValue(statusLabel)
-        .accessibilityIdentifier("live.library.review.byte.\(candidate.id.uuidString)")
     }
 
     private func editsPendingCard(candidate: PlaceReviewCandidate, location: String) -> some View {
-        let title = candidate.name.isEmpty
-            ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
-            : candidate.name
-        let state = LiveLibraryReviewState(candidate)
-        let statusPillText = state.shortLabel(in: language.language)
-        let subtitle: String = if state == .sourceClue || state == .analysisPending {
-            location.isEmpty ? state.title(language) : "\(state.title(language)) · \(location)"
-        } else {
-            location.isEmpty ? state.title(language) : location
-        }
+        let presentation = LiveSavedPendingCardPresentation.make(
+            candidate: candidate,
+            location: location,
+            language: language
+        )
+        let title = presentation.title
+        let statusPillText = presentation.statusPillText
+        let subtitle = presentation.subtitle
         let showTrash = removal.showsTrash(for: candidate.id, isVisited: false)
         let cardID = candidate.isUnplacedInbox
             ? "saves.unplaced.row.\(candidate.id.uuidString)"
             : "live.library.review.\(candidate.id.uuidString)"
-        let accessibilitySummary = [title, state.title(language), location.isEmpty ? nil : location]
-            .compactMap { $0 }
-            .filter { !$0.isEmpty }
-            .joined(separator: language.localized(
-                english: ", ",
-                traditionalChinese: "，",
-                simplifiedChinese: "，",
-                japanese: "、",
-                korean: ", "
-            ))
+        let accessibilitySummary = presentation.accessibilityLabel
         return Button {
+            guard activeBulkOperation == nil, deletingReviewIDs.isEmpty else { return }
             SaveHaptics.tap()
             removal.disarm()
             onOpenReview(candidate.id)
@@ -2086,7 +2718,7 @@ struct LivePlanningLibraryView: View {
                 .overlay {
                     ZStack {
                         EditsPalette.pendingSurface
-                        Image(systemName: state.coverSymbol(category: candidate.category))
+                        Image(systemName: presentation.coverSymbol)
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundStyle(EditsPalette.pendingInk)
                             .frame(width: 52, height: 52)
@@ -2136,13 +2768,13 @@ struct LivePlanningLibraryView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .savvyPressFeedback()
-        .disabled(activeBulkOperation != nil)
+        .disabled(activeBulkOperation != nil || !deletingReviewIDs.isEmpty)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityValue(statusPillText)
         .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才會收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
         .accessibilityIdentifier(cardID)
         .overlay(alignment: .topTrailing) {
-            let symbol = showTrash ? "trash.fill" : state.badgeSymbol
+            let symbol = showTrash ? "trash.fill" : presentation.badgeSymbol
             let badge = Image(systemName: symbol)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white)
@@ -2154,7 +2786,7 @@ struct LivePlanningLibraryView: View {
                 .padding(8)
             if let onDeleteReview = resolvedDeleteReview {
                 Button {
-                    guard activeBulkOperation == nil else { return }
+                    guard activeBulkOperation == nil, deletingReviewIDs.isEmpty else { return }
                     var next = removal
                     switch next.tapBadge(for: candidate.id, isVisited: false) {
                     case .ignore:
@@ -2200,47 +2832,6 @@ struct LivePlanningLibraryView: View {
                 badge.accessibilityHidden(true).allowsHitTesting(false)
             }
         }
-    }
-
-    private func circularByteCell(_ entry: LiveLibraryCollection.Entry) -> some View {
-        let title = entry.place.name.isEmpty ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소") : entry.place.name
-        let isVisited = entry.place.status == .visited
-        return Button {
-            SaveHaptics.tap()
-            onOpen(entry.place)
-        } label: {
-            Color.clear
-                .aspectRatio(1.0, contentMode: .fit)
-                .overlay {
-                    LiveSavedPlaceCover(place: entry.place)
-                        .clipped()
-                }
-                .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .stroke(Color(hex: "E5E5EA"), lineWidth: 0.75)
-                )
-                .overlay(alignment: .bottomTrailing) {
-                    if isVisited {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 17, height: 17)
-                            .background(EditsPalette.ink, in: Circle())
-                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-                            .offset(x: -1, y: -1)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .contentShape(Circle())
-        }
-        .savvyPressFeedback()
-        .accessibilityLabel(
-            isVisited
-                ? "\(title), \(copy("Visited", "去過", "去过", "訪問済み", "방문함"))"
-                : "\(title), \(copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"))"
-        )
-        .accessibilityIdentifier("live.library.byte.\(entry.id.uuidString)")
     }
 
     private func editsPhotoCard(_ entry: LiveLibraryCollection.Entry) -> some View {
@@ -8438,8 +9029,8 @@ struct LiveTripsUpwardGlassSheet: View {
     }
 }
 
-/// Keep the dock anchored while a tool drills into its options. The panel only
-/// scrolls when its content cannot fit (landscape or larger Dynamic Type).
+/// Keep the dock anchored while presenting crisp native Liquid Glass controls.
+/// Only scrolls when its content cannot fit (landscape or larger Dynamic Type).
 private struct LiveToolPanel<Content: View>: View {
     let identifier: String
     @ViewBuilder var content: () -> Content
@@ -8449,15 +9040,15 @@ private struct LiveToolPanel<Content: View>: View {
             ViewThatFits(in: .vertical) {
                 rows.fixedSize(horizontal: false, vertical: true)
                 ScrollView { rows }
+                    .scrollIndicators(.hidden)
             }
         }
-        .background(EditsPalette.canvas.opacity(0.52), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 0, content: content)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 4)
+        VStack(alignment: .leading, spacing: 2, content: content)
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
     }
 }
 
@@ -8477,90 +9068,49 @@ struct LiveToolRow: View {
             SaveHaptics.tap()
             action()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.body.weight(.medium))
+                    .font(.subheadline.weight(selected ? .semibold : .medium))
                     .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                    .frame(width: 24)
+                    .frame(width: 22)
                     .accessibilityHidden(true)
                 let layout = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                     : AnyLayout(HStackLayout(spacing: 8))
                 layout {
                     Text(title)
-                        .font(.body.weight(.medium))
+                        .font(.subheadline.weight(selected ? .semibold : .medium))
                         .layoutPriority(1)
                     if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     if let value {
                         Text(value)
-                            .font(.subheadline)
+                            .font(.caption.weight(.semibold))
                             .monospacedDigit()
-                            .foregroundStyle(EditsPalette.ink.opacity(0.72))
+                            .foregroundStyle(EditsPalette.ink.opacity(0.68))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if selected || disclosure {
                     Image(systemName: selected ? "checkmark" : "chevron.right")
-                        .font(.footnote.weight(.semibold))
+                        .font(.caption.weight(.bold))
                         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                         .foregroundStyle(selected ? EditsPalette.ink : EditsPalette.muted)
                         .accessibilityHidden(true)
                 }
             }
             .foregroundStyle(EditsPalette.ink)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(
+                selected ? EditsPalette.ink.opacity(0.08) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
         .savvyPressFeedback()
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(id)
-    }
-}
-
-private struct LiveToolHeader: View {
-    let title: String
-    let back: () -> Void
-    var reset: (() -> Void)? = nil
-    var resetID: String = "live.saved.glass.tools.reset"
-
-    @Environment(\.appLanguageSettings) private var language
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                SaveHaptics.tap()
-                back()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "chevron.backward")
-                    Text(title)
-                }
-                .font(.headline)
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel(language.localized(english: "Back", traditionalChinese: "返回", simplifiedChinese: "返回", japanese: "戻る", korean: "뒤로"))
-            .accessibilityValue(title)
-            .accessibilityIdentifier("live.tools.back")
-            Spacer(minLength: 0)
-            if let reset {
-                Button {
-                    SaveHaptics.tap()
-                    reset()
-                } label: {
-                    Text(language.localized(english: "Reset", traditionalChinese: "重設", simplifiedChinese: "重置", japanese: "リセット", korean: "초기화"))
-                        .font(.subheadline.weight(.medium))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier(resetID)
-            }
-        }
-        .padding(.bottom, 8)
-        .foregroundStyle(EditsPalette.ink)
-        .savvyPressFeedback()
     }
 }
 
@@ -8576,15 +9126,18 @@ private struct LiveToolChip: View {
     var body: some View {
         Button {
             SaveHaptics.select()
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { action() }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)) { action() }
         } label: {
             Text(title)
-                .font(.subheadline.weight(selected ? .semibold : .medium))
+                .font(.caption.weight(selected ? .bold : .semibold))
                 .foregroundStyle(selected ? Color.white : EditsPalette.ink)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 38)
-                .background(selected ? EditsPalette.ink : EditsPalette.card, in: Capsule())
+                .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 34)
+                .background(selected ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(selected ? Color.clear : EditsPalette.hairline, lineWidth: 0.75)
+                )
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Capsule())
         }
@@ -8599,16 +9152,18 @@ private struct LiveToolFilterGroup<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(EditsPalette.ink.opacity(0.72))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(EditsPalette.ink.opacity(0.62))
+                .padding(.leading, 2)
             ScrollView(.horizontal) {
-                HStack(spacing: 8, content: content)
+                HStack(spacing: 6, content: content)
             }
             .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
     }
 }
 
@@ -8667,8 +9222,12 @@ private struct LiveToolPlaceFilters: View {
         status.title(in: language)
     }
 
-    private var statusOptions: [LiveSavedStatusFilter] {
+    static func statusOptions(includePending: Bool) -> [LiveSavedStatusFilter] {
         includePending ? [.pending, .wantToGo, .visited] : [.wantToGo, .visited]
+    }
+
+    private var statusOptions: [LiveSavedStatusFilter] {
+        Self.statusOptions(includePending: includePending)
     }
 
     var body: some View {
@@ -8694,7 +9253,7 @@ private struct LiveToolPlaceFilters: View {
     }
 }
 
-/// The map dock uses the primary filter panel. Legacy quick add remains separate.
+/// The map dock uses a compact 1-tap Liquid Glass filter & action panel. Legacy quick add remains separate.
 @MainActor
 struct LiveMapUpwardGlassSheet: View {
     let mode: LiveDockExpandMode
@@ -8713,10 +9272,11 @@ struct LiveMapUpwardGlassSheet: View {
     var onToggleFieldFilter: ((LiveMapFieldFilter) -> Void)? = nil
     var friendLayerEnabled: Bool = false
     var onOpenFriends: (() -> Void)? = nil
-    @State private var showsMore = false
+    var onPlanMicroRoute: (() -> Void)? = nil
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var filtersExpanded = false
 
     private func copy(
         _ english: String,
@@ -8738,97 +9298,106 @@ struct LiveMapUpwardGlassSheet: View {
         savedOnly || selectedStatus != nil || selectedCategory != nil || !activeFieldFilters.isEmpty || (showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled)
     }
 
-    private var moreTitle: String {
-        copy("More filters", "更多篩選", "更多筛选", "その他の絞り込み", "추가 필터")
+    private var panelSpring: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
     }
 
-    private var detailsSummary: String? {
-        let parts = [
-            selectedStatus.map { LiveToolPlaceFilters.statusTitle($0, in: language.language) },
-            selectedCategory?.displayName(language: language.language),
-            activeFieldFilters.contains(.multiSource) ? LiveMapFieldFilter.multiSource.title(language: language.language) : nil,
-            showsHeatZones ? copy("Heat zones", "熱議區", "热议区", "話題エリア", "인기 구역") : nil,
-        ].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    private var accordionSpring: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
+    }
+
+    private var accordionTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top))
+    }
+
+    private var activeDetailSummary: String {
+        var parts: [String] = []
+        if let selectedStatus {
+            parts.append(LiveToolPlaceFilters.statusTitle(selectedStatus, in: language.language))
+        }
+        if let selectedCategory {
+            parts.append(selectedCategory.displayName(language: language.language))
+        }
+        if activeFieldFilters.contains(.multiSource) {
+            parts.append(LiveMapFieldFilter.multiSource.title(language: language.language))
+        }
+        return parts.isEmpty
+            ? copy("All", "全部", "全部", "すべて", "전체")
+            : parts.joined(separator: " · ")
+    }
+
+    private var hasActiveDetailFilters: Bool {
+        selectedStatus != nil || selectedCategory != nil || activeFieldFilters.contains(.multiSource)
     }
 
     @ViewBuilder
-    private var quickFilters: some View {
-        LiveToolChip(
-            title: friendLayerEnabled
-                ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
-                : copy("Saved only", "只看收藏", "只看收藏", "保存済み", "내 저장만"),
-            selected: savedOnly, id: "live.map.glass.scope.saved", fillsWidth: true
-        ) { onSelectSavedOnly(!savedOnly) }
-        if let onToggleFieldFilter {
-            ForEach([LiveMapFieldFilter.openNow, .walk10m]) { filter in
+    private var quickFocusRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
                 LiveToolChip(
-                    title: filter.title(language: language.language),
-                    selected: activeFieldFilters.contains(filter),
-                    id: "live.map.glass.fieldFilter.\(filter.rawValue)", fillsWidth: true
-                ) { onToggleFieldFilter(filter) }
+                    title: friendLayerEnabled
+                        ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
+                        : copy("Saved only", "只看收藏", "只看收藏", "保存済み", "내 저장만"),
+                    selected: savedOnly,
+                    id: "live.map.glass.scope.saved"
+                ) { onSelectSavedOnly(!savedOnly) }
+
+                if let onToggleFieldFilter {
+                    ForEach([LiveMapFieldFilter.openNow, .walk10m]) { filter in
+                        LiveToolChip(
+                            title: filter.title(language: language.language),
+                            selected: activeFieldFilters.contains(filter),
+                            id: "live.map.glass.fieldFilter.\(filter.rawValue)"
+                        ) { onToggleFieldFilter(filter) }
+                    }
+                }
+
+                if let onOpenFriends {
+                    LiveToolChip(
+                        title: friendLayerEnabled
+                            ? copy("Friends · On", "朋友 · 已開", "朋友 · 已开", "友だち · オン", "친구 · 켜짐")
+                            : copy("Friends", "朋友分享", "朋友分享", "友だち", "친구 공유"),
+                        selected: friendLayerEnabled,
+                        id: "friends.map.open"
+                    ) { onOpenFriends() }
+                }
             }
         }
+        .scrollIndicators(.hidden)
     }
 
-    private func setMore(_ value: Bool) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showsMore = value }
-    }
-
-    /// Route every tap through one action, including the label and track corners.
-    /// The native toggle remains the single switch exposed to VoiceOver.
+    /// Label button + unobstructed native `Toggle` so both label tap AND switch swipe/drag work natively.
     private func mapSwitch(_ title: String, icon: String, isOn: Binding<Bool>, id: String) -> some View {
         HStack(spacing: 8) {
-            Label(title, systemImage: icon)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                .accessibilityHidden(true)
-            Toggle(title, isOn: isOn)
-                .labelsHidden()
-                .fixedSize()
-                .frame(minHeight: 44)
-                .accessibilityLabel(title)
-                .accessibilityIdentifier(id)
-        }
-        .overlay {
-            Button { isOn.wrappedValue.toggle() } label: {
-                Color.clear.contentShape(Rectangle())
+            Button {
+                SaveHaptics.select()
+                withAnimation(panelSpring) { isOn.wrappedValue.toggle() }
+            } label: {
+                Label(title, systemImage: icon)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(EditsPalette.ink)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHidden(true)
-        }
-    }
 
-    private var moreFilters: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LiveToolHeader(title: moreTitle, back: { setMore(false) },
-                           reset: hasActiveFilters ? onResetFilters : nil, resetID: "live.map.glass.filter.reset")
-            LiveToolPlaceFilters(prefix: "live.map.glass", status: selectedStatus, category: selectedCategory,
-                                 onStatus: onSelectStatus, onCategory: onSelectCategory)
-            if let onToggleFieldFilter {
-                mapSwitch(
-                    copy("Multiple sources only", "只看多來源地點", "只看多来源地点", "複数ソースのみ", "여러 출처만"),
-                    icon: LiveMapFieldFilter.multiSource.iconName,
-                    isOn: Binding(
-                        get: { activeFieldFilters.contains(.multiSource) },
-                        set: { enabled in
-                            if enabled != activeFieldFilters.contains(.multiSource) { onToggleFieldFilter(.multiSource) }
-                        }
-                    ),
-                    id: "live.map.glass.fieldFilter.multiSource"
-                )
-            }
-            Divider().padding(.vertical, 6)
-            Text(copy("Map display", "地圖顯示", "地图显示", "地図表示", "지도 표시"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(EditsPalette.muted)
-            mapSwitch(
-                copy("Trending glow zones", "熱議區光暈", "热门区光晕", "注目エリアのグロー表示", "인기 구역 글로우"),
-                icon: showsHeatZones ? "flame.fill" : "flame",
-                isOn: $showsHeatZones, id: "live.map.glass.heatZones"
-            )
+            Toggle(title, isOn: Binding(
+                get: { isOn.wrappedValue },
+                set: { newValue in
+                    guard newValue != isOn.wrappedValue else { return }
+                    SaveHaptics.select()
+                    withAnimation(panelSpring) { isOn.wrappedValue = newValue }
+                }
+            ))
+            .labelsHidden()
+            .fixedSize()
+            .frame(minHeight: 44)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier(id)
         }
+        .padding(.horizontal, 4)
         .tint(EditsPalette.ink)
-        .accessibilityAction(.escape) { setMore(false) }
     }
 
     var body: some View {
@@ -8837,27 +9406,111 @@ struct LiveMapUpwardGlassSheet: View {
             EmptyView()
         case .primary:
             LiveToolPanel(identifier: "live.map.glass.filter") {
-                if showsMore {
-                    moreFilters
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { quickFilters }
-                        VStack(spacing: 4) { quickFilters }
+                HStack(spacing: 8) {
+                    Text(copy("Map tools", "地圖工具", "地图工具", "地図ツール", "지도 도구"))
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .padding(.leading, 4)
+                    Spacer(minLength: 4)
+                    if hasActiveFilters {
+                        Button {
+                            SaveHaptics.tap()
+                            withAnimation(panelSpring) { onResetFilters() }
+                        } label: {
+                            Text(copy("Reset", "重設", "重置", "リセット", "초기화"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(EditsPalette.ink)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 34)
+                                .background(Color.white.opacity(0.68), in: Capsule())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .savvyPressFeedback()
+                        .accessibilityIdentifier("live.map.glass.filter.reset")
                     }
-                    .padding(.vertical, 4)
-                    Divider().padding(.vertical, 4)
-                    LiveToolRow(icon: "slider.horizontal.3", title: moreTitle, value: detailsSummary,
-                                id: "live.map.glass.more") { setMore(true) }
-                    if let onOpenFriends {
-                        Divider().padding(.leading, 40)
-                        LiveToolRow(
-                            icon: "person.2",
-                            title: copy("Friends’ places", "朋友分享", "朋友分享", "友だちのスポット", "친구의 장소"),
-                            value: friendLayerEnabled ? copy("On", "已開啟", "已开启", "オン", "켜짐") : copy("Off", "已關閉", "已关闭", "オフ", "꺼짐"),
-                            id: "friends.map.open",
-                            action: onOpenFriends
+                }
+                .frame(minHeight: 34)
+
+                // Tier 1: calm 1-row quick focus
+                quickFocusRow
+
+                // Tier 1: native glow-zone switch
+                mapSwitch(
+                    copy("Trending glow zones", "熱議區光暈", "热门区光晕", "注目エリアのグロー表示", "인기 구역 글로우"),
+                    icon: showsHeatZones ? "flame.fill" : "flame",
+                    isOn: $showsHeatZones,
+                    id: "live.map.glass.heatZones"
+                )
+
+                // Tier 1: expandable filter summary + half-day route pill
+                HStack(spacing: 8) {
+                    Button {
+                        SaveHaptics.select()
+                        withAnimation(accordionSpring) {
+                            filtersExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                                .font(.caption.weight(.semibold))
+                            Text(copy("Filters", "篩選條件", "筛选条件", "絞り込み", "필터"))
+                                .font(.caption.weight(.semibold))
+                            Text("· \(activeDetailSummary)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(hasActiveDetailFilters ? Color.white.opacity(0.86) : EditsPalette.muted)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.bold))
+                                .rotationEffect(.degrees(filtersExpanded ? 180 : 0))
+                        }
+                        .foregroundStyle(hasActiveDetailFilters ? Color.white : EditsPalette.ink)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(hasActiveDetailFilters ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+                        .overlay(Capsule().stroke(hasActiveDetailFilters ? Color.clear : EditsPalette.hairline, lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                    }
+                    .savvyPressFeedback(prominent: hasActiveDetailFilters)
+                    .accessibilityIdentifier("live.map.glass.filter.expand")
+
+                    if let onPlanMicroRoute {
+                        compactActionPill(
+                            icon: "point.topleft.down.curvedto.point.bottomright.up",
+                            title: copy("Half-day route", "半日路線", "半日路线", "半日ルート", "반나절 코스"),
+                            active: false,
+                            id: "live.map.glass.action.microRoute",
+                            action: onPlanMicroRoute
                         )
+                        .fixedSize(horizontal: true, vertical: false)
                     }
+                }
+
+                // Tier 2: progressive disclosure accordion (Status, Category, Multi-source)
+                if filtersExpanded {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Divider().padding(.vertical, 3)
+                        LiveToolPlaceFilters(
+                            prefix: "live.map.glass",
+                            status: selectedStatus,
+                            category: selectedCategory,
+                            onStatus: onSelectStatus,
+                            onCategory: onSelectCategory
+                        )
+                        if let onToggleFieldFilter {
+                            LiveToolFilterGroup(title: copy("Signals", "社群訊號", "社交信号", "シグナル", "소셜 시그널")) {
+                                LiveToolChip(
+                                    title: LiveMapFieldFilter.multiSource.title(language: language.language),
+                                    selected: activeFieldFilters.contains(.multiSource),
+                                    id: "live.map.glass.fieldFilter.\(LiveMapFieldFilter.multiSource.rawValue)"
+                                ) { onToggleFieldFilter(.multiSource) }
+                            }
+                        }
+                    }
+                    .clipped()
+                    .transition(accordionTransition)
                 }
             }
 
@@ -8893,6 +9546,32 @@ struct LiveMapUpwardGlassSheet: View {
                 }
             }
         }
+    }
+
+    private func compactActionPill(icon: String, title: String, active: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button {
+            SaveHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+            }
+            .foregroundStyle(active ? Color.white : EditsPalette.ink)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(active ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+            .overlay(Capsule().stroke(active ? Color.clear : EditsPalette.hairline, lineWidth: 0.75))
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .savvyPressFeedback(prominent: active)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier(id)
     }
 
     private func addMenuRow(icon: String, title: String, subtitle: String, id: String, action: @escaping () -> Void) -> some View {
@@ -9096,7 +9775,7 @@ private struct LiveThinkingDotsWave: View {
                     .scaleEffect(isElevated ? 1.22 : 0.92)
                     .offset(y: isElevated ? -2.5 : 0)
                     .animation(
-                        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.68),
+                        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
                         value: activeDot
                     )
             }
@@ -10724,8 +11403,9 @@ struct LiveUnifiedChatHistoryView: View {
     }
 }
 
-/// Saved display modes and filters. The header owns Add directly via the inline capture dock,
-/// and pending items live directly in Saved alongside confirmed saves.
+/// Saved calm Liquid Glass tools: Tier 1 view-mode capsule + compact 1-row status strip
+/// (including pending clues) & filter toggle, Tier 2 progressive-disclosure accordion for
+/// City & Category chips. Pending items live directly in Saved alongside confirmed saves.
 @MainActor
 struct LiveSavedV2ToolsUpwardSheet: View {
     let selectedCity: LiveCityFilter
@@ -10741,6 +11421,8 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     var overrideViewMode: LiveSavedViewMode? = nil
 
     @AppStorage(LiveSavedViewMode.storageKey) private var savedViewModeRaw: String = LiveSavedViewMode.gallery.rawValue
+    @Namespace private var viewModeNS
+    @State private var filtersExpanded = false
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -10768,73 +11450,213 @@ struct LiveSavedV2ToolsUpwardSheet: View {
         selectedCity != .all || selectedStatus != nil || selectedCategory != nil
     }
 
-    private var filterTitle: String {
-        copy("Filter saves", "篩選收藏", "筛选收藏", "保存先を絞り込む", "저장한 장소 필터")
+    private var activeAdvancedFilterCount: Int {
+        (selectedCity != .all ? 1 : 0) + (selectedCategory != nil ? 1 : 0)
     }
 
-    private var displayTitle: String {
-        copy("View as", "顯示方式", "显示方式", "表示方法", "보기 방식")
+    private var panelSpring: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
     }
 
-    private var filterSummary: String {
-        let parts = [
-            selectedCity == .all ? nil : selectedCity.displayName(language: language.language),
-            selectedStatus.map { LiveToolPlaceFilters.statusTitle($0, in: language.language) },
-            selectedCategory?.displayName(language: language.language)
-        ].compactMap { $0 }
-        return parts.isEmpty ? copy("All", "全部", "全部", "すべて", "전체") : parts.joined(separator: " · ")
+    private var accordionSpring: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
     }
 
-    private func show(_ page: Page) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { self.page = page }
+    private var accordionTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top))
     }
 
     var body: some View {
         LiveToolPanel(identifier: "live.saved.glass.tools") {
             switch page {
             case .overview:
-                LiveToolRow(icon: "slider.horizontal.3", title: filterTitle, value: filterSummary,
-                            id: "live.saved.glass.tools.filters") { show(.filters) }
-                Divider().padding(.leading, 40)
-                LiveToolRow(icon: activeViewMode.iconName, title: displayTitle, value: activeViewMode.title(language: language.language),
-                            id: "live.saved.glass.tools.display") { show(.display) }
+                VStack(alignment: .leading, spacing: 8) {
+                    headerRow
+                    savedViewModePicker
+                    statusAndFilterRow
+                    if filtersExpanded {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Divider().padding(.vertical, 2)
+                            advancedFilters
+                        }
+                        .clipped()
+                        .transition(accordionTransition)
+                    }
+                }
             case .filters:
-                filterOptions.accessibilityAction(.escape) { show(.overview) }
+                VStack(alignment: .leading, spacing: 6) {
+                    headerRow
+                    statusAndFilterRow
+                    advancedFilters
+                }
             case .display:
-                savedViewModePicker.accessibilityAction(.escape) { show(.overview) }
+                VStack(alignment: .leading, spacing: 8) {
+                    headerRow
+                    savedViewModePicker
+                }
             }
         }
     }
 
-    private var filterOptions: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LiveToolHeader(title: filterTitle, back: { show(.overview) }, reset: hasAnyFilter ? onResetFilters : nil)
-            LiveToolFilterGroup(title: copy("City", "城市", "城市", "都市", "도시")) {
-                ForEach(LiveCityFilter.allCases) { option in
-                    LiveToolChip(
-                        title: option == .all ? copy("All", "全部", "全部", "すべて", "전체") : option.displayName(language: language.language),
-                        selected: selectedCity == option, id: "live.saved.glass.city.\(option.rawValue)"
-                    ) { onSelectCity(option) }
+    private var headerRow: some View {
+        HStack(spacing: 8) {
+            Text(copy("Organize saves", "整理收藏", "整理收藏", "保存を整理", "저장 정리"))
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(EditsPalette.ink)
+                .padding(.leading, 4)
+
+            Spacer(minLength: 4)
+
+            if hasAnyFilter {
+                Button {
+                    SaveHaptics.tap()
+                    withAnimation(panelSpring) { onResetFilters() }
+                } label: {
+                    Text(copy("Reset", "重設", "重置", "リセット", "초기화"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .background(Color.white.opacity(0.68), in: Capsule())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .savvyPressFeedback()
+                .accessibilityIdentifier("live.saved.glass.tools.reset")
             }
-            LiveToolPlaceFilters(prefix: "live.saved.glass", status: selectedStatus, includePending: true,
-                                 category: selectedCategory, onStatus: onSelectStatus, onCategory: onSelectCategory)
         }
+        .frame(minHeight: 36)
     }
 
     private var savedViewModePicker: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LiveToolHeader(title: displayTitle, back: { show(.overview) })
+        HStack(spacing: 4) {
             ForEach(LiveSavedViewMode.allCases) { mode in
-                LiveToolRow(icon: mode.iconName, title: mode.title(language: language.language),
-                            selected: activeViewMode == mode, disclosure: false, id: mode.accessibilityIdentifier) {
-                    savedViewModeRaw = mode.rawValue
+                let isSelected = activeViewMode == mode
+                Button {
+                    SaveHaptics.select()
+                    withAnimation(panelSpring) {
+                        savedViewModeRaw = mode.rawValue
+                    }
                     onFinishDisplaySelection?()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isSelected ? mode.selectedIconName : mode.iconName)
+                            .font(.subheadline.weight(.semibold))
+                        Text(mode.title(language: language.language))
+                            .font(.subheadline.weight(isSelected ? .bold : .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                    }
+                    .foregroundStyle(isSelected ? Color.white : EditsPalette.ink)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(EditsPalette.ink)
+                                .matchedGeometryEffect(id: "savedViewModeCapsule", in: viewModeNS)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+                }
+                .savvyPressFeedback(prominent: isSelected)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityIdentifier(mode.accessibilityIdentifier)
+            }
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.64), in: Capsule())
+        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live.saved.viewMode.picker")
+    }
+
+    private var statusAndFilterRow: some View {
+        let allTitle = copy("All", "全部", "全部", "すべて", "전체")
+        let hasBadge = activeAdvancedFilterCount > 0
+        return HStack(spacing: 6) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    LiveToolChip(
+                        title: allTitle,
+                        selected: selectedStatus == nil,
+                        id: "live.saved.glass.status.all"
+                    ) { onSelectStatus(nil) }
+                    ForEach(LiveToolPlaceFilters.statusOptions(includePending: true)) { option in
+                        LiveToolChip(
+                            title: LiveToolPlaceFilters.statusTitle(option, in: language.language),
+                            selected: selectedStatus == option,
+                            id: "live.saved.glass.status.\(option.filterChipID)"
+                        ) { onSelectStatus(selectedStatus == option ? nil : option) }
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+
+            Button {
+                SaveHaptics.select()
+                withAnimation(accordionSpring) {
+                    filtersExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.caption2.weight(.bold))
+                    Text(copy("Filter", "篩選", "筛选", "絞り込み", "필터"))
+                        .font(.caption.weight(.semibold))
+                    if hasBadge {
+                        Text("\(activeAdvancedFilterCount)")
+                            .font(.caption2.weight(.bold))
+                            .monospacedDigit()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.24), in: Capsule())
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(filtersExpanded ? 180 : 0))
+                }
+                .foregroundStyle(hasBadge ? Color.white : EditsPalette.ink)
+                .padding(.horizontal, 11)
+                .frame(minHeight: 34)
+                .background(hasBadge ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+                .overlay(Capsule().stroke(hasBadge ? Color.clear : EditsPalette.hairline, lineWidth: 0.75))
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+            }
+            .savvyPressFeedback(prominent: hasBadge)
+            .accessibilityIdentifier("live.saved.glass.tools.filtersToggle")
+        }
+    }
+
+    private var advancedFilters: some View {
+        let allTitle = copy("All", "全部", "全部", "すべて", "전체")
+        return VStack(alignment: .leading, spacing: 2) {
+            LiveToolFilterGroup(title: copy("City", "城市", "城市", "都市", "도시")) {
+                ForEach(LiveCityFilter.allCases) { option in
+                    LiveToolChip(
+                        title: option == .all ? allTitle : option.displayName(language: language.language),
+                        selected: selectedCity == option,
+                        id: "live.saved.glass.city.\(option.rawValue)"
+                    ) { onSelectCity(option) }
+                }
+            }
+            LiveToolFilterGroup(title: copy("Category", "分類", "分类", "カテゴリ", "카테고리")) {
+                LiveToolChip(
+                    title: allTitle,
+                    selected: selectedCategory == nil,
+                    id: "live.saved.glass.cat.all"
+                ) { onSelectCategory(nil) }
+                ForEach(PlaceCategory.allCases, id: \.self) { option in
+                    LiveToolChip(
+                        title: option.displayName(language: language.language),
+                        selected: selectedCategory == option,
+                        id: "live.saved.glass.cat.\(option.rawValue)"
+                    ) { onSelectCategory(selectedCategory == option ? nil : option) }
                 }
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("live.saved.viewMode.picker")
     }
 }
 
@@ -10897,7 +11719,7 @@ struct LiveJourneyV2ToolsUpwardSheet: View {
                         active: showingPassportGrid || activeBadge != nil,
                         id: "live.journey.tools.passport"
                     ) {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)) {
                             showingPassportGrid.toggle()
                         }
                     }
@@ -11129,7 +11951,7 @@ struct LiveJourneyV2ToolsUpwardSheet: View {
     }
 }
 
-/// Journey keeps check-in one tap away. City planning and memories have distinct destinations.
+/// Calm, scannable 2×2 Liquid Glass mode grid + compact horizontal quick-action row for Journey & Memory.
 @MainActor
 struct LiveJourneyMenuListSheet: View {
     let activeSubmode: LiveJourneySubmode
@@ -11144,10 +11966,6 @@ struct LiveJourneyMenuListSheet: View {
     var showsPassport = false
     var hasSavedPlaces = true
     var overrideMemoryViewMode: String? = nil
-
-    private enum Page { case overview, cities, memories }
-    @State private var page: Page = .overview
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage("savvy.memory.viewMode") private var memoryViewModeRaw: String = "walk"
     @Environment(\.appLanguageSettings) private var language
@@ -11172,83 +11990,200 @@ struct LiveJourneyMenuListSheet: View {
         overrideMemoryViewMode ?? memoryViewModeRaw
     }
 
-    private var tripsTitle: String {
-        copy("City trips", "城市行程", "城市行程", "都市プラン", "도시 일정")
+    private func modeTile(
+        icon: String,
+        title: String,
+        badge: String? = nil,
+        selected: Bool,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            SaveHaptics.select()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: selected ? .bold : .semibold))
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.subheadline.weight(selected ? .bold : .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+                Spacer(minLength: 2)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? EditsPalette.ink : Color.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(selected ? Color.white : EditsPalette.ink, in: Capsule())
+                }
+            }
+            .foregroundStyle(selected ? Color.white : EditsPalette.ink)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(
+                selected ? EditsPalette.ink : Color.white.opacity(0.64),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(selected ? Color.clear : EditsPalette.hairline, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .savvyPressFeedback(prominent: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
     }
 
-    private var memoryTitle: String {
-        copy("My memories", "我的足跡", "我的足迹", "私の足あと", "내 발자취")
-    }
-
-    private func show(_ page: Page) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { self.page = page }
+    private func quickActionPill(
+        icon: String,
+        title: String,
+        badge: String? = nil,
+        selected: Bool = false,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            SaveHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.caption.weight(selected ? .bold : .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? Color.white.opacity(0.85) : EditsPalette.muted)
+                }
+            }
+            .foregroundStyle(selected ? Color.white : EditsPalette.ink)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(selected ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+            .overlay(Capsule().stroke(selected ? Color.clear : EditsPalette.hairline, lineWidth: 0.75))
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .savvyPressFeedback(prominent: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
     }
 
     var body: some View {
-        LiveToolPanel(identifier: "live.journey.menu.sheet") {
-            switch page {
-            case .overview:
-                LiveToolRow(icon: "square.and.pencil", title: copy("Check in today", "今天打卡", "今天打卡", "今日のチェックイン", "오늘 체크인"),
-                            id: "live.journey.menu.checkIn", action: onQuickCheckInToday)
-                Divider().padding(.leading, 40)
-                LiveToolRow(icon: "suitcase", title: tripsTitle, id: "live.journey.menu.cities") { show(.cities) }
-                Divider().padding(.leading, 40)
-                LiveToolRow(icon: "figure.walk", title: memoryTitle, id: "live.journey.menu.memories") { show(.memories) }
-            case .cities:
-                cityOptions.accessibilityAction(.escape) { show(.overview) }
-            case .memories:
-                memoryOptions.accessibilityAction(.escape) { show(.overview) }
-            }
-        }
-    }
-
-    private var cityOptions: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LiveToolHeader(title: tripsTitle, back: { show(.overview) })
-            LiveToolRow(icon: "map", title: copy("View trips", "查看行程", "查看行程", "旅程を見る", "일정 보기"),
-                        value: pendingReviewCount > 0 ? copy("\(pendingReviewCount) to review", "待確認 \(pendingReviewCount)", "待确认 \(pendingReviewCount)", "確認待ち \(pendingReviewCount)", "확인 대기 \(pendingReviewCount)") : nil,
-                        selected: activeSubmode == .trips, disclosure: false,
-                        id: "live.journey.menu.trips", action: onSelectTrips)
-            LiveToolRow(
-                icon: hasSavedPlaces ? "person.2" : "plus",
-                title: hasSavedPlaces
-                    ? copy("Shared trips", "共編行程", "共编行程", "共有プラン", "공유 일정")
-                    : copy("Add a place", "新增地點", "添加地点", "場所を追加", "장소 추가"),
-                id: "live.journey.menu.add", action: onAddOrManageTrips
-            )
-            if let onImportStarterPack {
-                LiveToolRow(icon: "sparkles", title: copy("Explore city packs", "探索城市精選包", "探索城市精选包", "都市パックを探す", "도시 추천 팩 둘러보기"),
-                            id: "live.saved.glass.tools.starterBundle", action: onImportStarterPack)
-            }
-        }
-    }
-
-    private var memoryOptions: some View {
         let viewingMemory = activeSubmode == .mosey && !showsPassport
         let isWalkSelected = viewingMemory && activeMemoryViewMode != "calendar" && activeMemoryViewMode != "streak"
-        return VStack(alignment: .leading, spacing: 0) {
-            LiveToolHeader(title: memoryTitle, back: { show(.overview) })
-            LiveToolRow(icon: "figure.walk", title: copy("Walk wall", "散步牆", "散步墙", "散歩ウォール", "산책 월"),
-                        selected: isWalkSelected, disclosure: false, id: "live.journey.menu.mosey") {
-                memoryViewModeRaw = "walk"
-                onSelectMosey()
+        LiveToolPanel(identifier: "live.journey.menu.sheet") {
+            VStack(alignment: .leading, spacing: 8) {
+                // Calm 2×2 journey mode grid
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        modeTile(
+                            icon: "figure.walk",
+                            title: copy("Walk wall", "散步牆", "散步墙", "散歩ウォール", "산책 월"),
+                            selected: isWalkSelected,
+                            id: "live.journey.menu.mosey"
+                        ) {
+                            memoryViewModeRaw = "walk"
+                            onSelectMosey()
+                        }
+                        modeTile(
+                            icon: "calendar",
+                            title: copy("Calendar", "拱門月曆", "拱门月历", "月カレンダー", "아치 달력"),
+                            selected: viewingMemory && activeMemoryViewMode == "calendar",
+                            id: "live.journey.menu.calendar"
+                        ) {
+                            memoryViewModeRaw = "calendar"
+                            onSelectMosey()
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        modeTile(
+                            icon: "flame",
+                            title: copy("Streak", "打卡連勝", "打卡连胜", "連続記録", "연속 체크인"),
+                            selected: viewingMemory && activeMemoryViewMode == "streak",
+                            id: "live.journey.menu.streak"
+                        ) {
+                            memoryViewModeRaw = "streak"
+                            onSelectMosey()
+                        }
+                        modeTile(
+                            icon: "suitcase",
+                            title: copy("City trips", "城市行程", "城市行程", "都市プラン", "도시 일정"),
+                            badge: pendingReviewCount > 0 ? "\(pendingReviewCount)" : nil,
+                            selected: activeSubmode == .trips,
+                            id: "live.journey.menu.trips",
+                            action: onSelectTrips
+                        )
+                    }
+                }
+
+                Divider().padding(.vertical, 2)
+
+                // Compact horizontal quick-action row
+                HStack(spacing: 6) {
+                    quickActionPill(
+                        icon: "square.and.pencil",
+                        title: copy("Check in", "今天打卡", "今天打卡", "チェックイン", "오늘 체크인"),
+                        id: "live.journey.menu.checkIn",
+                        action: onQuickCheckInToday
+                    )
+                    quickActionPill(
+                        icon: "medal",
+                        title: copy("Passport", "城市護照", "城市护照", "パスポート", "패스포트"),
+                        badge: unlockedCityCount > 0 ? "\(unlockedCityCount)" : nil,
+                        selected: showsPassport,
+                        id: "live.journey.menu.passport",
+                        action: onOpenCityPassport
+                    )
+                    quickActionPill(
+                        icon: hasSavedPlaces ? "person.2" : "plus",
+                        title: hasSavedPlaces
+                            ? copy("Shared", "共編", "共编", "共有", "공유")
+                            : copy("Add", "新增", "添加", "追加", "추가"),
+                        id: "live.journey.menu.add",
+                        action: onAddOrManageTrips
+                    )
+                }
+
+                if let onImportStarterPack {
+                    Button {
+                        SaveHaptics.tap()
+                        onImportStarterPack()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.caption.weight(.semibold))
+                            Text(copy("Explore city packs", "探索城市精選包", "探索城市精选包", "都市パックを探す", "도시 추천 팩"))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(EditsPalette.muted)
+                        }
+                        .foregroundStyle(EditsPalette.ink)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(Color.white.opacity(0.54), in: Capsule())
+                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityIdentifier("live.saved.glass.tools.starterBundle")
+                }
             }
-            LiveToolRow(icon: "calendar", title: copy("Arch calendar", "拱門月曆", "拱门月历", "アーチカレンダー", "아치 캘린더"),
-                        selected: viewingMemory && activeMemoryViewMode == "calendar",
-                        disclosure: false, id: "live.journey.menu.calendar") {
-                memoryViewModeRaw = "calendar"
-                onSelectMosey()
-            }
-            LiveToolRow(icon: "flame", title: copy("Walk streak", "打卡連勝", "打卡连胜", "連続チェックイン", "연속 체크인"),
-                        selected: viewingMemory && activeMemoryViewMode == "streak",
-                        disclosure: false, id: "live.journey.menu.streak") {
-                memoryViewModeRaw = "streak"
-                onSelectMosey()
-            }
-            Divider().padding(.leading, 40)
-            LiveToolRow(icon: "medal", title: copy("City passport", "城市護照", "城市护照", "シティパスポート", "도시 패스포트"),
-                        value: unlockedCityCount > 0 ? "\(unlockedCityCount)" : nil,
-                        selected: showsPassport, id: "live.journey.menu.passport", action: onOpenCityPassport)
         }
     }
 }

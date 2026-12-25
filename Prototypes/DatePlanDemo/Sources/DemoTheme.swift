@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum DemoDestination: String, CaseIterable {
-    case trips = "旅程", mosey = "漫步", saved = "收藏", map = "地圖", passport = "Passport"
+    case trips = "旅程", mosey = "漫步", saved = "收藏", map = "地圖", friends = "朋友", passport = "Passport"
     var symbol: String {
         switch self {
         case .trips: "suitcase.fill"
         case .mosey: "figure.walk"
         case .saved: "tray.fill"
         case .map: "globe.asia.australia.fill"
+        case .friends: "person.2.fill"
         case .passport: "book.closed.fill"
         }
     }
@@ -17,6 +18,7 @@ enum DemoDestination: String, CaseIterable {
         case .mosey: "mosey"
         case .saved: "saved"
         case .map: "map"
+        case .friends: "friends"
         case .passport: "passport"
         }
     }

@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import SAVE
 
@@ -230,5 +232,134 @@ final class QuickSaveActionQueueTests: XCTestCase {
             XCTAssertEqual(error as? QuickSaveError, .sessionChanged)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: queueURL.path))
+    }
+
+    @MainActor
+    func testSavedAddExposesAllFourSourcesAndIsolatesManualDrafts() {
+        XCTAssertEqual(SaveCaptureAddSource.allCases, [.link, .manual, .photo, .list])
+
+        var state = SaveCaptureDraftState(
+            link: "https://www.instagram.com/p/demo/",
+            manual: "興波咖啡 台北",
+            photo: "Simple Kaffa",
+            list: "https://maps.app.goo.gl/list123",
+            selectedSource: .manual
+        )
+        XCTAssertEqual(state.initialSavedAddSource, .manual)
+        XCTAssertEqual(state.text(for: .link), "https://www.instagram.com/p/demo/")
+        XCTAssertEqual(state.text(for: .manual), "興波咖啡 台北")
+        XCTAssertEqual(state.text(for: .photo), "Simple Kaffa")
+        XCTAssertEqual(state.text(for: .list), "https://maps.app.goo.gl/list123")
+
+        // Editing or clearing manual draft must never mutate external link storage.
+        var assistantLink: String? = "https://www.instagram.com/p/demo/"
+        var onboardingClue = "Backup clue"
+        let previousLink = assistantLink ?? onboardingClue
+        state.update("阜杭豆漿 台北", for: .manual)
+        SaveCaptureDraftState.syncExternalLinkDraft(
+            previousLink: previousLink,
+            nextLink: state.text(for: .link),
+            assistantCaptureLink: &assistantLink,
+            pendingOnboardingClue: &onboardingClue
+        )
+        XCTAssertEqual(assistantLink, "https://www.instagram.com/p/demo/")
+        XCTAssertEqual(onboardingClue, "Backup clue")
+        XCTAssertEqual(state.text(for: .manual), "阜杭豆漿 台北")
+        XCTAssertEqual(state.initialSavedAddSource, .manual)
+
+        // Clearing submitted manual draft leaves link/photo/list intact and resets reopen tab to .link.
+        state.clear(.manual)
+        XCTAssertEqual(state.text(for: .manual), "")
+        XCTAssertEqual(state.text(for: .link), "https://www.instagram.com/p/demo/")
+        XCTAssertEqual(state.text(for: .photo), "Simple Kaffa")
+        XCTAssertEqual(state.text(for: .list), "https://maps.app.goo.gl/list123")
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+
+        // Whitespace-only manual draft falls back to .link on reopen.
+        state.selectSource(.manual)
+        state.update("   \n\t ", for: .manual)
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+
+        state.clearAll()
+        for src in SaveCaptureAddSource.allCases {
+            XCTAssertEqual(state.text(for: src), "")
+        }
+    }
+
+    @MainActor
+    func testContentViewOpenDrawerSkipsMapResetOnlyForInlineSavedAdd() {
+        let targets: [DrawerLaunchTarget] = [.ask, .addLink, .saved, .review]
+        let modes: [SaveCaptureInitialMode] = [.standard, .savedAdd, .photoPicker, .emptyClipboardFeedback]
+
+        for target in targets {
+            for mode in modes {
+                let expected = !(target == .addLink && mode == .savedAdd)
+                XCTAssertEqual(
+                    ContentView.shouldResetMapDrawerOnOpen(target: target, captureMode: mode),
+                    expected,
+                    "Unexpected reset decision for target=\(target) mode=\(mode)"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testSavedAddInlineMountRendersAllSourcesWithoutMainThreadStackOverflow() throws {
+#if targetEnvironment(simulator)
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
+            "Requires a simulator UIWindowScene"
+        )
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "capture-stack-proof.\(UUID().uuidString)"))
+        let language = AppLanguageSettings(userDefaults: defaults, preferredLanguages: { ["zh-Hant"] })
+
+        for selected in SaveCaptureAddSource.allCases {
+            var draft = SaveCaptureDraftState(
+                link: selected == .link ? "https://www.threads.com/@foodie/post/123" : "",
+                manual: selected == .manual ? "興波咖啡 台北" : "",
+                photo: selected == .photo ? "Fika Fika Cafe" : "",
+                list: selected == .list ? "https://maps.app.goo.gl/abc123" : "",
+                selectedSource: selected
+            )
+            let binding = Binding<SaveCaptureDraftState>(get: { draft }, set: { draft = $0 })
+            // Mirror LivePlanningMapRoot's deep inline glass-dock nesting (ZStack + AnyView + padding + clipShape).
+            let view = ZStack(alignment: .bottom) {
+                Color.clear
+                VStack(spacing: 0) {
+                    AnyView(
+                        SaveCaptureFlowView(
+                            tripName: nil,
+                            initialText: "",
+                            existingPlaces: [],
+                            onDraftChange: { _ in },
+                            onImport: { _ in [] },
+                            onSaveGoogleTakeoutImport: { _ in
+                                GoogleTakeoutSaveSummary(saved: 0, skippedDuplicates: 0, reviewDrafts: 0)
+                            },
+                            onComplete: { _ in },
+                            onCancel: {},
+                            onSearchNearby: {},
+                            initialMode: .savedAdd,
+                            savedAddDrafts: binding
+                        )
+                        .environment(\.appLanguageSettings, language)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .padding(14)
+            }
+
+            let host = UIHostingController(rootView: view)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+            window.rootViewController = host
+            window.isHidden = false
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            XCTAssertGreaterThan(host.view.bounds.height, 0, "Inline .savedAdd must lay out cleanly for source=\(selected)")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+#endif
     }
 }

@@ -357,3 +357,257 @@ final class SavvyAIChatHistoryStoreTests: XCTestCase {
         XCTAssertEqual(autoTitled.title, "大安區咖啡廳推薦")
     }
 }
+
+#if SAVVY_MAIN_APP
+import SwiftUI
+
+final class SavvyAICompanionMotionTests: XCTestCase {
+    func testRightEdgeMorphingEarShapeGeometryAndConcaveFillets() {
+        let rect = CGRect(x: 0, y: 0, width: SavvyAIModeWheelPhysics.earWidth, height: SavvyAIModeWheelPhysics.earHeight)
+
+        // progress == 0: flush hairline strictly at right bezel (zero width)
+        let collapsed = RightEdgeMorphingEarShape(progress: 0).path(in: rect).boundingRect
+        XCTAssertLessThanOrEqual(collapsed.width, 0.01)
+        XCTAssertEqual(collapsed.maxX, rect.maxX, accuracy: 0.01)
+
+        // Negative progress must clamp cleanly without inverting past rect.maxX
+        let underflow = RightEdgeMorphingEarShape(progress: -0.5).path(in: rect).boundingRect
+        XCTAssertLessThanOrEqual(underflow.width, 0.01)
+        XCTAssertEqual(underflow.maxX, rect.maxX, accuracy: 0.01)
+
+        // progress == 1: full 58pt pill + 24pt top & bottom concave outer bezel fillets
+        let expanded = RightEdgeMorphingEarShape(progress: 1, cornerRadius: 27, topFillet: 24, bottomFillet: 24)
+            .path(in: rect)
+            .boundingRect
+        XCTAssertEqual(expanded.minX, rect.minX, accuracy: 0.5)
+        XCTAssertEqual(expanded.maxX, rect.maxX, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(expanded.minY, rect.minY - 23.5, "Top concave outer fillet must extend above rect.minY")
+        XCTAssertGreaterThanOrEqual(expanded.maxY, rect.maxY + 23.5, "Bottom concave outer fillet must extend below rect.maxY")
+
+        // Overshoot (> 1): subtle leftward meniscus bulge while right bezel stays strictly locked
+        let overshot = RightEdgeMorphingEarShape(progress: 1.06).path(in: rect).boundingRect
+        XCTAssertLessThan(overshot.minX, rect.minX)
+        XCTAssertEqual(overshot.maxX, rect.maxX, accuracy: 0.01)
+
+        // Monotonic expansion across progress in [0, 1]
+        var prevWidth: CGFloat = -1
+        for step in [0.0, 0.25, 0.5, 0.75, 1.0] as [CGFloat] {
+            let bounds = RightEdgeMorphingEarShape(progress: step).path(in: rect).boundingRect
+            XCTAssertGreaterThan(bounds.width, prevWidth)
+            XCTAssertEqual(bounds.maxX, rect.maxX, accuracy: 0.01)
+            prevWidth = bounds.width
+        }
+
+        // AnimatableData round-trip
+        var shape = RightEdgeMorphingEarShape(progress: 0.2)
+        shape.animatableData = 0.85
+        XCTAssertEqual(shape.progress, 0.85, accuracy: 0.0001)
+
+        // Adversarial degenerate inputs must return empty Path safely
+        XCTAssertTrue(RightEdgeMorphingEarShape(progress: 1).path(in: .zero).isEmpty)
+        XCTAssertTrue(RightEdgeMorphingEarShape(progress: .nan).path(in: rect).isEmpty)
+        XCTAssertTrue(RightEdgeMorphingEarShape(progress: .infinity).path(in: rect).isEmpty)
+    }
+
+    func testCircularWheelWrappedDistanceOpacityAndDetents() {
+        let count = SavvyAIMode.allCases.count
+        XCTAssertEqual(count, 4)
+
+        // Arbitrary positive & negative fractional offsets stay strictly within [-2, 2)
+        for sample in stride(from: -24.75 as CGFloat, through: 24.75 as CGFloat, by: 0.35) {
+            for idx in 0..<count {
+                let d = SavvyAIModeWheelPhysics.wrappedDistance(itemIndex: idx, wheelOffset: sample)
+                XCTAssertGreaterThanOrEqual(d, -2.0 - 0.0001)
+                XCTAssertLessThanOrEqual(d, 2.0 + 0.0001)
+            }
+        }
+
+        // At every integer detent: 1 centered active item, 2 adjacent, 1 invisible back-seam item
+        for offset in -8...8 {
+            let fOffset = CGFloat(offset)
+            let distances = (0..<count).map { SavvyAIModeWheelPhysics.wrappedDistance(itemIndex: $0, wheelOffset: fOffset) }
+            XCTAssertEqual(distances.filter { abs($0) < 0.001 }.count, 1)
+            XCTAssertEqual(distances.filter { abs(abs($0) - 1.0) < 0.001 }.count, 2)
+            XCTAssertEqual(distances.filter { abs(abs($0) - 2.0) < 0.001 }.count, 1)
+
+            let centeredIdx = SavvyAIModeWheelPhysics.nearestIndex(for: fOffset)
+            let centeredDist = SavvyAIModeWheelPhysics.wrappedDistance(itemIndex: centeredIdx, wheelOffset: fOffset)
+            XCTAssertEqual(centeredDist, 0, accuracy: 0.0001)
+            XCTAssertEqual(SavvyAIModeWheelPhysics.itemOpacity(distance: centeredDist), 1.0, accuracy: 0.0001)
+            XCTAssertEqual(SavvyAIModeWheelPhysics.iconScale(distance: centeredDist), 1.12, accuracy: 0.0001)
+        }
+
+        // Opacity tapers monotonically and hits 0 strictly before the ±2.0 wrap seam
+        var lastOpacity = 1.1
+        for d in stride(from: 0.0 as CGFloat, through: 2.0 as CGFloat, by: 0.1) {
+            let op = SavvyAIModeWheelPhysics.itemOpacity(distance: d)
+            XCTAssertLessThanOrEqual(op, lastOpacity + 0.0001)
+            XCTAssertGreaterThanOrEqual(op, 0)
+            lastOpacity = op
+        }
+        XCTAssertEqual(SavvyAIModeWheelPhysics.itemOpacity(distance: 1.72), 0, accuracy: 0.0001)
+        XCTAssertEqual(SavvyAIModeWheelPhysics.itemOpacity(distance: 2.0), 0, accuracy: 0.0001)
+        XCTAssertEqual(SavvyAIModeWheelPhysics.itemOpacity(distance: -2.0), 0, accuracy: 0.0001)
+
+        // Shortest offset target lands on exact mode in <= 2 steps
+        for start in [-3.2 as CGFloat, 0, 1.4, 7.1] {
+            for mode in SavvyAIMode.allCases {
+                let target = SavvyAIModeWheelPhysics.shortestOffsetTarget(from: start, to: mode.index)
+                XCTAssertLessThanOrEqual(abs(target - start), 2.0 + 0.0001)
+                XCTAssertEqual(SavvyAIModeWheelPhysics.nearestMode(for: target), mode)
+            }
+        }
+    }
+
+    func testAnimatableWheelItemInterpolatesWheelOffsetAcrossWrapSeam() {
+        // AnimatableData must round-trip `wheelOffset` directly so SwiftUI interpolates
+        // `wheelOffset` frame-by-frame instead of linearly flying items backwards through center.
+        var wheelItem = SavvyAIModeWheelItem(
+            item: .foodie,
+            wheelOffset: 0.0,
+            isSelected: false,
+            onSelect: {}
+        )
+        XCTAssertEqual(wheelItem.animatableData, 0.0, accuracy: 0.0001)
+        wheelItem.animatableData = 1.75
+        XCTAssertEqual(wheelItem.wheelOffset, 1.75, accuracy: 0.0001)
+        XCTAssertEqual(wheelItem.animatableData, 1.75, accuracy: 0.0001)
+
+        // Verify counterexample #1: tapping `.date` from `.explore` (`wheelOffset: 0 -> 1`)
+        // wraps `.foodie` (`index = 2`) across the ±2.0 seam while `opacity == 0`,
+        // NEVER crossing `y == 0` with nonzero opacity!
+        for step in 0...40 {
+            let t = CGFloat(step) / 40.0
+            wheelItem.animatableData = t
+            let d = SavvyAIModeWheelPhysics.wrappedDistance(itemIndex: wheelItem.item.index, wheelOffset: wheelItem.wheelOffset)
+            let op = SavvyAIModeWheelPhysics.itemOpacity(distance: d)
+            if abs(d) < 0.99 {
+                XCTFail(".foodie must never pass through center during 0 -> 1 wrap (t=\(t), d=\(d))")
+            }
+            if d < 0 {
+                // Only at t == 0 where d == -2.0; must be completely invisible!
+                XCTAssertEqual(op, 0, accuracy: 0.0001)
+            }
+        }
+
+        // Verify counterexample #3: 2-step flick (`0.1 -> 2.0`) wraps `.planner` (`index = 3`)
+        // across the ±2.0 seam while completely invisible, never passing through `d == 0`.
+        var plannerItem = SavvyAIModeWheelItem(
+            item: .planner,
+            wheelOffset: 0.1,
+            isSelected: false,
+            onSelect: {}
+        )
+        for step in 0...40 {
+            let t = 0.1 + (1.9 * CGFloat(step) / 40.0)
+            plannerItem.animatableData = t
+            let d = SavvyAIModeWheelPhysics.wrappedDistance(itemIndex: plannerItem.item.index, wheelOffset: plannerItem.wheelOffset)
+            XCTAssertGreaterThanOrEqual(abs(d), 0.99, ".planner must wrap via ±2.0 seam, never through center (t=\(t), d=\(d))")
+        }
+    }
+
+    func testWheelMomentumProjectionAndTransitionDirection() {
+        // Gentle drag < 0.5 step snaps back to start detent
+        XCTAssertEqual(
+            SavvyAIModeWheelPhysics.projectedSnapOffset(
+                dragStartOffset: 1,
+                translationHeight: -12,
+                predictedEndTranslationHeight: -14
+            ),
+            1
+        )
+
+        // Drag upward > 0.5 step advances +1 mode
+        XCTAssertEqual(
+            SavvyAIModeWheelPhysics.projectedSnapOffset(
+                dragStartOffset: 0,
+                translationHeight: -42,
+                predictedEndTranslationHeight: -48
+            ),
+            1
+        )
+
+        // Drag downward > 0.5 step moves -1 mode (wraps to Planner)
+        let downSnap = SavvyAIModeWheelPhysics.projectedSnapOffset(
+            dragStartOffset: 0,
+            translationHeight: 42,
+            predictedEndTranslationHeight: 48
+        )
+        XCTAssertEqual(downSnap, -1)
+        XCTAssertEqual(SavvyAIModeWheelPhysics.nearestMode(for: downSnap), .planner)
+
+        // Extreme flick velocity is bounded to <= maxMomentumSteps
+        let wildFlick = SavvyAIModeWheelPhysics.projectedSnapOffset(
+            dragStartOffset: 0,
+            translationHeight: -34,
+            predictedEndTranslationHeight: -2000
+        )
+        XCTAssertLessThanOrEqual(wildFlick, 3)
+        XCTAssertGreaterThanOrEqual(wildFlick, 2)
+
+        // Non-finite inputs never produce NaN
+        XCTAssertTrue(
+            SavvyAIModeWheelPhysics.projectedSnapOffset(
+                dragStartOffset: .nan,
+                translationHeight: 10,
+                predictedEndTranslationHeight: 20
+            ).isFinite
+        )
+
+        // Circular wrap direction is antisymmetric across reversals
+        XCTAssertEqual(SavvyAIModeWheelPhysics.transitionDirection(from: .planner, to: .explore), 1)
+        XCTAssertEqual(SavvyAIModeWheelPhysics.transitionDirection(from: .explore, to: .planner), -1)
+        XCTAssertEqual(SavvyAIModeWheelPhysics.transitionDirection(from: .explore, to: .date), 1)
+        XCTAssertEqual(SavvyAIModeWheelPhysics.transitionDirection(from: .date, to: .explore), -1)
+    }
+
+    @MainActor
+    func testSavvyAIWelcomeAPIAndSkyContracts() throws {
+        XCTAssertEqual(SavvyAISky.starFrameInterval, 1.0 / 60.0, accuracy: 0.0001)
+        XCTAssertEqual(SavvyAIWelcome.closeRetractDuration, .milliseconds(150))
+
+        // Verify both legacy 6-arg call site and new 8-arg call site compile cleanly
+        struct ProbeHost: View {
+            @Namespace private var space
+            @State private var mode: SavvyAIMode = .explore
+            var body: some View {
+                VStack {
+                    SavvyAIWelcome(
+                        mode: $mode,
+                        prompt: "Pick three",
+                        namespace: space,
+                        onAsk: {},
+                        onClose: {},
+                        onHistory: nil
+                    )
+                    SavvyAIWelcome(
+                        mode: $mode,
+                        prompt: "Pick three",
+                        namespace: space,
+                        onAsk: {},
+                        onClose: {},
+                        onHistory: nil,
+                        isComposerFocused: true,
+                        isRailPresented: false
+                    )
+                }
+            }
+        }
+        _ = ProbeHost()
+
+        // Source contracts: no `.id(mode)` paired with `.matchedGeometryEffect`, live drag tracking present, no `.clipped()` on ear
+        let companionURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyAICompanion.swift")
+        let source = try String(contentsOf: companionURL, encoding: .utf8)
+        XCTAssertFalse(source.contains(".id(mode)"), "Mode swaps must not recreate a matchedGeometryEffect view with .id(mode)")
+        XCTAssertFalse(source.contains(".clipped()"), "Outer concave ear fillets must never be stripped by .clipped()")
+        XCTAssertTrue(source.contains(".highPriorityGesture("))
+        XCTAssertTrue(source.contains("DragGesture(minimumDistance: 6)"))
+        XCTAssertTrue(source.contains(".onChanged {"))
+        XCTAssertTrue(source.contains("RightEdgeMorphingEarShape"))
+    }
+}
+#endif

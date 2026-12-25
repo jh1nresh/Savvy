@@ -5817,6 +5817,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     onPasteLinkFromClipboard: {},
                     onCapturePhotoOrManual: {},
                     onOpenReviewInbox: {},
+                    page: .constant(.display),
                     overrideViewMode: .bytes
                 )
                 .padding(.horizontal, 14)

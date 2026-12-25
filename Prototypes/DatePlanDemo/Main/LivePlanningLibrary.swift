@@ -7428,9 +7428,223 @@ struct LiveTripsUpwardGlassSheet: View {
     }
 }
 
-/// Floating upward Liquid Glass sheet for Tab 3 (`地圖` / Explore):
-/// - `.primary`: Map Filter Card (Scope: All / Saved only + Status + Category + Heat Zones Toggle + Reset)
-/// - `.secondary`: Quick Add Menu (Explicit-tap Paste Link / Import Screenshot / Manual Search)
+/// Keep the dock anchored while a tool drills into its options. The panel only
+/// scrolls when its content cannot fit (landscape or larger Dynamic Type).
+private struct LiveToolPanel<Content: View>: View {
+    let identifier: String
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        LiveUpwardGlassSheet(identifier: identifier) {
+            ViewThatFits(in: .vertical) {
+                rows.fixedSize(horizontal: false, vertical: true)
+                ScrollView { rows }
+            }
+        }
+        .background(EditsPalette.canvas.opacity(0.52), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+    }
+}
+
+struct LiveToolRow: View {
+    let icon: String
+    let title: String
+    var value: String? = nil
+    var selected = false
+    var disclosure = true
+    let id: String
+    let action: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button {
+            SaveHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.body.weight(.medium))
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .layoutPriority(1)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    if let value {
+                        Text(value)
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(EditsPalette.ink.opacity(0.72))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if selected || disclosure {
+                    Image(systemName: selected ? "checkmark" : "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                        .foregroundStyle(selected ? EditsPalette.ink : EditsPalette.muted)
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(EditsPalette.ink)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .savvyPressFeedback()
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+}
+
+private struct LiveToolHeader: View {
+    let title: String
+    let back: () -> Void
+    var reset: (() -> Void)? = nil
+    var resetID: String = "live.saved.glass.tools.reset"
+
+    @Environment(\.appLanguageSettings) private var language
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                SaveHaptics.tap()
+                back()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "chevron.backward")
+                    Text(title)
+                }
+                .font(.headline)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(language.localized(english: "Back", traditionalChinese: "返回", simplifiedChinese: "返回", japanese: "戻る", korean: "뒤로"))
+            .accessibilityValue(title)
+            .accessibilityIdentifier("live.tools.back")
+            Spacer(minLength: 0)
+            if let reset {
+                Button {
+                    SaveHaptics.tap()
+                    reset()
+                } label: {
+                    Text(language.localized(english: "Reset", traditionalChinese: "重設", simplifiedChinese: "重置", japanese: "リセット", korean: "초기화"))
+                        .font(.subheadline.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier(resetID)
+            }
+        }
+        .padding(.bottom, 8)
+        .foregroundStyle(EditsPalette.ink)
+        .savvyPressFeedback()
+    }
+}
+
+private struct LiveToolChip: View {
+    let title: String
+    let selected: Bool
+    let id: String
+    var fillsWidth = false
+    let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            SaveHaptics.select()
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { action() }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Color.white : EditsPalette.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 38)
+                .background(selected ? EditsPalette.ink : EditsPalette.card, in: Capsule())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Capsule())
+        }
+        .savvyPressFeedback(prominent: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+}
+
+private struct LiveToolFilterGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(EditsPalette.ink.opacity(0.72))
+            ScrollView(.horizontal) {
+                HStack(spacing: 8, content: content)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+/// Saved and Map share the same visit status and category, including their summary.
+private struct LiveToolPlaceFilters: View {
+    let prefix: String
+    let status: PlaceStatus?
+    let category: PlaceCategory?
+    let onStatus: (PlaceStatus?) -> Void
+    let onCategory: (PlaceCategory?) -> Void
+
+    @Environment(\.appLanguageSettings) private var language
+
+    static func statusTitle(_ status: PlaceStatus, in language: AppLanguage) -> String {
+        switch status {
+        case .wantToGo:
+            language.localized(english: "Want to go", traditionalChinese: "想去", simplifiedChinese: "想去", japanese: "行きたい", korean: "가고 싶음")
+        case .visited:
+            language.localized(english: "Visited", traditionalChinese: "去過", simplifiedChinese: "去过", japanese: "訪問済み", korean: "방문함")
+        }
+    }
+
+    var body: some View {
+        let all = language.localized(english: "All", traditionalChinese: "全部", simplifiedChinese: "全部", japanese: "すべて", korean: "전체")
+        LiveToolFilterGroup(title: language.localized(english: "Visit status", traditionalChinese: "造訪狀態", simplifiedChinese: "造访状态", japanese: "訪問ステータス", korean: "방문 상태")) {
+            LiveToolChip(title: all, selected: status == nil, id: "\(prefix).status.all") { onStatus(nil) }
+            ForEach([PlaceStatus.wantToGo, .visited], id: \.self) { option in
+                LiveToolChip(
+                    title: Self.statusTitle(option, in: language.language), selected: status == option,
+                    id: "\(prefix).status.\(option == .visited ? "visited" : "want")"
+                ) { onStatus(status == option ? nil : option) }
+            }
+        }
+        LiveToolFilterGroup(title: language.localized(english: "Category", traditionalChinese: "分類", simplifiedChinese: "分类", japanese: "カテゴリ", korean: "카테고리")) {
+            LiveToolChip(title: all, selected: category == nil, id: "\(prefix).cat.all") { onCategory(nil) }
+            ForEach(PlaceCategory.allCases, id: \.self) { option in
+                LiveToolChip(
+                    title: option.displayName(language: language.language), selected: category == option,
+                    id: "\(prefix).cat.\(option.rawValue)"
+                ) { onCategory(category == option ? nil : option) }
+            }
+        }
+    }
+}
+
+/// The map dock uses the primary filter panel. Legacy quick add remains separate.
 @MainActor
 struct LiveMapUpwardGlassSheet: View {
     let mode: LiveDockExpandMode
@@ -7447,10 +7661,9 @@ struct LiveMapUpwardGlassSheet: View {
     var onCapturePhoto: (() -> Void)? = nil
     var activeFieldFilters: Set<LiveMapFieldFilter> = []
     var onToggleFieldFilter: ((LiveMapFieldFilter) -> Void)? = nil
-    var onPickOpenNearby: (() -> Void)? = nil
-    var onPlanMicroRoute: (() -> Void)? = nil
     var friendLayerEnabled: Bool = false
     var onOpenFriends: (() -> Void)? = nil
+    @State private var showsMore = false
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -7475,289 +7688,125 @@ struct LiveMapUpwardGlassSheet: View {
         savedOnly || selectedStatus != nil || selectedCategory != nil || !activeFieldFilters.isEmpty || (showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled)
     }
 
+    private var moreTitle: String {
+        copy("More filters", "更多篩選", "更多筛选", "その他の絞り込み", "추가 필터")
+    }
+
+    private var detailsSummary: String? {
+        let parts = [
+            selectedStatus.map { LiveToolPlaceFilters.statusTitle($0, in: language.language) },
+            selectedCategory?.displayName(language: language.language),
+            activeFieldFilters.contains(.multiSource) ? LiveMapFieldFilter.multiSource.title(language: language.language) : nil,
+            showsHeatZones ? copy("Heat zones", "熱議區", "热议区", "話題エリア", "인기 구역") : nil,
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var quickFilters: some View {
+        LiveToolChip(
+            title: friendLayerEnabled
+                ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
+                : copy("Saved only", "只看收藏", "只看收藏", "保存済み", "내 저장만"),
+            selected: savedOnly, id: "live.map.glass.scope.saved", fillsWidth: true
+        ) { onSelectSavedOnly(!savedOnly) }
+        if let onToggleFieldFilter {
+            ForEach([LiveMapFieldFilter.openNow, .walk10m]) { filter in
+                LiveToolChip(
+                    title: filter.title(language: language.language),
+                    selected: activeFieldFilters.contains(filter),
+                    id: "live.map.glass.fieldFilter.\(filter.rawValue)", fillsWidth: true
+                ) { onToggleFieldFilter(filter) }
+            }
+        }
+    }
+
+    private func setMore(_ value: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showsMore = value }
+    }
+
+    /// Route every tap through one action, including the label and track corners.
+    /// The native toggle remains the single switch exposed to VoiceOver.
+    private func mapSwitch(_ title: String, icon: String, isOn: Binding<Bool>, id: String) -> some View {
+        HStack(spacing: 8) {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .accessibilityHidden(true)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .fixedSize()
+                .frame(minHeight: 44)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier(id)
+        }
+        .overlay {
+            Button { isOn.wrappedValue.toggle() } label: {
+                Color.clear.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var moreFilters: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            LiveToolHeader(title: moreTitle, back: { setMore(false) },
+                           reset: hasActiveFilters ? onResetFilters : nil, resetID: "live.map.glass.filter.reset")
+            LiveToolPlaceFilters(prefix: "live.map.glass", status: selectedStatus, category: selectedCategory,
+                                 onStatus: onSelectStatus, onCategory: onSelectCategory)
+            if let onToggleFieldFilter {
+                mapSwitch(
+                    copy("Multiple sources only", "只看多來源地點", "只看多来源地点", "複数ソースのみ", "여러 출처만"),
+                    icon: LiveMapFieldFilter.multiSource.iconName,
+                    isOn: Binding(
+                        get: { activeFieldFilters.contains(.multiSource) },
+                        set: { enabled in
+                            if enabled != activeFieldFilters.contains(.multiSource) { onToggleFieldFilter(.multiSource) }
+                        }
+                    ),
+                    id: "live.map.glass.fieldFilter.multiSource"
+                )
+            }
+            Divider().padding(.vertical, 6)
+            Text(copy("Map display", "地圖顯示", "地图显示", "地図表示", "지도 표시"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(EditsPalette.muted)
+            mapSwitch(
+                copy("Trending glow zones", "熱議區光暈", "热门区光晕", "注目エリアのグロー表示", "인기 구역 글로우"),
+                icon: showsHeatZones ? "flame.fill" : "flame",
+                isOn: $showsHeatZones, id: "live.map.glass.heatZones"
+            )
+        }
+        .tint(EditsPalette.ink)
+        .accessibilityAction(.escape) { setMore(false) }
+    }
+
     var body: some View {
         switch mode {
         case .collapsed:
             EmptyView()
         case .primary:
-            LiveUpwardGlassSheet(identifier: "live.map.glass.filter") {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label(copy("Map filter", "地圖篩選", "地图筛选", "マップフィルター", "지도 필터"), systemImage: "slider.horizontal.3")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(EditsPalette.ink)
-                        Spacer(minLength: 4)
-                        if hasActiveFilters {
-                            Button {
-                                SaveHaptics.tap()
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                                    onResetFilters()
-                                }
-                            } label: {
-                                Text(copy("Reset", "重設", "重置", "リセット", "초기화"))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(EditsPalette.card, in: Capsule())
-                                    .frame(minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .savvyPressFeedback()
-                            .accessibilityIdentifier("live.map.glass.filter.reset")
-                        }
+            LiveToolPanel(identifier: "live.map.glass.filter") {
+                if showsMore {
+                    moreFilters
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { quickFilters }
+                        VStack(spacing: 4) { quickFilters }
                     }
-
-                    // Scope: All spots / My saves only
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(copy("Scope", "顯示範圍", "显示范围", "表示範囲", "표시 범위"))
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(EditsPalette.muted)
-                        HStack(spacing: 8) {
-                            scopeChip(
-                                title: copy("All places", "全部地點", "全部地点", "すべての場所", "모든 장소"),
-                                selected: !savedOnly,
-                                id: "live.map.glass.scope.all"
-                            ) { onSelectSavedOnly(false) }
-                            scopeChip(
-                                title: friendLayerEnabled
-                                    ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
-                                    : copy("Saved only", "只看我的收藏", "只看我的收藏", "保存済みのみ", "내 저장만 보기"),
-                                selected: savedOnly,
-                                id: "live.map.glass.scope.saved"
-                            ) { onSelectSavedOnly(true) }
-                        }
-                    }
-
+                    .padding(.vertical, 4)
+                    Divider().padding(.vertical, 4)
+                    LiveToolRow(icon: "slider.horizontal.3", title: moreTitle, value: detailsSummary,
+                                id: "live.map.glass.more") { setMore(true) }
                     if let onOpenFriends {
-                        Button(action: onOpenFriends) {
-                            HStack(spacing: 8) {
-                                Label(copy("Friends’ places", "朋友分享", "朋友分享", "友だちのスポット", "친구의 장소"), systemImage: "person.2")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text(friendLayerEnabled ? copy("On", "已開啟", "已开启", "オン", "켜짐") : copy("Off", "已關閉", "已关闭", "オフ", "꺼짐"))
-                                Image(systemName: "chevron.right")
-                            }
-                            .font(.footnote)
-                            .foregroundStyle(EditsPalette.ink)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityIdentifier("friends.map.open")
-                    }
-
-                    // Field filters: Open now / Walk 10m / Multi-source (keeps Map canvas 100% unobstructed by default)
-                    if let onToggleFieldFilter {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(copy("Field filters", "現場篩選", "现场筛选", "現地フィルター", "현장 필터"))
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(EditsPalette.muted)
-                            HStack(spacing: 6) {
-                                ForEach(LiveMapFieldFilter.allCases) { filter in
-                                    let selected = activeFieldFilters.contains(filter)
-                                    Button {
-                                        SaveHaptics.select()
-                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                                            onToggleFieldFilter(filter)
-                                        }
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: filter.iconName)
-                                                .font(.caption2.weight(.semibold))
-                                            Text(filter.title(language: language.language))
-                                                .font(.caption.weight(selected ? .bold : .semibold))
-                                                .lineLimit(1)
-                                                .minimumScaleFactor(0.82)
-                                        }
-                                        .foregroundStyle(selected ? Color.white : EditsPalette.ink)
-                                        .padding(.horizontal, 8)
-                                        .frame(maxWidth: .infinity, minHeight: 36)
-                                        .background(selected ? EditsPalette.ink : Color.white.opacity(0.92), in: Capsule())
-                                        .overlay(
-                                            Capsule().stroke(selected ? EditsPalette.ink : EditsPalette.hairline, lineWidth: selected ? 1 : 0.75)
-                                        )
-                                        .frame(minHeight: 44)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .savvyPressFeedback(prominent: selected)
-                                    .accessibilityAddTraits(selected ? .isSelected : [])
-                                    .accessibilityIdentifier("live.map.glass.fieldFilter.\(filter.rawValue)")
-                                }
-                            }
-                        }
-                    }
-
-                    // Status: All / Want to go / Visited
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(copy("Status", "造訪狀態", "到访状态", "訪問ステータス", "방문 상태"))
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(EditsPalette.muted)
-                        HStack(spacing: 8) {
-                            scopeChip(
-                                title: copy("All", "全部", "全部", "すべて", "전체"),
-                                selected: selectedStatus == nil,
-                                id: "live.map.glass.status.all"
-                            ) { onSelectStatus(nil) }
-                            scopeChip(
-                                title: copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"),
-                                selected: selectedStatus == .wantToGo,
-                                id: "live.map.glass.status.want"
-                            ) { onSelectStatus(selectedStatus == .wantToGo ? nil : .wantToGo) }
-                            scopeChip(
-                                title: copy("Visited", "去過", "去过", "訪問済み", "방문함"),
-                                selected: selectedStatus == .visited,
-                                id: "live.map.glass.status.visited"
-                            ) { onSelectStatus(selectedStatus == .visited ? nil : .visited) }
-                        }
-                    }
-
-                    // Category chips
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(copy("Category", "分類", "分类", "カテゴリ", "카테고리"))
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(EditsPalette.muted)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                categoryChip(
-                                    title: copy("All", "全部", "全部", "すべて", "전체"),
-                                    icon: nil,
-                                    selected: selectedCategory == nil,
-                                    id: "live.map.glass.cat.all"
-                                ) { onSelectCategory(nil) }
-                                ForEach(PlaceCategory.allCases, id: \.self) { category in
-                                    categoryChip(
-                                        title: category.displayName(language: language.language),
-                                        icon: category.iconName,
-                                        selected: selectedCategory == category,
-                                        id: "live.map.glass.cat.\(category.rawValue)"
-                                    ) {
-                                        onSelectCategory(selectedCategory == category ? nil : category)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Heat zones glow toggle
-                    HStack(spacing: 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: showsHeatZones ? "flame.fill" : "flame")
-                                .font(.system(size: 13, weight: showsHeatZones ? .semibold : .regular))
-                                .foregroundStyle(EditsPalette.ink)
-                                .frame(width: 28, height: 28)
-                                .background(EditsPalette.card, in: Circle())
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(copy("Trending glow zones", "熱議區光暈", "热门区光晕", "注目エリアのグロー表示", "인기 구역 글로우"))
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                Text(copy("Highlight popular clusters on map", "在地圖上顯示熱門聚集光暈", "在地图上显示热门聚集光晕", "マップ上に人気の密集エリアを強調表示", "지도에 인기 밀집 구역을 강조 표시해요"))
-                                    .font(.caption2)
-                                    .foregroundStyle(EditsPalette.muted)
-                            }
-                        }
-                        Spacer(minLength: 8)
-                        Toggle("", isOn: $showsHeatZones)
-                            .labelsHidden()
-                            .tint(EditsPalette.ink)
-                            .accessibilityLabel(copy("Trending glow zones", "熱議區光暈", "热门区光晕", "注目エリアのグロー表示", "인기 구역 글로우"))
-                            .accessibilityIdentifier("live.map.glass.heatZones")
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.88), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(EditsPalette.hairline, lineWidth: 0.75)
-                    )
-
-                    // Quick Map Actions wired into the Unified Bottom Dock (Open Nearby + Half-day Micro-Route)
-                    if onPickOpenNearby != nil || onPlanMicroRoute != nil {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(copy("Quick plan", "快速決定", "快速决定", "クイック提案", "빠른 결정"))
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(EditsPalette.muted)
-                            HStack(spacing: 8) {
-                                if let onPickOpenNearby {
-                                    Button {
-                                        SaveHaptics.tap()
-                                        onPickOpenNearby()
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "clock.fill")
-                                                .font(.system(size: 11, weight: .semibold))
-                                            Text(copy("Open nearby", "附近營業中口袋名單", "附近营业中口袋名单", "近くで営業中", "주변 영업 중"))
-                                                .font(.caption.weight(.semibold))
-                                                .lineLimit(1)
-                                                .minimumScaleFactor(0.82)
-                                        }
-                                        .foregroundStyle(EditsPalette.ink)
-                                        .padding(.horizontal, 10)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(Color.white.opacity(0.95), in: Capsule())
-                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                        .contentShape(Capsule())
-                                    }
-                                    .savvyPressFeedback()
-                                    .accessibilityIdentifier("live.map.dock.quick.openNearby")
-                                }
-                                if let onPlanMicroRoute {
-                                    Button {
-                                        SaveHaptics.tap()
-                                        onPlanMicroRoute()
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
-                                                .font(.system(size: 11, weight: .semibold))
-                                            Text(copy("Plan micro-route", "排半日順路微行程", "排半日顺路微行程", "半日ルート作成", "반나절 동선 짜기"))
-                                                .font(.caption.weight(.semibold))
-                                                .lineLimit(1)
-                                                .minimumScaleFactor(0.82)
-                                        }
-                                        .foregroundStyle(EditsPalette.ink)
-                                        .padding(.horizontal, 10)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(Color.white.opacity(0.95), in: Capsule())
-                                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                        .contentShape(Capsule())
-                                    }
-                                    .savvyPressFeedback()
-                                    .accessibilityIdentifier("live.map.dock.quick.microRoute")
-                                }
-                            }
-                        }
-                    }
-
-                    // Compact Quick Add strip inside Map Tool Card
-                    HStack(spacing: 8) {
-                        Button {
-                            SaveHaptics.tap()
-                            onPasteLinkFromClipboard()
-                        } label: {
-                            Label(copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"), systemImage: "link.badge.plus")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .foregroundStyle(EditsPalette.ink)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(Color.white.opacity(0.92), in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                        }
-                        .savvyPressFeedback()
-                        .accessibilityIdentifier("live.map.glass.filter.paste")
-
-                        Button {
-                            SaveHaptics.tap()
-                            onCapturePhotoOrManual()
-                        } label: {
-                            Label(copy("Add place", "新增地點", "添加地点", "場所を追加", "장소 추가"), systemImage: "plus")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .foregroundStyle(Color.white)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(EditsPalette.ink, in: Capsule())
-                        }
-                        .savvyPressFeedback(prominent: true)
-                        .accessibilityIdentifier("live.map.glass.filter.add")
+                        Divider().padding(.leading, 40)
+                        LiveToolRow(
+                            icon: "person.2",
+                            title: copy("Friends’ places", "朋友分享", "朋友分享", "友だちのスポット", "친구의 장소"),
+                            value: friendLayerEnabled ? copy("On", "已開啟", "已开启", "オン", "켜짐") : copy("Off", "已關閉", "已关闭", "オフ", "꺼짐"),
+                            id: "friends.map.open",
+                            action: onOpenFriends
+                        )
                     }
                 }
             }
@@ -7794,55 +7843,6 @@ struct LiveMapUpwardGlassSheet: View {
                 }
             }
         }
-    }
-
-    private func scopeChip(title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button {
-            SaveHaptics.select()
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                action()
-            }
-        } label: {
-            Text(title)
-                .font(.caption.weight(selected ? .bold : .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .foregroundStyle(selected ? Color.white : EditsPalette.ink)
-                .frame(maxWidth: .infinity, minHeight: 36)
-                .background(selected ? EditsPalette.ink : Color.white.opacity(0.92), in: Capsule())
-                .overlay(Capsule().stroke(selected ? EditsPalette.ink : EditsPalette.hairline, lineWidth: selected ? 1 : 0.75))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .savvyPressFeedback(prominent: selected)
-        .accessibilityIdentifier(id)
-    }
-
-    private func categoryChip(title: String, icon: String?, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button {
-            SaveHaptics.select()
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                action()
-            }
-        } label: {
-            HStack(spacing: 4) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.caption2.weight(selected ? .bold : .medium))
-                }
-                Text(title)
-                    .font(.caption.weight(selected ? .bold : .semibold))
-            }
-            .foregroundStyle(selected ? Color.white : EditsPalette.ink)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 34)
-            .background(selected ? EditsPalette.ink : Color.white.opacity(0.92), in: Capsule())
-            .overlay(Capsule().stroke(selected ? EditsPalette.ink : EditsPalette.hairline, lineWidth: selected ? 1 : 0.75))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .savvyPressFeedback(prominent: selected)
-        .accessibilityIdentifier(id)
     }
 
     private func addMenuRow(icon: String, title: String, subtitle: String, id: String, action: @escaping () -> Void) -> some View {
@@ -9674,8 +9674,7 @@ struct LiveUnifiedChatHistoryView: View {
     }
 }
 
-/// V2 Tab 1 (`收藏`) unified upward tool sheet:
-/// Quick Filters (`城市 / 狀態 / 分類 + 重設`) + compact bottom quick-capture strip (`貼上連結`, `截圖`, `手動新增`).
+/// The Saved header opens Add directly. The dock always starts with organization tools.
 @MainActor
 struct LiveSavedV2ToolsUpwardSheet: View {
     let selectedCity: LiveCityFilter
@@ -9691,13 +9690,14 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onCapturePhotoOrManual: () -> Void
     var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
-    var onImportStarterPack: (() -> Void)? = nil
+    enum Page { case overview, filters, display, capture }
+    @Binding var page: Page
+    var onFinishDisplaySelection: (() -> Void)? = nil
     var overrideViewMode: LiveSavedViewMode? = nil
 
     @AppStorage(LiveSavedViewMode.storageKey) private var savedViewModeRaw: String = LiveSavedViewMode.gallery.rawValue
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var viewModeNS
     @State private var hasProbableClipboardURL = false
 
     private func copy(
@@ -9724,270 +9724,119 @@ struct LiveSavedV2ToolsUpwardSheet: View {
         selectedCity != .all || selectedStatus != nil || selectedCategory != nil
     }
 
+    private var filterTitle: String {
+        copy("Filter saves", "篩選收藏", "筛选收藏", "保存先を絞り込む", "저장한 장소 필터")
+    }
+
+    private var displayTitle: String {
+        copy("View as", "顯示方式", "显示方式", "表示方法", "보기 방식")
+    }
+
+    private var filterSummary: String {
+        let parts = [
+            selectedCity == .all ? nil : selectedCity.displayName(language: language.language),
+            selectedStatus.map { LiveToolPlaceFilters.statusTitle($0, in: language.language) },
+            selectedCategory?.displayName(language: language.language)
+        ].compactMap { $0 }
+        return parts.isEmpty ? copy("All", "全部", "全部", "すべて", "전체") : parts.joined(separator: " · ")
+    }
+
+    private func show(_ page: Page) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { self.page = page }
+    }
+
     var body: some View {
-        LiveUpwardGlassSheet(identifier: "live.saved.glass.tools") {
-            VStack(alignment: .leading, spacing: 12) {
-                // Compact Quick Capture strip (explicit-tap clipboard read only)
-                if hasProbableClipboardURL, let onCapturePastedLink {
-                    HStack(spacing: 8) {
-                        Image(systemName: "link.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(EditsPalette.ink)
-                            .accessibilityHidden(true)
-                        Text(copy(
-                            "Link on clipboard",
-                            "剪貼簿有連結",
-                            "剪贴板有链接",
-                            "クリップボードにリンク",
-                            "클립보드에 링크 있음"
-                        ))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(EditsPalette.muted)
-                        .lineLimit(1)
-                        Spacer(minLength: 4)
-                        // SwiftUI may deliver the payload off-main, before any URL parsing.
-                        PasteButton(payloadType: String.self) { @Sendable strings in
-                            Task { @MainActor in
-                                if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
-                                    SaveHaptics.tap()
-                                    onCapturePastedLink(value)
-                                }
-                            }
-                        }
-                        .buttonBorderShape(.capsule)
-                        .tint(EditsPalette.ink)
-                        .accessibilityIdentifier("live.saved.glass.capture.pasteButton")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(EditsPalette.hairline, lineWidth: 0.5)
-                    )
+        LiveToolPanel(identifier: page == .capture ? "live.saved.glass.add" : "live.saved.glass.tools") {
+            switch page {
+            case .capture:
+                captureOptions
+            case .overview:
+                LiveToolRow(icon: "slider.horizontal.3", title: filterTitle, value: filterSummary,
+                            id: "live.saved.glass.tools.filters") { show(.filters) }
+                Divider().padding(.leading, 40)
+                LiveToolRow(icon: activeViewMode.iconName, title: displayTitle, value: activeViewMode.title(language: language.language),
+                            id: "live.saved.glass.tools.display") { show(.display) }
+                if pendingReviewCount > 0 {
+                    Divider().padding(.leading, 40)
+                    LiveToolRow(icon: "tray", title: copy("To review", "待確認", "待确认", "確認待ち", "확인 대기"),
+                                value: "\(pendingReviewCount)", id: "live.saved.glass.tools.review", action: onOpenReviewInbox)
                 }
+            case .filters:
+                filterOptions.accessibilityAction(.escape) { show(.overview) }
+            case .display:
+                savedViewModePicker.accessibilityAction(.escape) { show(.overview) }
+            }
+        }
+    }
 
-                HStack(spacing: 8) {
-                    quickCapturePill(icon: "link.badge.plus", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"), prominent: true, id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
-                    quickCapturePill(icon: "photo", title: copy("Screenshot", "截圖", "截图", "スクショ", "스크린샷"), prominent: false, id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
-                    quickCapturePill(icon: "plus", title: copy("Manual", "手動新增", "手动添加", "手動追加", "직접 추가"), prominent: false, id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
-                }
-                .task {
-                    hasProbableClipboardURL = await LiveSavedCaptureClipboard.detectProbableWebURL()
-                }
-
-                // 3-segment View Mode picker (`畫廊` | `圓點海` | `3D 翻碟`)
-                savedViewModePicker
-
-                Divider().overlay(EditsPalette.hairline)
-
-                HStack(spacing: 8) {
-                    Label(copy("Saved tools", "收藏工具", "收藏工具", "保存ツール", "저장 도구"), systemImage: "slider.horizontal.3")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(EditsPalette.ink)
-                    Spacer(minLength: 4)
-                    if pendingReviewCount > 0 {
-                        Button {
-                            SaveHaptics.tap()
-                            onOpenReviewInbox()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "tray.full")
-                                    .font(.caption2.weight(.bold))
-                                Text("\(pendingReviewCount)")
-                                    .font(.caption2.weight(.bold))
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(EditsPalette.ink, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("live.saved.glass.tools.review")
-                    }
-                    if hasAnyFilter {
-                        Button {
-                            SaveHaptics.tap()
-                            onResetFilters()
-                        } label: {
-                            Text(copy("Reset", "重設", "重置", "リセット", "초기화"))
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(EditsPalette.card, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("live.saved.glass.tools.reset")
-                    }
-                }
-
-                // City chips
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(LiveCityFilter.allCases) { option in
-                            chip(
-                                title: option == .all ? copy("All cities", "全部城市", "全部城市", "すべての都市", "모든 도시") : option.displayName(language: language.language),
-                                isSelected: selectedCity == option
-                            ) { onSelectCity(option) }
-                        }
-                    }
-                }
-
-                // Status chips
-                HStack(spacing: 8) {
-                    chip(title: copy("All", "全部", "全部", "すべて", "전체"), isSelected: selectedStatus == nil, expand: true) { onSelectStatus(nil) }
-                    chip(title: copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"), isSelected: selectedStatus == .wantToGo, expand: true) {
-                        onSelectStatus(selectedStatus == .wantToGo ? nil : .wantToGo)
-                    }
-                    chip(title: copy("Visited", "去過", "去过", "訪問済み", "방문함"), isSelected: selectedStatus == .visited, expand: true) {
-                        onSelectStatus(selectedStatus == .visited ? nil : .visited)
-                    }
-                }
-
-                // Category chips
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        chip(title: copy("All", "全部分類", "全部分类", "すべて", "전체"), isSelected: selectedCategory == nil) { onSelectCategory(nil) }
-                        ForEach(PlaceCategory.allCases, id: \.self) { category in
-                            chip(
-                                title: category.displayName(language: language.language),
-                                isSelected: selectedCategory == category
-                            ) { onSelectCategory(selectedCategory == category ? nil : category) }
-                        }
-                    }
-                }
-
-                Divider().overlay(EditsPalette.hairline)
-
-                if let onImportStarterPack {
-                    Button {
-                        SaveHaptics.tap()
-                        onImportStarterPack()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "sparkles")
-                                .font(.caption.weight(.semibold))
-                                .accessibilityHidden(true)
-                            Text(copy(
-                                "Browse city food & travel starter packs",
-                                "瀏覽城市美食・旅遊精選包",
-                                "浏览城市美食・旅游精选包",
-                                "都市のグルメ・観光スターターパックを見る",
-                                "도시 맛집・여행 스타터 팩 둘러보기"
-                            ))
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(EditsPalette.muted)
-                                .accessibilityHidden(true)
-                        }
-                        .foregroundStyle(EditsPalette.ink)
-                        .padding(.horizontal, 12)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(EditsPalette.hairline, lineWidth: 0.75)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("live.saved.glass.tools.starterBundle")
+    private var filterOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            LiveToolHeader(title: filterTitle, back: { show(.overview) }, reset: hasAnyFilter ? onResetFilters : nil)
+            LiveToolFilterGroup(title: copy("City", "城市", "城市", "都市", "도시")) {
+                ForEach(LiveCityFilter.allCases) { option in
+                    LiveToolChip(
+                        title: option == .all ? copy("All", "全部", "全部", "すべて", "전체") : option.displayName(language: language.language),
+                        selected: selectedCity == option, id: "live.saved.glass.city.\(option.rawValue)"
+                    ) { onSelectCity(option) }
                 }
             }
+            LiveToolPlaceFilters(prefix: "live.saved.glass", status: selectedStatus, category: selectedCategory,
+                                 onStatus: onSelectStatus, onCategory: onSelectCategory)
         }
     }
 
     private var savedViewModePicker: some View {
-        HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
+            LiveToolHeader(title: displayTitle, back: { show(.overview) })
             ForEach(LiveSavedViewMode.allCases) { mode in
-                let isSelected = activeViewMode == mode
-                Button {
-                    SaveHaptics.select()
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                        savedViewModeRaw = mode.rawValue
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isSelected ? mode.selectedIconName : mode.iconName)
-                            .font(.caption.weight(isSelected ? .bold : .medium))
-                        Text(mode.title(language: language.language))
-                            .font(.caption.weight(.bold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(isSelected ? Color.white : EditsPalette.ink)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background {
-                        if isSelected {
-                            Capsule()
-                                .fill(EditsPalette.ink)
-                                .matchedGeometryEffect(id: "savedViewModePill", in: viewModeNS)
-                        }
-                    }
-                    .contentShape(Capsule())
+                LiveToolRow(icon: mode.iconName, title: mode.title(language: language.language),
+                            selected: activeViewMode == mode, disclosure: false, id: mode.accessibilityIdentifier) {
+                    savedViewModeRaw = mode.rawValue
+                    onFinishDisplaySelection?()
                 }
-                .savvyPressFeedback(prominent: isSelected)
-                .accessibilityIdentifier(mode.accessibilityIdentifier)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(3)
-        .background(EditsPalette.card, in: Capsule())
-        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.saved.viewMode.picker")
     }
 
-    private func chip(title: String, isSelected: Bool, expand: Bool = false, action: @escaping () -> Void) -> some View {
-        Button {
-            SaveHaptics.select()
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                action()
+    private var captureOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if hasProbableClipboardURL, let onCapturePastedLink {
+                HStack(spacing: 8) {
+                    Label(copy("Link on clipboard", "剪貼簿有連結", "剪贴板有链接", "クリップボードにリンク", "클립보드에 링크 있음"),
+                          systemImage: "link.badge.plus")
+                        .font(.body.weight(.medium))
+                    Spacer(minLength: 4)
+                    // SwiftUI may deliver the payload off-main, before any URL parsing.
+                    PasteButton(payloadType: String.self) { @Sendable strings in
+                        Task { @MainActor in
+                            if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
+                                SaveHaptics.tap()
+                                onCapturePastedLink(value)
+                            }
+                        }
+                    }
+                    .buttonBorderShape(.capsule)
+                    .tint(EditsPalette.ink)
+                    .accessibilityIdentifier("live.saved.glass.capture.pasteButton")
+                }
+                .padding(.horizontal, 4)
+                .frame(minHeight: 56)
+            } else {
+                LiveToolRow(icon: "link", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"),
+                            id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
             }
-        } label: {
-            Text(title)
-                .font(.caption.weight(isSelected ? .bold : .semibold))
-                .lineLimit(1)
-                .foregroundStyle(isSelected ? Color.white : EditsPalette.ink)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: expand ? .infinity : nil, minHeight: 34)
-                .background(isSelected ? EditsPalette.ink : Color.white.opacity(0.92), in: Capsule())
-                .overlay(Capsule().stroke(isSelected ? EditsPalette.ink : EditsPalette.hairline, lineWidth: isSelected ? 1 : 0.75))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+            Divider().padding(.leading, 40)
+            LiveToolRow(icon: "photo", title: copy("Screenshot or photo", "匯入截圖或照片", "导入截图或照片", "スクショ・写真を追加", "스크린샷 또는 사진"),
+                        id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
+            Divider().padding(.leading, 40)
+            LiveToolRow(icon: "pencil", title: copy("Add manually", "手動新增", "手动添加", "手動で追加", "직접 추가"),
+                        id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
         }
-        .savvyPressFeedback(prominent: isSelected)
-    }
-
-    private func quickCapturePill(icon: String, title: String, prominent: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button {
-            SaveHaptics.tap()
-            action()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.caption2.weight(.bold))
-                Text(title)
-                    .font(.caption.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .foregroundStyle(prominent ? Color.white : EditsPalette.ink)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(prominent ? EditsPalette.ink : Color.white.opacity(0.92), in: Capsule())
-            .overlay(Capsule().stroke(prominent ? EditsPalette.ink : EditsPalette.hairline, lineWidth: 0.75))
+        .task {
+            hasProbableClipboardURL = await LiveSavedCaptureClipboard.detectProbableWebURL()
         }
-        .savvyPressFeedback(prominent: prominent)
-        .accessibilityIdentifier(id)
     }
 }
 
@@ -10282,8 +10131,7 @@ struct LiveJourneyV2ToolsUpwardSheet: View {
     }
 }
 
-/// Crisp `rit3zh` `StatusMenu`-style vertical Liquid Glass List for Tab 3 (`旅程`):
-/// tap once to switch views (`散步牆` / `拱門月曆` / `打卡連勝` / `城市行程`) or launch actions (`快速打卡今天`, `城市護照`, `建立共編 / 新增地點`).
+/// Journey keeps check-in one tap away. City planning and memories have distinct destinations.
 @MainActor
 struct LiveJourneyMenuListSheet: View {
     let activeSubmode: LiveJourneySubmode
@@ -10294,7 +10142,14 @@ struct LiveJourneyMenuListSheet: View {
     let onQuickCheckInToday: () -> Void
     let onOpenCityPassport: () -> Void
     let onAddOrManageTrips: () -> Void
+    var onImportStarterPack: (() -> Void)? = nil
+    var showsPassport = false
+    var hasSavedPlaces = true
     var overrideMemoryViewMode: String? = nil
+
+    private enum Page { case overview, cities, memories }
+    @State private var page: Page = .overview
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage("savvy.memory.viewMode") private var memoryViewModeRaw: String = "walk"
     @Environment(\.appLanguageSettings) private var language
@@ -10319,153 +10174,84 @@ struct LiveJourneyMenuListSheet: View {
         overrideMemoryViewMode ?? memoryViewModeRaw
     }
 
+    private var tripsTitle: String {
+        copy("City trips", "城市行程", "城市行程", "都市プラン", "도시 일정")
+    }
+
+    private var memoryTitle: String {
+        copy("My memories", "我的足跡", "我的足迹", "私の足あと", "내 발자취")
+    }
+
+    private func show(_ page: Page) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { self.page = page }
+    }
+
     var body: some View {
-        let isWalkSelected = activeSubmode == .mosey && activeMemoryViewMode != "calendar" && activeMemoryViewMode != "streak"
-        let isCalendarSelected = activeSubmode == .mosey && activeMemoryViewMode == "calendar"
-        let isStreakSelected = activeSubmode == .mosey && activeMemoryViewMode == "streak"
-        let isTripsSelected = activeSubmode == .trips
-
-        LiveUpwardGlassSheet(identifier: "live.journey.menu.sheet") {
-            VStack(alignment: .leading, spacing: 4) {
-                menuRow(
-                    icon: "figure.walk",
-                    title: copy("Walk Wall", "散步牆", "散步墙", "散歩ウォール", "산책 월"),
-                    isSelected: isWalkSelected,
-                    badge: nil,
-                    showsChevron: false,
-                    id: "live.journey.menu.mosey",
-                    action: {
-                        memoryViewModeRaw = "walk"
-                        onSelectMosey()
-                    }
-                )
-                menuRow(
-                    icon: "calendar",
-                    title: copy("Arch Calendar", "拱門月曆", "拱门月历", "アーチカレンダー", "아치 캘린더"),
-                    isSelected: isCalendarSelected,
-                    badge: nil,
-                    showsChevron: false,
-                    id: "live.journey.menu.calendar",
-                    action: {
-                        memoryViewModeRaw = "calendar"
-                        onSelectMosey()
-                    }
-                )
-                menuRow(
-                    icon: "flame.fill",
-                    title: copy("Walk Streak", "打卡連勝", "打卡连胜", "連続チェックイン", "연속 체크인"),
-                    isSelected: isStreakSelected,
-                    badge: nil,
-                    showsChevron: false,
-                    id: "live.journey.menu.streak",
-                    action: {
-                        memoryViewModeRaw = "streak"
-                        onSelectMosey()
-                    }
-                )
-                menuRow(
-                    icon: "suitcase",
-                    title: copy("City Trips", "城市行程", "城市行程", "都市プラン", "도시 일정"),
-                    isSelected: isTripsSelected,
-                    badge: nil,
-                    showsChevron: false,
-                    id: "live.journey.menu.trips",
-                    action: onSelectTrips
-                )
-
-                Divider()
-                    .overlay(EditsPalette.hairline)
-                    .padding(.vertical, 4)
-
-                menuRow(
-                    icon: "pencil",
-                    title: copy("Quick check-in today", "快速打卡今天", "快速打卡今天", "今日をクイック記録", "오늘 빠르게 체크인"),
-                    isSelected: false,
-                    badge: nil,
-                    showsChevron: true,
-                    id: "live.journey.menu.checkIn",
-                    action: onQuickCheckInToday
-                )
-                menuRow(
-                    icon: "medal.fill",
-                    title: copy("City Passport", "城市護照", "城市护照", "シティパスポート", "도시 패스포트"),
-                    isSelected: false,
-                    badge: unlockedCityCount > 0 ? "\(unlockedCityCount)" : nil,
-                    showsChevron: true,
-                    id: "live.journey.menu.passport",
-                    action: onOpenCityPassport
-                )
-                menuRow(
-                    icon: "plus",
-                    title: copy("Shared trip / Add place", "建立共編 / 新增地點", "创建共编 / 添加地点", "共有プラン / 場所を追加", "공유 일정 / 장소 추가"),
-                    isSelected: false,
-                    badge: pendingReviewCount > 0 ? "\(pendingReviewCount)" : nil,
-                    showsChevron: true,
-                    id: "live.journey.menu.add",
-                    action: onAddOrManageTrips
-                )
+        LiveToolPanel(identifier: "live.journey.menu.sheet") {
+            switch page {
+            case .overview:
+                LiveToolRow(icon: "square.and.pencil", title: copy("Check in today", "今天打卡", "今天打卡", "今日のチェックイン", "오늘 체크인"),
+                            id: "live.journey.menu.checkIn", action: onQuickCheckInToday)
+                Divider().padding(.leading, 40)
+                LiveToolRow(icon: "suitcase", title: tripsTitle, id: "live.journey.menu.cities") { show(.cities) }
+                Divider().padding(.leading, 40)
+                LiveToolRow(icon: "figure.walk", title: memoryTitle, id: "live.journey.menu.memories") { show(.memories) }
+            case .cities:
+                cityOptions.accessibilityAction(.escape) { show(.overview) }
+            case .memories:
+                memoryOptions.accessibilityAction(.escape) { show(.overview) }
             }
         }
     }
 
-    private func menuRow(
-        icon: String,
-        title: String,
-        isSelected: Bool,
-        badge: String?,
-        showsChevron: Bool,
-        id: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            SaveHaptics.tap()
-            action()
-        } label: {
-            HStack(spacing: 11) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.white : EditsPalette.ink)
-                    .frame(width: 30, height: 30)
-                    .background(isSelected ? EditsPalette.ink : EditsPalette.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text(title)
-                    .font(.subheadline.weight(isSelected ? .bold : .semibold))
-                    .foregroundStyle(EditsPalette.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                if let badge {
-                    Text(badge)
-                        .font(.caption2.weight(.bold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(EditsPalette.ink, in: Capsule())
-                }
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(EditsPalette.ink)
-                } else if showsChevron {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(EditsPalette.muted)
-                }
+    private var cityOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            LiveToolHeader(title: tripsTitle, back: { show(.overview) })
+            LiveToolRow(icon: "map", title: copy("View trips", "查看行程", "查看行程", "旅程を見る", "일정 보기"),
+                        value: pendingReviewCount > 0 ? copy("\(pendingReviewCount) to review", "待確認 \(pendingReviewCount)", "待确认 \(pendingReviewCount)", "確認待ち \(pendingReviewCount)", "확인 대기 \(pendingReviewCount)") : nil,
+                        selected: activeSubmode == .trips, disclosure: false,
+                        id: "live.journey.menu.trips", action: onSelectTrips)
+            LiveToolRow(
+                icon: hasSavedPlaces ? "person.2" : "plus",
+                title: hasSavedPlaces
+                    ? copy("Shared trips", "共編行程", "共编行程", "共有プラン", "공유 일정")
+                    : copy("Add a place", "新增地點", "添加地点", "場所を追加", "장소 추가"),
+                id: "live.journey.menu.add", action: onAddOrManageTrips
+            )
+            if let onImportStarterPack {
+                LiveToolRow(icon: "sparkles", title: copy("Explore city packs", "探索城市精選包", "探索城市精选包", "都市パックを探す", "도시 추천 팩 둘러보기"),
+                            id: "live.saved.glass.tools.starterBundle", action: onImportStarterPack)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(
-                (isSelected ? EditsPalette.activePill.opacity(0.65) : Color.white.opacity(0.86)),
-                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(isSelected ? EditsPalette.ink.opacity(0.18) : EditsPalette.hairline, lineWidth: 0.75)
-            )
-            .contentShape(Rectangle())
         }
-        .savvyPressFeedback()
-        .accessibilityIdentifier(id)
+    }
+
+    private var memoryOptions: some View {
+        let viewingMemory = activeSubmode == .mosey && !showsPassport
+        let isWalkSelected = viewingMemory && activeMemoryViewMode != "calendar" && activeMemoryViewMode != "streak"
+        return VStack(alignment: .leading, spacing: 0) {
+            LiveToolHeader(title: memoryTitle, back: { show(.overview) })
+            LiveToolRow(icon: "figure.walk", title: copy("Walk wall", "散步牆", "散步墙", "散歩ウォール", "산책 월"),
+                        selected: isWalkSelected, disclosure: false, id: "live.journey.menu.mosey") {
+                memoryViewModeRaw = "walk"
+                onSelectMosey()
+            }
+            LiveToolRow(icon: "calendar", title: copy("Arch calendar", "拱門月曆", "拱门月历", "アーチカレンダー", "아치 캘린더"),
+                        selected: viewingMemory && activeMemoryViewMode == "calendar",
+                        disclosure: false, id: "live.journey.menu.calendar") {
+                memoryViewModeRaw = "calendar"
+                onSelectMosey()
+            }
+            LiveToolRow(icon: "flame", title: copy("Walk streak", "打卡連勝", "打卡连胜", "連続チェックイン", "연속 체크인"),
+                        selected: viewingMemory && activeMemoryViewMode == "streak",
+                        disclosure: false, id: "live.journey.menu.streak") {
+                memoryViewModeRaw = "streak"
+                onSelectMosey()
+            }
+            Divider().padding(.leading, 40)
+            LiveToolRow(icon: "medal", title: copy("City passport", "城市護照", "城市护照", "シティパスポート", "도시 패스포트"),
+                        value: unlockedCityCount > 0 ? "\(unlockedCityCount)" : nil,
+                        selected: showsPassport, id: "live.journey.menu.passport", action: onOpenCityPassport)
+        }
     }
 }
 #endif

@@ -1174,7 +1174,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             XCTAssertTrue(source.contains("size: SavvyAIAvatar.headerSize"))
             XCTAssertFalse(source.contains("SavvyMiniCompanionEyes("), "Extra animated face in the AI sheet")
         }
-        XCTAssertTrue(home.contains("SavvyAIAvatar(size: circleWidth, mood: primaryAvatarMood)"))
+        XCTAssertTrue(home.contains("SavvyAIAvatar(size: buttonSize, mood: mood)"))
         XCTAssertEqual(SavvyAIAvatar.headerSize, 36)
     }
 
@@ -1338,22 +1338,17 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(companionSlice.contains("if interactive {"))
         XCTAssertTrue(companionSlice.contains(".allowsHitTesting(false)"))
 
-        // Build 246 regression guard: bottom dock avatar IS the full 52pt circular button directly —
-        // zero outer glass/circle wrapper (no circle-inside-a-circle), zero clipping of radar rings,
-        // and outer modifiers key ONLY on constant `hasStandaloneAvatar` (never `isPrimary`) so
-        // SwiftUI never remounts Segment 1 / TextField / @FocusState across expand/collapse.
+        // rit3zh/expandable-bottom-tabs 2-pill paired-accessory architecture guard:
+        // Collapsed: [4-Tab Pill (239pt)] [10pt] [112pt AccessoryGlass: 46×46 Tools | 46×46 Savvy AI]
+        // Expanded (.secondary): [62×62 Active Tab] [10pt] [Wide Tools Pill] [10pt] [62×62 Savvy AI Circle]
         let dockRange = try XCTUnwrap(moseySource.range(of: "struct LiveExpandableBottomDock"))
         let dockSlice = String(moseySource[dockRange.lowerBound...])
-        XCTAssertTrue(dockSlice.contains("let hasStandaloneAvatar = (primaryAvatarMood != nil)"))
-        XCTAssertFalse(dockSlice.contains("isStandaloneAvatarButton"), "Outer modifiers must never toggle on isPrimary")
-        XCTAssertTrue(dockSlice.contains("size: circleWidth"))
-        XCTAssertFalse(dockSlice.contains("size: 26"), "Dock button must render avatar at full circleWidth, not 26pt inside an outer circle")
-        XCTAssertTrue(dockSlice.contains("MoseyLiquidGlassSurface(shape: Capsule(), enabled: !hasStandaloneAvatar)"))
-        XCTAssertTrue(dockSlice.contains("ConditionalCapsuleClip(enabled: !hasStandaloneAvatar)"))
-        XCTAssertTrue(dockSlice.contains("DockMorphID(id: \"dock.primary\", namespace: dockMorphNS, enabled: !hasStandaloneAvatar)"))
-        XCTAssertFalse(dockSlice.contains("MoseyLiquidGlassSurface(shape: Capsule(), enabled: hasStandaloneAvatar)"), "Expanded pill background must not attach .glassEffect inside opacity(0) layer")
-        XCTAssertTrue(dockSlice.contains(".frame(width: primaryWidth, height: 52)"))
-        XCTAssertTrue(dockSlice.contains(".opacity(isPrimary ? 1 : 0)"))
+        XCTAssertTrue(dockSlice.contains("let hasPairedAccessory = (primaryAvatarMood != nil)"))
+        XCTAssertTrue(dockSlice.contains("pairedAccessoryCapsule(mood: mood, barHeight: barHeight)"))
+        XCTAssertTrue(dockSlice.contains("pairedSavvyAIGlassCircle(mood: mood, barHeight: barHeight)"))
+        XCTAssertTrue(dockSlice.contains("SavvyAIAvatar(size: buttonSize, mood: mood)"))
+        XCTAssertTrue(dockSlice.contains("GlassEffectContainer(spacing: LiveExpandableDockMetrics.barGap)"))
+        XCTAssertFalse(dockSlice.contains("size: 26"), "Dock button must render avatar at full accessoryButtonSize (46pt), not 26pt")
 
         let librarySource = try String(
             contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
@@ -1925,17 +1920,17 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(mapRootSource.contains("live.searchAI.switchToSearch"))
         XCTAssertTrue(mapRootSource.contains("LiveAssistantMarkdownRenderer.attributedText(from: turn.text)"))
 
-        // Build 248: Far-right AI Avatar order `[ Tabs ]  [ Filter ]  [ 52pt Matte AI Avatar ]` in LiveExpandableBottomDock
+        // rit3zh 2-pill paired-accessory order: Tools (secondary) precedes Savvy AI (primary) inside right capsule
         let moseySource = try String(
             contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift"),
             encoding: .utf8
         )
-        let dockStart = try XCTUnwrap(moseySource.range(of: "if hasStandaloneAvatar {"))
-        let dockElse = try XCTUnwrap(moseySource.range(of: "} else {", range: dockStart.upperBound..<moseySource.endIndex))
-        let standaloneDockBranch = String(moseySource[dockStart.lowerBound..<dockElse.lowerBound])
-        let secondaryPos = try XCTUnwrap(standaloneDockBranch.range(of: "dockSecondarySegment(")?.lowerBound)
-        let primaryPos = try XCTUnwrap(standaloneDockBranch.range(of: "dockPrimarySegment(")?.lowerBound)
-        XCTAssertLessThan(secondaryPos, primaryPos, "In Build 248 bottom dock, Filter (secondary) must precede far-right AI Avatar (primary)")
+        let pairedStart = try XCTUnwrap(moseySource.range(of: "private func pairedAccessoryCapsule("))
+        let pairedEnd = try XCTUnwrap(moseySource.range(of: "private func pairedSavvyAIGlassCircle(", range: pairedStart.upperBound..<moseySource.endIndex))
+        let pairedSlice = String(moseySource[pairedStart.lowerBound..<pairedEnd.lowerBound])
+        let toolsPos = try XCTUnwrap(pairedSlice.range(of: "accessibilityIdentifier(secondaryID)")?.lowerBound)
+        let aiPos = try XCTUnwrap(pairedSlice.range(of: "pairedSavvyAIAvatarButton(")?.lowerBound)
+        XCTAssertLessThan(toolsPos, aiPos, "Tools (secondary) must precede Savvy AI (primary) inside the right paired accessory capsule")
 
         let librarySource = try String(
             contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
@@ -1947,13 +1942,13 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(librarySource.contains("live.searchAI.close"))
         XCTAssertTrue(librarySource.contains("LiveAssistantMarkdownRenderer.attributedText(from: answer)"))
 
-        // Build 249: All 3 tabs (saved, map, trips) unify filter/tools icon to `slider.horizontal.3`
+        // All 4 tabs (saved, map, friends, trips) unify filter/tools icon to `slider.horizontal.3`
         let dockConfigStart = try XCTUnwrap(mapRootSource.range(of: "private var activeDockConfiguration: DockConfiguration"))
         let dockConfigEnd = try XCTUnwrap(mapRootSource.range(of: "private var dockAvatarMood: SavvyCompanionMood", range: dockConfigStart.upperBound..<mapRootSource.endIndex))
         let dockConfigSlice = String(mapRootSource[dockConfigStart.lowerBound..<dockConfigEnd.lowerBound])
-        XCTAssertFalse(dockConfigSlice.contains("line.3.horizontal"), "All 3 dock tabs must use unified slider.horizontal.3 instead of line.3.horizontal")
+        XCTAssertFalse(dockConfigSlice.contains("line.3.horizontal"), "All 4 dock tabs must use unified slider.horizontal.3 instead of line.3.horizontal")
         let sliderMatches = dockConfigSlice.components(separatedBy: "secondaryIcon: \"slider.horizontal.3\"").count - 1
-        XCTAssertEqual(sliderMatches, 3, "Saved, Map, and Trips dock configurations must all set secondaryIcon to slider.horizontal.3")
+        XCTAssertEqual(sliderMatches, 4, "Saved, Map, Friends, and Trips dock configurations must all set secondaryIcon to slider.horizontal.3")
         XCTAssertFalse(librarySource.contains("line.3.horizontal.decrease.circle.fill"), "Saved active filter summary bar must use unified slider.horizontal.3")
         let searchContentSource = try String(
             contentsOf: rootDir.appendingPathComponent("SAV-E/Views/Drawer/SaveMapSearchContent.swift"),
@@ -2851,13 +2846,21 @@ final class LivePlanningSurfaceTests: XCTestCase {
             encoding: .utf8
         )
 
-        // (a) onPrimaryTap collapses settingsEarExpanded before presenting AI sheet
+        // (a) Ask Savvy entry point (dock paired-accessory Savvy AI button via onPrimaryTap)
+        // routes through openUnifiedAskSavvy(), which collapses settingsEarExpanded before presenting AI sheet.
+        let openAskStart = try XCTUnwrap(mapRootSource.range(of: "private func openUnifiedAskSavvy()"))
+        let openAskEnd = try XCTUnwrap(mapRootSource.range(of: "private var dock: some View", range: openAskStart.upperBound..<mapRootSource.endIndex))
+        let openAskSlice = String(mapRootSource[openAskStart.lowerBound..<openAskEnd.lowerBound])
+        XCTAssertTrue(
+            openAskSlice.contains("settingsEarExpanded = false"),
+            "INV-F2: openUnifiedAskSavvy must collapse settingsEarExpanded so canvas is never frozen after AI sheet dismissal"
+        )
         let primaryTapStart = try XCTUnwrap(mapRootSource.range(of: "onPrimaryTap: {"))
         let primaryTapEnd = try XCTUnwrap(mapRootSource.range(of: "onBeforeToggle: {", range: primaryTapStart.upperBound..<mapRootSource.endIndex))
         let primaryTapSlice = String(mapRootSource[primaryTapStart.lowerBound..<primaryTapEnd.lowerBound])
         XCTAssertTrue(
-            primaryTapSlice.contains("settingsEarExpanded = false"),
-            "INV-F2: onPrimaryTap must collapse settingsEarExpanded so canvas is never frozen after AI sheet dismissal"
+            primaryTapSlice.contains("openUnifiedAskSavvy()"),
+            "INV-F2: onPrimaryTap must route through openUnifiedAskSavvy()"
         )
 
         // (b) mapCanSelect and bottomOverlayBlocked wire both isUnifiedAISheetPresented and showProPaywall
@@ -3460,7 +3463,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
     }
 
     func testBottomTabOrderAndSavedCoverFullBleedGeometry() throws {
-        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .trips])
+        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .friends, .trips])
 
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -3474,9 +3477,11 @@ final class LivePlanningSurfaceTests: XCTestCase {
         let tabPillSlice = String(mapRootSource[tabPillStart.lowerBound...])
         let idxSaved = try XCTUnwrap(tabPillSlice.range(of: "\"bookmark\""))
         let idxMap = try XCTUnwrap(tabPillSlice.range(of: "\"map\""))
+        let idxFriends = try XCTUnwrap(tabPillSlice.range(of: "\"person.2\""))
         let idxTrips = try XCTUnwrap(tabPillSlice.range(of: "\"suitcase\""))
         XCTAssertLessThan(idxSaved.lowerBound, idxMap.lowerBound)
-        XCTAssertLessThan(idxMap.lowerBound, idxTrips.lowerBound)
+        XCTAssertLessThan(idxMap.lowerBound, idxFriends.lowerBound)
+        XCTAssertLessThan(idxFriends.lowerBound, idxTrips.lowerBound)
 
         let businessPhotoSource = try String(
             contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LiveBusinessPhoto.swift"),
@@ -3494,6 +3499,68 @@ final class LivePlanningSurfaceTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(detailSource.contains("GooglePlacesPhotoSourceMark(style: .footer)"), "Place Detail must keep Google Maps attribution")
+    }
+
+    func testRit3zhTwoPillDockMetricsCalmSpringsAndFourTabWiring() throws {
+        // 1. Exact rit3zh/expandable-bottom-tabs 2-pill paired-accessory geometry
+        XCTAssertEqual(LiveExpandableDockMetrics.barHeight, 62)
+        XCTAssertEqual(LiveExpandableDockMetrics.barGap, 10)
+        XCTAssertEqual(LiveExpandableDockMetrics.horizontalInset, 16)
+        XCTAssertEqual(LiveExpandableDockMetrics.pairedAccessoryWidth, 112)
+        XCTAssertEqual(LiveExpandableDockMetrics.accessoryButtonSize, 46)
+        XCTAssertEqual(LiveExpandableDockMetrics.accessoryPadding, 8)
+        XCTAssertEqual(LiveExpandableDockMetrics.accessorySpacing, 4)
+        // Right capsule math: 8 + 46 + 4 + 46 + 8 == 112pt
+        XCTAssertEqual(
+            LiveExpandableDockMetrics.accessoryPadding * 2
+                + LiveExpandableDockMetrics.accessoryButtonSize * 2
+                + LiveExpandableDockMetrics.accessorySpacing,
+            LiveExpandableDockMetrics.pairedAccessoryWidth
+        )
+        // iPhone 14 Pro rowWidth = 393 - 32 = 361pt -> 239pt left 4-tab pill, 217pt expanded Tools pill
+        XCTAssertEqual(LiveExpandableDockMetrics.collapsedTabsWidth(rowWidth: 361), 239, accuracy: 0.01)
+        XCTAssertEqual(LiveExpandableDockMetrics.expandedToolsWidth(rowWidth: 361), 217, accuracy: 0.01)
+        XCTAssertTrue(LiveExpandableDockMetrics.collapsedTabsWidth(rowWidth: .nan).isFinite)
+        XCTAssertTrue(LiveExpandableDockMetrics.expandedToolsWidth(rowWidth: .infinity).isFinite)
+
+        // 2. 4-tab wiring + Friends Tab + Friends Tools upward sheet contracts
+        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .friends, .trips])
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .saved), 0)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .map), 1)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .friends), 2)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .trips), 3)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .mosey), 3)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .passport), 0)
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let mapRootSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"),
+            encoding: .utf8
+        )
+        let moseySource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift"),
+            encoding: .utf8
+        )
+        // 3. Dynamic Island AI mascot and redundant upward-swipe detector are completely removed
+        XCTAssertFalse(mapRootSource.contains("LiveDynamicIslandAIMascot"))
+        XCTAssertFalse(moseySource.contains("LiveDynamicIslandAIMascot"))
+        XCTAssertFalse(moseySource.contains("DynamicIslandLiquidDropShape"))
+        XCTAssertFalse(moseySource.contains("LiveDynamicIslandLayout"))
+        XCTAssertFalse(moseySource.contains("LiveDockUpwardSwipeDetector"))
+        XCTAssertFalse(mapRootSource.contains("showsPrimaryButton: false"))
+        XCTAssertTrue(mapRootSource.contains("LiveFriendsTabView("))
+        XCTAssertTrue(mapRootSource.contains("LiveFriendsUpwardGlassSheet("))
+        XCTAssertTrue(mapRootSource.contains("case .friends:"))
+
+        // 4. Calm critically-damped springs across tab switching, dock, and upward glass sheets
+        XCTAssertTrue(mapRootSource.contains(".spring(response: 0.28, dampingFraction: 0.96)"))
+        XCTAssertTrue(moseySource.contains(".interpolatingSpring(mass: 0.85, stiffness: 280, damping: 27)"))
+        XCTAssertTrue(moseySource.contains(".interpolatingSpring(mass: 0.80, stiffness: 300, damping: 29)"))
+        XCTAssertTrue(moseySource.contains(".spring(response: 0.30, dampingFraction: 0.92)"))
+        XCTAssertTrue(moseySource.contains(".spring(response: 0.24, dampingFraction: 0.96)"))
     }
 
     func testSavedGridWithLandscapePhotosAndReorderedTabBarRendersCleanly() async throws {
@@ -5561,7 +5628,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             var state = SaveCaptureDraftState()
             var assistantLink: String? = nil
             var onboardingClue = ""
-            var refDrafts: [SaveCaptureAddSource: String] = [.link: "", .photo: "", .list: ""]
+            var refDrafts: [SaveCaptureAddSource: String] = Dictionary(uniqueKeysWithValues: allSources.map { ($0, "") })
             var refSelected: SaveCaptureAddSource = .link
 
             for step in 0..<300 {
@@ -5639,7 +5706,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     state.clearAll()
                     assistantLink = nil
                     onboardingClue = ""
-                    refDrafts = [.link: "", .photo: "", .list: ""]
+                    refDrafts = Dictionary(uniqueKeysWithValues: allSources.map { ($0, "") })
                     refSelected = .link
                 }
 
@@ -5854,51 +5921,20 @@ final class LivePlanningSurfaceTests: XCTestCase {
     }
 
     func testSavedViewModesRolodexGeometryAndJourneyArchCalendarMenuContract() throws {
-        // 1. LiveSavedViewMode enum & storage fallback
+        // 1. LiveSavedViewMode trimmed to 2 editorial modes (.gallery + .cards) with safe persistence migration
         XCTAssertEqual(LiveSavedViewMode.storageKey, "savvy.saved.viewMode")
-        XCTAssertEqual(LiveSavedViewMode.allCases, [.gallery, .bytes, .rolodex, .cards])
+        XCTAssertEqual(LiveSavedViewMode.allCases, [.gallery, .cards])
+        XCTAssertEqual(LiveSavedViewMode.resolved(from: "gallery"), .gallery)
         XCTAssertEqual(LiveSavedViewMode.resolved(from: "cards"), .cards)
-        XCTAssertEqual(LiveSavedViewMode.cards.title(language: .traditionalChinese), "卡片")
-        XCTAssertEqual(LiveSavedViewMode.cards.accessibilityIdentifier, "live.saved.viewMode.cards")
-        XCTAssertEqual(LiveSavedViewMode.resolved(from: "bytes"), .bytes)
-        XCTAssertEqual(LiveSavedViewMode.resolved(from: "rolodex"), .rolodex)
+        XCTAssertEqual(LiveSavedViewMode.resolved(from: "bytes"), .gallery, "Legacy bytes preference migrates safely to gallery")
+        XCTAssertEqual(LiveSavedViewMode.resolved(from: "rolodex"), .cards, "Legacy rolodex preference migrates safely to cards")
         XCTAssertEqual(LiveSavedViewMode.resolved(from: "unknown-value"), .gallery)
         XCTAssertEqual(LiveSavedViewMode.gallery.accessibilityIdentifier, "live.saved.viewMode.gallery")
-        XCTAssertEqual(LiveSavedViewMode.bytes.accessibilityIdentifier, "live.saved.viewMode.bytes")
-        XCTAssertEqual(LiveSavedViewMode.rolodex.accessibilityIdentifier, "live.saved.viewMode.rolodex")
+        XCTAssertEqual(LiveSavedViewMode.cards.accessibilityIdentifier, "live.saved.viewMode.cards")
         XCTAssertEqual(LiveSavedViewMode.gallery.title(language: .traditionalChinese), "畫廊")
-        XCTAssertEqual(LiveSavedViewMode.bytes.title(language: .traditionalChinese), "圓點海")
-        XCTAssertEqual(LiveSavedViewMode.rolodex.title(language: .traditionalChinese), "3D 翻碟")
+        XCTAssertEqual(LiveSavedViewMode.cards.title(language: .traditionalChinese), "卡片")
 
-        // 2. 3D Stack Rolodex geometry: center disc flattens & peeks right (+22pt); off-center discs tilt & fade
-        let center = LiveSavedRolodexGeometry.transform(normalizedOffset: 0.0, reduceMotion: false)
-        XCTAssertEqual(center.tiltDegrees, 0.0, accuracy: 0.001)
-        XCTAssertEqual(center.xOffset, 22.0, accuracy: 0.001)
-        XCTAssertTrue(center.isFocused)
-        XCTAssertGreaterThan(center.scale, 1.0)
-        XCTAssertEqual(center.opacity, 1.0, accuracy: 0.001)
-
-        let above = LiveSavedRolodexGeometry.transform(normalizedOffset: -1.0, reduceMotion: false)
-        let below = LiveSavedRolodexGeometry.transform(normalizedOffset: 1.0, reduceMotion: false)
-        XCTAssertGreaterThan(above.tiltDegrees, 20.0)
-        XCTAssertLessThan(below.tiltDegrees, -20.0)
-        XCTAssertEqual(above.xOffset, 0.0, accuracy: 0.001)
-        XCTAssertEqual(below.xOffset, 0.0, accuracy: 0.001)
-        XCTAssertFalse(above.isFocused)
-        XCTAssertFalse(below.isFocused)
-        XCTAssertLessThan(above.scale, center.scale)
-        XCTAssertLessThan(below.opacity, center.opacity)
-
-        // Strict Reduce Motion fallback: zero tilt, zero lateral offset, flat scale & opacity
-        for offset in [-1.5, -0.5, 0.0, 0.5, 1.5] {
-            let flat = LiveSavedRolodexGeometry.transform(normalizedOffset: offset, reduceMotion: true)
-            XCTAssertEqual(flat.tiltDegrees, 0.0, accuracy: 0.001)
-            XCTAssertEqual(flat.xOffset, 0.0, accuracy: 0.001)
-            XCTAssertEqual(flat.scale, 1.0, accuracy: 0.001)
-            XCTAssertEqual(flat.opacity, 1.0, accuracy: 0.001)
-        }
-
-        // 3. Source contract: picker at top of LiveSavedV2ToolsUpwardSheet + Arch Calendar row in LiveJourneyMenuListSheet
+        // 2. Source contract: 2-mode picker at top of LiveSavedV2ToolsUpwardSheet + Elo cards + Arch Calendar row
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -5909,9 +5945,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
         )
         XCTAssertTrue(librarySource.contains("@AppStorage(LiveSavedViewMode.storageKey)"))
         XCTAssertTrue(librarySource.contains("savedViewModePicker"))
-        XCTAssertTrue(librarySource.contains("live.library.bytes"))
-        XCTAssertTrue(librarySource.contains("live.library.rolodex"))
-        XCTAssertTrue(librarySource.contains("live.library.rolodex.caption"))
+        XCTAssertTrue(librarySource.contains("live.saved.cards"))
         XCTAssertTrue(librarySource.contains("@AppStorage(\"savvy.memory.viewMode\")"))
         XCTAssertTrue(librarySource.contains("live.journey.menu.calendar"))
         XCTAssertTrue(librarySource.contains("拱門月曆"))
@@ -6028,7 +6062,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             }
         }
 
-        let panel1 = phoneFrame(title: "1. Saved Tools · 畫廊｜圓點海｜3D 翻碟") {
+        let panel1 = phoneFrame(title: "1. Saved Tools · 畫廊｜卡片") {
             ZStack(alignment: .bottom) {
                 LivePlanningLibraryView(
                     places: bundledPlaces,
@@ -6053,14 +6087,14 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     onResetFilters: {},
                     onOpenReviewInbox: {},
                     page: .constant(.display),
-                    overrideViewMode: .bytes
+                    overrideViewMode: .cards
                 )
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
         }
 
-        let panel2 = phoneFrame(title: "2. 圓點海 · 5-Column Circular Bytes Canvas") {
+        let panel2 = phoneFrame(title: "2. 畫廊 · 2-Column Editorial Photo Grid") {
             LivePlanningLibraryView(
                 places: bundledPlaces,
                 isLoading: false,
@@ -6068,11 +6102,11 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 onCapture: {},
                 sharedQuery: .constant(""),
                 isSearchBarVisible: false,
-                overrideViewMode: .bytes
+                overrideViewMode: .gallery
             )
         }
 
-        let panel3 = phoneFrame(title: "3. 3D 翻碟 · Stack Rolodex + Lateral Peek") {
+        let panel3 = phoneFrame(title: "3. 卡片 · Fluid Elo Card Deck") {
             LivePlanningLibraryView(
                 places: Array(bundledPlaces.prefix(9)),
                 isLoading: false,
@@ -6080,8 +6114,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
                 onCapture: {},
                 sharedQuery: .constant(""),
                 isSearchBarVisible: false,
-                overrideViewMode: .rolodex,
-                initialRolodexFocusedIndex: 2
+                overrideViewMode: .cards
             )
         }
 
@@ -7269,7 +7302,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             }
         }
 
-        let panel1 = phoneFrame(title: "1. 3D 翻碟 · Caption Pill Lowered Above Navbar") {
+        let panel1 = phoneFrame(title: "1. 卡片 · Fluid Elo Card Deck Above Navbar") {
             VStack(spacing: 0) {
                 HStack {
                     Text("收藏")
@@ -7293,8 +7326,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     onCapture: {},
                     sharedQuery: .constant(""),
                     isSearchBarVisible: false,
-                    overrideViewMode: .rolodex,
-                    initialRolodexFocusedIndex: 0
+                    overrideViewMode: .cards
                 )
 
                 // Simulated bottom navbar so visual spacing right above dock is verified

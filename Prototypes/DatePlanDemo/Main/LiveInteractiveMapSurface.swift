@@ -47,6 +47,9 @@ struct LiveInteractiveMapSurface: View {
     private let quickScopeBinding: Binding<LiveMapQuickScope>?
     let showsQuickScopeFilter: Bool
     let quickScopeBottomInset: CGFloat?
+    let showsFriendsScope: Bool
+    let isFriendsScopeActive: Bool
+    let onToggleFriendsScope: (() -> Void)?
     @StateObject private var pinImageStore = LiveMapPinImageStore()
     @ObservedObject private var hiddenPhotos = LiveHiddenPlacePhotoStore.shared
     @ObservedObject private var photoRelevance = LivePlacePhotoRelevanceEvaluator.shared
@@ -188,6 +191,9 @@ struct LiveInteractiveMapSurface: View {
          initialQuickScope: LiveMapQuickScope = .all,
          showsQuickScopeFilter: Bool = false,
          quickScopeBottomInset: CGFloat? = nil,
+         showsFriendsScope: Bool = false,
+         isFriendsScopeActive: Bool = false,
+         onToggleFriendsScope: (() -> Void)? = nil,
          friendVisits: Bool = false,
          onTapBackground: (() -> Void)? = nil,
          onSelect: @escaping (LiveMapPlace) -> Void,
@@ -212,6 +218,9 @@ struct LiveInteractiveMapSurface: View {
         self.quickScopeBinding = quickScope
         self.showsQuickScopeFilter = showsQuickScopeFilter
         self.quickScopeBottomInset = quickScopeBottomInset
+        self.showsFriendsScope = showsFriendsScope
+        self.isFriendsScopeActive = isFriendsScopeActive
+        self.onToggleFriendsScope = onToggleFriendsScope
         self.onSelect = onSelect
         self.onSelectMapFeature = onSelectMapFeature
         self.onCameraSettled = onCameraSettled
@@ -624,7 +633,7 @@ struct LiveInteractiveMapSurface: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if showsQuickScopeFilter && !showingFriends && (!pins.isEmpty || !heatZones.isEmpty) {
+            if showsQuickScopeFilter && (!pins.isEmpty || !heatZones.isEmpty || showsFriendsScope) {
                 quickScopeBar
                     .padding(.leading, 16)
                     .padding(.bottom, resolvedQuickScopeBottomInset)
@@ -1059,13 +1068,17 @@ struct LiveInteractiveMapSurface: View {
 
     private var quickScopeBar: some View {
         let displayedScope = Self.effectiveQuickScope(activeQuickScope, showingFriends: !friends.isEmpty)
+        let scopeAnimation: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)
         return HStack(spacing: 2) {
             ForEach(LiveMapQuickScope.allCases) { scope in
-                let selected = displayedScope == scope
+                let selected = !isFriendsScopeActive && displayedScope == scope
                 Button {
-                    guard displayedScope != scope else { return }
+                    guard !selected else { return }
                     SaveHaptics.select()
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    withAnimation(scopeAnimation) {
+                        if isFriendsScopeActive {
+                            onToggleFriendsScope?()
+                        }
                         if let quickScopeBinding {
                             quickScopeBinding.wrappedValue = scope
                         } else {
@@ -1076,23 +1089,47 @@ struct LiveInteractiveMapSurface: View {
                     Text(scope.title(language: language.language))
                         .font(.caption.weight(selected ? .bold : .semibold))
                         .lineLimit(1)
-                        .foregroundStyle(selected ? Color.white : EditsPalette.muted)
-                        .padding(.horizontal, 11)
+                        .foregroundStyle(selected ? Color.white : EditsPalette.ink.opacity(0.78))
+                        .padding(.horizontal, 9)
                         .frame(minHeight: 36)
                         .background(selected ? EditsPalette.ink : Color.clear, in: Capsule())
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .savvyPressFeedback()
+                .savvyPressFeedback(prominent: selected)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("live.map.quickScope.\(scope.rawValue)")
+            }
+
+            if showsFriendsScope, let onToggleFriendsScope {
+                Button {
+                    SaveHaptics.select()
+                    withAnimation(scopeAnimation) {
+                        onToggleFriendsScope()
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "person.2.fill")
+                            .font(.caption2.weight(.semibold))
+                        Text(copy("Friends", "朋友", "朋友", "友だち", "친구"))
+                            .font(.caption.weight(isFriendsScopeActive ? .bold : .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isFriendsScopeActive ? Color.white : EditsPalette.ink.opacity(0.78))
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 36)
+                    .background(isFriendsScopeActive ? EditsPalette.ink : Color.clear, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .savvyPressFeedback(prominent: isFriendsScopeActive)
+                .accessibilityAddTraits(isFriendsScopeActive ? .isSelected : [])
+                .accessibilityIdentifier("live.map.quickScope.friends")
             }
         }
         .padding(.horizontal, 4)
         .frame(minHeight: 44)
-        .background(Color.white.opacity(0.96), in: Capsule())
-        .overlay(Capsule().stroke(Color.black.opacity(0.08), lineWidth: 0.75))
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        .modifier(MoseyLiquidGlassSurface(shape: Capsule()))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.map.quickScopeBar")
     }

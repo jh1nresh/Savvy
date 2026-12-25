@@ -562,13 +562,75 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertFalse(try vault.confirmedPlaces(belongingTo: "viewer").contains(where: { $0.id == staleThird.id }))
     }
 
-    private func post(id: UUID? = nil, author: String = "Author", status: PlaceStatus = .wantToGo,
+    func testFriendsTabAvatarStripMergingFilterSemanticsAndInviteMessage() throws {
+        var recommended = post(id: firstID, author: "Mia", authorID: "author-mia", status: .wantToGo, avatar: "https://example.invalid/mia.jpg", name: "Mia Ramen")
+        recommended.recommended = true
+
+        var visitedOnly = post(id: secondID, author: "Leo", authorID: "author-leo", status: .visited, avatar: "file:///etc/passwd", name: "Leo Coffee")
+        visitedOnly.recommended = false
+
+        var sharedOnly = post(id: thirdID, author: "Mia", authorID: "author-mia", status: .wantToGo, name: "Mia Unendorsed")
+        sharedOnly.recommended = false
+
+        let entries = LiveFriendMapPlace.projections(posts: [recommended, visitedOnly, sharedOnly])
+        let followed = [
+            SaveFollowedFriend(id: "author-mia", displayName: "Mia Chen", handle: "miachen", avatarUrl: "https://example.invalid/mia-followed.jpg"),
+            SaveFollowedFriend(id: "author-zero", displayName: "Kai", handle: "@kai", avatarUrl: "https://user:pass@example.invalid/unsafe.jpg")
+        ]
+
+        let tiles = LiveFriendsTabLogic.mergeAvatarTiles(followed: followed, entries: entries, language: .traditionalChinese)
+        // Mia (deduped from followed + entries), Kai (followed with 0 posts), Leo (entry-only author)
+        XCTAssertEqual(tiles.map(\.id), ["author-mia", "author-zero", "author-leo"])
+        XCTAssertEqual(tiles[0].postCount, 2)
+        XCTAssertEqual(tiles[0].avatarURL?.absoluteString, "https://example.invalid/mia-followed.jpg")
+        XCTAssertEqual(tiles[1].postCount, 0)
+        XCTAssertNil(tiles[1].avatarURL, "Unsafe userinfo avatar URL must be rejected")
+        XCTAssertEqual(tiles[2].postCount, 1)
+        XCTAssertNil(tiles[2].avatarURL, "file:// avatar URL must be rejected")
+
+        // Filter semantics: Recommended strictly requires isRecommended; Visited strictly requires hasVisited; LocalBuzz returns []
+        XCTAssertEqual(
+            LiveFriendsTabLogic.filteredPosts(entries: entries, filter: .recommended, selectedAuthorID: nil).map(\.postID),
+            [firstID]
+        )
+        XCTAssertEqual(
+            LiveFriendsTabLogic.filteredPosts(entries: entries, filter: .visited, selectedAuthorID: nil).map(\.postID),
+            [secondID]
+        )
+        XCTAssertTrue(
+            LiveFriendsTabLogic.filteredPosts(entries: entries, filter: .localBuzz, selectedAuthorID: nil).isEmpty
+        )
+        XCTAssertEqual(
+            LiveFriendsTabLogic.filteredPosts(entries: entries, filter: .recommended, selectedAuthorID: "author-mia").map(\.postID),
+            [firstID]
+        )
+        XCTAssertTrue(
+            LiveFriendsTabLogic.filteredPosts(entries: entries, filter: .recommended, selectedAuthorID: "author-leo").isEmpty
+        )
+
+        // Invite share copy includes referral URL when present and falls back cleanly when nil
+        let referral = try XCTUnwrap(URL(string: "https://savvy.jeezlabs.io/r/SAVVY99"))
+        XCTAssertTrue(LiveFriendsTabLogic.inviteShareMessage(referralURL: referral, language: .traditionalChinese).contains("SAVVY99"))
+        XCTAssertTrue(LiveFriendsTabLogic.inviteShareMessage(referralURL: nil, language: .english).contains("https://savvy.jeezlabs.io"))
+
+        // Unfollowing the currently selected friend reconciles stale selectedAuthorID back to nil (All).
+        XCTAssertEqual(LiveFriendsTabLogic.reconcileSelectedAuthor("author-mia", availableIDs: ["author-mia", "author-leo"]), "author-mia")
+        XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor("author-mia", availableIDs: ["author-leo"]))
+        XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor("author-mia", availableIDs: []))
+        XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor(nil, availableIDs: ["author-leo"]))
+
+        // Friends tab scroll padding stays balanced at top (14-16pt) and clears floating bottom dock (120pt).
+        XCTAssertEqual(LiveFriendsTabView.topScrollPadding, 14)
+        XCTAssertGreaterThanOrEqual(LiveFriendsTabView.bottomScrollPadding, 120)
+    }
+
+    private func post(id: UUID? = nil, author: String = "Author", authorID: String? = nil, status: PlaceStatus = .wantToGo,
                       visible: Bool = true, avatar: String? = nil, name: String = "Fixture Cafe") -> SharedPlacePost {
         SharedPlacePost(id: id ?? firstID, name: name, address: "Fixture Street 1",
                         latitude: 25.03, longitude: 121.54, coordinate_system: .wgs84,
                         category: PlaceCategory.cafe.rawValue, status: status, stars: 4.5,
                         caption: "private-caption", shared_at: "2026-11-14T06:00:00Z",
-                        author_id: (id ?? firstID).uuidString, author_name: author, author_handle: nil,
+                        author_id: authorID ?? (id ?? firstID).uuidString, author_name: author, author_handle: nil,
                         author_avatar_url: avatar, visible_to_followers: visible, photo_count: 3)
     }
 }

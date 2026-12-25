@@ -40,22 +40,176 @@ final class LivePlanningLibraryTests: XCTestCase {
     }
 
     func testSavedSignatureScrubsWithoutRequestingUntilNativeRelease() throws {
-        let control = SavedSignatureControl()
-        let mark = try XCTUnwrap(control.subviews.compactMap { $0 as? UIImageView }.first { $0.layer.mask is CAShapeLayer })
-        let mask = try XCTUnwrap(mark.layer.mask as? CAShapeLayer)
-        XCTAssertNotNil(mark.image)
+        XCTAssertNotNil(UIImage(named: "SavvyWordmark"))
         var strokes = 0
-        SavedSignatureControl.signature(width: 132).applyWithBlock { element in
+        SavedSignatureMaskShape.signature(width: 132).applyWithBlock { element in
             if element.pointee.type == .moveToPoint { strokes += 1 }
         }
-        XCTAssertEqual(strokes, 5)
-        for (distance, progress) in [(0.0, 0.0), (50, 0.5), (150, 1), (20, 0.2), (-10, 0)] {
-            control.preview(distance: distance)
-            XCTAssertEqual(mask.strokeEnd, progress, accuracy: 0.001)
-            XCTAssertFalse(control.isRefreshing)
+        XCTAssertEqual(strokes, 5, "Savvy wordmark brush mask must keep all 5 letter strokes")
+
+        var state = SavedPullToRefreshState()
+        // Zero work when scrolling downward from rest.
+        XCTAssertEqual(state.updateOverscroll(0, isDragging: true), .none)
+        XCTAssertEqual(state.updateOverscroll(-40, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0, accuracy: 0.001)
+        XCTAssertFalse(state.isVisible)
+
+        // Smooth forward pull below threshold does not trigger refresh.
+        XCTAssertEqual(state.updateOverscroll(47, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .pulling)
+        XCTAssertEqual(state.progress, 0.5, accuracy: 0.01)
+        XCTAssertFalse(state.isRefreshing)
+
+        // Early release tracks bounce-back smoothly down to zero without refreshing.
+        XCTAssertEqual(state.updateOverscroll(26, isDragging: false), .none)
+        XCTAssertGreaterThan(state.progress, 0)
+        XCTAssertEqual(state.updateOverscroll(0, isDragging: false), .reset)
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0, accuracy: 0.001)
+
+        // Crossing threshold arms once with haptic detent, then releasing triggers refresh.
+        XCTAssertEqual(state.updateOverscroll(SavedPullToRefreshState.threshold, isDragging: true), .crossedThreshold)
+        XCTAssertEqual(state.updateOverscroll(SavedPullToRefreshState.threshold + 20, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .armed)
+        XCTAssertEqual(state.progress, 1, accuracy: 0.001)
+        XCTAssertEqual(state.handleDragEnded(), .triggerRefresh)
+        XCTAssertTrue(state.isRefreshing)
+        XCTAssertEqual(state.progress, 1, accuracy: 0.001)
+
+        // While refreshing, scroll jitter does not re-trigger or reset progress.
+        XCTAssertEqual(state.updateOverscroll(0, isDragging: false), .none)
+        XCTAssertTrue(state.isRefreshing)
+
+        // Completion resets cleanly back to idle / 0.
+        state.finishRefresh()
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0, accuracy: 0.001)
+        XCTAssertEqual(state.pullDistance, 0, accuracy: 0.001)
+        XCTAssertFalse(state.isVisible)
+    }
+
+    func testSavedPullToRefreshStateBoundaryAndMonotonicityProperties() {
+        var state = SavedPullToRefreshState()
+
+        // Non-finite distances never poison progress or phase.
+        for bad in [CGFloat.nan, .infinity, -.infinity, -200, -1, 0] {
+            XCTAssertEqual(state.updateOverscroll(bad, isDragging: true), .none)
+            XCTAssertEqual(state.progress, 0)
+            XCTAssertEqual(state.phase, .idle)
+            XCTAssertFalse(state.isVisible)
         }
-        control.reduceMotion = true
-        XCTAssertTrue(mark.isHidden)
+
+        // Monotonic progress, opacity, and scale across forward pull sweep.
+        var previousProgress: CGFloat = -1
+        var previousOpacity: Double = -1
+        var previousScale: CGFloat = 0
+        for distance: CGFloat in [0, 5.9, 6, 15, 30, 47, 70, 87.9, 88, 120, 400] {
+            _ = state.updateOverscroll(distance, isDragging: true)
+            XCTAssertGreaterThanOrEqual(state.progress, previousProgress)
+            XCTAssertGreaterThanOrEqual(state.stageOpacity, previousOpacity)
+            XCTAssertGreaterThanOrEqual(state.stageScale, previousScale)
+            XCTAssertTrue((0...1).contains(state.progress))
+            XCTAssertTrue((0...1).contains(state.stageOpacity))
+            XCTAssertTrue((0.76...1.0).contains(state.stageScale))
+            previousProgress = state.progress
+            previousOpacity = state.stageOpacity
+            previousScale = state.stageScale
+        }
+        XCTAssertEqual(state.phase, .armed)
+
+        // Dragging back below threshold before release disarms so release does NOT trigger refresh.
+        XCTAssertEqual(state.updateOverscroll(30, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .pulling)
+        XCTAssertEqual(state.handleDragEnded(), .none)
+        XCTAssertFalse(state.isRefreshing)
+
+        // Cancel from mid-refresh always returns cleanly to idle / 0.
+        XCTAssertEqual(state.updateOverscroll(SavedPullToRefreshState.threshold, isDragging: true), .crossedThreshold)
+        XCTAssertEqual(state.handleDragEnded(), .triggerRefresh)
+        XCTAssertTrue(state.isRefreshing)
+        state.cancel()
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0)
+        XCTAssertEqual(state.pullDistance, 0)
+    }
+
+    func testUxShellOverhaulInvariantsAcrossAllDeliverables() throws {
+        let rootDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let library = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
+            encoding: .utf8
+        )
+        let mapRoot = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"),
+            encoding: .utf8
+        )
+        let home = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift"),
+            encoding: .utf8
+        )
+        let capture = try String(
+            contentsOf: rootDir.appendingPathComponent("SAV-E/Views/Capture/SaveCaptureFlowView.swift"),
+            encoding: .utf8
+        )
+
+        // 1. Saved Pull-to-Refresh uses native SwiftUI signature host across all 4 modes + empty state, zero UIRefreshControl hack.
+        XCTAssertFalse(library.contains("UIRefreshControl"), "Broken UIRefreshControl hack must be removed")
+        XCTAssertTrue(library.contains("SavedPullToRefreshHost(onRefresh: onRefresh)"), "Cards/Rolodex must wrap scroll in SavedPullToRefreshHost")
+        XCTAssertTrue(library.contains("onDeletePlace: onDeletePlace"), "Cards must wire onDeletePlace for bookmark-to-delete parity")
+        XCTAssertTrue(library.contains("LiveSavedPlaceCards(") && library.contains("onRefresh: activeRefresh"))
+
+        // 2. Redundant top Saved header & Map 'Pick in this area' removed; floating right-side '+' FAB present.
+        XCTAssertFalse(mapRoot.contains("live.saved.pick"))
+        XCTAssertFalse(mapRoot.contains("live.map.pickArea"))
+        XCTAssertFalse(mapRoot.contains("在這區找"))
+        XCTAssertFalse(mapRoot.contains("現在去哪？"))
+        XCTAssertTrue(mapRoot.contains(".overlay(alignment: .bottomTrailing)"))
+        XCTAssertTrue(mapRoot.contains("\"live.saved.capture\""))
+
+        // 3. Liquid Glass tool panels have zero opaque canvas slab behind LiveUpwardGlassSheet and zero flat 0.18s drill-down.
+        XCTAssertFalse(library.contains("EditsPalette.canvas.opacity(0.52)"))
+        XCTAssertFalse(library.contains(".easeInOut(duration: 0.18)"))
+
+        // 4. Bottom-left Map quick-scope bar stays hidden; Friends surfaced in top-right gear ear + Map Tools quick-focus row (+ 0-friends inline card).
+        XCTAssertTrue(mapRoot.contains("showsQuickScopeFilter: false"))
+        XCTAssertTrue(library.contains("friends.map.open"))
+        XCTAssertTrue(mapRoot.contains("LiveFriendEmptyMapCard("))
+        XCTAssertTrue(home.contains("live.settingsEar.friends"))
+        XCTAssertTrue(mapRoot.contains("onOpenFriends:"))
+
+        // 5. Calm critically-damped dock & sheet springs: zero full-canvas blur(radius: 3.0), no duplicate dock .animation, no opaque black secondary dock slab.
+        XCTAssertFalse(mapRoot.contains(".blur(radius: (isCanvasBlurred"))
+        XCTAssertFalse(home.contains(".animation(glassAnimation, value: mode)"))
+        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.85, stiffness: 280, damping: 27)"))
+        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.80, stiffness: 300, damping: 29)"))
+        XCTAssertTrue(home.contains(".spring(response: 0.30, dampingFraction: 0.92)"))
+        XCTAssertTrue(home.contains(".spring(response: 0.24, dampingFraction: 0.96)"))
+        let secondaryDock = try XCTUnwrap(home.components(separatedBy: "private func dockSecondarySegment(").last?
+            .components(separatedBy: "private struct DockMorphBlur:").first)
+        XCTAssertFalse(
+            secondaryDock.contains("Capsule()\n                .fill(EditsPalette.ink)\n"),
+            "Expanded secondary dock must use pure Liquid Glass, not opaque black fill"
+        )
+        XCTAssertTrue(secondaryDock.contains("EditsPalette.ink.opacity(0.08)"))
+
+        // 6. Ask Savvy right-ear retract/close hook wired cleanly in LiveUnifiedFullScreenAISheetContainer.
+        XCTAssertTrue(mapRoot.contains("isWelcomeRailPresented"))
+        XCTAssertTrue(mapRoot.contains("dismissWithEarRetract"))
+
+        // 7. Smooth side-by-side Saved <-> Map slide, shared floating '+', calm progressive-disclosure tools, and zero-flash isolated PTR.
+        XCTAssertTrue(mapRoot.contains("LiveHorizontalPageClip()"))
+        XCTAssertFalse(mapRoot.contains(".transition(reduceMotion ? .identity : .opacity)"))
+        XCTAssertTrue(mapRoot.contains("private var showsFloatingAddButton: Bool"))
+        XCTAssertTrue(library.contains("final class SavedPullToRefreshModel: ObservableObject"))
+        XCTAssertTrue(library.contains("static let cachedWordmarkPath: Path"))
+        XCTAssertTrue(library.contains("live.saved.glass.tools.filtersToggle"))
+        XCTAssertTrue(library.contains("live.map.glass.filter.expand"))
+        XCTAssertTrue(capture.contains("captureSourcePill"))
+        XCTAssertTrue(capture.contains("photo.on.rectangle.angled"))
     }
 
     func testOnlyCurrentPendingCandidatesAppearAndResolvedRowsCannotReopen() {
@@ -2824,6 +2978,233 @@ final class LivePlanningLibraryTests: XCTestCase {
                 XCTAssertEqual(pending, removing)
             }
         }
+    }
+
+    // MARK: - Single-View Elo Wallet Cascade Math, Motion Physics & Bookmark-to-Delete Tests
+
+    func testEloWalletCascadeMathMotionPhysicsAndTopPocketCompression() {
+        let container = CGSize(width: 393, height: 680)
+        let cardSize = LiveSavedCardLayoutMath.cardSize(containerWidth: container.width)
+        XCTAssertEqual(cardSize.width, 361, accuracy: 0.5)
+        XCTAssertEqual(cardSize.height, max(196, (361 * 0.615).rounded()), accuracy: 0.5)
+
+        // Wide container clamps postcard width to 540pt.
+        let wideCard = LiveSavedCardLayoutMath.cardSize(containerWidth: 900)
+        XCTAssertEqual(wideCard.width, 540, accuracy: 0.5)
+
+        // Adversarial NaN/Inf/negative inputs must never produce non-finite transforms.
+        let bad = LiveSavedCardLayoutMath.transform(
+            index: -3,
+            count: 10,
+            focusedIndex: 99,
+            viewportHeight: .infinity,
+            cardSize: CGSize(width: -.infinity, height: .nan),
+            lip: .nan,
+            scrollOffsetY: -.infinity
+        )
+        XCTAssertTrue(bad.isFinite)
+        XCTAssertTrue((0...1).contains(bad.opacity))
+
+        // 1) Strictly monotonic cascade Y + full focused card height reveal + constant lightweight shadow.
+        var prevY: CGFloat = -.infinity
+        for i in 0..<8 {
+            let t = LiveSavedCardLayoutMath.transform(
+                index: i, count: 8, focusedIndex: 2, viewportHeight: container.height, cardSize: cardSize
+            )
+            XCTAssertTrue(t.isFinite)
+            XCTAssertGreaterThan(t.y, prevY)
+            XCTAssertEqual(t.shadowRadius, LiveSavedCardLayoutMath.cardShadowRadius, accuracy: 0.01)
+            XCTAssertEqual(t.shadowY, LiveSavedCardLayoutMath.cardShadowY, accuracy: 0.01)
+            XCTAssertEqual(t.shadowOpacity, LiveSavedCardLayoutMath.cardShadowOpacity, accuracy: 0.001)
+            prevY = t.y
+        }
+        XCTAssertEqual(LiveSavedCardLayoutMath.cardShadowRadius, 5, accuracy: 0.01)
+        XCTAssertEqual(LiveSavedCardLayoutMath.cardShadowY, -1, accuracy: 0.01)
+
+        // 2) LazyVStack negative bottom padding overlaps stacked cards and unfolds focused card cleanly.
+        let stackedPad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+            index: 0, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78
+        )
+        let focusedPad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+            index: 2, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78
+        )
+        let trailingPad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+            index: 7, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78
+        )
+        XCTAssertEqual(stackedPad, -(cardSize.height - 78), accuracy: 0.5)
+        XCTAssertEqual(focusedPad, LiveSavedCardLayoutMath.listSpacing, accuracy: 0.5)
+        XCTAssertEqual(trailingPad, 0, accuracy: 0.01)
+        XCTAssertEqual(
+            LiveSavedCardLayoutMath.cascadeBottomPadding(index: 0, focusedIndex: 0, count: 1, cardHeight: cardSize.height, lip: 78),
+            0, accuracy: 0.01
+        )
+
+        let focusedY = LiveSavedCardLayoutMath.cascadeCardY(index: 2, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78)
+        let nextY = LiveSavedCardLayoutMath.cascadeCardY(index: 3, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78)
+        XCTAssertGreaterThanOrEqual(nextY - focusedY, cardSize.height, "Focused card in cascade must reveal its full height")
+
+        // 3) Gentle GPU-only top-edge pocket tuck (0.97...1.0 over 60pt past topPadding).
+        let atRest = LiveSavedCardLayoutMath.transform(
+            index: 0, count: 8, focusedIndex: 0, viewportHeight: container.height, cardSize: cardSize, scrollOffsetY: 0
+        )
+        XCTAssertEqual(atRest.scale, 1.0, accuracy: 0.0001)
+        let untouched = LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: LiveSavedCardLayoutMath.topPadding)
+        let midPocket = LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: LiveSavedCardLayoutMath.topPadding - 30)
+        let deepPocket = LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: LiveSavedCardLayoutMath.topPadding - 60)
+        XCTAssertEqual(untouched, 1.0, accuracy: 0.0001)
+        XCTAssertLessThan(midPocket, untouched)
+        XCTAssertGreaterThan(midPocket, LiveSavedCardLayoutMath.topPocketMinScale)
+        XCTAssertEqual(deepPocket, 0.97, accuracy: 0.0001)
+
+        // 4) Zero per-frame velocity state writes or 3D perspective passes in LiveSavedPlaceCards.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let librarySource = (try? String(
+            contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
+            encoding: .utf8
+        )) ?? ""
+        XCTAssertFalse(librarySource.contains("EloScrollTracker"))
+        XCTAssertFalse(librarySource.contains("rotation3DEffect"))
+        XCTAssertFalse(librarySource.contains("airTiltDegrees"))
+    }
+
+    func testEloCardWindowingBoundsAndDeckBookmarkRemovalInvariants() {
+        // Windowing bounds for 0, 1, 5, and 200 cards keep rendering capped for 120Hz performance.
+        XCTAssertEqual(LiveSavedCardLayoutMath.visibleWindow(count: 0, activeIndex: 0), 0..<0)
+        XCTAssertEqual(LiveSavedCardLayoutMath.visibleWindow(count: 1, activeIndex: 0), 0..<1)
+        XCTAssertEqual(LiveSavedCardLayoutMath.visibleWindow(count: 5, activeIndex: 2), 0..<5)
+        let start200 = LiveSavedCardLayoutMath.visibleWindow(count: 200, activeIndex: 0)
+        XCTAssertEqual(start200, 0..<15)
+        let mid200 = LiveSavedCardLayoutMath.visibleWindow(count: 200, activeIndex: 100)
+        XCTAssertEqual(mid200, 90..<115)
+        XCTAssertEqual(mid200.count, 25)
+        let end200 = LiveSavedCardLayoutMath.visibleWindow(count: 200, activeIndex: 199)
+        XCTAssertEqual(end200, 189..<200)
+        XCTAssertEqual(LiveSavedCardLayoutMath.visibleWindow(count: 200, activeIndex: -50), 0..<15)
+        XCTAssertEqual(LiveSavedCardLayoutMath.visibleWindow(count: 200, activeIndex: 999), 189..<200)
+
+        // Bookmark-to-delete 2-step state machine: visited ignored, arming another disarms previous, second tap begins removal.
+        let cardA = UUID()
+        let cardB = UUID()
+        var removal = LiveSavedGalleryRemovalState()
+        XCTAssertEqual(removal.tapBadge(for: cardA, isVisited: true), .ignore)
+        XCTAssertFalse(removal.showsTrash(for: cardA, isVisited: true))
+
+        XCTAssertEqual(removal.tapBadge(for: cardA, isVisited: false), .armed(cardA))
+        XCTAssertTrue(removal.showsTrash(for: cardA, isVisited: false))
+        XCTAssertFalse(removal.showsTrash(for: cardB, isVisited: false))
+
+        // Arming cardB automatically disarms cardA.
+        XCTAssertEqual(removal.tapBadge(for: cardB, isVisited: false), .armed(cardB))
+        XCTAssertFalse(removal.showsTrash(for: cardA, isVisited: false))
+        XCTAssertTrue(removal.showsTrash(for: cardB, isVisited: false))
+
+        // Auto-reset disarmIfMatching clears only matching card.
+        removal.disarmIfMatching(cardA)
+        XCTAssertTrue(removal.showsTrash(for: cardB, isVisited: false))
+        removal.disarmIfMatching(cardB)
+        XCTAssertFalse(removal.showsTrash(for: cardB, isVisited: false))
+
+        // Second tap on armed card begins deletion and cleans up cleanly on completion.
+        XCTAssertEqual(removal.tapBadge(for: cardB, isVisited: false), .armed(cardB))
+        XCTAssertEqual(removal.tapBadge(for: cardB, isVisited: false), .beginRemoval(cardB))
+        XCTAssertEqual(removal.removingID, cardB)
+        removal.beginDeletionRequest()
+        XCTAssertNil(removal.pendingID)
+        removal.finishDeletion(failed: false, isCancelled: false)
+        XCTAssertNil(removal.removingID)
+        XCTAssertFalse(removal.removalFailed)
+
+        // Parameterized property sweep across deck sizes and velocities.
+        let viewport = CGSize(width: 393, height: 680)
+        let size = LiveSavedCardLayoutMath.cardSize(containerWidth: viewport.width)
+        for count in [0, 1, 2, 5, 25, 200] {
+            for focus in [0, count / 2, max(0, count - 1)] {
+                let window = LiveSavedCardLayoutMath.visibleWindow(count: count, activeIndex: focus)
+                XCTAssertTrue(window.lowerBound >= 0 && window.upperBound <= count)
+                XCTAssertLessThanOrEqual(window.count, 25)
+                let totalH = LiveSavedCardLayoutMath.contentHeight(
+                    count: count, cardHeight: size.height, lip: 78,
+                    focusedIndex: focus, viewportHeight: viewport.height
+                )
+                XCTAssertTrue(totalH.isFinite && totalH >= viewport.height)
+                let targetY = LiveSavedCardLayoutMath.targetScrollOffset(
+                    targetIndex: focus, focusedIndex: focus, count: count,
+                    cardHeight: size.height, lip: 78, viewportHeight: viewport.height
+                )
+                XCTAssertTrue(targetY.isFinite && targetY >= 0 && targetY <= max(0, totalH - viewport.height) + 0.01)
+                for idx in window {
+                    let pad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+                        index: idx, focusedIndex: focus, count: count,
+                        cardHeight: size.height, lip: 78
+                    )
+                    XCTAssertTrue(pad.isFinite)
+                    let t = LiveSavedCardLayoutMath.transform(
+                        index: idx, count: count, focusedIndex: focus,
+                        viewportHeight: viewport.height, cardSize: size,
+                        scrollOffsetY: targetY
+                    )
+                    XCTAssertTrue(t.isFinite)
+                    XCTAssertTrue((0...1).contains(t.opacity))
+                }
+            }
+        }
+    }
+
+    func testEloVerifierRegressionContracts() {
+        let viewport = CGSize(width: 393, height: 680)
+        let cardSize = LiveSavedCardLayoutMath.cardSize(containerWidth: viewport.width)
+
+        // 1. [P0] Single-card count clamps cleanly to viewportHeight (no blank-screen scroll softlock).
+        let h = LiveSavedCardLayoutMath.contentHeight(
+            count: 1,
+            cardHeight: cardSize.height,
+            lip: 78,
+            focusedIndex: 0,
+            viewportHeight: viewport.height
+        )
+        XCTAssertEqual(h, viewport.height, accuracy: 0.01)
+
+        // 2. [P0] wouldOpenOnTap matches tap(_:) without pre-mutating focused outside withAnimation.
+        let ids = (0..<50).map { _ in UUID() }
+        var deck = LiveSavedCardDeckState()
+        deck.reconcile(ids)
+        XCTAssertEqual(deck.focused, ids[0])
+        XCTAssertTrue(deck.wouldOpenOnTap(ids[0]))
+        XCTAssertFalse(deck.wouldOpenOnTap(ids[1]))
+        XCTAssertEqual(deck.focused, ids[0], "wouldOpenOnTap must not mutate focused")
+        XCTAssertFalse(deck.tap(ids[1]))
+        XCTAssertTrue(deck.wouldOpenOnTap(ids[1]))
+
+        // 3. [P1] Right-edge scrubber reaches exact rendered bottom when focusedIndex != targetIndex.
+        let cascadeTotal = LiveSavedCardLayoutMath.contentHeight(
+            count: 50, cardHeight: cardSize.height, lip: 78,
+            focusedIndex: 0, viewportHeight: viewport.height
+        )
+        let expectedMaxScroll = cascadeTotal - viewport.height
+        let scrubbedBottomY = LiveSavedCardLayoutMath.targetScrollOffset(
+            targetIndex: 49, focusedIndex: 0, count: 50,
+            cardHeight: cardSize.height, lip: 78, viewportHeight: viewport.height
+        )
+        XCTAssertEqual(scrubbedBottomY, expectedMaxScroll, accuracy: 0.5)
+
+        // 4. [P2] Deleting focused card at index 25 of 50 preserves local focus (new index 25, or 48 if last).
+        var afterMidDelete = ids
+        afterMidDelete.remove(at: 25)
+        deck.focused = ids[25]
+        deck.reconcile(afterMidDelete, preferredIndex: 25)
+        XCTAssertEqual(deck.focused, ids[26])
+
+        var afterEndDelete = ids
+        afterEndDelete.removeLast()
+        deck.focused = ids[49]
+        deck.reconcile(afterEndDelete, preferredIndex: 49)
+        XCTAssertEqual(deck.focused, ids[48])
+
+        deck.reconcile([], preferredIndex: 0)
+        XCTAssertNil(deck.focused)
     }
 
     private func candidate(id: UUID = UUID(), name: String = "Fixture clue", address: String = "1 Fixture Street",

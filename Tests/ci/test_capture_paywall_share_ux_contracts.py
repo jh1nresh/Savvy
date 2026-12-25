@@ -93,9 +93,27 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         self.assertIn("savedAddDrafts: initialMode == .savedAdd ? savedAddDraftBinding : nil", content)
         self.assertIn("savedAddDrafts.clearAll()", content)
         self.assertIn("struct SaveCaptureDraftState", capture)
+        self.assertIn("case link, manual, photo, list", capture)
         self.assertIn('accessibilityIdentifier("capture.mode.', capture)
         self.assertIn('accessibilityIdentifier("capture.fromPhoto")', capture)
         self.assertIn("isPhotoPickerPresented = true", capture)
+
+        # P0 stack-overflow prevention: the 4 mutually exclusive capture branches must live
+        # in distinct nominal View structs (opaque metadata boundaries) rather than giant
+        # inline computed properties on SaveCaptureFlowView, and ContentView.openDrawer must
+        # skip drawerVM.returnToCommands() when launching inline .savedAdd.
+        for struct_name in (
+            "SaveCaptureSinglePlaceConfirmView",
+            "SaveCaptureBatchPlaceConfirmView",
+            "SaveCaptureSavedAddPanelView",
+            "SaveCaptureStandardBodyView",
+        ):
+            self.assertIn(f"private struct {struct_name}: View", capture)
+        self.assertNotIn("private var addPanel: some View", capture)
+        self.assertNotIn("private func singlePlaceConfirmCard(", capture)
+        self.assertNotIn("private func batchPlaceConfirmCard(", capture)
+        self.assertIn("static func shouldResetMapDrawerOnOpen(", content)
+        self.assertIn("if Self.shouldResetMapDrawerOnOpen(target: target, captureMode: captureMode)", content)
         self.assertRegex(
             library,
             r'id:\s*"live\.map\.glass\.add\.photo",\s*action:\s*onCapturePhoto\s*\?\?\s*onCapturePhotoOrManual',

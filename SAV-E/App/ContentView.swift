@@ -1407,6 +1407,13 @@ struct ContentView: View {
         ))
     }
 
+    static func shouldResetMapDrawerOnOpen(
+        target: DrawerLaunchTarget,
+        captureMode: SaveCaptureInitialMode
+    ) -> Bool {
+        !(target == .addLink && captureMode == .savedAdd)
+    }
+
     private func openDrawer(
         _ target: DrawerLaunchTarget,
         tripID: UUID?,
@@ -1416,10 +1423,18 @@ struct ContentView: View {
     ) {
         guard incomingPlaceReceipt == nil else { return }
         invalidateExactSearchRequest()
-        pendingCaptureTripID = tripID
-        mapDetailDrawerItem = nil
-        mapVM.clearSelectedMapObject()
-        drawerVM.returnToCommands()
+        if pendingCaptureTripID != tripID {
+            pendingCaptureTripID = tripID
+        }
+        // Inline Saved Add mounts directly inside LivePlanningMapRoot's glass dock.
+        // Skipping returnToCommands()/clearSelectedMapObject() here avoids writing
+        // `drawerVM.mapAction = .resetPins` and triggering ~35 synchronous
+        // Combine/AttributeGraph frames during inline dock mount.
+        if Self.shouldResetMapDrawerOnOpen(target: target, captureMode: captureMode) {
+            mapDetailDrawerItem = nil
+            mapVM.clearSelectedMapObject()
+            drawerVM.returnToCommands()
+        }
 
         switch target {
         case .addLink:

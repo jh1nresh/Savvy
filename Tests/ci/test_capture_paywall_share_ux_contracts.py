@@ -223,10 +223,28 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         did_receive = map_root.split("SaveReviewJobNotification.didReceiveCandidates")[1][:240]
         self.assertIn("openPendingInSaved(filterPendingOnly: true)", did_receive)
 
-        # 2. Confirmed Map Stamps always take precedence over stale pending candidates with the same UUID.
+        # 2. Default Saved (`savedStatus == nil`) shows ONLY confirmed places; pending appears ONLY under `.pending`,
+        # confirmed Map Stamps always take precedence over stale pending candidates, and Saved Tools shows pending count.
         feed = library.split("struct LiveSavedLibraryFeed {")[1].split("private struct LiveSavedPlaceCards")[0]
+        self.assertIn("let includesPending = savedStatus == .pending", feed)
+        self.assertNotIn("savedStatus == nil || savedStatus == .pending", feed)
         self.assertIn("let confirmedPlaceIDs = Set(places.map(\\.id))", feed)
         self.assertIn("!confirmedPlaceIDs.contains(candidate.id)", feed)
+        tools = library.split("struct LiveSavedV2ToolsUpwardSheet: View {")[1].split("struct LiveJourneyV2ToolsUpwardSheet")[0]
+        self.assertIn("var pendingReviewCount: Int = 0", tools)
+        self.assertIn("if option == .pending && pendingReviewCount > 0", tools)
+        saved_tools_call = map_root.split("LiveSavedV2ToolsUpwardSheet(")[1].split("LiveMapUpwardGlassSheet(")[0]
+        self.assertIn("pendingReviewCount: pendingReviewCount", saved_tools_call)
+
+        # 2b. Saved Pull-to-Refresh detent prepares early, uses hysteresis, fires via SaveHaptics (zero raw UI*FeedbackGenerator),
+        # and applies the wordmark detent micro-pop.
+        ptr_block = library.split("struct SavedPullToRefreshState:")[1].split("private struct SavedLegacyOverscrollCallbacks")[0]
+        self.assertIn("static let disarmThreshold: CGFloat = threshold * 0.72", ptr_block)
+        self.assertIn("static let detentPrepareProgress: CGFloat = 0.35", ptr_block)
+        self.assertIn("SaveHaptics.prepareDetent()", ptr_block)
+        self.assertIn("SaveHaptics.detent()", ptr_block)
+        self.assertIn("detentPopScale = 1.06", ptr_block)
+        self.assertNotRegex(library, r"\bUI(?:Impact|Notification|Selection)FeedbackGenerator\b")
 
         # 3. Source Clues remain visually and semantically distinct from located Review Candidates.
         state_enum = library.split("enum LiveLibraryReviewState: Equatable {")[1].split("private struct LiveLibraryReviewRow")[0]

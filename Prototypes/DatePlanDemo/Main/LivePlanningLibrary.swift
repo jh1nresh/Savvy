@@ -9674,7 +9674,7 @@ struct LiveUnifiedChatHistoryView: View {
     }
 }
 
-/// The Saved header opens Add directly. The dock always starts with organization tools.
+/// Saved display modes and filters. The header owns Add directly via the inline capture dock.
 @MainActor
 struct LiveSavedV2ToolsUpwardSheet: View {
     let selectedCity: LiveCityFilter
@@ -9685,12 +9685,8 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onSelectStatus: (PlaceStatus?) -> Void
     let onSelectCategory: (PlaceCategory?) -> Void
     let onResetFilters: () -> Void
-    let onPasteLinkFromClipboard: () -> Void
-    var onCapturePastedLink: (@MainActor (String) -> Void)? = nil
-    let onCapturePhotoOrManual: () -> Void
-    var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
-    enum Page { case overview, filters, display, capture }
+    enum Page { case overview, filters, display }
     @Binding var page: Page
     var onFinishDisplaySelection: (() -> Void)? = nil
     var overrideViewMode: LiveSavedViewMode? = nil
@@ -9698,7 +9694,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     @AppStorage(LiveSavedViewMode.storageKey) private var savedViewModeRaw: String = LiveSavedViewMode.gallery.rawValue
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hasProbableClipboardURL = false
 
     private func copy(
         _ english: String,
@@ -9746,10 +9741,8 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     }
 
     var body: some View {
-        LiveToolPanel(identifier: page == .capture ? "live.saved.glass.add" : "live.saved.glass.tools") {
+        LiveToolPanel(identifier: "live.saved.glass.tools") {
             switch page {
-            case .capture:
-                captureOptions
             case .overview:
                 LiveToolRow(icon: "slider.horizontal.3", title: filterTitle, value: filterSummary,
                             id: "live.saved.glass.tools.filters") { show(.filters) }
@@ -9798,45 +9791,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.saved.viewMode.picker")
-    }
-
-    private var captureOptions: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if hasProbableClipboardURL, let onCapturePastedLink {
-                HStack(spacing: 8) {
-                    Label(copy("Link on clipboard", "剪貼簿有連結", "剪贴板有链接", "クリップボードにリンク", "클립보드에 링크 있음"),
-                          systemImage: "link.badge.plus")
-                        .font(.body.weight(.medium))
-                    Spacer(minLength: 4)
-                    // SwiftUI may deliver the payload off-main, before any URL parsing.
-                    PasteButton(payloadType: String.self) { @Sendable strings in
-                        Task { @MainActor in
-                            if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
-                                SaveHaptics.tap()
-                                onCapturePastedLink(value)
-                            }
-                        }
-                    }
-                    .buttonBorderShape(.capsule)
-                    .tint(EditsPalette.ink)
-                    .accessibilityIdentifier("live.saved.glass.capture.pasteButton")
-                }
-                .padding(.horizontal, 4)
-                .frame(minHeight: 56)
-            } else {
-                LiveToolRow(icon: "link", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"),
-                            id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
-            }
-            Divider().padding(.leading, 40)
-            LiveToolRow(icon: "photo", title: copy("Screenshot or photo", "匯入截圖或照片", "导入截图或照片", "スクショ・写真を追加", "스크린샷 또는 사진"),
-                        id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
-            Divider().padding(.leading, 40)
-            LiveToolRow(icon: "pencil", title: copy("Add manually", "手動新增", "手动添加", "手動で追加", "직접 추가"),
-                        id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
-        }
-        .task {
-            hasProbableClipboardURL = await LiveSavedCaptureClipboard.detectProbableWebURL()
-        }
     }
 }
 

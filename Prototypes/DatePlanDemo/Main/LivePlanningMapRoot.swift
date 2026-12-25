@@ -157,6 +157,10 @@ struct LivePlanningMapRoot: View {
     let onOpenAccount: () -> Void
     let onSignOut: (() -> Void)?
     let onCapture: () -> Void
+    let onSavedAdd: () -> Void
+    let savedAddDock: AnyView?
+    let onDismissSavedAdd: () -> Void
+    @State private var savedAddLocked = false
     let onCaptureLink: ((String) -> Void)?
     let onCapturePhoto: (() -> Void)?
     let onCaptureEmptyPaste: (() -> Void)?
@@ -290,6 +294,9 @@ struct LivePlanningMapRoot: View {
          onOpenAccount: @escaping () -> Void,
          onSignOut: (() -> Void)? = nil,
          onCapture: @escaping () -> Void,
+         onSavedAdd: (() -> Void)? = nil,
+         savedAddDock: AnyView? = nil,
+         onDismissSavedAdd: @escaping () -> Void = {},
          onCaptureLink: ((String) -> Void)? = nil,
          onCapturePhoto: (() -> Void)? = nil,
          onCaptureEmptyPaste: (() -> Void)? = nil,
@@ -298,6 +305,9 @@ struct LivePlanningMapRoot: View {
         self.tripStore = tripStore
         self.mapVM = mapVM; self.ownerSubject = ownerSubject; self.sessionGeneration = sessionGeneration
         self.onOpenAccount = onOpenAccount; self.onSignOut = onSignOut
+        self.onSavedAdd = onSavedAdd ?? onCapture
+        self.savedAddDock = savedAddDock
+        self.onDismissSavedAdd = onDismissSavedAdd
         self.onCapture = onCapture; self.onCaptureLink = onCaptureLink
         self.onCapturePhoto = onCapturePhoto; self.onCaptureEmptyPaste = onCaptureEmptyPaste
         self.usesCustomDependencies = (dependencies != nil)
@@ -863,7 +873,7 @@ struct LivePlanningMapRoot: View {
                 }
 
                 // Ampersand-style Top-Right Black Corner Cutout flush to (top: 0, right: 0)
-                if destination != .passport {
+                if destination != .passport && savedAddDock == nil {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
                             Spacer(minLength: 0)
@@ -910,6 +920,7 @@ struct LivePlanningMapRoot: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if destination != .passport {
                 dock.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .disabled(savedAddLocked)
                     .simultaneousGesture(pageSwipe)
                     .padding(.horizontal, 16).padding(.vertical, 6)
             }
@@ -930,6 +941,15 @@ struct LivePlanningMapRoot: View {
 
     private var rootNavigationLifecycleView: some View {
         rootCanvasView
+            .onChange(of: savedAddDock != nil) { _, adding in
+                withAnimation(moseyGlassAnimation) {
+                    if adding {
+                        bottomDockMode = .secondary
+                    } else if bottomDockMode == .secondary {
+                        bottomDockMode.dismiss()
+                    }
+                }
+            }
             .background {
                 if let manager = friendReminders {
                     LiveFriendReminderHost(manager: manager, owner: ownerSubject, feed: friendFeed,
@@ -944,6 +964,7 @@ struct LivePlanningMapRoot: View {
                 if !visible { finishSiblingSheetDismissal() }
             }
             .onChange(of: bottomDockMode) { _, mode in
+                if mode != .secondary && savedAddDock != nil { onDismissSavedAdd() }
                 handleBottomDockModeChange(mode)
             }
             .onAppear(perform: handleRootAppear)
@@ -3064,10 +3085,7 @@ struct LivePlanningMapRoot: View {
                     if canPickSavedPlace { pickButton(inMap: false) }
                     Button {
                         SaveHaptics.tap()
-                        withAnimation(moseyGlassAnimation) {
-                            savedToolsPage = .capture
-                            bottomDockMode = .secondary
-                        }
+                        onSavedAdd()
                     } label: {
                         Label(copy("Add", "新增", "添加", "追加", "추가"), systemImage: "plus")
                             .font(.subheadline.weight(.semibold))
@@ -3884,6 +3902,7 @@ struct LivePlanningMapRoot: View {
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    guard !savedAddLocked else { return }
                     dismissUnifiedSearchAndKeyboard()
                 }
                 .transition(.opacity)
@@ -4026,6 +4045,14 @@ struct LivePlanningMapRoot: View {
                             }
                         )
                     }
+                } else if destination == .saved, let savedAddDock {
+                    LiveUpwardGlassSheet(identifier: "live.saved.glass.add") {
+                        savedAddDock
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    }
+                    .padding(.top, 8)
+                    .onPreferenceChange(SavedAddDismissLock.self) { savedAddLocked = $0 }
+                    .onDisappear { savedAddLocked = false }
                 } else if destination == .saved {
                     LiveSavedV2ToolsUpwardSheet(
                         selectedCity: cityFilter,
@@ -4036,27 +4063,6 @@ struct LivePlanningMapRoot: View {
                         onSelectStatus: { statusFilter = $0 },
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: { clearFilters() },
-                        onPasteLinkFromClipboard: handleSavedPasteLinkTap,
-                        onCapturePastedLink: { value in
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            if let onCaptureLink {
-                                onCaptureLink(value)
-                            } else {
-                                onCapture()
-                            }
-                        },
-                        onCapturePhotoOrManual: {
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            onCapture()
-                        },
-                        onCapturePhoto: {
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            if let onCapturePhoto {
-                                onCapturePhoto()
-                            } else {
-                                onCapture()
-                            }
-                        },
                         onOpenReviewInbox: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                             reviewInboxPresented = true
@@ -4184,19 +4190,24 @@ struct LivePlanningMapRoot: View {
         let dockID: String
     }
 
-    private var isAddingSavedPlace: Bool {
-        destination == .saved && bottomDockMode == .secondary && savedToolsPage == .capture
-    }
-
     private var activeDockConfiguration: DockConfiguration {
         switch destination {
         case .saved:
+            if savedAddDock != nil {
+                let title = copy("Add to Saved", "新增收藏", "新增收藏", "保存先に追加", "저장 목록에 추가")
+                return DockConfiguration(
+                    collapsedTabIcon: "bookmark.fill", secondaryIcon: "plus",
+                    secondaryLabel: title, secondaryExpandedTitle: title, secondaryHasIndicator: false,
+                    secondaryID: "live.library.add", secondaryExpandedID: "live.saved.dock.add.expanded",
+                    dockID: "live.saved.dock"
+                )
+            }
             let organize = copy("Organize saves", "整理收藏", "整理收藏", "保存を整理", "저장 정리")
             return DockConfiguration(
                 collapsedTabIcon: "bookmark.fill",
                 secondaryIcon: "slider.horizontal.3",
                 secondaryLabel: organize,
-                secondaryExpandedTitle: isAddingSavedPlace ? copy("Add a place", "新增地點", "添加地点", "場所を追加", "장소 추가") : organize,
+                secondaryExpandedTitle: organize,
                 secondaryHasIndicator: activeSavedFilterCount > 0 || pendingReviewCount > 0,
                 secondaryID: "live.library.add",
                 secondaryExpandedID: "live.saved.dock.tools.expanded",
@@ -4248,7 +4259,7 @@ struct LivePlanningMapRoot: View {
             primaryHasIndicator: false,
             primaryID: "live.ai.open",
             primaryExpandedID: "live.searchAI.bar",
-            secondaryIcon: isAddingSavedPlace ? "plus" : cfg.secondaryIcon,
+            secondaryIcon: cfg.secondaryIcon,
             secondaryLabel: cfg.secondaryLabel,
             secondaryExpandedTitle: cfg.secondaryExpandedTitle,
             secondaryHasIndicator: cfg.secondaryHasIndicator,

@@ -67,15 +67,15 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(display, in: app)
         tap(app.buttons["live.saved.viewMode.gallery"], in: app)
         tap(add, in: app)
-        XCTAssertTrue(app.buttons["live.saved.glass.capture.manual"].waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(app.buttons["live.saved.glass.capture.photo"].isHittable)
+        XCTAssertTrue(app.buttons["capture.mode.link"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["capture.mode.photo"].isHittable)
         XCTAssertFalse(filters.exists)
         XCTAssertFalse(display.exists)
         attach(app, name: "saved-add")
-        tap(close, in: app)
+        tap(app.buttons["live.saved.dock.add.expanded"], in: app)
         tap(tools, in: app)
         XCTAssertTrue(filters.waitForExistence(timeout: stepTimeout))
-        XCTAssertFalse(app.buttons["live.saved.glass.capture.manual"].exists)
+        XCTAssertFalse(app.buttons["capture.mode.link"].exists)
     }
 
     @MainActor
@@ -84,16 +84,16 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let tools = app.buttons["live.library.add"]
         let filters = app.buttons["live.saved.glass.tools.filters"]
         let display = app.buttons["live.saved.glass.tools.display"]
-        let manual = app.buttons["live.saved.glass.capture.manual"]
+        let addMode = app.buttons["capture.mode.link"]
         let close = app.buttons["live.saved.dock.tools.expanded"]
         XCTAssertTrue(tools.waitForExistence(timeout: launchTimeout))
 
         tap(app.buttons["live.saved.capture"], in: app)
-        XCTAssertTrue(manual.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(addMode.waitForExistence(timeout: stepTimeout))
         // Dismiss from outside the panel, bypassing the dock's close action.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
         tap(tools, in: app)
-        XCTAssertFalse(manual.exists, "The previous Add page leaked into Organize")
+        XCTAssertFalse(addMode.exists, "The previous Add page leaked into Organize")
         XCTAssertTrue(filters.isHittable && display.isHittable)
 
         for (child, marker) in [(filters, "live.saved.glass.city.all"), (display, "live.saved.viewMode.gallery")] {
@@ -108,7 +108,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["demo.tab.trips"], in: app)
         tap(app.buttons["live.trips.dock.ai"], in: app)
         XCTAssertTrue(app.buttons["live.journey.menu.memories"].isHittable)
-        XCTAssertFalse(filters.exists || display.exists || manual.exists)
+        XCTAssertFalse(filters.exists || display.exists || addMode.exists)
     }
 
     @MainActor
@@ -268,8 +268,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         UIPasteboard.general.setItems([["public.utf8-plain-text": link]], options: [.localOnly: true])
         launch(app)
         tap(app.buttons["live.saved.capture"], in: app)
-        if !fromSaved { tap(app.buttons["live.saved.glass.capture.manual"], in: app) }
-        let id = fromSaved ? "live.saved.glass.capture.pasteButton" : "capture.clipboardURLPasteButton"
+        let id = "capture.clipboardURLPasteButton"
         let paste = app.buttons[id]
         guard waitUntilHittable(paste) else {
             XCTFail("Missing native paste button: \(id)\n\(app.debugDescription)")
@@ -851,15 +850,24 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             tap(app.buttons["live.saved.dock.tools.expanded"], in: app)
         }
         tap(app.buttons["live.saved.capture"], in: app)
-        tap(app.buttons["live.saved.glass.capture.manual"], in: app)
         let input = app.textViews["capture.input"]
         XCTAssertTrue(input.waitForExistence(timeout: stepTimeout))
         typeText("1. Harbor Oven Pizza\nLos Angeles\n2. Fixture Tea House\nLos Angeles", into: input)
         let keyboardDone = app.buttons["capture.keyboardDone"]
         if keyboardDone.exists { tap(keyboardDone, in: app) }
-        tap(app.buttons["capture.analyze"], in: app)
+        let submit = app.buttons["capture.analyze"]
+        XCTAssertTrue(submit.waitForExistence(timeout: stepTimeout))
+        if largeType {
+            XCTAssertGreaterThanOrEqual(submit.frame.minY, input.frame.maxY)
+        } else {
+            XCTAssertLessThan(submit.frame.minY, input.frame.maxY)
+            XCTAssertGreaterThan(submit.frame.maxY, input.frame.minY)
+        }
+        attach(app, name: "saved-draft-\(theme)")
+        tap(submit, in: app)
         let card = app.descendants(matching: .any)["capture.place.card"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout(20)))
+        assertSavedAddDock(app)
         XCTAssertFalse(app.buttons["live.library.review.showAll"].exists)
         XCTAssertEqual(app.staticTexts["capture.place.title"].label, "Harbor Oven Pizza")
         XCTAssertEqual(savedRows(app).count, 0, "Showing a place card cannot save it")
@@ -1150,17 +1158,59 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             if id == "live.team.viewSaved" { attach(app, name: "shared-unavailable") }
             button.tap()
         }
-        let paste = app.buttons.matching(NSPredicate(format: "identifier IN %@",
-            ["live.saved.glass.capture.paste", "live.saved.glass.capture.pasteButton"]))
-        XCTAssertTrue(paste.firstMatch.waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(paste.count, 1)
-        XCTAssertTrue(paste.firstMatch.isHittable)
-        for id in ["photo", "manual"] {
-            let button = app.buttons["live.saved.glass.capture." + id]
+        for id in ["link", "photo", "list"] {
+            let button = app.buttons["capture.mode." + id]
             XCTAssertTrue(button.waitForExistence(timeout: stepTimeout))
             XCTAssertTrue(button.isHittable)
         }
+        XCTAssertTrue(app.textViews["capture.input"].exists)
+        XCTAssertFalse(app.buttons["capture.fromPhoto"].exists)
+        XCTAssertFalse(app.buttons["capture.importGoogleTakeout"].exists)
         attach(app, name: "saved-capture")
+    }
+
+    @MainActor
+    private func assertSavedAddDock(_ app: XCUIApplication) {
+        let expanded = app.buttons["live.saved.dock.add.expanded"]
+        XCTAssertTrue(expanded.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(expanded.isHittable)
+        XCTAssertTrue(app.descendants(matching: .any)["live.saved.glass.add"].firstMatch.exists)
+        XCTAssertFalse(app.sheets.firstMatch.exists)
+    }
+
+    @MainActor
+    func testSavedAddSwitchesSourcesInPlaceAndKeepsToolsSeparate() {
+        let app = launchGallery()
+        tap(app.buttons["live.saved.capture"], in: app)
+        let input = app.textViews["capture.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: stepTimeout))
+        assertSavedAddDock(app)
+        typeText("Taipei", into: input)
+        if app.buttons["capture.keyboardDone"].exists { tap(app.buttons["capture.keyboardDone"], in: app) }
+        XCTAssertTrue(app.buttons["capture.analyze"].isEnabled)
+        tap(app.buttons["capture.mode.photo"], in: app)
+        XCTAssertTrue(app.buttons["capture.fromPhoto"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(input.exists)
+        attach(app, name: "saved-photo")
+        tap(app.buttons["capture.mode.list"], in: app)
+        XCTAssertTrue(app.buttons["capture.importGoogleTakeout"].waitForExistence(timeout: stepTimeout))
+        XCTAssertNotEqual(input.value as? String, "Taipei")
+        assertSavedAddDock(app)
+        attach(app, name: "saved-list")
+        tap(app.buttons["capture.mode.link"], in: app)
+        XCTAssertEqual(input.value as? String, "Taipei")
+        tap(app.buttons["live.saved.dock.add.expanded"], in: app)
+        XCTAssertTrue(input.waitForNonExistence(timeout: stepTimeout))
+        tap(app.buttons["live.saved.capture"], in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(input.value as? String, "Taipei")
+        tap(app.buttons["capture.close"], in: app)
+        XCTAssertTrue(input.waitForNonExistence(timeout: stepTimeout))
+        tap(app.buttons["live.library.add"], in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["live.saved.glass.tools"].firstMatch.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["live.saved.glass.capture.manual"].exists)
+        XCTAssertFalse(app.buttons["capture.mode.photo"].exists)
+        attach(app, name: "saved-tools")
     }
 
     @MainActor

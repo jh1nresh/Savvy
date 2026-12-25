@@ -75,16 +75,25 @@ nonisolated enum SavvyAIModeWheelPhysics {
     ) -> CGFloat {
         guard count > 0, wheelOffset.isFinite else { return 0 }
         let n = CGFloat(count)
-        let raw = CGFloat(itemIndex) - wheelOffset
-        let shifted = (raw + n * 0.5).truncatingRemainder(dividingBy: n)
+        guard n.isFinite, n > 0 else { return 0 }
+        let itemMod = CGFloat(itemIndex % count)
+        let offsetMod = wheelOffset.truncatingRemainder(dividingBy: n)
+        let rawMod = (itemMod - offsetMod).truncatingRemainder(dividingBy: n)
+        let shifted = (rawMod + n * 0.5).truncatingRemainder(dividingBy: n)
         let positive = shifted < 0 ? shifted + n : shifted
         return positive - n * 0.5
     }
 
     static func nearestIndex(for wheelOffset: CGFloat, count: Int = SavvyAIMode.allCases.count) -> Int {
         guard count > 0, wheelOffset.isFinite else { return 0 }
-        let rounded = Int(wheelOffset.rounded())
-        return ((rounded % count) + count) % count
+        let n = CGFloat(count)
+        guard n.isFinite, n > 0 else { return 0 }
+        let wrapped = wheelOffset.rounded().truncatingRemainder(dividingBy: n)
+        guard wrapped.isFinite,
+              wrapped >= CGFloat(Int.min),
+              wrapped < CGFloat(Int.max) else { return 0 }
+        let rem = Int(wrapped) % count
+        return rem < 0 ? rem + count : rem
     }
 
     static func nearestMode(for wheelOffset: CGFloat) -> SavvyAIMode {
@@ -114,14 +123,17 @@ nonisolated enum SavvyAIModeWheelPhysics {
         guard dragStartOffset.isFinite,
               translationHeight.isFinite,
               predictedEndTranslationHeight.isFinite,
+              itemSpacing.isFinite,
               itemSpacing > 0 else {
             return dragStartOffset.isFinite ? dragStartOffset.rounded() : 0
         }
+        let safeMaxMomentum = maxMomentumSteps.isFinite ? max(0, maxMomentumSteps) : Self.maxMomentumSteps
         let current = dragStartOffset - translationHeight / itemSpacing
         let predicted = dragStartOffset - predictedEndTranslationHeight / itemSpacing
         let rawMomentum = (predicted - current) * momentumProjectionFactor
-        let clampedMomentum = max(-maxMomentumSteps, min(maxMomentumSteps, rawMomentum))
-        return (current + clampedMomentum).rounded()
+        let clampedMomentum = max(-safeMaxMomentum, min(safeMaxMomentum, rawMomentum))
+        let result = (current + clampedMomentum).rounded()
+        return result.isFinite ? result : dragStartOffset.rounded()
     }
 
     /// Smooth opacity curve: `1.0` at center, `0.72` at `±1`, softly tapering to `0` by `±1.72`
@@ -219,13 +231,20 @@ nonisolated struct RightEdgeMorphingEarShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        guard rect.width > 1, rect.height > 1, progress.isFinite else { return Path() }
+        guard rect.size.width > 1, rect.size.height > 1,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.maxX.isFinite, rect.maxY.isFinite,
+              progress.isFinite else { return Path() }
 
-        let tfY = min(topFillet, rect.height * 0.24)
-        let bfY = min(bottomFillet, rect.height * 0.24)
-        let r = min(cornerRadius, rect.width * 0.50, rect.height * 0.45)
-        let tfX = min(topFillet, max(0, rect.width - r))
-        let bfX = min(bottomFillet, max(0, rect.width - r))
+        let safeTopFillet = topFillet.isFinite ? max(0, topFillet) : 0
+        let safeBottomFillet = bottomFillet.isFinite ? max(0, bottomFillet) : 0
+        let safeCornerRadius = cornerRadius.isFinite ? max(0, cornerRadius) : 0
+        let tfY = min(safeTopFillet, rect.height * 0.24)
+        let bfY = min(safeBottomFillet, rect.height * 0.24)
+        let r = min(safeCornerRadius, rect.width * 0.50, rect.height * 0.45)
+        let tfX = min(safeTopFillet, max(0, rect.width - r))
+        let bfX = min(safeBottomFillet, max(0, rect.width - r))
         let k: CGFloat = 0.58
 
         // Collapsed state (`progress == 0`): flush hairline on `rect.maxX` with monotonic y.
@@ -404,6 +423,8 @@ struct SavvyAISky: View {
         }
         .onDisappear {
             crossfadeTask?.cancel()
+            crossfadeTask = nil
+            crossfadeOverlay = nil
         }
     }
 }
@@ -691,8 +712,15 @@ struct SavvyAIWelcome: View {
         }
         .onDisappear {
             appearTask?.cancel()
+            appearTask = nil
             mascotSwapTask?.cancel()
+            mascotSwapTask = nil
             joyfulTask?.cancel()
+            joyfulTask = nil
+            leavingSnapshot = nil
+            isJoyful = false
+            isDraggingWheel = false
+            hasAppeared = false
         }
         .onChange(of: mode) { oldMode, newMode in
             guard lastAnimatedMode != newMode else { return }

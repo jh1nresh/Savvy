@@ -4830,7 +4830,6 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
     let secondaryID: String
     let secondaryExpandedID: String
     var dockID: String = "live.dock.expandable"
-    var showsPrimaryButton: Bool = true
     var hidesSecondaryWhenPrimaryExpanded: Bool = false
     var usesLightPrimaryExpandedSurface: Bool = false
     var onPrimaryTap: (() -> Void)? = nil
@@ -4863,7 +4862,6 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         secondaryID: String,
         secondaryExpandedID: String,
         dockID: String = "live.dock.expandable",
-        showsPrimaryButton: Bool = true,
         hidesSecondaryWhenPrimaryExpanded: Bool = false,
         usesLightPrimaryExpandedSurface: Bool = false,
         onPrimaryTap: (() -> Void)? = nil,
@@ -4890,7 +4888,6 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         self.secondaryID = secondaryID
         self.secondaryExpandedID = secondaryExpandedID
         self.dockID = dockID
-        self.showsPrimaryButton = showsPrimaryButton
         self.hidesSecondaryWhenPrimaryExpanded = hidesSecondaryWhenPrimaryExpanded
         self.usesLightPrimaryExpandedSurface = usesLightPrimaryExpandedSurface
         self.onPrimaryTap = onPrimaryTap
@@ -4919,7 +4916,6 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         secondaryID: String,
         secondaryExpandedID: String,
         dockID: String = "live.dock.expandable",
-        showsPrimaryButton: Bool = true,
         onPrimaryTap: (() -> Void)? = nil,
         onBeforeToggle: @escaping () -> Void = {},
         @ViewBuilder collapsedTabs: @escaping () -> CollapsedTabs
@@ -4942,7 +4938,6 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         self.secondaryID = secondaryID
         self.secondaryExpandedID = secondaryExpandedID
         self.dockID = dockID
-        self.showsPrimaryButton = showsPrimaryButton
         self.hidesSecondaryWhenPrimaryExpanded = false
         self.usesLightPrimaryExpandedSurface = false
         self.onPrimaryTap = onPrimaryTap
@@ -4999,21 +4994,18 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
             let isExpanded = mode != .collapsed
             let isPrimary = mode == .primary
             let isSecondary = mode == .secondary
-            let rendersPrimarySegment = showsPrimaryButton || isPrimary
-            let hasPairedAccessory = (primaryAvatarMood != nil) && rendersPrimarySegment
+            let hasPairedAccessory = (primaryAvatarMood != nil)
 
+            let expandedToolsWidth = LiveExpandableDockMetrics.expandedToolsWidth(rowWidth: totalWidth)
             let collapsedTabsWidth = hasPairedAccessory
                 ? LiveExpandableDockMetrics.collapsedTabsWidth(rowWidth: totalWidth)
-                : (rendersPrimarySegment
-                    ? max(120, totalWidth - barHeight * 2 - gap * 2)
-                    : max(160, totalWidth - barHeight - gap))
-            let expandedToolsWidth = LiveExpandableDockMetrics.expandedToolsWidth(rowWidth: totalWidth)
+                : expandedToolsWidth
             let fullWideWidth = max(160, totalWidth - barHeight - gap)
-            let hideSecondaryNow = isPrimary && (hidesSecondaryWhenPrimaryExpanded || !showsPrimaryButton)
+            let hideSecondaryNow = isPrimary && hidesSecondaryWhenPrimaryExpanded
 
             let leftWidth = isExpanded ? barHeight : collapsedTabsWidth
-            let primaryWidth = isPrimary ? (hideSecondaryNow ? fullWideWidth : expandedToolsWidth) : (rendersPrimarySegment ? barHeight : 0)
-            let secondaryWidth = hideSecondaryNow ? 0 : (isSecondary ? (showsPrimaryButton ? expandedToolsWidth : fullWideWidth) : barHeight)
+            let primaryWidth = isPrimary ? (hideSecondaryNow ? fullWideWidth : expandedToolsWidth) : barHeight
+            let secondaryWidth = hideSecondaryNow ? 0 : (isSecondary ? expandedToolsWidth : barHeight)
 
             let tabsSegment = ZStack(alignment: .leading) {
                 collapsedTabs()
@@ -5082,17 +5074,6 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                         } else {
                             pairedAccessoryCapsule(mood: mood, barHeight: barHeight)
                         }
-                    }
-                } else if !rendersPrimarySegment {
-                    HStack(spacing: gap) {
-                        tabsSegment
-                        dockSecondarySegment(
-                            barHeight: barHeight,
-                            standardWideWidth: fullWideWidth,
-                            secondaryWidth: secondaryWidth,
-                            isSecondary: isSecondary,
-                            hideSecondaryNow: hideSecondaryNow
-                        )
                     }
                 } else {
                     HStack(spacing: 0) {

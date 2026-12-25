@@ -764,8 +764,15 @@ enum LiveFriendsTabLogic {
     }
 
     /// Clears a previously selected friend filter if that author is no longer present (e.g. after unfollowing).
-    static func reconcileSelectedAuthor(_ selectedAuthorID: String?, availableIDs: [String]) -> String? {
+    /// When `isLoading == true`, preserves the current selection until loading settles so transient
+    /// empty-feed snapshots never drop a valid selection; callers MUST re-run reconciliation when `isLoading` finishes.
+    static func reconcileSelectedAuthor(
+        _ selectedAuthorID: String?,
+        availableIDs: [String],
+        isLoading: Bool = false
+    ) -> String? {
         guard let selectedAuthorID else { return nil }
+        if isLoading { return selectedAuthorID }
         return availableIDs.contains(selectedAuthorID) ? selectedAuthorID : nil
     }
 
@@ -863,13 +870,11 @@ struct LiveFriendsTabView: View {
             .padding(.bottom, Self.bottomScrollPadding)
         }
         .onChange(of: avatarTiles.map(\.id)) { _, availableIDs in
-            guard !feed.isLoading else { return }
-            let reconciled = LiveFriendsTabLogic.reconcileSelectedAuthor(selectedAuthorID, availableIDs: availableIDs)
-            if reconciled != selectedAuthorID {
-                withAnimation(springAnimation) {
-                    selectedAuthorID = reconciled
-                }
-            }
+            reconcileSelectedAuthorFilter(availableIDs: availableIDs)
+        }
+        .onChange(of: feed.isLoading) { _, isLoading in
+            guard !isLoading else { return }
+            reconcileSelectedAuthorFilter(availableIDs: avatarTiles.map(\.id))
         }
         .refreshable {
             await onRefresh()
@@ -877,6 +882,19 @@ struct LiveFriendsTabView: View {
         .background(EditsPalette.canvas.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("friends.tab.root")
+    }
+
+    private func reconcileSelectedAuthorFilter(availableIDs: [String]) {
+        let reconciled = LiveFriendsTabLogic.reconcileSelectedAuthor(
+            selectedAuthorID,
+            availableIDs: availableIDs,
+            isLoading: feed.isLoading
+        )
+        if reconciled != selectedAuthorID {
+            withAnimation(springAnimation) {
+                selectedAuthorID = reconciled
+            }
+        }
     }
 
     private var headerRow: some View {

@@ -20,6 +20,11 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].isHittable)
         XCTAssertFalse(app.buttons["live.saved.viewMode.bytes"].exists)
         XCTAssertFalse(app.buttons["live.saved.viewMode.rolodex"].exists)
+        let filtersToggle = app.buttons["live.saved.glass.tools.filtersToggle"]
+        XCTAssertTrue(filtersToggle.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(filtersToggle.isHittable)
+        tap(filtersToggle, in: app)
+        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
         let review = app.buttons["live.saved.glass.tools.review"]
         XCTAssertTrue(review.isHittable)
@@ -32,6 +37,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "saved-review")
         tap(done, in: app)
         tap(tools, in: app)
+        XCTAssertTrue(filtersToggle.waitForExistence(timeout: stepTimeout))
+        tap(filtersToggle, in: app)
         XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
         attach(app, name: "saved-filters")
         tap(app.buttons["live.saved.glass.city.taipei"], in: app)
@@ -74,8 +81,13 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
         tap(tools, in: app)
         XCTAssertFalse(addMode.exists, "The previous Add page leaked into Organize")
-        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isHittable)
+        XCTAssertTrue(app.buttons["live.saved.viewMode.gallery"].waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(app.buttons["live.saved.viewMode.gallery"].isHittable)
+        let filtersToggle = app.buttons["live.saved.glass.tools.filtersToggle"]
+        XCTAssertTrue(filtersToggle.isHittable)
+        tap(filtersToggle, in: app)
+        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isHittable)
 
         tap(close, in: app)
         tap(app.buttons["demo.tab.trips"], in: app)
@@ -100,7 +112,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "map-home")
         tap(tools, in: app)
         XCTAssertTrue(savedOnly.waitForExistence(timeout: stepTimeout))
-        for button in [savedOnly, open, walk, visited] {
+        let expandFilters = app.buttons["live.map.glass.filter.expand"]
+        for button in [savedOnly, open, walk, expandFilters] {
             XCTAssertTrue(button.isHittable)
             XCTAssertGreaterThanOrEqual(button.frame.height, 44)
         }
@@ -109,6 +122,10 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "after-map")
         tap(open, in: app)
         tap(walk, in: app)
+        tap(expandFilters, in: app)
+        XCTAssertTrue(visited.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(visited.isHittable)
+        XCTAssertGreaterThanOrEqual(visited.frame.height, 44)
         tap(multi, in: app)
         XCTAssertTrue(open.isSelected && walk.isSelected && multi.isSelected)
         tap(visited, in: app)
@@ -595,8 +612,10 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let assistant = app.buttons["live.ai.open"]
         XCTAssertTrue(assistant.waitForExistence(timeout: launchTimeout))
         let anchor = assistant.frame
-        XCTAssertEqual(anchor.width, 52, accuracy: 1)
-        XCTAssertEqual(anchor.height, 52, accuracy: 1)
+        // rit3zh 2-pill dock: collapsed Savvy AI sits at 46×46 inside the trailing 112pt paired accessory capsule.
+        XCTAssertEqual(anchor.width, 46, accuracy: 1)
+        XCTAssertEqual(anchor.height, 46, accuracy: 1)
+        XCTAssertGreaterThan(anchor.maxX, app.frame.width * 0.75)
         for (tab, tools, expanded) in [
             ("saved", "live.library.add", "live.saved.dock.tools.expanded"),
             ("map", "live.map.dock.filter", "live.map.dock.filter.expanded"),
@@ -606,11 +625,19 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             tap(app.buttons[tools], in: app)
             XCTAssertTrue(waitUntilHittable(app.buttons[expanded]))
             XCTAssertTrue(assistant.isHittable)
-            XCTAssertEqual(assistant.frame.midX, anchor.midX, accuracy: 1)
-            XCTAssertEqual(assistant.frame.midY, anchor.midY, accuracy: 1)
+            // Expanded (.secondary): Savvy AI morphs into the trailing 62×62 glass circle on the same horizontal axis.
+            let expandedFrame = assistant.frame
+            XCTAssertGreaterThanOrEqual(expandedFrame.width, 45)
+            XCTAssertLessThanOrEqual(expandedFrame.width, 63)
+            XCTAssertGreaterThanOrEqual(expandedFrame.height, 45)
+            XCTAssertLessThanOrEqual(expandedFrame.height, 63)
+            XCTAssertGreaterThan(expandedFrame.maxX, app.frame.width * 0.75)
+            XCTAssertEqual(expandedFrame.midY, anchor.midY, accuracy: 2)
             attach(app, name: "assistant-\(tab)-tools-expanded")
             tap(app.buttons[expanded], in: app)
             XCTAssertTrue(waitUntilHittable(app.buttons[tools]))
+            XCTAssertEqual(assistant.frame.midX, anchor.midX, accuracy: 2)
+            XCTAssertEqual(assistant.frame.midY, anchor.midY, accuracy: 2)
         }
         tap(assistant, in: app)
         XCTAssertTrue(app.textFields["live.searchAI.field"].waitForExistence(timeout: stepTimeout))
@@ -768,6 +795,9 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             XCTAssertTrue(galleryMode.waitForExistence(timeout: stepTimeout))
             XCTAssertTrue(galleryMode.isHittable)
             attach(app, name: "large-saved")
+            let filtersToggle = app.buttons["live.saved.glass.tools.filtersToggle"]
+            XCTAssertTrue(filtersToggle.waitForExistence(timeout: stepTimeout))
+            tap(filtersToggle, in: app)
             XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
             attach(app, name: "large-saved-filters")
             tap(app.buttons["live.saved.dock.tools.expanded"], in: app)

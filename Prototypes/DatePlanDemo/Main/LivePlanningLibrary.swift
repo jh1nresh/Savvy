@@ -377,8 +377,6 @@ nonisolated enum LiveSavedCardLayoutMath {
     static let listSpacing: CGFloat = 14
     static let topPadding: CGFloat = 12
     static let bottomPadding: CGFloat = 128
-    static let focusedScale: CGFloat = 1.0
-    static let neighborScale: CGFloat = 1.0
     static let topPocketZone: CGFloat = 60
     static let topPocketMinScale: CGFloat = 0.97
     static let cardShadowRadius: CGFloat = 5
@@ -447,7 +445,27 @@ nonisolated enum LiveSavedCardLayoutMath {
     }
 
     static func cascadeRevealShift(cardHeight: CGFloat, lip: CGFloat) -> CGFloat {
-        Swift.max(0, finite(cardHeight, fallback: 220) - Swift.max(44, finite(lip, fallback: defaultCascadeLip)) + listSpacing)
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        let safeLip = Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
+        return Swift.max(0, safeCardH - safeLip + listSpacing)
+    }
+
+    /// Visible, unoccluded slot height for a card in the Wallet Cascade `LazyVStack`:
+    /// collapsed non-trailing cards expose only their `lip` (`78pt`) as their hit-test / accessibility
+    /// frame (while rendering the full `cardHeight` visual postcard tucked behind the next card),
+    /// preventing the next card's higher `zIndex` from intercepting center taps on collapsed cards.
+    static func visibleSlotHeight(
+        index: Int,
+        focusedIndex: Int,
+        count: Int,
+        cardHeight: CGFloat,
+        lip: CGFloat
+    ) -> CGFloat {
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        guard count > 1, index >= 0, index < count - 1, index != focusedIndex else {
+            return safeCardH
+        }
+        return Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
     }
 
     /// Bottom padding per card in `LazyVStack(spacing: 0)`:
@@ -471,10 +489,11 @@ nonisolated enum LiveSavedCardLayoutMath {
 
     static func cascadeCardY(index: Int, focusedIndex: Int, count: Int, cardHeight: CGFloat, lip: CGFloat) -> CGFloat {
         let safeIndex = Swift.max(0, index)
-        let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
+        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
+        let safeLip = Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
         let base = topPadding + CGFloat(safeIndex) * safeLip
         if count > 1 && focusedIndex >= 0 && focusedIndex < count - 1 && safeIndex > focusedIndex {
-            return base + cascadeRevealShift(cardHeight: cardHeight, lip: safeLip)
+            return base + cascadeRevealShift(cardHeight: safeCardH, lip: safeLip)
         }
         return base
     }
@@ -488,32 +507,10 @@ nonisolated enum LiveSavedCardLayoutMath {
     ) -> CGFloat {
         let safeViewport = Swift.max(240, finite(viewportHeight, fallback: 600))
         let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
-        let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
+        let safeLip = Swift.min(safeCardH - 16, Swift.max(44, finite(lip, fallback: defaultCascadeLip)))
         guard count > 1 else { return safeViewport }
         let lastY = cascadeCardY(index: count - 1, focusedIndex: focusedIndex, count: count, cardHeight: safeCardH, lip: safeLip)
         return Swift.max(safeViewport, lastY + safeCardH + bottomPadding)
-    }
-
-    static func anchorIndex(
-        scrollOffsetY: CGFloat,
-        viewportHeight: CGFloat,
-        cardHeight: CGFloat,
-        lip: CGFloat,
-        focusedIndex: Int,
-        count: Int
-    ) -> CGFloat {
-        guard count > 1 else { return 0 }
-        let safeScroll = Swift.max(0, finite(scrollOffsetY, fallback: 0))
-        let safeViewport = Swift.max(240, finite(viewportHeight, fallback: 600))
-        let probeY = safeScroll + safeViewport * 0.36
-        let safeCardH = Swift.max(196, finite(cardHeight, fallback: 220))
-        let safeLip = Swift.max(44, finite(lip, fallback: defaultCascadeLip))
-        let focusY = cascadeCardY(index: Swift.min(Swift.max(0, focusedIndex), count - 1),
-                                  focusedIndex: focusedIndex, count: count, cardHeight: safeCardH, lip: safeLip)
-        let reveal = (focusedIndex >= 0 && focusedIndex < count - 1) ? cascadeRevealShift(cardHeight: safeCardH, lip: safeLip) : 0
-        let adjusted = probeY > focusY + safeLip ? Swift.max(focusY, probeY - reveal) : probeY
-        let raw = (adjusted - topPadding) / safeLip
-        return clamp(raw, min: 0, max: CGFloat(count - 1))
     }
 
     static func targetScrollOffset(
@@ -584,7 +581,7 @@ private struct EloCardPressStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.985 : 1.0)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.985 : 1.0, anchor: .top)
             .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.92), value: configuration.isPressed)
     }
 }
@@ -689,6 +686,7 @@ private struct LiveSavedPlaceCards: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, 120)
+                    .background { SavedLegacyOverscrollContentAnchor() }
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
@@ -711,17 +709,21 @@ private struct LiveSavedPlaceCards: View {
                             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                                 let isOpen = deck.focused == entry.id
                                 let isRemoving = removal.removingID == entry.id
-                                let bottomPad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+                                let slotHeight = LiveSavedCardLayoutMath.visibleSlotHeight(
                                     index: index,
                                     focusedIndex: safeFocus,
                                     count: count,
                                     cardHeight: cardSize.height,
                                     lip: lip
                                 )
+                                let bottomGap: CGFloat = (isOpen && index < count - 1)
+                                    ? LiveSavedCardLayoutMath.listSpacing
+                                    : 0
 
                                 eloCardUnit(
                                     entry: entry,
                                     cardSize: cardSize,
+                                    slotHeight: slotHeight,
                                     isOpen: isOpen,
                                     dimOpacity: (isOpen || index == count - 1) ? 0 : 0.04,
                                     onCardTap: {
@@ -735,7 +737,7 @@ private struct LiveSavedPlaceCards: View {
                                 }
                                 .scaleEffect(isRemoving ? 0.88 : 1.0, anchor: .top)
                                 .opacity(isRemoving ? 0 : 1)
-                                .padding(.bottom, bottomPad)
+                                .padding(.bottom, bottomGap)
                                 .zIndex(Double(index + 1))
                                 .allowsHitTesting(!isRemoving)
                                 .id(entry.id)
@@ -745,6 +747,7 @@ private struct LiveSavedPlaceCards: View {
                         .padding(.top, LiveSavedCardLayoutMath.topPadding)
                         .padding(.bottom, LiveSavedCardLayoutMath.bottomPadding)
                         .frame(maxWidth: .infinity, alignment: .top)
+                        .background { SavedLegacyOverscrollContentAnchor() }
                     }
                     .scrollDismissesKeyboard(.interactively)
                 }
@@ -757,10 +760,12 @@ private struct LiveSavedPlaceCards: View {
     private func eloCardUnit(
         entry: LiveLibraryCollection.Entry,
         cardSize: CGSize,
+        slotHeight: CGFloat? = nil,
         isOpen: Bool,
         dimOpacity: Double,
         onCardTap: @escaping () -> Void
     ) -> some View {
+        let resolvedSlotHeight = slotHeight ?? cardSize.height
         let place = entry.place
         let isVisited = place.status == .visited
         let showTrash = removal.showsTrash(for: entry.id, isVisited: isVisited)
@@ -857,7 +862,8 @@ private struct LiveSavedPlaceCards: View {
                 x: 0,
                 y: LiveSavedCardLayoutMath.cardShadowY
             )
-            .contentShape(shape)
+            .frame(width: cardSize.width, height: resolvedSlotHeight, alignment: .top)
+            .contentShape(Rectangle())
         }
         .buttonStyle(EloCardPressStyle(reduceMotion: reduceMotion))
         .accessibilityLabel(accessibleName(entry))
@@ -1233,7 +1239,7 @@ nonisolated struct SavedSignatureMaskShape: Shape {
 /// keeping `SavedPullToRefreshHost` and the wrapped `ScrollView` / `LazyVGrid` completely free of
 /// per-frame SwiftUI body re-evaluations.
 @MainActor
-private final class SavedPullToRefreshModel: ObservableObject {
+final class SavedPullToRefreshModel: ObservableObject {
     @Published private(set) var state = SavedPullToRefreshState()
     @Published private(set) var isFadingOut = false
 
@@ -1251,8 +1257,8 @@ private final class SavedPullToRefreshModel: ObservableObject {
         onRefresh: (@MainActor () async -> Void)?
     ) {
         guard !isFadingOut else { return }
-        // Fast path: ignore zero overscroll when already completely idle so zero objectWillChange fires.
-        if distance <= 0 && state.phase == .idle && state.pullDistance == 0 && state.progress == 0 {
+        // Fast path: ignore non-finite or zero overscroll when already completely idle so zero objectWillChange fires.
+        if (!distance.isFinite || distance <= 0) && state.phase == .idle && state.pullDistance == 0 && state.progress == 0 {
             return
         }
         var next = state
@@ -1418,10 +1424,21 @@ private struct SavedPullToRefreshStageOverlay: View {
     }
 }
 
+private struct SavedLegacyOverscrollCallbacks {
+    let onOverscroll: @MainActor (CGFloat, Bool) -> Void
+    let onDragEnded: @MainActor () -> Void
+}
+
+private extension EnvironmentValues {
+    @Entry var savedLegacyOverscrollCallbacks: SavedLegacyOverscrollCallbacks? = nil
+}
+
 /// Native SwiftUI Savvy wordmark signature pull-to-refresh stage driven by real scroll overscroll.
 /// Works identically across `.gallery`, `.cards`, and empty state.
 /// Holds `SavedPullToRefreshModel` via `@State` (not `@StateObject`) so per-frame overscroll updates
 /// only invalidate `SavedPullToRefreshStageOverlay`, never the wrapped `ScrollView` / `LazyVGrid`.
+/// Keeps `content()` mounted in ONE structural SwiftUI branch even when `onRefresh` flips to `nil`
+/// (tab switch, detail open, scene inactive) so the `ScrollView` never loses its scroll position.
 @MainActor
 private struct SavedPullToRefreshHost<Content: View>: View {
     let onRefresh: (@MainActor () async -> Void)?
@@ -1431,33 +1448,50 @@ private struct SavedPullToRefreshHost<Content: View>: View {
     @State private var model = SavedPullToRefreshModel()
     @State private var isRefreshingPinned = false
 
+    private var isEnabled: Bool { onRefresh != nil }
+
+    private var legacyCallbacks: SavedLegacyOverscrollCallbacks? {
+        guard isEnabled else { return nil }
+        return SavedLegacyOverscrollCallbacks(
+            onOverscroll: { distance, dragging in
+                model.setDragging(dragging)
+                model.handleOverscroll(distance, reduceMotion: reduceMotion, onRefresh: onRefresh)
+            },
+            onDragEnded: {
+                model.handleDragEnded(reduceMotion: reduceMotion, onRefresh: onRefresh)
+            }
+        )
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
-            if onRefresh != nil {
-                content()
-                    .scrollBounceBehavior(.always)
-                    .modifier(SavedScrollOverscrollObserver(
-                        onDraggingChanged: { dragging in
-                            model.setDragging(dragging)
-                        },
-                        onOverscroll: { distance in
-                            model.handleOverscroll(distance, reduceMotion: reduceMotion, onRefresh: onRefresh)
-                        },
-                        onDragEnded: {
-                            model.handleDragEnded(reduceMotion: reduceMotion, onRefresh: onRefresh)
-                        }
-                    ))
-                    .offset(y: isRefreshingPinned ? 56 : 0)
-                    .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.92), value: isRefreshingPinned)
+            content()
+                .environment(\.savedLegacyOverscrollCallbacks, legacyCallbacks)
+                .scrollBounceBehavior(isEnabled ? .always : .basedOnSize)
+                .modifier(SavedScrollOverscrollObserver(
+                    isEnabled: isEnabled,
+                    onDraggingChanged: { dragging in
+                        guard isEnabled else { return }
+                        model.setDragging(dragging)
+                    },
+                    onOverscroll: { distance in
+                        guard isEnabled else { return }
+                        model.handleOverscroll(distance, reduceMotion: reduceMotion, onRefresh: onRefresh)
+                    },
+                    onDragEnded: {
+                        guard isEnabled else { return }
+                        model.handleDragEnded(reduceMotion: reduceMotion, onRefresh: onRefresh)
+                    }
+                ))
+                .offset(y: isRefreshingPinned ? 56 : 0)
+                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.92), value: isRefreshingPinned)
 
-                SavedPullToRefreshStageOverlay(model: model)
-                    .padding(.top, 4)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .zIndex(5)
-            } else {
-                content()
-            }
+            SavedPullToRefreshStageOverlay(model: model)
+                .padding(.top, 4)
+                .opacity(isEnabled ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .zIndex(5)
         }
         .onAppear {
             model.onRefreshingPinnedChanged = { pinned in
@@ -1466,15 +1500,22 @@ private struct SavedPullToRefreshHost<Content: View>: View {
                 }
             }
         }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled {
+                model.cancel()
+            }
+        }
         .onDisappear {
             model.cancel()
         }
     }
 }
 
-/// Drives real scroll overscroll on iOS 18+ via native `onScrollGeometryChange` + `onScrollPhaseChange`,
-/// with a lightweight KVO `contentOffset` fallback on iOS 17. Performs zero work when scrolling down.
+/// Drives real scroll overscroll on iOS 18+ via native `onScrollGeometryChange` + `onScrollPhaseChange`.
+/// On iOS 17, `SavedLegacyOverscrollContentAnchor` mounted inside each `ScrollView`'s scrolling content
+/// reads `\.savedLegacyOverscrollCallbacks` so its superview walk always resolves the exact `UIScrollView`.
 private struct SavedScrollOverscrollObserver: ViewModifier {
+    let isEnabled: Bool
     let onDraggingChanged: (Bool) -> Void
     let onOverscroll: (CGFloat) -> Void
     let onDragEnded: () -> Void
@@ -1483,6 +1524,7 @@ private struct SavedScrollOverscrollObserver: ViewModifier {
         if #available(iOS 18.0, *) {
             content
                 .onScrollPhaseChange { oldPhase, newPhase in
+                    guard isEnabled else { return }
                     let dragging = newPhase == .interacting
                     onDraggingChanged(dragging)
                     if oldPhase == .interacting && !dragging {
@@ -1492,23 +1534,36 @@ private struct SavedScrollOverscrollObserver: ViewModifier {
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     max(0, -(geometry.contentOffset.y + geometry.contentInsets.top))
                 } action: { _, overscroll in
+                    guard isEnabled else { return }
                     onOverscroll(overscroll)
                 }
         } else {
-            content.background {
-                SavedLegacyOverscrollAnchor(
-                    onOverscroll: { distance, dragging in
-                        onDraggingChanged(dragging)
-                        onOverscroll(distance)
-                    },
-                    onDragEnded: onDragEnded
-                )
-            }
+            content
         }
     }
 }
 
-private struct SavedLegacyOverscrollAnchor: UIViewRepresentable {
+/// Mounts `SavedLegacyOverscrollAnchor` inside a `ScrollView`'s scrolling content on iOS 17 so
+/// walking `superview` deterministically finds that exact `UIScrollView`. No-op on iOS 18+.
+private struct SavedLegacyOverscrollContentAnchor: View {
+    @Environment(\.savedLegacyOverscrollCallbacks) private var callbacks
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            EmptyView()
+        } else if let callbacks {
+            SavedLegacyOverscrollAnchor(
+                onOverscroll: callbacks.onOverscroll,
+                onDragEnded: callbacks.onDragEnded
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+struct SavedLegacyOverscrollAnchor: UIViewRepresentable {
     let onOverscroll: (CGFloat, Bool) -> Void
     let onDragEnded: () -> Void
 
@@ -1527,7 +1582,7 @@ private struct SavedLegacyOverscrollAnchor: UIViewRepresentable {
     final class Anchor: UIView {
         var onOverscroll: ((CGFloat, Bool) -> Void)?
         var onDragEnded: (() -> Void)?
-        private weak var scroll: UIScrollView?
+        private(set) weak var scroll: UIScrollView?
         private var offsetObservation: NSKeyValueObservation?
         private var lastOverscroll: CGFloat = 0
         private var wasDragging = false
@@ -1761,7 +1816,9 @@ struct LivePlanningLibraryView: View {
                 } else if collection.matches.isEmpty {
                     SavedPullToRefreshHost(onRefresh: activeRefresh) {
                         ScrollView {
-                            emptyState.padding(.horizontal, 16)
+                            emptyState
+                                .padding(.horizontal, 16)
+                                .background { SavedLegacyOverscrollContentAnchor() }
                         }
                         .scrollIndicators(.hidden)
                     }
@@ -1876,6 +1933,7 @@ struct LivePlanningLibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 2)
                 .padding(.bottom, 120)
+                .background { SavedLegacyOverscrollContentAnchor() }
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)

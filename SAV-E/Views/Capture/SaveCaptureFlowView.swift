@@ -1929,7 +1929,7 @@ enum SaveCaptureClipboardAction {
     /// Non-prompting clipboard URL check via `UIPasteboard.general.detectPatterns(for: [.probableWebURL])`.
     /// Never reads `.string` on foreground or appear, so iOS 16+ never shows an unsolicited "Allow Paste" alert.
     static func detectProbableWebURL(
-        detect: (@escaping (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
+        detect: (@escaping @Sendable (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
             UIPasteboard.general.detectPatterns(for: [.probableWebURL], completionHandler: completion)
         }
     ) async -> Bool {

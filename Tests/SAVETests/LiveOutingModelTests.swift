@@ -273,16 +273,41 @@ final class LiveOutingModelTests: XCTestCase {
         XCTAssertEqual(model.selectedListID, OutingFixtures.a)
     }
 
+    func testOfflineReadClearsSharedDataAndRetryOnlyRevalidatesTheList() async throws {
+        let backend = try OutingFakeBackend(rows: [OutingFixtures.row()])
+        let model = makeModel(backend)
+        await model.selectList(OutingFixtures.a)
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        backend.listFailure = SupabaseError.networkError(URLError(.notConnectedToInternet))
+        await model.refresh()
+        assertEmpty(model)
+        XCTAssertTrue(model.sharedReadNeedsConnection)
+        XCTAssertEqual(model.requestedListID, OutingFixtures.a)
+        backend.listFailure = nil
+        await model.refresh()
+        XCTAssertFalse(model.sharedReadNeedsConnection)
+        XCTAssertEqual(model.selectedListID, OutingFixtures.a)
+        XCTAssertEqual(backend.voteCalls, 0)
+        XCTAssertTrue(backend.createdIDs.isEmpty)
+        backend.memberFailure = SupabaseError.apiError(403, "Denied")
+        await model.refresh()
+        assertEmpty(model)
+        XCTAssertNil(model.requestedListID)
+        XCTAssertFalse(model.sharedReadNeedsConnection)
+    }
+
     func testUnconfiguredAndViewerCannotWrite() async throws {
         let backend = try OutingFakeBackend(rows: [OutingFixtures.row(role: "viewer")])
         backend.isConfigured = false
         let model = makeModel(backend)
+        XCTAssertFalse(model.isConfigured)
         await model.createList(title: "不應寫入")
         XCTAssertNotNil(model.error)
         XCTAssertTrue(backend.createdIDs.isEmpty)
         XCTAssertEqual(backend.listReads, 0)
 
         backend.isConfigured = true
+        XCTAssertTrue(model.isConfigured)
         await model.selectList(OutingFixtures.a)
         XCTAssertFalse(model.canEditSelected)
         await model.makeInvite()

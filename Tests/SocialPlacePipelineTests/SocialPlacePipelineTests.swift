@@ -5764,6 +5764,381 @@ final class SocialPlacePipelineTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private func makeThumbnailTestService(
+        reelURL: URL,
+        title: String,
+        ogImageURL: String,
+        payload: Data = SocialPlacePipelineTests.tinyValidPNGData(),
+        maxBytes: Int = 6_000_000
+    ) -> (SocialLinkReviewCandidateService, SemanticAnalyzerStub) {
+        let html = """
+        <html><head>
+        <meta property="og:title" content="\(title)" />
+        <meta property="og:image" content="\(ogImageURL)" />
+        </head><body></body></html>
+        """
+        let metadataConfig = URLSessionConfiguration.ephemeral
+        metadataConfig.protocolClasses = [StubThreadsMetadataURLProtocol.self]
+        StubThreadsMetadataURLProtocol.htmlBody = html
+        StubThreadsMetadataURLProtocol.finalURL = reelURL
+
+        let thumbConfig = URLSessionConfiguration.ephemeral
+        thumbConfig.protocolClasses = [StubInstagramThumbnailURLProtocol.self]
+        StubInstagramThumbnailURLProtocol.reset(payload: payload)
+
+        let analyzer = SemanticAnalyzerStub { _, _ in
+            SocialSemanticResult(status: "no_place_evidence", venues: [])
+        }
+        let service = SocialLinkReviewCandidateService(
+            googlePlacesService: EmptyGooglePlacesService(),
+            publicSourceSearchService: CountingAnalysisSearch(),
+            captionVenueExtractor: nil,
+            socialSemanticAnalyzer: analyzer,
+            metadataSession: URLSession(configuration: metadataConfig),
+            thumbnailSessionConfiguration: thumbConfig,
+            thumbnailImageByteLimit: maxBytes
+        )
+        return (service, analyzer)
+    }
+
+    private func resetThumbnailTestStubs() {
+        StubThreadsMetadataURLProtocol.htmlBody = ""
+        StubThreadsMetadataURLProtocol.finalURL = nil
+        StubInstagramThumbnailURLProtocol.reset(payload: Data())
+    }
+
+    @MainActor
+    func testInstagramReelThumbnailFetchRunsOffMainActorWithoutTrapping() async throws {
+        defer { resetThumbnailTestStubs() }
+        let reelURL = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/Db6JRB6JkOL/?hvrq=MWdtY204Z3F1bzlzaQ=="))
+        let (service, _) = makeThumbnailTestService(
+            reelURL: reelURL,
+            title: "Organikally on Instagram: NYC viral pasta spot",
+            ogImageURL: "https://cdn.example.com/reel-thumb-redirect.jpg"
+        )
+        let candidates = await service.reviewCandidates(fromSharedText: reelURL.absoluteString)
+        XCTAssertFalse(candidates.isEmpty)
+        XCTAssertTrue(
+            StubInstagramThumbnailURLProtocol.requestedURLs.contains("https://cdn.example.com/reel-thumb.png"),
+            "SafeThumbnailDataFetcher must follow public redirects and read bytes off MainActor"
+        )
+    }
+
+    @MainActor
+    func testInstagramReelThumbnailUnsafeRedirectRefusedWithoutTrapping() async throws {
+        defer { resetThumbnailTestStubs() }
+        let reelURL = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/UnsafeRedir1/"))
+        let (service, _) = makeThumbnailTestService(
+            reelURL: reelURL,
+            title: "Reel without address",
+            ogImageURL: "https://cdn.example.com/reel-unsafe.jpg"
+        )
+        let candidates = await service.reviewCandidates(fromSharedText: reelURL.absoluteString)
+        XCTAssertFalse(candidates.isEmpty)
+        XCTAssertFalse(
+            StubInstagramThumbnailURLProtocol.requestedURLs.contains { $0.contains("127.0.0.1") },
+            "Unsafe loopback redirect must be refused before fetching"
+        )
+    }
+
+    @MainActor
+    func testInstagramReelThumbnailRedirectLoopTerminatesAtMaxRedirects() async throws {
+        defer { resetThumbnailTestStubs() }
+        let reelURL = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/LoopRedir1/"))
+        let (service, _) = makeThumbnailTestService(
+            reelURL: reelURL,
+            title: "Looping CDN reel",
+            ogImageURL: "https://cdn.example.com/reel-loop-a.jpg"
+        )
+        let candidates = await service.reviewCandidates(fromSharedText: reelURL.absoluteString)
+        XCTAssertFalse(candidates.isEmpty)
+        XCTAssertLessThanOrEqual(
+            StubInstagramThumbnailURLProtocol.requestedURLs.count,
+            6,
+            "Circular redirect storm must stop at maxRedirects instead of looping"
+        )
+    }
+
+    @MainActor
+    func testInstagramReelThumbnailOversizedChunkedBodyAbortsCleanly() async throws {
+        defer { resetThumbnailTestStubs() }
+        let reelURL = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/ChunkedBig1/"))
+        let (service, analyzer) = makeThumbnailTestService(
+            reelURL: reelURL,
+            title: "Oversized chunked reel",
+            ogImageURL: "https://cdn.example.com/reel-chunked-big.jpg",
+            payload: Data(repeating: 0xAA, count: 512),
+            maxBytes: 128
+        )
+        let candidates = await service.reviewCandidates(fromSharedText: reelURL.absoluteString)
+        XCTAssertFalse(candidates.isEmpty, "Oversized chunked thumbnail must degrade cleanly to source-only")
+        XCTAssertEqual(analyzer.calls.count, 1, "Aborted oversized thumbnail must not trigger OCR second pass")
+    }
+
+    @MainActor
+    func testInstagramReelThumbnailNonImageHTMLResponseRejectedImmediately() async throws {
+        defer { resetThumbnailTestStubs() }
+        let reelURL = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/ExpiredCDN1/"))
+        let (service, analyzer) = makeThumbnailTestService(
+            reelURL: reelURL,
+            title: "Expired CDN reel",
+            ogImageURL: "https://cdn.example.com/reel-html-wall.jpg",
+            payload: Data("<html>Login required</html>".utf8)
+        )
+        let candidates = await service.reviewCandidates(fromSharedText: reelURL.absoluteString)
+        XCTAssertFalse(candidates.isEmpty)
+        XCTAssertEqual(analyzer.calls.count, 1, "Non-image HTML wall must be rejected in didReceive response")
+    }
+
+    @MainActor
+    func testInstagramReelThumbnailFetchCancellationUnblocksPromptly() async throws {
+        defer { resetThumbnailTestStubs() }
+        let reelURL = try XCTUnwrap(URL(string: "https://www.instagram.com/reel/CancelMe1/"))
+        let (service, _) = makeThumbnailTestService(
+            reelURL: reelURL,
+            title: "Slow thumbnail reel",
+            ogImageURL: "https://cdn.example.com/reel-hang.jpg"
+        )
+        let startedAt = Date()
+        let task = Task { @MainActor in
+            await service.reviewCandidates(fromSharedText: reelURL.absoluteString)
+        }
+        for _ in 0..<40 {
+            if StubInstagramThumbnailURLProtocol.requestedURLs.contains("https://cdn.example.com/reel-hang.jpg") {
+                break
+            }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        task.cancel()
+        let results = await task.value
+        let elapsed = Date().timeIntervalSince(startedAt)
+
+        XCTAssertTrue(results.isEmpty, "Cancelled analysis must not emit stale candidates")
+        XCTAssertLessThan(elapsed, 3.0, "Cancelling thumbnail fetch must unblock promptly rather than waiting for URLSession timeout")
+    }
+
+    @MainActor
+    func testClipboardProbableWebURLDetectionHandlesBackgroundCallbackWithoutTrapping() async {
+        let captureDetected = await SaveCaptureClipboardAction.detectProbableWebURL { completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                completion(.success([.probableWebURL]))
+            }
+        }
+        XCTAssertTrue(captureDetected)
+
+        let liveDetected = await LiveSavedCaptureClipboard.detectProbableWebURL { completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                completion(.success([.probableWebURL]))
+            }
+        }
+        XCTAssertTrue(liveDetected)
+    }
+
+    func testSafePublicHTTPURLRejectsHostileSSRFVectorsAndAllowsPublicCDNs() throws {
+        let forbidden = [
+            "file:///etc/passwd",
+            "ftp://cdn.example.com/img.jpg",
+            "http://localhost/img.jpg",
+            "http://localhost./img.jpg",
+            "https://foo.localhost./img.jpg",
+            "http://printer.local/img.jpg",
+            "http://metadata.google.internal/img.jpg",
+            "http://0.0.0.0/img.jpg",
+            "http://0.1.2.3/img.jpg",
+            "http://127.0.0.1/img.jpg",
+            "http://127.99.0.1/img.jpg",
+            "http://10.0.0.1/img.jpg",
+            "http://100.64.0.1/img.jpg",
+            "http://100.127.255.254/img.jpg",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://172.16.0.1/img.jpg",
+            "http://172.31.255.254/img.jpg",
+            "http://192.168.1.1/img.jpg",
+            "http://224.0.0.1/img.jpg",
+            "http://240.0.0.1/img.jpg",
+            "http://2130706433/img.jpg",
+            "http://0x7f000001/img.jpg",
+            "http://[::1]/img.jpg",
+            "http://[::]/img.jpg",
+            "http://[fe80::1]/img.jpg",
+            "http://[fc00::1]/img.jpg",
+            "http://[fd12::1]/img.jpg",
+            "http://[::ffff:127.0.0.1]/img.jpg",
+            "http://[::ffff:169.254.169.254]/img.jpg",
+        ]
+        for raw in forbidden {
+            let url = try XCTUnwrap(URL(string: raw), "Invalid test URL: \(raw)")
+            XCTAssertFalse(
+                SocialLinkReviewCandidateService.isSafePublicHTTPURL(url),
+                "Hostile SSRF URL must be rejected: \(raw)"
+            )
+        }
+
+        let allowed = [
+            "https://scontent-phx1-1.cdninstagram.com/v/t51.82787-15/img.jpg",
+            "https://100.63.0.1/img.jpg",
+            "https://100.128.0.1/img.jpg",
+            "https://172.15.0.1/img.jpg",
+            "https://172.32.0.1/img.jpg",
+            "https://[2606:4700:4700::1111]/img.jpg",
+        ]
+        for raw in allowed {
+            let url = try XCTUnwrap(URL(string: raw), "Invalid test URL: \(raw)")
+            XCTAssertTrue(
+                SocialLinkReviewCandidateService.isSafePublicHTTPURL(url),
+                "Valid public CDN URL must be allowed: \(raw)"
+            )
+        }
+    }
+
+    private static func tinyValidPNGData() -> Data {
+        Data([
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+            0x54, 0x08, 0xD7, 0x63, 0xF8, 0xFF, 0xFF, 0x3F,
+            0x00, 0x05, 0xFE, 0x02, 0xFE, 0xDC, 0xCC, 0x59,
+            0xE7, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+            0x44, 0xAE, 0x42, 0x60, 0x82
+        ])
+    }
+
+}
+
+private final class StubInstagramThumbnailURLProtocol: URLProtocol {
+    private final class State: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storedPayload = Data()
+        private var storedRequestedURLs: [String] = []
+
+        func reset(payload: Data) {
+            lock.withLock {
+                storedPayload = payload
+                storedRequestedURLs = []
+            }
+        }
+
+        func record(_ urlString: String) -> Data {
+            lock.withLock {
+                storedRequestedURLs.append(urlString)
+                return storedPayload
+            }
+        }
+
+        var requestedURLs: [String] {
+            lock.withLock { storedRequestedURLs }
+        }
+    }
+
+    private static let state = State()
+
+    static func reset(payload: Data) { state.reset(payload: payload) }
+    static var requestedURLs: [String] { state.requestedURLs }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url ?? URL(string: "https://cdn.example.com/reel-thumb.png")!
+        let payload = Self.state.record(url.absoluteString)
+
+        if url.path.contains("reel-hang") {
+            return
+        }
+
+        if url.path.contains("reel-thumb-redirect") {
+            let nextURL = URL(string: "https://cdn.example.com/reel-thumb.png")!
+            if let redirect = HTTPURLResponse(
+                url: url,
+                statusCode: 302,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": nextURL.absoluteString]
+            ) {
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: nextURL), redirectResponse: redirect)
+                return
+            }
+        }
+
+        if url.path.contains("reel-unsafe") {
+            let unsafeURL = URL(string: "http://127.0.0.1/secret.png")!
+            if let redirect = HTTPURLResponse(
+                url: url,
+                statusCode: 302,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": unsafeURL.absoluteString]
+            ) {
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: unsafeURL), redirectResponse: redirect)
+                return
+            }
+        }
+
+        if url.path.contains("reel-loop-a") || url.path.contains("reel-loop-b") {
+            let nextPath = url.path.contains("reel-loop-a") ? "/reel-loop-b.jpg" : "/reel-loop-a.jpg"
+            let nextURL = URL(string: "https://cdn.example.com\(nextPath)")!
+            if let redirect = HTTPURLResponse(
+                url: url,
+                statusCode: 302,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": nextURL.absoluteString]
+            ) {
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: nextURL), redirectResponse: redirect)
+                return
+            }
+        }
+
+        if url.path.contains("reel-html-wall") {
+            guard let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/html; charset=utf-8"]
+            ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: payload)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        if url.path.contains("reel-chunked-big") {
+            // Omit Content-Length so expectedContentLength == -1 (chunked transfer).
+            guard let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "image/png"]
+            ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let midpoint = payload.count / 2
+            client?.urlProtocol(self, didLoad: payload.prefix(midpoint))
+            client?.urlProtocol(self, didLoad: payload.dropFirst(midpoint))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        guard let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "image/png", "Content-Length": "\(payload.count)"]
+        ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private final class StubThreadsMetadataURLProtocol: URLProtocol {

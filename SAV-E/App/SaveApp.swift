@@ -684,6 +684,7 @@ struct SaveApp: App {
     @AppStorage("savvy.hasCompletedOneLineWelcome") private var hasCompletedOneLineWelcome = false
     @AppStorage("savvy.hasSeenOnboardingPaywall") private var hasSeenOnboardingPaywall = false
     @AppStorage("savvy.pendingPostOnboardingPaywall") private var pendingPostOnboardingPaywall = false
+    @State private var firstSaveSource: OnboardingSocialSource?
     @State private var postOnboardingPaywallReadyToPresent = false
     @State private var pendingPostOnboardingSavedCounts: (saved: Int, previous: Int)?
     @State private var isEvaluatingPostOnboardingPaywall = false
@@ -707,9 +708,7 @@ struct SaveApp: App {
     @State private var lastAccountUserId: String?
     @State private var minimumOpeningAnimationCompleted = false
     @State private var previewOpeningStartedAt: Double?
-    /// A real clue typed during onboarding is handed to the explicit capture
-    /// screen after sign-in. It is not queued or saved until the user taps
-    /// Analyze into Review.
+    /// Resume drafts from earlier releases and unfinished signed-in captures.
     @AppStorage("pendingOnboardingClue") private var pendingOnboardingClue = ""
     /// Empty until the first verified account receives the clue. Once claimed,
     /// another account must never see or import that unfinished private text.
@@ -935,6 +934,11 @@ struct SaveApp: App {
         standardRootContent
             .environment(\.savvyOpeningStart, previewOpeningStartedAt)
             .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.didConfirmPlace)) { notification in
+                if let payload = SaveFirstPlaceSavedNotification.payload(from: notification),
+                   payload.ownerSubject == authService.currentUserId,
+                   payload.sessionGeneration == authService.sessionGeneration {
+                    firstSaveSource = nil
+                }
                 handleConfirmedPlaceSave(notification)
             }
             .onReceive(NotificationCenter.default.publisher(for: SaveFirstPlaceSavedNotification.chromeDidClear)) { _ in
@@ -968,16 +972,17 @@ struct SaveApp: App {
                 onVerificationChanged: updateVerifiedAccount
             )
             .environmentObject(authService)
+            .environment(\.firstSaveSource, firstSaveSource)
+            .onDisappear { firstSaveSource = nil }
+            .onChange(of: authService.currentUserId) { _, _ in firstSaveSource = nil }
             .onAppear(perform: syncAuthenticatedFunnelAndOnboardingPaywall)
         } else if shouldShowOnboarding {
             OnboardingView(
                 isReplay: false,
                 showsProPreviewOption: false,
                 onRequestPaywall: {},
-                onComplete: { clue in
-                    if let clue {
-                        storeUnclaimedOnboardingClue(clue)
-                    }
+                onSelectSource: { firstSaveSource = $0 },
+                onComplete: {
                     withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .easeInOut(duration: 0.28)) {
                         hasCompletedOnboarding = true
                         hasCompletedOneLineWelcome = true
@@ -1338,11 +1343,6 @@ struct SaveApp: App {
         case .deferUntilReady:
             break
         }
-    }
-
-    private func storeUnclaimedOnboardingClue(_ clue: String) {
-        pendingOnboardingClue = clue
-        pendingOnboardingClueOwnerID = ""
     }
 
     @MainActor
@@ -4058,7 +4058,7 @@ private struct SavvyQALaunchView: View {
                     onRequestPaywall: {
                         showsPaywallCover = true
                     },
-                    onComplete: { _ in
+                    onComplete: {
                         if advanceToPaywallOnComplete {
                             showingFullFlowPaywall = true
                         }

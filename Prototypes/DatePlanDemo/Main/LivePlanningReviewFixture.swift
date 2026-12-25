@@ -110,7 +110,8 @@ final class LivePlanningReviewFixture {
                         name: photo.name, address: photo.streetAddress,
                         latitude: photo.point[1], longitude: photo.point[0], googlePlaceId: nil,
                         category: photo.name == "富邦美術館" ? .attraction : .food, status: index.isMultiple(of: 2) ? .visited : .wantToGo,
-                        rating: nil, note: nil, sourceUrl: nil, sourcePlatform: .other,
+                        rating: nil, note: ProcessInfo.processInfo.environment["SAVE_UI_TEST_GALLERY_NOTE"],
+                        sourceUrl: nil, sourcePlatform: .other,
                         coordinateSystem: .wgs84, providerPlaceId: photo.id,
                         sourceImageUrl: nil, extractedDishes: nil, priceRange: nil,
                         recommender: nil, googleRating: nil, googlePriceLevel: nil,
@@ -150,6 +151,9 @@ final class LivePlanningReviewFixture {
                 return LiveMapPlace.search(item).map { [$0] } ?? []
             }
         }
+        if ProcessInfo.processInfo.environment["SAVE_UI_TEST_FRIENDS"] == "1" {
+            dependencies.friendPosts = OfflineFriendPosts()
+        }
         self.dependencies = dependencies
     }
 
@@ -157,6 +161,13 @@ final class LivePlanningReviewFixture {
         LivePublicDiscoveryModel(backend: discoveryBackend, sessionIsCurrent: { [weak self] in
             self?.isCurrent == true && Self.reviewedVenuePostsAreCurrent
         })
+    }
+
+    static func googleMatch(for key: LivePublicDiscoveryVenueKey?,
+                            place: LivePublicDiscoveryPlace) -> LivePublicDiscoveryGoogleMatch? {
+        guard let key, key.provider == "google_places" else { return nil }
+        return LivePublicDiscoveryGoogleMatch(googlePlaceID: key.id, provider: place.provider,
+                                              providerPlaceID: place.providerPlaceID)
     }
 
     static let reviewedVenue: Place = {
@@ -362,6 +373,44 @@ private struct LiveReviewMapResults: MapCandidateSearchServiceProtocol {
     }
 }
 
+/// Synthetic follower posts exist only inside the isolated review fixture.
+@MainActor
+private final class OfflineFriendPosts: LiveFriendPostsAPI {
+    private var published: SharedPlacePost?
+
+    func fetchSharedPosts(mine: Bool, filter: SharedPostFilter, cursor: String?) async throws -> SharedPlacePostsPage {
+        guard !mine else { throw URLError(.unsupportedURL) }
+        let a = makePost(1, "米亞", "小巷咖啡", .visited, true, "靠窗的位子很安靜。")
+        let b = makePost(2, "阿凱", "小巷咖啡", .wantToGo, false, "想試手沖。")
+        let c = makePost(3, "阿凱", "午後書店", .visited, false, "樓上有二手書。")
+        return cursor == nil ? .init(items: [a], nextCursor: "second") : .init(items: [b, c], nextCursor: nil)
+    }
+
+    func fetchSharedPost(id: UUID) async throws -> SharedPlacePost {
+        guard let published, published.id == id else { throw SupabaseError.apiError(404, "No share") }
+        return published
+    }
+
+    func putSharedPost(id: UUID, draft: SharedPostDraft) async throws -> SharedPlacePost {
+        let post = makePost(4, "我", "測試", draft.status, draft.recommended, draft.caption, id: id)
+        published = post
+        return post
+    }
+
+    func withdrawSharedPost(id: UUID) async throws { published = nil }
+    func saveSharedPost(id: UUID) async throws -> Place { throw URLError(.notConnectedToInternet) }
+
+    private func makePost(_ n: Int, _ author: String, _ name: String, _ status: PlaceStatus,
+                          _ recommended: Bool, _ caption: String, id: UUID? = nil) -> SharedPlacePost {
+        SharedPlacePost(id: id ?? UUID(uuidString: "12345678-1234-4000-8000-00000000000\(n)")!,
+                        name: name, address: "台北市大安區", latitude: n == 3 ? 25.041 : 25.039,
+                        longitude: n == 3 ? 121.541 : 121.54, coordinate_system: .wgs84, category: "cafe",
+                        status: status, stars: nil, caption: caption, shared_at: "2026-12-12T00:00:00Z",
+                        author_id: author, author_name: author, author_handle: nil, author_avatar_url: nil,
+                        visible_to_followers: true, recommended: recommended)
+    }
+}
+
 @MainActor
 private final class LiveReviewDeniedBackend: LiveOutingBackend, LivePublicDiscoveryBackend {
     private let servesReviewedVenue: Bool
@@ -414,8 +463,6 @@ private final class LiveReviewDeniedBackend: LiveOutingBackend, LivePublicDiscov
                  place: place, rank: nil, dated: false)
         ]
         let exactSavedKey = LivePublicDiscoveryVenueKey(savedPlace: fixture)
-        let alias = LivePublicDiscoveryGoogleMatch(googlePlaceID: fixture.googlePlaceId!, provider: place.provider,
-                                                  providerPlaceID: place.providerPlaceID)
         let matched = venue != nil && venue == exactSavedKey
         let map = originals + [
             post("threads", "fixture_neighbor", "FixtureUnlistedSavvyC", "https://www.threads.com/@fixture_neighbor/post/FixtureUnlistedSavvyC",
@@ -429,7 +476,7 @@ private final class LiveReviewDeniedBackend: LiveOutingBackend, LivePublicDiscov
             coverage: [.init(platform: "instagram", status: "connected", indexedPostCount: 1),
                        .init(platform: "threads", status: "connected", indexedPostCount: 4),
                        .init(platform: "xiaohongshu", status: "not_connected", indexedPostCount: 0)],
-            posts: posts, nextCursor: nil, googlePlaceMatch: matched ? alias : nil)
+            posts: posts, nextCursor: nil, googlePlaceMatch: matched ? LivePlanningReviewFixture.googleMatch(for: venue, place: place) : nil)
     }
 }
 

@@ -1,44 +1,20 @@
 import XCTest
 @testable import SAVE
 
-/// The onboarding sample is demo content. It is auto-filled so the walkthrough
-/// has something to show, which used to mean every completed onboarding queued
-/// a Review Candidate for a cafe that does not exist — the shipped vault held
-/// three "Hidden Moon Cafe" clues and four unparseable ones, 7 of its 116
-/// pending clues.
 final class OnboardingSampleClueTests: XCTestCase {
     @MainActor
-    func testUntouchedSampleIsNotImported() {
-        for language in AppLanguage.allCases {
-            let sample = OnboardingView.sampleClue(language: language)
-            XCTAssertNil(
-                OnboardingView.clueWorthKeeping(rawClue: sample, language: language),
-                "the untouched \(language) sample must not become a Review Candidate"
-            )
+    func testLegacyDraftRequiresSignInAndNonemptyText() {
+        let link = "https://www.instagram.com/reel/ABC123/"
+        for owner in ["", "account-a"] {
+            XCTAssertFalse(PendingOnboardingClueAccess.isAvailable(
+                text: link, ownerUserID: owner, currentUserID: nil
+            ))
+            for blank in ["", "  ", "\t\r\n"] {
+                XCTAssertFalse(PendingOnboardingClueAccess.isAvailable(
+                    text: blank, ownerUserID: owner, currentUserID: "account-a"
+                ))
+            }
         }
-    }
-
-    @MainActor
-    func testSampleWithSurroundingWhitespaceIsStillTheSample() {
-        let sample = OnboardingView.sampleClue(language: .english)
-        XCTAssertNil(OnboardingView.clueWorthKeeping(rawClue: "  \(sample)\n", language: .english))
-    }
-
-    @MainActor
-    func testAnEditedSampleIsTheUsersOwnClue() {
-        let edited = OnboardingView.sampleClue(language: .english) + " in Taipei"
-        XCTAssertEqual(
-            OnboardingView.clueWorthKeeping(rawClue: edited, language: .english),
-            edited
-        )
-    }
-
-    @MainActor
-    func testARealClueIsKept() {
-        XCTAssertEqual(
-            OnboardingView.clueWorthKeeping(rawClue: " 鼎泰豐 信義店 ", language: .traditionalChinese),
-            "鼎泰豐 信義店"
-        )
     }
 
     @MainActor
@@ -82,34 +58,16 @@ final class OnboardingSampleClueTests: XCTestCase {
     }
 
     @MainActor
-    func testEmptyClueIsNotImported() {
-        XCTAssertNil(OnboardingView.clueWorthKeeping(rawClue: "   ", language: .english))
-    }
-
-    @MainActor
-    func testTheSampleInOneLanguageIsNotTreatedAsAClueInTheOther() {
-        // Switching language mid-onboarding leaves the other sample in the
-        // field; it is still demo content, not something the user wrote.
-        let chineseSample = OnboardingView.sampleClue(language: .traditionalChinese)
-        XCTAssertNil(OnboardingView.clueWorthKeeping(rawClue: chineseSample, language: .english))
-    }
-
-    @MainActor
-    func testCutoutWordSwapCopyAndReduceMotionFreeze() {
-        let zh = OnboardingCutoutWordSwap.pairs(language: .traditionalChinese)
-        XCTAssertEqual(zh.map(\.struck), ["截圖", "連結", "貼文"])
-        XCTAssertEqual(zh.map(\.replacement), ["好店", "地圖", "旅程"])
-
-        let en = OnboardingCutoutWordSwap.pairs(language: .english)
-        XCTAssertEqual(en.map(\.struck), ["screenshot", "link", "post"])
-        XCTAssertEqual(en.map(\.replacement), ["spot", "café", "trip"])
-
-        // Normal motion wraps modulo count; Reduce Motion freezes deterministically on index 0.
-        XCTAssertEqual(OnboardingCutoutWordSwap.nextIndex(after: 0, count: 3, reduceMotion: false), 1)
-        XCTAssertEqual(OnboardingCutoutWordSwap.nextIndex(after: 1, count: 3, reduceMotion: false), 2)
-        XCTAssertEqual(OnboardingCutoutWordSwap.nextIndex(after: 2, count: 3, reduceMotion: false), 0)
-        XCTAssertEqual(OnboardingCutoutWordSwap.nextIndex(after: 0, count: 3, reduceMotion: true), 0)
-        XCTAssertEqual(OnboardingCutoutWordSwap.nextIndex(after: 2, count: 3, reduceMotion: true), 0)
-        XCTAssertEqual(OnboardingCutoutWordSwap.nextIndex(after: 0, count: 0, reduceMotion: false), 0)
+    func testDemoStagesAreLocalizedAndHaveNoPlacePayload() {
+        XCTAssertEqual(OnboardingPostDemo.Stage.allCases, [.post, .finding, .pin])
+        for language in AppLanguage.allCases {
+            let labels = OnboardingPostDemo.Stage.allCases.map { $0.caption(language) }
+            XCTAssertEqual(Set(labels).count, 3)
+            for label in labels {
+                XCTAssertFalse(label.isEmpty)
+                XCTAssertFalse(label.contains("http"))
+                XCTAssertFalse(label.contains("instagram.com"))
+            }
+        }
     }
 }

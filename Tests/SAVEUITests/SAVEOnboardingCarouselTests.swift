@@ -2,28 +2,31 @@ import XCTest
 
 final class SAVEOnboardingCarouselTests: SAVEUITestCase {
     @MainActor
-    func testExampleKeepsOnePlaceAcrossThreeStates() {
+    func testDemoLandsAutomaticallyWithoutCityOrRealSave() {
         let app = launchOnboardingApp(language: "en")
         let primary = app.buttons["onboarding.primary"]
         XCTAssertTrue(primary.waitForExistence(timeout: launchTimeout))
-        XCTAssertEqual(primary.label, "Try this example")
-        XCTAssertFalse(app.descendants(matching: .any)["onboarding.clueEditor"].exists)
+        XCTAssertEqual(primary.label, "Organize my saves")
+        assertNoPasteEntry(app)
         XCTAssertTrue(app.descendants(matching: .any)["onboarding.companionAvatar"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding.wall.exampleHeader"].exists)
-        XCTAssertTrue(app.buttons["onboarding.wall.tile.tpe-beef-noodle"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding.wordSwap"].exists)
+        XCTAssertFalse(app.buttons["onboarding.wall.tile.tpe-beef-noodle"].exists)
         assertActionVisible(primary, in: app)
-        attach(app, name: "selected-a-en-source")
-
+        attach(app, name: "welcome-en")
         primary.tap()
-        XCTAssertTrue(app.buttons["onboarding.backlog.large"].waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(primary.label, "Confirm & build my wall")
-        attach(app, name: "selected-a-en-review")
-
+        XCTAssertEqual(primary.label, "Continue")
+        assertNoPasteEntry(app)
+        let pin = app.descendants(matching: .any)["onboarding.example.pin"]
+        XCTAssertTrue(pin.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(pin.label.contains("Art museum"))
+        XCTAssertFalse(app.descendants(matching: .any)["onboarding.collectionWall"].exists)
+        XCTAssertFalse(app.staticTexts["Yongkang Beef Noodle"].exists)
+        attach(app, name: "map-en")
         primary.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding.starterCount"].waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(primary.label, "Continue to create your map")
-        attach(app, name: "selected-a-en-stamp")
+        XCTAssertTrue(app.buttons["onboarding.source.instagram"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["onboarding.source.instagram"].isSelected)
+        XCTAssertEqual(primary.label, "Sign in to start my map")
+        XCTAssertTrue(primary.isEnabled)
+        assertNoPasteEntry(app)
     }
 
     @MainActor
@@ -33,57 +36,48 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
         app.buttons["onboarding.language"].tap()
         app.buttons["onboarding.language.zh-Hant"].tap()
         let primary = app.buttons["onboarding.primary"]
-        XCTAssertTrue(primary.waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(primary.label, "用這個範例試試")
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding.companionAvatar"].exists)
+        XCTAssertTrue(waitUntilHittable(primary))
+        XCTAssertEqual(primary.label, "開始整理我的收藏")
         assertActionVisible(primary, in: app)
-        attach(app, name: "selected-a-zh-source")
-
         primary.tap()
-        XCTAssertTrue(app.buttons["onboarding.backlog.medium"].waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(primary.label, "確認並生成我的地圖牆")
-        attach(app, name: "selected-a-zh-review")
-
+        XCTAssertTrue(app.descendants(matching: .any)["onboarding.example.pin"].waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(primary.label, "繼續")
         primary.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["onboarding.starterCount"].waitForExistence(timeout: stepTimeout))
-        XCTAssertEqual(primary.label, "繼續建立你的地圖")
-        attach(app, name: "selected-a-zh-stamp")
+        let photo = app.buttons["onboarding.source.screenshots"]
+        XCTAssertTrue(waitUntilHittable(photo))
+        photo.tap()
+        let maps = app.buttons["onboarding.source.maps"]
+        maps.tap()
+        XCTAssertTrue(photo.isSelected)
+        XCTAssertTrue(maps.isSelected)
+        XCTAssertTrue(photo.label.contains("截圖"))
+        XCTAssertTrue(maps.label.contains("分享地點"))
+        XCTAssertEqual(primary.label, "登入並建立我的地圖")
     }
 
     @MainActor
-    func testRejectBackAndSkipDoNotRequireConfirmation() {
+    func testBackPreservesSelectionAndSkipDoesNotRequireConfirmation() {
         let app = launchOnboardingApp(language: "en")
         let primary = app.buttons["onboarding.primary"]
         XCTAssertTrue(primary.waitForExistence(timeout: launchTimeout))
         primary.tap()
-        XCTAssertTrue(app.buttons["onboarding.reject"].waitForExistence(timeout: stepTimeout))
-        app.buttons["onboarding.reject"].tap()
-        XCTAssertTrue(app.buttons["onboarding.backToExample"].waitForExistence(timeout: stepTimeout))
-        attach(app, name: "selected-a-reject")
-        app.buttons["onboarding.backToExample"].tap()
-        XCTAssertTrue(app.buttons["onboarding.back"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["onboarding.skip"].isHittable)
+        primary.tap()
+        let source = app.buttons["onboarding.source.threads"]
+        XCTAssertTrue(waitUntilHittable(source))
+        source.tap()
+        XCTAssertTrue(source.label.contains("Share"))
         app.buttons["onboarding.back"].tap()
-        XCTAssertEqual(primary.label, "Try this example")
-        let skip = app.buttons["onboarding.skip"]
-        assertActionVisible(skip, in: app)
-    }
-
-    @MainActor
-    func testOwnClueBypassesFictionalResult() {
-        let app = launchOnboardingApp(language: "en")
-        let own = app.buttons["onboarding.ownClue"]
-        XCTAssertTrue(own.waitForExistence(timeout: launchTimeout))
-        own.tap()
-        let editor = app.textFields["onboarding.clueEditor"]
-        XCTAssertTrue(editor.waitForExistence(timeout: stepTimeout))
-        let next = app.buttons["onboarding.continueClue"]
-        XCTAssertFalse(next.isEnabled)
-        typeText("A quiet cafe in Taipei", into: editor)
-        XCTAssertTrue(next.isEnabled)
-        assertActionVisible(next, in: app)
-        attach(app, name: "selected-a-own-clue")
-        app.buttons["onboarding.cancelInput"].tap()
-        XCTAssertTrue(app.buttons["onboarding.primary"].waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(primary.label, "Continue")
+        primary.tap()
+        XCTAssertTrue(waitUntilHittable(source))
+        XCTAssertTrue(source.isSelected)
+        source.tap()
+        XCTAssertFalse(source.isSelected)
+        app.buttons["onboarding.back"].tap()
+        app.buttons["onboarding.back"].tap()
+        XCTAssertEqual(primary.label, "Organize my saves")
+        assertActionVisible(app.buttons["onboarding.skip"], in: app)
     }
 
     @MainActor
@@ -96,8 +90,15 @@ final class SAVEOnboardingCarouselTests: SAVEUITestCase {
         XCTAssertTrue(primary.waitForExistence(timeout: launchTimeout))
         assertActionVisible(primary, in: app)
         assertActionVisible(app.buttons["onboarding.skip"], in: app)
-        assertActionVisible(app.buttons["onboarding.ownClue"], in: app)
+        assertNoPasteEntry(app)
         attach(app, name: "selected-a-large-type")
+    }
+
+    @MainActor
+    private func assertNoPasteEntry(_ app: XCUIApplication) {
+        for id in ["onboarding.backlog.medium", "onboarding.starterCount", "onboarding.ownClue", "onboarding.clueEditor", "onboarding.continueClue"] {
+            XCTAssertFalse(app.descendants(matching: .any)[id].firstMatch.exists, id)
+        }
     }
 
     @MainActor

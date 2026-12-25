@@ -963,6 +963,113 @@ final class LiveMapLayeringAndDockTests: XCTestCase {
         }
     }
 
+    func testNearbyPickPermutationAndLatestIdentityWin() {
+        // A pairwise 25 m tolerance creates a cycle at 10, 30 and 50 m.
+        let spots = [10, 30, 50].map { metres in
+            makePlace(id: UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", 60 - metres))!,
+                      name: "\(metres)", latOffset: Double(metres) / 111_320)
+        }
+        func pick(_ input: [Place]) -> LiveOpenNearbyPickerState {
+            .build(from: input, referenceCoordinate: taipeiCenter, now: wednesday1PM,
+                   calendar: utcCalendar, allowUnknownHoursFallback: true)
+        }
+        let expected = spots.map(\.id)
+        for first in 0..<3 {
+            for step in [1, 2] {
+                let order = (0..<3).map { spots[(first + step * $0) % 3] }
+                XCTAssertEqual(pick(order).candidates.map(\.id), expected)
+            }
+        }
+        let a = spots[0]
+        var visited = a
+        visited.status = .visited
+        XCTAssertTrue(pick([a, visited]).isEmpty)
+        XCTAssertEqual(pick([visited, a, a]).candidates.map(\.id), [a.id])
+    }
+
+    func testNearbyPickRechecksRadiusAndHoursAcrossChanges() throws {
+        let local = makePlace(name: "Update", latOffset: 0.001)
+        let pending = makePlace(name: "Other", latOffset: 0.002)
+        let state = LiveOpenNearbyPickerState.build(
+            from: [local, pending], referenceCoordinate: taipeiCenter,
+            now: wednesday1PM, calendar: utcCalendar, maxWalkMeters: 300, allowUnknownHoursFallback: true)
+        func refresh(_ place: Place) throws -> LiveOpenNearbyPickerState {
+            try XCTUnwrap(state.reconciled(with: [place, pending], now: wednesday1PM, calendar: utcCalendar))
+        }
+        var moved = local
+        moved.latitude = taipeiCenter.latitude + 0.004
+        XCTAssertEqual(try refresh(moved).candidates.map(\.id), [pending.id])
+        moved.latitude = taipeiCenter.latitude + 0.0015
+        XCTAssertEqual(try refresh(moved).current?.distanceMeters ?? 0, 167, accuracy: 2)
+        var confirmed = local
+        confirmed.openingPeriods = openWednesdayPeriods()
+        let updated = try refresh(confirmed)
+        XCTAssertEqual(updated.candidates.map(\.id), [confirmed.id])
+        XCTAssertFalse(updated.hoursUnconfirmed)
+        let fallback = try XCTUnwrap(updated.reconciled(with: [local, pending], now: wednesday1PM, calendar: utcCalendar))
+        XCTAssertTrue(fallback.hoursUnconfirmed)
+        XCTAssertEqual(fallback.candidates.count, 2)
+    }
+
+    func testNearbyPickGeographicBoundaries() {
+        var across = makePlace(name: "Across")
+        across.latitude = 0
+        across.longitude = -179.999
+        func pick(_ center: CLLocationCoordinate2D, _ radius: Double) -> LiveOpenNearbyPickerState {
+            .build(from: [across], referenceCoordinate: center, now: wednesday1PM, calendar: utcCalendar,
+                   maxWalkMeters: radius, allowUnknownHoursFallback: true)
+        }
+        let center = CLLocationCoordinate2D(latitude: 0, longitude: 179.999)
+        XCTAssertEqual(pick(center, 225).current?.distanceMeters ?? 0, 222.6, accuracy: 1)
+        XCTAssertTrue(pick(center, 220).isEmpty)
+        for radius in [-1.0, .infinity, .nan] {
+            XCTAssertTrue(pick(center, radius).isEmpty)
+        }
+        XCTAssertTrue(pick(.init(latitude: 0, longitude: -180.0001), 300).isEmpty)
+        across.latitude = 89
+        across.longitude = 0.1
+        XCTAssertFalse(pick(.init(latitude: 89, longitude: 0), 210).isEmpty)
+    }
+
+    func testNearbyPickBurstAtTwoThousandPlaces() {
+        let places = (0..<2_000).map { makePlace(name: "Place \($0)", latOffset: Double($0) * 0.00001) }
+        var timings = [Double]()
+        for _ in 0..<5 {
+            let start = Date()
+            let state = LiveOpenNearbyPickerState.build(
+                from: places, referenceCoordinate: taipeiCenter, now: wednesday1PM,
+                calendar: utcCalendar, maxWalkMeters: 300, allowUnknownHoursFallback: true)
+            timings.append(Date().timeIntervalSince(start) * 1000)
+            XCTAssertTrue((265...275).contains(state.candidates.count))
+        }
+        print("PICK_2000_MS \(timings.sorted())")
+    }
+
+    func testUnknownHoursAreSeparateFromOpenAndNeverIncludeClosedOrVisitedPlaces() {
+        let unknown = makePlace(name: "Unknown", latOffset: 0.001)
+        let empty = makePlace(name: "No hours", latOffset: 0.003, openingPeriods: [])
+        let open = makePlace(name: "Open", latOffset: 0.005, openingPeriods: openWednesdayPeriods())
+        let closed = makePlace(name: "Dinner", openingPeriods: openWednesdayPeriods(openMinutes: 1080, closeMinutes: 1320))
+        let excluded = [closed, makePlace(name: "Visited", status: .visited), makePlace(name: "Far", latOffset: 0.04)]
+        func pick(_ places: [Place]) -> LiveOpenNearbyPickerState {
+            .build(from: places, referenceCoordinate: taipeiCenter, now: wednesday1PM,
+                   calendar: utcCalendar, allowUnknownHoursFallback: true)
+        }
+        XCTAssertTrue(pick(excluded).isEmpty)
+        let preferred = pick([unknown, open, empty] + excluded)
+        XCTAssertFalse(preferred.hoursUnconfirmed)
+        XCTAssertEqual(preferred.candidates.map(\.id), [open.id])
+        let fallback = pick([empty, unknown] + excluded)
+        XCTAssertTrue(fallback.hoursUnconfirmed)
+        XCTAssertEqual(fallback.candidates.map(\.id), [unknown.id, empty.id])
+        XCTAssertNil(fallback.current?.closingLabel)
+        var updated = unknown
+        updated.openingPeriods = closed.openingPeriods
+        let remaining = fallback.reconciled(with: [updated, empty], now: wednesday1PM, calendar: utcCalendar)
+        XCTAssertEqual(remaining?.hoursUnconfirmed, true)
+        XCTAssertEqual(remaining?.current?.id, empty.id)
+    }
+
     func testOpenNearbyPickerFiltersUnvisitedOpenWalkableAndCyclesWithoutRepeats() {
         let p1 = makePlace(
             name: "Closest Open Dumplings",

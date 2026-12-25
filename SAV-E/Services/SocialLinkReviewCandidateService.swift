@@ -1,5 +1,8 @@
 import Foundation
 import OSLog
+#if canImport(Darwin)
+import Darwin
+#endif
 #if canImport(ImageIO)
 import ImageIO
 #endif
@@ -157,7 +160,8 @@ final class SocialLinkReviewCandidateService {
     private let socialSemanticAnalyzer: SocialSemanticAnalyzing
     private let googleMapsListImporter: (String) async throws -> GoogleMapsListAnalysis?
     private let metadataSession: URLSession
-    private let thumbnailImageByteLimit = 6_000_000
+    private let thumbnailSessionConfiguration: URLSessionConfiguration
+    private let thumbnailImageByteLimit: Int
     private let analysisDiagnosticsObserver: (AnalysisSearchDiagnostics) -> Void
     private static let analysisLogger = Logger(subsystem: "Savvy", category: "SocialAnalysisSearch")
 
@@ -181,6 +185,8 @@ final class SocialLinkReviewCandidateService {
         socialSemanticAnalyzer: SocialSemanticAnalyzing = BackendSocialSemanticAnalyzer(),
         googleMapsListImporter: ((String) async throws -> GoogleMapsListAnalysis?)? = nil,
         metadataSession: URLSession = .shared,
+        thumbnailSessionConfiguration: URLSessionConfiguration = .ephemeral,
+        thumbnailImageByteLimit: Int = 6_000_000,
         analysisDiagnosticsObserver: ((AnalysisSearchDiagnostics) -> Void)? = nil
     ) {
         self.placeResolverService = placeResolverService ?? PlaceResolverService(googlePlacesService: googlePlacesService)
@@ -193,6 +199,8 @@ final class SocialLinkReviewCandidateService {
             return imported.toGoogleMapsListAnalysis()
         }
         self.metadataSession = metadataSession
+        self.thumbnailSessionConfiguration = thumbnailSessionConfiguration
+        self.thumbnailImageByteLimit = thumbnailImageByteLimit
         self.analysisDiagnosticsObserver = analysisDiagnosticsObserver ?? Self.logAnalysisDiagnostics
     }
 
@@ -1985,7 +1993,11 @@ final class SocialLinkReviewCandidateService {
             request.timeoutInterval = 8
             request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
             request.setValue("image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-            let fetcher = SafeThumbnailDataFetcher(maxBytes: thumbnailImageByteLimit, isSafeURL: Self.isSafePublicHTTPURL)
+            let fetcher = SafeThumbnailDataFetcher(
+                maxBytes: thumbnailImageByteLimit,
+                sessionConfiguration: thumbnailSessionConfiguration,
+                isSafeURL: Self.isSafePublicHTTPURL
+            )
             let (data, _) = try await SAVEAnalysisScope.measure(.metadata, outcome: SAVEAnalysisScope.httpOutcome) {
                 try await fetcher.fetch(request)
             }
@@ -1997,56 +2009,153 @@ final class SocialLinkReviewCandidateService {
         }
     }
 
-    private nonisolated static func isSafePublicHTTPURL(_ url: URL) -> Bool {
+    nonisolated static func isSafePublicHTTPURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return false
         }
-        guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
-        if host == "localhost" || host.hasSuffix(".localhost") { return false }
-        if host == "0.0.0.0" || host == "::1" { return false }
-        let privateIPv4Patterns = [
-            #"^127\."#,
-            #"^10\."#,
-            #"^192\.168\."#,
-            #"^169\.254\."#,
-            #"^172\.(1[6-9]|2[0-9]|3[0-1])\."#
-        ]
-        return !privateIPv4Patterns.contains { pattern in
-            host.range(of: pattern, options: .regularExpression) != nil
+        guard var host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
+            host = String(host.dropFirst().dropLast())
         }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else { return false }
+        if host == "localhost"
+            || host.hasSuffix(".localhost")
+            || host.hasSuffix(".local")
+            || host.hasSuffix(".internal") {
+            return false
+        }
+        #if canImport(Darwin)
+        // Parse IPv6 first (including IPv4-mapped IPv6 like ::ffff:127.0.0.1).
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, host, &addr6) == 1 {
+            return !isPrivateOrReservedIPv6(addr6)
+        }
+        // `inet_aton` covers dotted, decimal, hex, and octal IPv4 literals (e.g. 2130706433, 0x7f000001).
+        var addr4 = in_addr()
+        if inet_aton(host, &addr4) == 1 {
+            return !isPrivateOrReservedIPv4(UInt32(bigEndian: addr4.s_addr))
+        }
+        #endif
+        return true
     }
 
-    // SAFETY: every mutable delegate field is accessed while holding `lock`;
-    // `session` is initialized before its task starts and URLSession is thread-safe.
-    private final class SafeThumbnailDataFetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    #if canImport(Darwin)
+    private nonisolated static func isPrivateOrReservedIPv4(_ ip: UInt32) -> Bool {
+        let a = (ip >> 24) & 0xFF
+        let b = (ip >> 16) & 0xFF
+        if a == 0 { return true }                          // 0.0.0.0/8 unspecified
+        if a == 10 { return true }                         // 10.0.0.0/8 private
+        if a == 100 && (64...127).contains(b) { return true } // 100.64.0.0/10 CGNAT
+        if a == 127 { return true }                        // 127.0.0.0/8 loopback
+        if a == 169 && b == 254 { return true }            // 169.254.0.0/16 link-local / metadata
+        if a == 172 && (16...31).contains(b) { return true } // 172.16.0.0/12 private
+        if a == 192 && b == 168 { return true }            // 192.168.0.0/16 private
+        if a >= 224 { return true }                        // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+        return false
+    }
+
+    private nonisolated static func isPrivateOrReservedIPv6(_ addr: in6_addr) -> Bool {
+        let bytes: [UInt8] = withUnsafeBytes(of: addr) { Array($0) }
+        guard bytes.count == 16 else { return true }
+        let isAllZeroPrefix12 = bytes[0..<12].allSatisfy { $0 == 0 }
+        let isAllZeroPrefix15 = bytes[0..<15].allSatisfy { $0 == 0 }
+        if isAllZeroPrefix15 && (bytes[15] == 0 || bytes[15] == 1) { return true } // :: and ::1
+        if (bytes[0] & 0xFE) == 0xFC { return true }        // fc00::/7 unique local
+        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true } // fe80::/10 link-local
+        if bytes[0] == 0xFF { return true }                 // ff00::/8 multicast
+        // IPv4-mapped IPv6 ::ffff:a.b.c.d
+        if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF {
+            let mapped = (UInt32(bytes[12]) << 24)
+                | (UInt32(bytes[13]) << 16)
+                | (UInt32(bytes[14]) << 8)
+                | UInt32(bytes[15])
+            return isPrivateOrReservedIPv4(mapped)
+        }
+        // Deprecated IPv4-compatible ::a.b.c.d
+        if isAllZeroPrefix12 {
+            let mapped = (UInt32(bytes[12]) << 24)
+                | (UInt32(bytes[13]) << 16)
+                | (UInt32(bytes[14]) << 8)
+                | UInt32(bytes[15])
+            return isPrivateOrReservedIPv4(mapped)
+        }
+        return false
+    }
+    #endif
+
+    // SAFETY: `nonisolated` is mandatory under `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`
+    // because `URLSession(..., delegateQueue: nil)` invokes delegate callbacks on a background
+    // OperationQueue; without `nonisolated`, Swift 6's `@MainActor` runtime thunk traps with
+    // SIGTRAP on the first callback. Every mutable field is guarded by `lock`.
+    private nonisolated final class SafeThumbnailDataFetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private enum FetchError: Error {
             case invalidResponse
             case unsafeRedirect
+            case tooManyRedirects
             case tooLarge
         }
 
+        private static let maxRedirects = 5
+
         private let maxBytes: Int
+        private let sessionConfiguration: URLSessionConfiguration
         private let isSafeURL: @Sendable (URL) -> Bool
         private let lock = NSLock()
         private var data = Data()
         private var response: HTTPURLResponse?
         private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+        private var session: URLSession?
+        private var activeTask: URLSessionDataTask?
+        private var redirectCount = 0
         private var didFinish = false
-        private lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
 
-        init(maxBytes: Int, isSafeURL: @escaping @Sendable (URL) -> Bool) {
+        init(
+            maxBytes: Int,
+            sessionConfiguration: URLSessionConfiguration = .ephemeral,
+            isSafeURL: @escaping @Sendable (URL) -> Bool
+        ) {
             self.maxBytes = maxBytes
+            self.sessionConfiguration = sessionConfiguration
             self.isSafeURL = isSafeURL
         }
 
         func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-            try await withCheckedThrowingContinuation { continuation in
-                lock.lock()
-                self.continuation = continuation
-                lock.unlock()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    lock.lock()
+                    if didFinish {
+                        lock.unlock()
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    self.continuation = continuation
+                    let session = URLSession(configuration: sessionConfiguration, delegate: self, delegateQueue: nil)
+                    self.session = session
+                    let task = session.dataTask(with: request)
+                    self.activeTask = task
+                    lock.unlock()
 
-                session.dataTask(with: request).resume()
+                    if Task.isCancelled {
+                        cancel()
+                        return
+                    }
+                    task.resume()
+                }
+            } onCancel: {
+                self.cancel()
             }
+        }
+
+        private func cancel() {
+            lock.lock()
+            let task = activeTask
+            activeTask = nil
+            lock.unlock()
+            task?.cancel()
+            finish(.failure(CancellationError()))
         }
 
         func urlSession(
@@ -2060,6 +2169,16 @@ final class SocialLinkReviewCandidateService {
                 completionHandler(nil)
                 task.cancel()
                 finish(.failure(FetchError.unsafeRedirect))
+                return
+            }
+            lock.lock()
+            redirectCount += 1
+            let exceeded = redirectCount > Self.maxRedirects
+            lock.unlock()
+            if exceeded {
+                completionHandler(nil)
+                task.cancel()
+                finish(.failure(FetchError.tooManyRedirects))
                 return
             }
             completionHandler(request)
@@ -2080,6 +2199,15 @@ final class SocialLinkReviewCandidateService {
                 return
             }
 
+            if let mimeType = http.mimeType?.lowercased(),
+               !mimeType.isEmpty,
+               !mimeType.hasPrefix("image/"),
+               mimeType != "application/octet-stream" {
+                completionHandler(.cancel)
+                finish(.failure(FetchError.invalidResponse))
+                return
+            }
+
             if response.expectedContentLength > Int64(maxBytes) {
                 completionHandler(.cancel)
                 finish(.failure(FetchError.tooLarge))
@@ -2094,8 +2222,10 @@ final class SocialLinkReviewCandidateService {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             lock.lock()
-            self.data.append(data)
-            let isTooLarge = self.data.count > maxBytes
+            let isTooLarge = self.data.count > maxBytes - data.count
+            if !isTooLarge {
+                self.data.append(data)
+            }
             lock.unlock()
 
             if isTooLarge {
@@ -2131,9 +2261,12 @@ final class SocialLinkReviewCandidateService {
             didFinish = true
             let continuation = self.continuation
             self.continuation = nil
+            let session = self.session
+            self.session = nil
+            self.activeTask = nil
             lock.unlock()
 
-            session.invalidateAndCancel()
+            session?.invalidateAndCancel()
             continuation?.resume(with: result)
         }
     }

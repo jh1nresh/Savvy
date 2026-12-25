@@ -746,6 +746,7 @@ struct LivePlanningLibraryView: View {
     let isLoading: Bool
     let onOpen: (Place) -> Void
     let onCapture: () -> Void
+    let onCapturePhoto: (() -> Void)?
     let onDeletePlace: ((Place) async throws -> Void)?
     let reviewCandidates: [PlaceReviewCandidate]
     let reviewBatchIDs: [UUID]?
@@ -786,7 +787,7 @@ struct LivePlanningLibraryView: View {
     @FocusState private var searchFocused: Bool
 
     init(places: [Place], isLoading: Bool, onOpen: @escaping (Place) -> Void,
-         onCapture: @escaping () -> Void, onDeletePlace: ((Place) async throws -> Void)? = nil,
+         onCapture: @escaping () -> Void, onCapturePhoto: (() -> Void)? = nil, onDeletePlace: ((Place) async throws -> Void)? = nil,
          reviewCandidates: [PlaceReviewCandidate] = [],
          reviewBatchIDs: [UUID]? = nil, onOpenReview: @escaping (UUID) -> Void = { _ in },
          onClearReviewBatch: @escaping () -> Void = {}, sharedQuery: Binding<String>? = nil,
@@ -806,6 +807,7 @@ struct LivePlanningLibraryView: View {
         self.isLoading = isLoading
         self.onOpen = onOpen
         self.onCapture = onCapture
+        self.onCapturePhoto = onCapturePhoto
         self.onDeletePlace = onDeletePlace
         self.reviewCandidates = reviewCandidates
         self.reviewBatchIDs = reviewBatchIDs
@@ -1116,7 +1118,6 @@ struct LivePlanningLibraryView: View {
             title,
             entry.location.isEmpty ? nil : entry.location,
             sourceImageLabel,
-            isVisited ? copy("Visited", "去過", "去过", "訪問済み", "방문함") : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"),
         ].compactMap { $0 }.joined(separator: language.localized(
             english: ", ",
             traditionalChinese: "，",
@@ -1134,6 +1135,7 @@ struct LivePlanningLibraryView: View {
                 .overlay {
                     LiveSavedPlaceCover(place: entry.place)
                         .clipped()
+                        .overlay(Color.black.opacity(isVisited ? 0 : 0.12))
                 }
                 .overlay(alignment: .bottom) {
                     LinearGradient(
@@ -1179,6 +1181,7 @@ struct LivePlanningLibraryView: View {
         }
         .savvyPressFeedback()
         .accessibilityLabel(accessibilitySummary)
+        .accessibilityValue(isVisited ? copy("Visited", "去過", "去过", "訪問済み", "방문함") : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"))
         .accessibilityIdentifier("live.library.place.\(entry.id.uuidString)")
         .overlay(alignment: .topTrailing) {
             let symbol = isVisited ? "checkmark.circle.fill" : (showTrash ? "trash.fill" : "bookmark.fill")
@@ -1656,20 +1659,22 @@ struct LivePlanningLibraryView: View {
     private var emptyState: some View {
         if places.isEmpty {
             LiveStarterEmptyStateCard(
-                title: starterPreview.map { bundle in
-                    copy("Picks for \(bundle.cityLabel)", "\(bundle.cityLabel)精選", "\(bundle.cityLabel)精选", "\(bundle.cityLabel)のおすすめ", "\(bundle.cityLabel) 추천")
-                } ?? copy("Find spots in your city", "探索你所在的城市", "探索你所在的城市", "今いる街を探索", "내 도시 둘러보기"),
-                subtitle: starterPreview.map { $0.places.prefix(3).map(\.name).joined(separator: " · ") } ?? copy(
-                    "Use your location or choose a city. Pick which places to save.",
-                    "使用目前位置，或自己選城市。挑喜歡的地點加入收藏。",
-                    "使用当前位置，或自己选城市。挑喜欢的地点加入收藏。",
-                    "現在地を使うか、都市を選んで、気になる場所を保存できます。",
-                    "현재 위치를 사용하거나 도시를 선택하고 마음에 드는 장소를 저장하세요."
+                title: copy("Save your first place", "存下你的第一個地方", "存下你的第一个地方", "最初の場所を保存", "첫 장소 저장하기"),
+                subtitle: starterPreview.map { bundle in
+                    let city = bundle.cityLabel
+                    let names = bundle.places.prefix(3).map(\.name).joined(separator: " · ")
+                    return copy("Picks for \(city)", "\(city)精選", "\(city)精选", "\(city)のおすすめ", "\(city) 추천") + " · " + names
+                } ?? copy(
+                    "Start with a link, a photo or a few local picks.",
+                    "從貼文連結、照片或城市精選開始。", "从帖子链接、照片或城市精选开始。",
+                    "リンク、写真、街のおすすめから選びましょう。", "링크, 사진 또는 도시 추천으로 시작하세요."
                 ),
                 onCapture: onCapture,
                 onImportStarterPack: onImportStarterPack,
-                isImportingStarterPack: isImportingStarterPack
+                isImportingStarterPack: isImportingStarterPack,
+                onCapturePhoto: onCapturePhoto
             )
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("live.library.emptyStarter")
             .task(id: isActive && scenePhase == .active ? language.language : nil) {
                 guard isActive, scenePhase == .active, onImportStarterPack != nil else { return }
@@ -2666,11 +2671,13 @@ enum LiveCityTripShareBuilder {
 /// Crisp Edits monochrome 0-place onboarding empty state with link-paste and starter-pack CTAs.
 @MainActor
 struct LiveStarterEmptyStateCard: View {
+    @Environment(\.firstSaveSource) private var firstSaveSource
     let title: String
     let subtitle: String
     let onCapture: () -> Void
     let onImportStarterPack: (() -> Void)?
     let isImportingStarterPack: Bool
+    var onCapturePhoto: (() -> Void)? = nil
     @Environment(\.appLanguageSettings) private var language
 
     private func copy(
@@ -2706,6 +2713,13 @@ struct LiveStarterEmptyStateCard: View {
                     .font(.title3.weight(.bold))
                     .foregroundStyle(EditsPalette.ink)
                     .multilineTextAlignment(.center)
+                if onCapturePhoto != nil, let firstSaveSource {
+                    Label(firstSaveSource.instruction(language: language.language), systemImage: firstSaveSource.symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("live.empty.sourceGuide")
+                }
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(EditsPalette.muted)
@@ -2715,6 +2729,22 @@ struct LiveStarterEmptyStateCard: View {
             }
 
             VStack(spacing: 10) {
+                if onCapturePhoto != nil && firstSaveSource != .screenshots { pasteLinkButton }
+
+                if let onCapturePhoto {
+                    Button(action: onCapturePhoto) {
+                        Label(copy("Add from photos", "從照片加入", "从照片添加", "写真から追加", "사진에서 추가"),
+                              systemImage: "photo.on.rectangle")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .foregroundStyle(firstSaveSource == .screenshots ? Color.white : EditsPalette.ink)
+                            .background(firstSaveSource == .screenshots ? EditsPalette.ink : EditsPalette.activePill, in: Capsule())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityIdentifier("live.empty.photo")
+                    if firstSaveSource == .screenshots { pasteLinkButton }
+                }
+
                 if let onImportStarterPack {
                     Button {
                         SaveHaptics.tap()
@@ -2731,43 +2761,50 @@ struct LiveStarterEmptyStateCard: View {
                             }
                             Text(isImportingStarterPack
                                  ? copy("Adding starter spots…", "正在加入精選地點…", "正在添加精选地点…", "おすすめスポットを追加中…", "추천 장소 추가 중…")
+                                 : onCapturePhoto != nil
+                                 ? copy("Explore my city", "探索我的城市", "探索我的城市", "自分の街を探索", "내 도시 탐색")
                                  : copy("Get a starter bundle near you", "領取所在城市精選新手包", "领取所在城市精选新手包", "現在地のスターターパックを受け取る", "내 도시 스타터 팩 받기"))
                                 .font(.subheadline.weight(.semibold))
                         }
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .padding(.horizontal, 14)
-                        .foregroundStyle(Color.white)
-                        .background(EditsPalette.ink, in: Capsule())
+                        .foregroundStyle(onCapturePhoto == nil ? Color.white : EditsPalette.ink)
+                        .background(onCapturePhoto == nil ? EditsPalette.ink : EditsPalette.activePill, in: Capsule())
                     }
                     .savvyPressFeedback(prominent: true)
                     .disabled(isImportingStarterPack)
                     .accessibilityIdentifier("live.empty.importStarterPack")
                 }
 
-                Button {
-                    SaveHaptics.tap()
-                    onCapture()
-                } label: {
-                    Label(
-                        copy("Paste IG / Threads / Google Maps link", "貼上 IG / Threads / Google Maps 連結", "粘贴 IG / Threads / Google Maps 链接", "IG / Threads / Google Maps のリンクを貼り付け", "IG / Threads / Google Maps 링크 붙여넣기"),
-                        systemImage: "link.badge.plus"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .padding(.horizontal, 16)
-                    .foregroundStyle(EditsPalette.ink)
-                    .background(EditsPalette.canvas, in: Capsule())
-                    .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 1))
-                }
-                .savvyPressFeedback()
-                .accessibilityIdentifier("live.empty.pasteLink")
+                if onCapturePhoto == nil { pasteLinkButton }
             }
         }
         .padding(22)
         .frame(maxWidth: .infinity)
         .modifier(LiveLibraryCard())
+    }
+
+    private var pasteLinkButton: some View {
+        Button {
+            SaveHaptics.tap()
+            onCapture()
+        } label: {
+            Label(
+                onCapturePhoto == nil ? copy("Paste IG / Threads / Google Maps link", "貼上 IG / Threads / Google Maps 連結", "粘贴 IG / Threads / Google Maps 链接", "IG / Threads / Google Maps のリンクを貼り付け", "IG / Threads / Google Maps 링크 붙여넣기")
+                    : copy("Paste a link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"),
+                systemImage: "link.badge.plus"
+            )
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .padding(.horizontal, 16)
+            .foregroundStyle(onCapturePhoto == nil || firstSaveSource == .screenshots ? EditsPalette.ink : Color.white)
+            .background(onCapturePhoto == nil || firstSaveSource == .screenshots ? EditsPalette.canvas : EditsPalette.ink, in: Capsule())
+            .overlay(Capsule().stroke(EditsPalette.ink.opacity(0.22), lineWidth: 1))
+        }
+        .savvyPressFeedback()
+        .accessibilityIdentifier("live.empty.pasteLink")
     }
 }
 
@@ -6631,7 +6668,7 @@ enum LiveSavedCaptureClipboard {
     /// Non-prompting clipboard URL pattern probe via `UIPasteboard.general.detectPatterns`.
     /// NEVER reads `.string` on menu expand or foreground.
     static func detectProbableWebURL(
-        detect: (@escaping (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
+        detect: (@escaping @Sendable (Result<Set<UIPasteboard.DetectionPattern>, Error>) -> Void) -> Void = { completion in
             UIPasteboard.general.detectPatterns(for: [.probableWebURL], completionHandler: completion)
         }
     ) async -> Bool {
@@ -9467,6 +9504,55 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     var body: some View {
         LiveUpwardGlassSheet(identifier: "live.saved.glass.tools") {
             VStack(alignment: .leading, spacing: 12) {
+                // Compact Quick Capture strip (explicit-tap clipboard read only)
+                if hasProbableClipboardURL, let onCapturePastedLink {
+                    HStack(spacing: 8) {
+                        Image(systemName: "link.badge.plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(EditsPalette.ink)
+                            .accessibilityHidden(true)
+                        Text(copy(
+                            "Link on clipboard",
+                            "剪貼簿有連結",
+                            "剪贴板有链接",
+                            "クリップボードにリンク",
+                            "클립보드에 링크 있음"
+                        ))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(EditsPalette.muted)
+                        .lineLimit(1)
+                        Spacer(minLength: 4)
+                        // SwiftUI may deliver the payload off-main, before any URL parsing.
+                        PasteButton(payloadType: String.self) { @Sendable strings in
+                            Task { @MainActor in
+                                if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
+                                    SaveHaptics.tap()
+                                    onCapturePastedLink(value)
+                                }
+                            }
+                        }
+                        .buttonBorderShape(.capsule)
+                        .tint(EditsPalette.ink)
+                        .accessibilityIdentifier("live.saved.glass.capture.pasteButton")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(EditsPalette.hairline, lineWidth: 0.5)
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    quickCapturePill(icon: "link.badge.plus", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"), prominent: true, id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
+                    quickCapturePill(icon: "photo", title: copy("Screenshot", "截圖", "截图", "スクショ", "스크린샷"), prominent: false, id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
+                    quickCapturePill(icon: "plus", title: copy("Manual", "手動新增", "手动添加", "手動追加", "직접 추가"), prominent: false, id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
+                }
+                .task {
+                    hasProbableClipboardURL = await LiveSavedCaptureClipboard.detectProbableWebURL()
+                }
+
                 // 3-segment View Mode picker (`畫廊` | `圓點海` | `3D 翻碟`)
                 savedViewModePicker
 
@@ -9551,55 +9637,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                 }
 
                 Divider().overlay(EditsPalette.hairline)
-
-                // Compact Quick Capture strip (explicit-tap clipboard read only)
-                if hasProbableClipboardURL, let onCapturePastedLink {
-                    HStack(spacing: 8) {
-                        Image(systemName: "link.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(EditsPalette.ink)
-                            .accessibilityHidden(true)
-                        Text(copy(
-                            "Link on clipboard",
-                            "剪貼簿有連結",
-                            "剪贴板有链接",
-                            "クリップボードにリンク",
-                            "클립보드에 링크 있음"
-                        ))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(EditsPalette.muted)
-                        .lineLimit(1)
-                        Spacer(minLength: 4)
-                        // SwiftUI may deliver the payload off-main, before any URL parsing.
-                        PasteButton(payloadType: String.self) { @Sendable strings in
-                            Task { @MainActor in
-                                if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
-                                    SaveHaptics.tap()
-                                    onCapturePastedLink(value)
-                                }
-                            }
-                        }
-                        .buttonBorderShape(.capsule)
-                        .tint(EditsPalette.ink)
-                        .accessibilityIdentifier("live.saved.glass.capture.pasteButton")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(EditsPalette.hairline, lineWidth: 0.5)
-                    )
-                }
-
-                HStack(spacing: 8) {
-                    quickCapturePill(icon: "link.badge.plus", title: copy("Paste link", "貼上連結", "粘贴链接", "リンクを貼り付け", "링크 붙여넣기"), prominent: true, id: "live.saved.glass.capture.paste", action: onPasteLinkFromClipboard)
-                    quickCapturePill(icon: "photo", title: copy("Screenshot", "截圖", "截图", "スクショ", "스크린샷"), prominent: false, id: "live.saved.glass.capture.photo", action: onCapturePhoto ?? onCapturePhotoOrManual)
-                    quickCapturePill(icon: "plus", title: copy("Manual", "手動新增", "手动添加", "手動追加", "직접 추가"), prominent: false, id: "live.saved.glass.capture.manual", action: onCapturePhotoOrManual)
-                }
-                .task {
-                    hasProbableClipboardURL = await LiveSavedCaptureClipboard.detectProbableWebURL()
-                }
 
                 if let onImportStarterPack {
                     Button {

@@ -476,6 +476,18 @@ nonisolated enum SavvyAsyncTimeout {
         private var workTask: Task<Void, Never>?
         private var timeoutTask: Task<Void, Never>?
 
+        private let deadline: ContinuousClock.Instant
+
+        init(nanoseconds: UInt64) {
+            deadline = .now.advanced(by: .nanoseconds(nanoseconds))
+        }
+
+        // A busy executor can schedule the timer after work has completed.
+        // Check the same absolute deadline on both completion paths.
+        func finishWork(_ result: Result<T, Error>) {
+            finish(ContinuousClock.now >= deadline ? .failure(SavvyAsyncTimeoutError.timedOut) : result)
+        }
+
         func cancelBeforeLaunch(continuation: CheckedContinuation<T, Error>) {
             let result: Result<T, Error> = lock.withLock {
                 if finished {
@@ -489,9 +501,16 @@ nonisolated enum SavvyAsyncTimeout {
 
         func attach(
             continuation: CheckedContinuation<T, Error>,
-            workTask: Task<Void, Never>,
-            timeoutTask: Task<Void, Never>
+            workTask: Task<Void, Never>
         ) {
+            let timeoutTask = Task.detached(priority: .utility) {
+                do {
+                    try await Task.sleep(until: self.deadline, clock: .continuous)
+                } catch {
+                    return
+                }
+                self.finish(.failure(SavvyAsyncTimeoutError.timedOut))
+            }
             let immediate: (CheckedContinuation<T, Error>, Result<T, Error>)? = lock.withLock {
                 if finished {
                     workTask.cancel()
@@ -541,7 +560,7 @@ nonisolated enum SavvyAsyncTimeout {
         guard nanoseconds > 0 else {
             return try await operation()
         }
-        let gate = OneShotGate<T>()
+        let gate = OneShotGate<T>(nanoseconds: nanoseconds)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if Task.isCancelled {
@@ -551,20 +570,12 @@ nonisolated enum SavvyAsyncTimeout {
                 let workTask = Task { @MainActor in
                     do {
                         let value = try await operation()
-                        gate.finish(.success(value))
+                        gate.finishWork(.success(value))
                     } catch {
-                        gate.finish(.failure(error))
+                        gate.finishWork(.failure(error))
                     }
                 }
-                let timeoutTask = Task.detached(priority: .utility) {
-                    do {
-                        try await Task.sleep(nanoseconds: nanoseconds)
-                    } catch {
-                        return
-                    }
-                    gate.finish(.failure(SavvyAsyncTimeoutError.timedOut))
-                }
-                gate.attach(continuation: continuation, workTask: workTask, timeoutTask: timeoutTask)
+                gate.attach(continuation: continuation, workTask: workTask)
             }
         } onCancel: {
             gate.finish(.failure(CancellationError()))
@@ -584,7 +595,7 @@ nonisolated enum SavvyAsyncTimeout {
                 try await operation()
             }.value
         }
-        let gate = OneShotGate<T>()
+        let gate = OneShotGate<T>(nanoseconds: nanoseconds)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if Task.isCancelled {
@@ -594,20 +605,12 @@ nonisolated enum SavvyAsyncTimeout {
                 let workTask = Task.detached(priority: priority) {
                     do {
                         let value = try await operation()
-                        gate.finish(.success(value))
+                        gate.finishWork(.success(value))
                     } catch {
-                        gate.finish(.failure(error))
+                        gate.finishWork(.failure(error))
                     }
                 }
-                let timeoutTask = Task.detached(priority: .utility) {
-                    do {
-                        try await Task.sleep(nanoseconds: nanoseconds)
-                    } catch {
-                        return
-                    }
-                    gate.finish(.failure(SavvyAsyncTimeoutError.timedOut))
-                }
-                gate.attach(continuation: continuation, workTask: workTask, timeoutTask: timeoutTask)
+                gate.attach(continuation: continuation, workTask: workTask)
             }
         } onCancel: {
             gate.finish(.failure(CancellationError()))

@@ -1959,40 +1959,30 @@ final class LivePlanningLibraryTests: XCTestCase {
 
         for mode in LiveSavedViewMode.allCases {
             for (dynamicType, maxExpectedSheetHeight) in dynamicTypes {
-                func panel(pending count: Int) -> UIHostingController<some View> {
-                    let sheet = LiveSavedV2ToolsUpwardSheet(
-                        selectedCity: .all,
-                        selectedStatus: nil,
-                        selectedCategory: nil,
-                        pendingReviewCount: count,
-                        onSelectCity: { _ in },
-                        onSelectStatus: { _ in },
-                        onSelectCategory: { _ in },
-                        onResetFilters: {},
-                        onOpenReviewInbox: {},
-                        page: .constant(.overview),
-                        overrideViewMode: mode
-                    )
-                    .environment(\.appLanguageSettings, language)
-                    .environment(\.dynamicTypeSize, dynamicType)
+                let sheet = LiveSavedV2ToolsUpwardSheet(
+                    selectedCity: .all,
+                    selectedStatus: nil,
+                    selectedCategory: nil,
+                    onSelectCity: { _ in },
+                    onSelectStatus: { _ in },
+                    onSelectCategory: { _ in },
+                    onResetFilters: {},
+                    page: .constant(.overview),
+                    overrideViewMode: mode
+                )
+                .environment(\.appLanguageSettings, language)
+                .environment(\.dynamicTypeSize, dynamicType)
 
-                    return UIHostingController(rootView: sheet)
-                }
-
-                let host = panel(pending: 84)
+                let host = UIHostingController(rootView: sheet)
                 let compactProposal = host.sizeThatFits(in: CGSize(width: 365, height: 700))
                 let tallProposal = host.sizeThatFits(in: CGSize(width: 365, height: 1400))
                 for width: CGFloat in [320, 365, 430] {
-                    let limit = CGSize(width: width, height: 1400)
-                    let empty = panel(pending: 0).sizeThatFits(in: limit)
-                    let one = panel(pending: 1).sizeThatFits(in: limit)
-                    let many = host.sizeThatFits(in: limit)
-                    let context = "\(mode), \(dynamicType), \(width)pt"
-                    XCTAssertGreaterThanOrEqual(one.height - empty.height, 44, "Hide the review row at zero: \(context)")
-                    XCTAssertEqual(one.height, many.height, accuracy: 1, "Use one review row for any count: \(context)")
+                    let measured = host.sizeThatFits(in: CGSize(width: width, height: 1400))
+                    XCTAssertGreaterThan(measured.height, 100, "Sheet should render Filters & View as rows (\(mode), \(dynamicType), \(width)pt)")
+                    XCTAssertLessThanOrEqual(measured.height, maxExpectedSheetHeight, "Sheet overflowed (\(mode), \(dynamicType), \(width)pt)")
                 }
 
-                XCTAssertGreaterThan(compactProposal.height, 200, "Sheet should render all tool rows (\(mode), \(dynamicType))")
+                XCTAssertGreaterThan(compactProposal.height, 100, "Sheet should render tool rows (\(mode), \(dynamicType))")
                 XCTAssertEqual(
                     compactProposal.height,
                     tallProposal.height,
@@ -2006,6 +1996,102 @@ final class LivePlanningLibraryTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testSavedLibraryFeedShowsPendingAlongsideConfirmedWithDistinctIconsAndStatusFiltering() {
+        let wantPlace = savedPlace(name: "Fika Cafe", address: "台北市中山區伊通街", lat: 25.052, lon: 121.533,
+                                   category: .cafe, status: .wantToGo)
+        let visitedPlace = savedPlace(name: "Din Tai Fung", address: "台北市大安區信義路", lat: 25.033, lon: 121.529,
+                                      category: .food, status: .visited)
+        var pendingTaipei = candidate(name: "Simple Kaffa", address: "台北市中正區忠孝東路", age: 1)
+        pendingTaipei.category = .cafe
+        pendingTaipei.city = "Taipei"
+        var pendingShanghai = candidate(name: "Manner Coffee", address: "上海市靜安區南京西路", age: 2)
+        pendingShanghai.category = .cafe
+        pendingShanghai.city = "Shanghai"
+        let terminal = candidate(name: "Already Confirmed", status: "confirmed", age: 0)
+        var superseded = candidate(name: "Replaced Clue", status: "review", age: 0)
+        superseded.supersededByCandidateID = pendingTaipei.id
+
+        let allPlaces = [wantPlace, visitedPlace]
+        let allCandidates = [pendingShanghai, pendingTaipei, terminal, superseded]
+
+        // 1. Default "All" shows pending items first (newest first), then confirmed places, with distinct badge symbols.
+        let allFeed = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: nil
+        )
+        XCTAssertTrue(allFeed.hasAnyUnfilteredContent)
+        XCTAssertEqual(allFeed.pendingMatches.map(\.id), [pendingTaipei.id, pendingShanghai.id])
+        XCTAssertEqual(allFeed.items.prefix(2).map(\.id), [pendingTaipei.id, pendingShanghai.id])
+        XCTAssertEqual(allFeed.items.count, 4, "Terminal and superseded clues must never appear in Saved")
+
+        let pendingSymbols = Set(allFeed.items.filter(\.isPending).map(\.statusBadgeSymbol))
+        let wantSymbols = Set(allFeed.items.filter { !$0.isPending && !$0.isVisited }.map(\.statusBadgeSymbol))
+        let visitedSymbols = Set(allFeed.items.filter { !$0.isPending && $0.isVisited }.map(\.statusBadgeSymbol))
+        XCTAssertEqual(pendingSymbols, ["clock.fill"])
+        XCTAssertEqual(wantSymbols, ["bookmark.fill"])
+        XCTAssertEqual(visitedSymbols, ["checkmark.circle.fill"])
+        XCTAssertTrue(pendingSymbols.isDisjoint(with: wantSymbols))
+        XCTAssertTrue(pendingSymbols.isDisjoint(with: visitedSymbols))
+
+        // 2. Status filter = .pending includes only pending items; .wantToGo / .visited exclude pending items.
+        let pendingOnly = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: .pending
+        )
+        XCTAssertEqual(pendingOnly.items.map(\.id), [pendingTaipei.id, pendingShanghai.id])
+        XCTAssertTrue(pendingOnly.items.allSatisfy(\.isPending))
+
+        for confirmedFilter in [LiveSavedStatusFilter.wantToGo, .visited] {
+            let confirmedFeed = LiveSavedLibraryFeed(
+                places: allPlaces,
+                reviewCandidates: allCandidates,
+                query: "",
+                category: nil,
+                city: .all,
+                savedStatus: confirmedFilter
+            )
+            XCTAssertTrue(confirmedFeed.pendingMatches.isEmpty, "\(confirmedFilter) must exclude pending clues")
+            XCTAssertFalse(confirmedFeed.items.contains(where: \.isPending))
+            XCTAssertEqual(confirmedFeed.items.count, 1)
+        }
+
+        // 3. City & category filters apply consistently to pending items as well as confirmed saves.
+        let taipeiCafes = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: .cafe,
+            city: .taipei,
+            savedStatus: nil
+        )
+        XCTAssertEqual(taipeiCafes.items.map(\.id), [pendingTaipei.id, wantPlace.id])
+
+        // 4. Accounts with only pending items (0 confirmed places) still have unfiltered content (no starter empty state).
+        let pendingOnlyAccount = LiveSavedLibraryFeed(
+            places: [],
+            reviewCandidates: [pendingTaipei],
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: nil
+        )
+        XCTAssertTrue(pendingOnlyAccount.hasAnyUnfilteredContent)
+        XCTAssertEqual(pendingOnlyAccount.items.map(\.id), [pendingTaipei.id])
+
+        // 5. Map status projection drops .pending so selecting "待確認" in Saved never blanks out the Map.
+        XCTAssertNil(LiveSavedStatusFilter.pending.placeStatus)
+        XCTAssertEqual(LiveSavedStatusFilter.wantToGo.placeStatus, .wantToGo)
+        XCTAssertEqual(LiveSavedStatusFilter.visited.placeStatus, .visited)
     }
 
     // Render the actual row. A fixed-size container alone cannot stop a Dynamic Type glyph

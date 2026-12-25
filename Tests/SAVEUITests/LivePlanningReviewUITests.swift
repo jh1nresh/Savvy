@@ -21,27 +21,34 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             tap(display, in: app)
             tap(app.buttons["live.saved.viewMode.gallery"], in: app)
         }
+        let pendingCard = reviewRows(app).firstMatch
+        let confirmedCard = savedRows(app).firstMatch
+        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout), "Pending clues must appear directly in Saved")
+        XCTAssertTrue(confirmedCard.waitForExistence(timeout: stepTimeout), "Confirmed places must appear alongside pending clues in Saved")
         attach(app, name: "saved-home")
         tap(tools, in: app)
         XCTAssertTrue(filters.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(display.isHittable)
-        let review = app.buttons["live.saved.glass.tools.review"]
-        XCTAssertTrue(review.isHittable)
+        XCTAssertFalse(app.buttons["live.saved.glass.tools.review"].exists, "Pending clues must not be tucked inside Organize saves")
         XCTAssertFalse(app.buttons["live.saved.glass.capture.manual"].exists)
         XCTAssertFalse(app.buttons["live.saved.glass.city.all"].exists)
         XCTAssertFalse(app.buttons["live.saved.viewMode.gallery"].exists)
         XCTAssertFalse(app.buttons["live.saved.glass.tools.starterBundle"].exists)
         attach(app, name: "after-saved")
-        tap(review, in: app)
-        let done = app.buttons["live.review.inbox.close"]
-        XCTAssertTrue(done.waitForExistence(timeout: stepTimeout))
-        attach(app, name: "saved-review")
-        tap(done, in: app)
-        tap(tools, in: app)
         tap(filters, in: app)
         XCTAssertFalse(display.exists)
         XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
+        let pendingChip = app.buttons["live.saved.glass.status.pending"]
+        XCTAssertTrue(pendingChip.waitForExistence(timeout: stepTimeout))
         attach(app, name: "saved-filters")
+        tap(pendingChip, in: app)
+        XCTAssertTrue(pendingChip.isSelected)
+        tap(close, in: app)
+        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(confirmedCard.exists, "Pending filter must show only pending clues")
+        attach(app, name: "saved-pending-only")
+        tap(tools, in: app)
+        tap(filters, in: app)
         tap(app.buttons["live.saved.glass.city.taipei"], in: app)
         tap(app.buttons["live.saved.glass.status.want"], in: app)
         XCTAssertTrue(app.buttons["live.saved.glass.status.want"].isSelected)
@@ -61,6 +68,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let byte = circles.firstMatch
         XCTAssertTrue(byte.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(byte.isHittable)
+        let pendingByte = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.library.review.byte.")).firstMatch
+        XCTAssertTrue(pendingByte.waitForExistence(timeout: stepTimeout), "Pending clues must also appear with distinct badge in Bytes mode")
         attach(app, name: "saved-bytes")
         tap(tools, in: app)
         XCTAssertTrue(display.label.contains("圓點海"))

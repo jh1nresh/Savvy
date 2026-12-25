@@ -6046,12 +6046,10 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     selectedCity: .taipei,
                     selectedStatus: nil,
                     selectedCategory: nil,
-                    pendingReviewCount: 3,
                     onSelectCity: { _ in },
                     onSelectStatus: { _ in },
                     onSelectCategory: { _ in },
                     onResetFilters: {},
-                    onOpenReviewInbox: {},
                     page: .constant(.display),
                     overrideViewMode: .bytes
                 )

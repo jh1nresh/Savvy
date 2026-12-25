@@ -151,6 +151,83 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
         let coord: CLLocationCoordinate2D? = place.hasValidCoordinate ? place.coordinate : nil
         return matches(address: place.address, coordinate: coord)
     }
+
+    func matches(reviewCandidate candidate: PlaceReviewCandidate) -> Bool {
+        if self == .all { return true }
+        let coord: CLLocationCoordinate2D? = if let lat = candidate.latitude, let lon = candidate.longitude {
+            CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        } else {
+            nil
+        }
+        let address = [candidate.city, candidate.address]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return matches(address: address, coordinate: coord)
+    }
+}
+
+/// Filter options for Saved (`收藏`) status, keeping pending review candidates distinct
+/// from confirmed `PlaceStatus` values (`wantToGo` / `visited`).
+enum LiveSavedStatusFilter: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case pending
+    case wantToGo
+    case visited
+
+    var id: String { rawValue }
+
+    var placeStatus: PlaceStatus? {
+        switch self {
+        case .pending: nil
+        case .wantToGo: .wantToGo
+        case .visited: .visited
+        }
+    }
+
+    init?(placeStatus: PlaceStatus?) {
+        switch placeStatus {
+        case nil: return nil
+        case .wantToGo: self = .wantToGo
+        case .visited: self = .visited
+        }
+    }
+
+    var filterChipID: String {
+        switch self {
+        case .pending: "pending"
+        case .wantToGo: "want"
+        case .visited: "visited"
+        }
+    }
+
+    func title(in language: AppLanguage) -> String {
+        switch self {
+        case .pending:
+            language.localized(
+                english: "To review",
+                traditionalChinese: "待確認",
+                simplifiedChinese: "待确认",
+                japanese: "確認待ち",
+                korean: "확인 대기"
+            )
+        case .wantToGo:
+            language.localized(
+                english: "Want to go",
+                traditionalChinese: "想去",
+                simplifiedChinese: "想去",
+                japanese: "行きたい",
+                korean: "가고 싶음"
+            )
+        case .visited:
+            language.localized(
+                english: "Visited",
+                traditionalChinese: "去過",
+                simplifiedChinese: "去过",
+                japanese: "訪問済み",
+                korean: "방문함"
+            )
+        }
+    }
 }
 
 /// Pure Edits Monochrome Light design tokens (`#FFFFFF` canvas, `#F2F2F5` cards, `#111111` ink).
@@ -165,6 +242,11 @@ enum EditsPalette {
     static let muted = Color(hex: "6E6E73")
     static let hairline = Color(hex: "E5E5EA")
     static let accent = Color(hex: "FF4D6D")
+    static let pendingBadge = Color(hex: "B45309")
+    static let pendingTint = Color(hex: "FEF3C7")
+    static let pendingInk = Color(hex: "92400E")
+    static let pendingSurface = Color(hex: "F8F6F1")
+    static let pendingBorder = Color(hex: "D97706").opacity(0.45)
 }
 
 /// Silent, text-free, spinner-free 2-column Edits Monochrome Light skeleton grid
@@ -339,10 +421,130 @@ struct LiveSavedCardDeckState {
     }
 }
 
+/// Unified Saved display item that keeps unconfirmed Review Candidates strictly
+/// typed apart from confirmed saved `Place` entries.
+enum LiveSavedLibraryItem: Identifiable {
+    case pending(PlaceReviewCandidate, location: String)
+    case saved(LiveLibraryCollection.Entry)
+
+    var id: UUID {
+        switch self {
+        case .pending(let candidate, _): candidate.id
+        case .saved(let entry): entry.id
+        }
+    }
+
+    var isPending: Bool {
+        if case .pending = self { return true }
+        return false
+    }
+
+    var isVisited: Bool {
+        if case .saved(let entry) = self { return entry.place.status == .visited }
+        return false
+    }
+
+    var isUnplacedInbox: Bool {
+        if case .pending(let candidate, _) = self { return candidate.isUnplacedInbox }
+        return false
+    }
+
+    var location: String {
+        switch self {
+        case .pending(_, let location): location
+        case .saved(let entry): entry.location
+        }
+    }
+
+    /// Distinct SF Symbol separating pending (`clock.fill`), confirmed want-to-go (`bookmark.fill`),
+    /// and confirmed visited (`checkmark.circle.fill`).
+    var statusBadgeSymbol: String {
+        switch self {
+        case .pending: "clock.fill"
+        case .saved(let entry): entry.place.status == .visited ? "checkmark.circle.fill" : "bookmark.fill"
+        }
+    }
+}
+
+/// Deterministic projection combining pending review candidates (first, newest first)
+/// and confirmed saved places (newest first) for the unified Saved (`收藏`) surface.
+@MainActor
+struct LiveSavedLibraryFeed {
+    let pendingMatches: [PlaceReviewCandidate]
+    let savedMatches: [LiveLibraryCollection.Entry]
+    let items: [LiveSavedLibraryItem]
+    let hasAnyUnfilteredContent: Bool
+
+    init(
+        places: [Place],
+        reviewCandidates: [PlaceReviewCandidate],
+        query: String,
+        category: PlaceCategory?,
+        city: LiveCityFilter,
+        savedStatus: LiveSavedStatusFilter?
+    ) {
+        let reviewProjection = LiveLibraryReviewProjection(candidates: reviewCandidates, batchIDs: nil, query: query)
+        let includesPending = savedStatus == nil || savedStatus == .pending
+        let includesSaved = savedStatus != .pending
+
+        if includesPending {
+            pendingMatches = reviewProjection.matches.filter { candidate in
+                city.matches(reviewCandidate: candidate)
+                    && (category == nil || candidate.category == category)
+            }
+        } else {
+            pendingMatches = []
+        }
+
+        if includesSaved {
+            let collection = LiveLibraryCollection(
+                places: places,
+                query: query,
+                regionID: nil,
+                category: category,
+                city: city,
+                status: savedStatus?.placeStatus
+            )
+            savedMatches = collection.matches
+        } else {
+            savedMatches = []
+        }
+
+        var seen = Set<UUID>()
+        var combined: [LiveSavedLibraryItem] = []
+        combined.reserveCapacity(pendingMatches.count + savedMatches.count)
+        for candidate in pendingMatches where seen.insert(candidate.id).inserted {
+            combined.append(.pending(candidate, location: Self.pendingLocation(for: candidate)))
+        }
+        for entry in savedMatches where seen.insert(entry.id).inserted {
+            combined.append(.saved(entry))
+        }
+        items = combined
+        hasAnyUnfilteredContent = !places.isEmpty || !reviewProjection.eligible.isEmpty
+    }
+
+    static func pendingLocation(for candidate: PlaceReviewCandidate) -> String {
+        let address = candidate.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !address.isEmpty {
+            if let area = SaveAddressLocality.resolve(address) {
+                return area.label
+            }
+            return address
+        }
+        let city = candidate.city?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !city.isEmpty { return city }
+        if let handle = SaveSourceHandle.resolved(candidate.sourceHandle) {
+            return handle
+        }
+        return ""
+    }
+}
+
 @MainActor
 private struct LiveSavedPlaceCards: View {
-    let entries: [LiveLibraryCollection.Entry]
+    let items: [LiveSavedLibraryItem]
     let onOpen: (Place) -> Void
+    let onOpenReview: (UUID) -> Void
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -360,10 +562,10 @@ private struct LiveSavedPlaceCards: View {
             let height = max(188, width * 0.61)
             ScrollViewReader { proxy in
                 VStack(spacing: 8) {
-                    if !useList && entries.count > 1 {
+                    if !useList && items.count > 1 {
                         HStack {
-                            Text(copy("\(entries.count) places", "\(entries.count) 個地點", "\(entries.count) 个地点",
-                                      "\(entries.count) 件", "장소 \(entries.count)곳"))
+                            Text(copy("\(items.count) places", "\(items.count) 個地點", "\(items.count) 个地点",
+                                      "\(items.count) 件", "장소 \(items.count)곳"))
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(EditsPalette.muted)
                             Spacer()
                             Button {
@@ -385,25 +587,33 @@ private struct LiveSavedPlaceCards: View {
                     }
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(entries) { entry in
-                                let open = spread || deck.focused == entry.id
+                            ForEach(items) { item in
+                                let open = spread || deck.focused == item.id
                                 Button {
-                                    if useList || deck.tap(entry.id) {
+                                    if useList || deck.tap(item.id) {
                                         SaveHaptics.tap()
-                                        onOpen(entry.place)
+                                        switch item {
+                                        case .pending(let candidate, _): onOpenReview(candidate.id)
+                                        case .saved(let entry): onOpen(entry.place)
+                                        }
                                     } else {
                                         SaveHaptics.select()
-                                        withAnimation(motion) { proxy.scrollTo(entry.id, anchor: .center) }
+                                        withAnimation(motion) { proxy.scrollTo(item.id, anchor: .center) }
                                     }
                                 } label: {
-                                    postcard(entry, open: open, width: width, height: height)
+                                    postcard(item, open: open, width: width, height: height)
                                 }
                                 .buttonStyle(.plain)
-                                .id(entry.id)
-                                .accessibilityLabel(accessibleName(entry))
-                                .accessibilityValue(open ? copy("Open place", "查看地點", "查看地点", "場所を開く", "장소 보기")
+                                .id(item.id)
+                                .accessibilityLabel(accessibleName(item))
+                                .accessibilityValue(open
+                                                    ? (item.isPending
+                                                       ? copy("Review clue", "確認線索", "确认线索", "手がかりを確認", "단서 확인")
+                                                       : copy("Open place", "查看地點", "查看地点", "場所を開く", "장소 보기"))
                                                     : copy("Unfold", "展開卡片", "展开卡片", "カードを開く", "카드 펼치기"))
-                                .accessibilityIdentifier("live.saved.cards.\(entry.id.uuidString)")
+                                .accessibilityIdentifier(item.isPending
+                                                         ? "live.library.review.card.\(item.id.uuidString)"
+                                                         : "live.saved.cards.\(item.id.uuidString)")
                             }
                         }
                         .animation(motion, value: deck.focused)
@@ -414,80 +624,166 @@ private struct LiveSavedPlaceCards: View {
                     .scrollDismissesKeyboard(.interactively)
                     .scrollIndicators(.hidden)
                 }
-                .onChange(of: entries.map(\.id), initial: true) { _, ids in deck.reconcile(ids) }
+                .onChange(of: items.map(\.id), initial: true) { _, ids in deck.reconcile(ids) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("live.saved.cards")
             }
         }
     }
 
-    private func postcard(_ entry: LiveLibraryCollection.Entry, open: Bool, width: CGFloat, height: CGFloat) -> some View {
-        let place = entry.place
-        let overlap: CGFloat = !open && entry.id != entries.last?.id ? 18 : 0
+    @ViewBuilder
+    private func postcard(_ item: LiveSavedLibraryItem, open: Bool, width: CGFloat, height: CGFloat) -> some View {
+        let overlap: CGFloat = !open && item.id != items.last?.id ? 18 : 0
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: place.name)
-                        .font(.title3.bold()).lineLimit(useList ? nil : (open ? 2 : 1))
-                    Text(verbatim: subtitle(entry))
-                        .font(.subheadline.weight(.medium)).lineLimit(useList ? nil : 1)
-                }
-                Spacer(minLength: 0)
-                if !open {
-                    Image(systemName: place.status == .visited ? "checkmark.circle.fill" : "bookmark.fill")
-                        .font(.headline).frame(width: 24, height: 24)
-                }
-            }
-            if open {
-                Spacer(minLength: 4)
-                HStack {
-                    Label(status(place), systemImage: place.status == .visited ? "checkmark" : "bookmark")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(.black.opacity(0.52), in: Capsule())
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.body.bold())
-                        .frame(width: 34, height: 34).background(.black.opacity(0.52), in: Circle())
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 14)
-        .padding(.bottom, open ? 16 : overlap)
-        .frame(width: width, alignment: .topLeading)
-        .frame(minHeight: open ? height : lip + overlap, alignment: .topLeading)
-        .foregroundStyle(.white)
-        .background {
-            GeometryReader { rect in
-                LiveSavedPlaceCover(place: place)
-                    .frame(width: width, height: max(height, rect.size.height))
-                    .overlay(alignment: .top) {
-                        LinearGradient(colors: [.black.opacity(0.72), .black.opacity(0.4), .clear],
-                                       startPoint: .top, endPoint: .bottom)
-                            .frame(height: useList ? rect.size.height : max(132, lip * 1.7))
+        switch item {
+        case .saved(let entry):
+            let place = entry.place
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: place.name)
+                            .font(.title3.bold()).lineLimit(useList ? nil : (open ? 2 : 1))
+                        Text(verbatim: subtitle(item))
+                            .font(.subheadline.weight(.medium)).lineLimit(useList ? nil : 1)
                     }
+                    Spacer(minLength: 0)
+                    if !open {
+                        Image(systemName: item.statusBadgeSymbol)
+                            .font(.headline).frame(width: 24, height: 24)
+                    }
+                }
+                if open {
+                    Spacer(minLength: 4)
+                    HStack {
+                        Label(status(item), systemImage: place.status == .visited ? "checkmark" : "bookmark")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(.black.opacity(0.52), in: Capsule())
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.body.bold())
+                            .frame(width: 34, height: 34).background(.black.opacity(0.52), in: Circle())
+                    }
+                }
             }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, open ? 16 : overlap)
+            .frame(width: width, alignment: .topLeading)
+            .frame(minHeight: open ? height : lip + overlap, alignment: .topLeading)
+            .foregroundStyle(.white)
+            .background {
+                GeometryReader { rect in
+                    LiveSavedPlaceCover(place: place)
+                        .frame(width: width, height: max(height, rect.size.height))
+                        .overlay(alignment: .top) {
+                            LinearGradient(colors: [.black.opacity(0.72), .black.opacity(0.4), .clear],
+                                           startPoint: .top, endPoint: .bottom)
+                                .frame(height: useList ? rect.size.height : max(132, lip * 1.7))
+                        }
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.35), lineWidth: 0.8))
+            .shadow(color: .black.opacity(0.14), radius: 5, y: -1)
+            .contentShape(shape)
+            .padding(.bottom, open ? 12 : -overlap)
+
+        case .pending(let candidate, _):
+            let title = candidate.name.isEmpty
+                ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
+                : candidate.name
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: title)
+                            .font(.title3.bold())
+                            .foregroundStyle(EditsPalette.ink)
+                            .lineLimit(useList ? nil : (open ? 2 : 1))
+                        Text(verbatim: subtitle(item))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(EditsPalette.muted)
+                            .lineLimit(useList ? nil : 1)
+                    }
+                    Spacer(minLength: 0)
+                    if !open {
+                        Image(systemName: item.statusBadgeSymbol)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(EditsPalette.pendingBadge, in: Circle())
+                    }
+                }
+                if open {
+                    Spacer(minLength: 4)
+                    HStack {
+                        Label(status(item), systemImage: item.statusBadgeSymbol)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(EditsPalette.pendingBadge, in: Capsule())
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.body.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(EditsPalette.pendingBadge, in: Circle())
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, open ? 16 : overlap)
+            .frame(width: width, alignment: .topLeading)
+            .frame(minHeight: open ? height : lip + overlap, alignment: .topLeading)
+            .background(EditsPalette.pendingSurface)
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    EditsPalette.pendingBorder,
+                    style: StrokeStyle(lineWidth: 1.25, dash: [6, 4])
+                )
+            )
+            .shadow(color: .black.opacity(0.08), radius: 5, y: -1)
+            .contentShape(shape)
+            .padding(.bottom, open ? 12 : -overlap)
         }
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(.white.opacity(0.35), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.14), radius: 5, y: -1)
-        .contentShape(shape)
-        .padding(.bottom, open ? 12 : -overlap)
     }
 
-    private func status(_ place: Place) -> String {
-        place.status == .visited ? place.status.memoryCardLabel(language: language.language)
-            : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음")
+    private func status(_ item: LiveSavedLibraryItem) -> String {
+        switch item {
+        case .pending(let candidate, _):
+            return candidate.isUnplacedInbox
+                ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
+                : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
+        case .saved(let entry):
+            return entry.place.status == .visited
+                ? entry.place.status.memoryCardLabel(language: language.language)
+                : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음")
+        }
     }
 
-    private func subtitle(_ entry: LiveLibraryCollection.Entry) -> String {
-        [entry.location, entry.place.category.displayName(language: language.language)]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+    private func subtitle(_ item: LiveSavedLibraryItem) -> String {
+        switch item {
+        case .saved(let entry):
+            return [entry.location, entry.place.category.displayName(language: language.language)]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+        case .pending(let candidate, let location):
+            let fallback = LiveLibraryReviewState(candidate).title(language)
+            return [location.isEmpty ? fallback : location, candidate.category?.displayName(language: language.language)]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+        }
     }
 
-    private func accessibleName(_ entry: LiveLibraryCollection.Entry) -> String {
-        [entry.place.name, subtitle(entry), status(entry.place)].joined(separator: ", ")
+    private func accessibleName(_ item: LiveSavedLibraryItem) -> String {
+        let title: String = switch item {
+        case .saved(let entry): entry.place.name
+        case .pending(let candidate, _):
+            candidate.name.isEmpty
+                ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
+                : candidate.name
+        }
+        return [title, subtitle(item), status(item)].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private func copy(_ en: String, _ tw: String, _ cn: String, _ ja: String, _ ko: String) -> String {
@@ -563,13 +859,14 @@ private struct LiveRolodexCenterPreferenceKey: PreferenceKey {
 /// haptic selection ticks, floating Liquid Glass Focused Byte Caption Pill, and Reduce Motion fallback.
 @MainActor
 struct LiveSavedRolodexView: View {
-    let entries: [LiveLibraryCollection.Entry]
+    let items: [LiveSavedLibraryItem]
     let onOpen: (Place) -> Void
+    let onOpenReview: (UUID) -> Void
     var initialFocusedIndex: Int? = nil
     var onRefresh: (@MainActor () async -> Void)?
 
-    @State private var focusedEntryID: UUID?
-    @State private var lastHapticEntryID: UUID?
+    @State private var focusedItemID: UUID?
+    @State private var lastHapticItemID: UUID?
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -589,22 +886,67 @@ struct LiveSavedRolodexView: View {
         )
     }
 
-    private var resolvedFocusedEntry: LiveLibraryCollection.Entry? {
-        if let focusedEntryID, let match = entries.first(where: { $0.id == focusedEntryID }) {
+    private var resolvedFocusedItem: LiveSavedLibraryItem? {
+        if let focusedItemID, let match = items.first(where: { $0.id == focusedItemID }) {
             return match
         }
-        if let idx = initialFocusedIndex, entries.indices.contains(idx) {
-            return entries[idx]
+        if let idx = initialFocusedIndex, items.indices.contains(idx) {
+            return items[idx]
         }
-        return entries.first
+        return items.first
     }
 
     private var resolvedFocusedIndex: Int {
-        guard let focused = resolvedFocusedEntry,
-              let idx = entries.firstIndex(where: { $0.id == focused.id }) else {
+        guard let focused = resolvedFocusedItem,
+              let idx = items.firstIndex(where: { $0.id == focused.id }) else {
             return 0
         }
         return idx
+    }
+
+    private func open(_ item: LiveSavedLibraryItem) {
+        switch item {
+        case .pending(let candidate, _): onOpenReview(candidate.id)
+        case .saved(let entry): onOpen(entry.place)
+        }
+    }
+
+    private func displayTitle(for item: LiveSavedLibraryItem) -> String {
+        switch item {
+        case .saved(let entry):
+            return entry.place.name.isEmpty
+                ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소")
+                : entry.place.name
+        case .pending(let candidate, _):
+            return candidate.name.isEmpty
+                ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
+                : candidate.name
+        }
+    }
+
+    @ViewBuilder
+    private func circularThumb(for item: LiveSavedLibraryItem, diameter: CGFloat, iconFont: Font) -> some View {
+        switch item {
+        case .saved(let entry):
+            LiveSavedPlaceCover(place: entry.place)
+                .frame(width: diameter, height: diameter)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color(hex: "E5E5EA"), lineWidth: 0.75))
+        case .pending(let candidate, _):
+            ZStack {
+                Circle().fill(EditsPalette.pendingSurface)
+                Image(systemName: candidate.category?.iconName ?? LiveLibraryReviewState(candidate).symbol)
+                    .font(iconFont)
+                    .foregroundStyle(EditsPalette.pendingInk)
+            }
+            .frame(width: diameter, height: diameter)
+            .overlay(
+                Circle().strokeBorder(
+                    EditsPalette.pendingBorder,
+                    style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
+                )
+            )
+        }
     }
 
     var body: some View {
@@ -618,38 +960,40 @@ struct LiveSavedRolodexView: View {
     private var reduceMotionList: some View {
         ScrollView {
             LazyVStack(spacing: 10) {
-                ForEach(entries) { entry in
-                    Button { onOpen(entry.place) } label: {
+                ForEach(items) { item in
+                    Button { open(item) } label: {
                         HStack(spacing: 12) {
-                            LiveSavedPlaceCover(place: entry.place)
-                                .frame(width: 58, height: 58)
-                                .clipShape(Circle())
-                                .overlay(Circle().stroke(Color(hex: "E5E5EA"), lineWidth: 0.75))
+                            circularThumb(for: item, diameter: 58, iconFont: .title3.weight(.semibold))
 
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(entry.place.name.isEmpty ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소") : entry.place.name)
+                                Text(displayTitle(for: item))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(EditsPalette.ink)
                                     .lineLimit(1)
-                                Text(captionSubtitle(for: entry))
+                                Text(captionSubtitle(for: item))
                                     .font(.caption)
-                                    .foregroundStyle(EditsPalette.muted)
+                                    .foregroundStyle(item.isPending ? EditsPalette.pendingInk : EditsPalette.muted)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: item.isPending ? item.statusBadgeSymbol : "chevron.right")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(EditsPalette.muted)
+                                .foregroundStyle(item.isPending ? EditsPalette.pendingBadge : EditsPalette.muted)
                         }
                         .padding(12)
-                        .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(item.isPending ? EditsPalette.pendingSurface : EditsPalette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(Color(hex: "E5E5EA"), lineWidth: 0.5)
+                                .strokeBorder(
+                                    item.isPending ? EditsPalette.pendingBorder : Color(hex: "E5E5EA"),
+                                    style: item.isPending ? StrokeStyle(lineWidth: 1.25, dash: [6, 4]) : StrokeStyle(lineWidth: 0.5)
+                                )
                         )
                     }
                     .savvyPressFeedback()
-                    .accessibilityIdentifier("live.library.rolodex.row.\(entry.id.uuidString)")
+                    .accessibilityIdentifier(item.isPending
+                                             ? "live.library.review.rolodex.\(item.id.uuidString)"
+                                             : "live.library.rolodex.row.\(item.id.uuidString)")
                 }
             }
             .padding(.horizontal, 16)
@@ -675,13 +1019,13 @@ struct LiveSavedRolodexView: View {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(spacing: -52) {
-                            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                                 rolodexDiscRow(
-                                    entry: entry,
+                                    item: item,
                                     index: index,
                                     focalY: focalY
                                 )
-                                .id(entry.id)
+                                .id(item.id)
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -693,21 +1037,21 @@ struct LiveSavedRolodexView: View {
                     .scrollDismissesKeyboard(.interactively)
                     .onPreferenceChange(LiveRolodexCenterPreferenceKey.self) { candidates in
                         guard let nearest = candidates.min(by: { $0.distance < $1.distance }) else { return }
-                        if focusedEntryID != nearest.id {
-                            focusedEntryID = nearest.id
-                            if lastHapticEntryID != nil && lastHapticEntryID != nearest.id {
+                        if focusedItemID != nearest.id {
+                            focusedItemID = nearest.id
+                            if lastHapticItemID != nil && lastHapticItemID != nearest.id {
                                 SaveHaptics.select()
                             }
-                            lastHapticEntryID = nearest.id
+                            lastHapticItemID = nearest.id
                         }
                     }
                     .onAppear {
-                        if focusedEntryID == nil {
-                            let targetIndex = min(max(0, initialFocusedIndex ?? 0), max(0, entries.count - 1))
-                            if entries.indices.contains(targetIndex) {
-                                let targetID = entries[targetIndex].id
-                                focusedEntryID = targetID
-                                lastHapticEntryID = targetID
+                        if focusedItemID == nil {
+                            let targetIndex = min(max(0, initialFocusedIndex ?? 0), max(0, items.count - 1))
+                            if items.indices.contains(targetIndex) {
+                                let targetID = items[targetIndex].id
+                                focusedItemID = targetID
+                                lastHapticItemID = targetID
                                 if targetIndex > 0 {
                                     let anchor = UnitPoint(x: 0.5, y: focalFraction)
                                     proxy.scrollTo(targetID, anchor: anchor)
@@ -720,7 +1064,7 @@ struct LiveSavedRolodexView: View {
                     }
                 }
 
-                if let focused = resolvedFocusedEntry {
+                if let focused = resolvedFocusedItem {
                     focusedCaptionPill(focused)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 10)
@@ -733,12 +1077,11 @@ struct LiveSavedRolodexView: View {
     }
 
     private func rolodexDiscRow(
-        entry: LiveLibraryCollection.Entry,
+        item: LiveSavedLibraryItem,
         index: Int,
         focalY: CGFloat
     ) -> some View {
         let discSize = LiveSavedRolodexGeometry.discDiameter
-        let isVisited = entry.place.status == .visited
 
         return GeometryReader { geo in
             let frame = geo.frame(in: .named("live.rolodex.scroll"))
@@ -749,22 +1092,24 @@ struct LiveSavedRolodexView: View {
 
             Button {
                 SaveHaptics.tap()
-                onOpen(entry.place)
+                open(item)
             } label: {
                 ZStack(alignment: .bottomTrailing) {
-                    LiveSavedPlaceCover(place: entry.place)
-                        .frame(width: discSize, height: discSize)
-                        .clipShape(Circle())
+                    circularThumb(for: item, diameter: discSize, iconFont: .largeTitle.weight(.semibold))
                         .overlay(
                             Circle()
                                 .stroke(Color.white, lineWidth: t.isFocused ? 3.5 : 2)
                         )
-                        .overlay(
-                            Circle()
-                                .stroke(Color(hex: "E5E5EA"), lineWidth: 0.75)
-                        )
 
-                    if isVisited {
+                    if item.isPending {
+                        Image(systemName: item.statusBadgeSymbol)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(EditsPalette.pendingBadge, in: Circle())
+                            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                            .offset(x: -8, y: -8)
+                    } else if item.isVisited {
                         Image(systemName: "checkmark")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
@@ -790,31 +1135,30 @@ struct LiveSavedRolodexView: View {
             .buttonStyle(.plain)
             .preference(
                 key: LiveRolodexCenterPreferenceKey.self,
-                value: [LiveRolodexCenterPreference(id: entry.id, distance: abs(deltaY))]
+                value: [LiveRolodexCenterPreference(id: item.id, distance: abs(deltaY))]
             )
-            .accessibilityLabel("\(entry.place.name), \(captionSubtitle(for: entry))")
-            .accessibilityIdentifier("live.library.rolodex.disc.\(entry.id.uuidString)")
+            .accessibilityLabel("\(displayTitle(for: item)), \(captionSubtitle(for: item))")
+            .accessibilityIdentifier(item.isPending
+                                     ? "live.library.review.rolodex.\(item.id.uuidString)"
+                                     : "live.library.rolodex.disc.\(item.id.uuidString)")
             .zIndex(t.zIndex)
         }
         .frame(height: discSize)
-        .zIndex(Double(entries.count - abs(index - resolvedFocusedIndex)))
+        .zIndex(Double(items.count - abs(index - resolvedFocusedIndex)))
     }
 
     @ViewBuilder
-    private func focusedCaptionPill(_ entry: LiveLibraryCollection.Entry) -> some View {
-        let title = entry.place.name.isEmpty ? copy("Untitled saved place", "未命名收藏", "未命名收藏", "名称未設定の場所", "이름 없는 저장 장소") : entry.place.name
-        let subtitle = captionSubtitle(for: entry)
-        let counter = "\(resolvedFocusedIndex + 1)/\(max(1, entries.count))"
+    private func focusedCaptionPill(_ item: LiveSavedLibraryItem) -> some View {
+        let title = displayTitle(for: item)
+        let subtitle = captionSubtitle(for: item)
+        let counter = "\(resolvedFocusedIndex + 1)/\(max(1, items.count))"
 
         let pillContent = Button {
             SaveHaptics.tap()
-            onOpen(entry.place)
+            open(item)
         } label: {
             HStack(spacing: 10) {
-                LiveSavedPlaceCover(place: entry.place)
-                    .frame(width: 36, height: 36)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(Color(hex: "E5E5EA"), lineWidth: 0.5))
+                circularThumb(for: item, diameter: 36, iconFont: .footnote.weight(.semibold))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -823,7 +1167,7 @@ struct LiveSavedRolodexView: View {
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(EditsPalette.muted)
+                        .foregroundStyle(item.isPending ? EditsPalette.pendingInk : EditsPalette.muted)
                         .lineLimit(1)
                 }
 
@@ -834,11 +1178,11 @@ struct LiveSavedRolodexView: View {
                     .monospacedDigit()
                     .foregroundStyle(EditsPalette.muted)
 
-                Image(systemName: "arrow.right")
+                Image(systemName: item.isPending ? item.statusBadgeSymbol : "arrow.right")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(Color.white)
                     .frame(width: 30, height: 30)
-                    .background(EditsPalette.ink, in: Circle())
+                    .background(item.isPending ? EditsPalette.pendingBadge : EditsPalette.ink, in: Circle())
             }
             .padding(.leading, 8)
             .padding(.trailing, 8)
@@ -860,21 +1204,29 @@ struct LiveSavedRolodexView: View {
         }
     }
 
-    private func captionSubtitle(for entry: LiveLibraryCollection.Entry) -> String {
-        let cityLabel = LiveCityFilter.detect(
-            address: entry.place.address,
-            coordinate: entry.place.hasValidCoordinate ? entry.place.coordinate : nil
-        )?.displayName(language: language.language)
-        let statusLabel = entry.place.status == .visited
-            ? copy("Visited", "去過", "去过", "訪問済み", "방문함")
-            : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음")
-        if let cityLabel, !cityLabel.isEmpty {
-            return "\(cityLabel) · \(statusLabel)"
+    private func captionSubtitle(for item: LiveSavedLibraryItem) -> String {
+        switch item {
+        case .pending(let candidate, let location):
+            let statusLabel = candidate.isUnplacedInbox
+                ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
+                : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
+            return location.isEmpty ? statusLabel : "\(location) · \(statusLabel)"
+        case .saved(let entry):
+            let cityLabel = LiveCityFilter.detect(
+                address: entry.place.address,
+                coordinate: entry.place.hasValidCoordinate ? entry.place.coordinate : nil
+            )?.displayName(language: language.language)
+            let statusLabel = entry.place.status == .visited
+                ? copy("Visited", "去過", "去过", "訪問済み", "방문함")
+                : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음")
+            if let cityLabel, !cityLabel.isEmpty {
+                return "\(cityLabel) · \(statusLabel)"
+            }
+            if !entry.location.isEmpty {
+                return "\(entry.location) · \(statusLabel)"
+            }
+            return statusLabel
         }
-        if !entry.location.isEmpty {
-            return "\(entry.location) · \(statusLabel)"
-        }
-        return statusLabel
     }
 }
 
@@ -1119,6 +1471,7 @@ struct LivePlanningLibraryView: View {
     let onCapture: () -> Void
     let onCapturePhoto: (() -> Void)?
     let onDeletePlace: ((Place) async throws -> Void)?
+    let onDeleteReview: ((PlaceReviewCandidate) async throws -> Void)?
     let reviewCandidates: [PlaceReviewCandidate]
     let reviewBatchIDs: [UUID]?
     let onOpenReview: (UUID) -> Void
@@ -1127,8 +1480,10 @@ struct LivePlanningLibraryView: View {
     let category: PlaceCategory?
     let city: LiveCityFilter
     let status: PlaceStatus?
+    let savedStatus: LiveSavedStatusFilter?
     let onSelectCategory: ((PlaceCategory?) -> Void)?
     let onSelectStatus: ((PlaceStatus?) -> Void)?
+    let onSelectSavedStatus: ((LiveSavedStatusFilter?) -> Void)?
     let onClearCity: (() -> Void)?
     let onClearFilters: (() -> Void)?
     let reviewOnly: Bool
@@ -1158,15 +1513,19 @@ struct LivePlanningLibraryView: View {
     @FocusState private var searchFocused: Bool
 
     init(places: [Place], isLoading: Bool, onOpen: @escaping (Place) -> Void,
-         onCapture: @escaping () -> Void, onCapturePhoto: (() -> Void)? = nil, onDeletePlace: ((Place) async throws -> Void)? = nil,
+         onCapture: @escaping () -> Void, onCapturePhoto: (() -> Void)? = nil,
+         onDeletePlace: ((Place) async throws -> Void)? = nil,
+         onDeleteReview: ((PlaceReviewCandidate) async throws -> Void)? = nil,
          reviewCandidates: [PlaceReviewCandidate] = [],
          reviewBatchIDs: [UUID]? = nil, onOpenReview: @escaping (UUID) -> Void = { _ in },
          onClearReviewBatch: @escaping () -> Void = {}, sharedQuery: Binding<String>? = nil,
          reviewOnly: Bool = false, isActive: Bool = true, isSearchBarVisible: Bool = true,
          onDismissSearch: (() -> Void)? = nil, category: PlaceCategory? = nil,
          city: LiveCityFilter = .all, status: PlaceStatus? = nil,
+         savedStatus: LiveSavedStatusFilter? = nil,
          onSelectCategory: ((PlaceCategory?) -> Void)? = nil,
          onSelectStatus: ((PlaceStatus?) -> Void)? = nil,
+         onSelectSavedStatus: ((LiveSavedStatusFilter?) -> Void)? = nil,
          onClearCity: (() -> Void)? = nil,
          onClearFilters: (() -> Void)? = nil,
          bulkActions: LiveReviewBulkActions? = nil,
@@ -1182,6 +1541,7 @@ struct LivePlanningLibraryView: View {
         self.onCapture = onCapture
         self.onCapturePhoto = onCapturePhoto
         self.onDeletePlace = onDeletePlace
+        self.onDeleteReview = onDeleteReview
         self.reviewCandidates = reviewCandidates
         self.reviewBatchIDs = reviewBatchIDs
         self.onOpenReview = onOpenReview
@@ -1190,8 +1550,10 @@ struct LivePlanningLibraryView: View {
         self.category = category
         self.city = city
         self.status = status
+        self.savedStatus = savedStatus
         self.onSelectCategory = onSelectCategory
         self.onSelectStatus = onSelectStatus
+        self.onSelectSavedStatus = onSelectSavedStatus
         self.onClearCity = onClearCity
         self.onClearFilters = onClearFilters
         self.reviewOnly = reviewOnly
@@ -1210,10 +1572,19 @@ struct LivePlanningLibraryView: View {
     }
 
     private var resolvedBulkActions: LiveReviewBulkActions? { bulkActions ?? environmentBulkActions }
+    private var resolvedDeleteReview: ((PlaceReviewCandidate) async throws -> Void)? {
+        if let onDeleteReview { return onDeleteReview }
+        if let actions = resolvedBulkActions { return actions.rejectCandidate }
+        return nil
+    }
+
+    private var effectiveSavedStatus: LiveSavedStatusFilter? {
+        savedStatus ?? LiveSavedStatusFilter(placeStatus: status)
+    }
 
     private var activeQueryBinding: Binding<String> { sharedQuery ?? $query }
     private var searchText: String { activeQueryBinding.wrappedValue }
-    private var hasActiveFilters: Bool { city != .all || category != nil || status != nil }
+    private var hasActiveFilters: Bool { city != .all || category != nil || effectiveSavedStatus != nil }
     private var showsSearchField: Bool { reviewOnly || isSearchBarVisible || !searchText.isEmpty }
 
     private func clearSearch() {
@@ -1227,8 +1598,14 @@ struct LivePlanningLibraryView: View {
     }
 
     var body: some View {
-        let collection = LiveLibraryCollection(places: places, query: searchText, regionID: nil,
-                                               category: category, city: city, status: status)
+        let feed = LiveSavedLibraryFeed(
+            places: places,
+            reviewCandidates: reviewCandidates,
+            query: searchText,
+            category: category,
+            city: city,
+            savedStatus: effectiveSavedStatus
+        )
         let pending = review
         VStack(spacing: 12) {
             if showsSearchField {
@@ -1290,28 +1667,34 @@ struct LivePlanningLibraryView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             } else {
-                if isLoading && collection.matches.isEmpty {
+                if isLoading && feed.items.isEmpty {
                     LiveSavedSkeletonGrid(
                         isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
                         accessibilityText: copy("Loading saved places", "正在載入收藏", "正在加载收藏", "保存済みの場所を読み込み中", "저장한 장소 불러오는 중")
                     )
-                } else if collection.matches.isEmpty {
+                } else if feed.items.isEmpty {
                     ScrollView {
-                        emptyState.padding(.horizontal, 16)
+                        emptyState(hasAnyUnfilteredContent: feed.hasAnyUnfilteredContent).padding(.horizontal, 16)
                             .background { SavedRefreshAnchor(refresh: activeRefresh) }
                     }
                 } else {
+                    if feed.items.contains(where: \.isUnplacedInbox) {
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .accessibilityIdentifier("saves.unplaced")
+                    }
                     switch activeViewMode {
                     case .gallery:
-                        editsPhotoGrid(collection)
+                        editsPhotoGrid(feed)
                     case .bytes:
-                        circularBytesGrid(collection)
+                        circularBytesGrid(feed)
                     case .cards:
-                        LiveSavedPlaceCards(entries: collection.matches, onOpen: onOpen)
+                        LiveSavedPlaceCards(items: feed.items, onOpen: onOpen, onOpenReview: onOpenReview)
                     case .rolodex:
                         LiveSavedRolodexView(
-                            entries: collection.matches,
+                            items: feed.items,
                             onOpen: onOpen,
+                            onOpenReview: onOpenReview,
                             initialFocusedIndex: initialRolodexFocusedIndex,
                             onRefresh: activeRefresh
                         )
@@ -1396,21 +1779,28 @@ struct LivePlanningLibraryView: View {
         .accessibilityIdentifier("live.library")
     }
 
-    private func editsPhotoGrid(_ collection: LiveLibraryCollection) -> some View {
+    private func editsPhotoGrid(_ feed: LiveSavedLibraryFeed) -> some View {
         let columns = dynamicTypeSize.isAccessibilitySize
             ? [GridItem(.flexible())]
             : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return ScrollView {
             LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(collection.matches) { entry in
-                    editsPhotoCard(entry)
-                        .scaleEffect(!reduceMotion && removal.removingID == entry.id ? 0.76 : 1)
-                        .opacity(removal.removingID == entry.id ? 0 : 1)
-                        .allowsHitTesting(removal.removingID != entry.id)
-                        .disabled(removal.removingID == entry.id)
+                ForEach(feed.items) { item in
+                    Group {
+                        switch item {
+                        case .pending(let candidate, let location):
+                            editsPendingCard(candidate: candidate, location: location)
+                        case .saved(let entry):
+                            editsPhotoCard(entry)
+                        }
+                    }
+                    .scaleEffect(!reduceMotion && removal.removingID == item.id ? 0.76 : 1)
+                    .opacity(removal.removingID == item.id ? 0 : 1)
+                    .allowsHitTesting(removal.removingID != item.id)
+                    .disabled(removal.removingID == item.id)
                 }
             }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: places.count)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: feed.items.map(\.id))
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 120)
@@ -1420,13 +1810,18 @@ struct LivePlanningLibraryView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    private func circularBytesGrid(_ collection: LiveLibraryCollection) -> some View {
+    private func circularBytesGrid(_ feed: LiveSavedLibraryFeed) -> some View {
         let columnCount = dynamicTypeSize.isAccessibilitySize ? 3 : 5
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: columnCount)
         return ScrollView {
             LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(collection.matches) { entry in
-                    circularByteCell(entry)
+                ForEach(feed.items) { item in
+                    switch item {
+                    case .pending(let candidate, let location):
+                        circularPendingByteCell(candidate: candidate, location: location)
+                    case .saved(let entry):
+                        circularByteCell(entry)
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -1438,6 +1833,200 @@ struct LivePlanningLibraryView: View {
         .scrollDismissesKeyboard(.interactively)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.library.bytes")
+    }
+
+    private func circularPendingByteCell(candidate: PlaceReviewCandidate, location: String) -> some View {
+        let title = candidate.name.isEmpty
+            ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
+            : candidate.name
+        let statusLabel = candidate.isUnplacedInbox
+            ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
+            : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
+        let iconName = candidate.category?.iconName ?? LiveLibraryReviewState(candidate).symbol
+        return Button {
+            SaveHaptics.tap()
+            onOpenReview(candidate.id)
+        } label: {
+            Color.clear
+                .aspectRatio(1.0, contentMode: .fit)
+                .overlay {
+                    ZStack {
+                        Circle().fill(EditsPalette.pendingSurface)
+                        Image(systemName: iconName)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(EditsPalette.pendingInk)
+                    }
+                }
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            EditsPalette.pendingBorder,
+                            style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
+                        )
+                )
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "clock.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 17, height: 17)
+                        .background(EditsPalette.pendingBadge, in: Circle())
+                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                        .offset(x: -1, y: -1)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Circle())
+        }
+        .savvyPressFeedback()
+        .accessibilityLabel([title, location.isEmpty ? nil : location, statusLabel].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(statusLabel)
+        .accessibilityIdentifier("live.library.review.byte.\(candidate.id.uuidString)")
+    }
+
+    private func editsPendingCard(candidate: PlaceReviewCandidate, location: String) -> some View {
+        let title = candidate.name.isEmpty
+            ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
+            : candidate.name
+        let state = LiveLibraryReviewState(candidate)
+        let statusPillText = candidate.isUnplacedInbox
+            ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
+            : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
+        let subtitle = location.isEmpty ? state.title(language) : location
+        let showTrash = removal.showsTrash(for: candidate.id, isVisited: false)
+        let cardID = candidate.isUnplacedInbox
+            ? "saves.unplaced.row.\(candidate.id.uuidString)"
+            : "live.library.review.\(candidate.id.uuidString)"
+        let accessibilitySummary = [title, subtitle, statusPillText]
+            .filter { !$0.isEmpty }
+            .joined(separator: language.localized(
+                english: ", ",
+                traditionalChinese: "，",
+                simplifiedChinese: "，",
+                japanese: "、",
+                korean: ", "
+            ))
+        return Button {
+            SaveHaptics.tap()
+            removal.disarm()
+            onOpenReview(candidate.id)
+        } label: {
+            Color.clear
+                .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                .overlay {
+                    ZStack {
+                        EditsPalette.pendingSurface
+                        Image(systemName: candidate.category?.iconName ?? state.symbol)
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundStyle(EditsPalette.pendingInk)
+                            .frame(width: 52, height: 52)
+                            .background(EditsPalette.pendingTint, in: Circle())
+                            .offset(y: -14)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    Text(statusPillText)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(EditsPalette.pendingInk)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(EditsPalette.pendingTint, in: Capsule())
+                        .padding(.leading, 8)
+                        .padding(.top, 8)
+                        .padding(.trailing, 40)
+                        .accessibilityHidden(true)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(EditsPalette.ink)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                            .multilineTextAlignment(.leading)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(EditsPalette.muted)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(
+                            EditsPalette.pendingBorder,
+                            style: StrokeStyle(lineWidth: 1.25, dash: [6, 4])
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .savvyPressFeedback()
+        .accessibilityLabel(accessibilitySummary)
+        .accessibilityValue(statusPillText)
+        .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才会收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
+        .accessibilityIdentifier(cardID)
+        .overlay(alignment: .topTrailing) {
+            let symbol = showTrash ? "trash.fill" : "clock.fill"
+            let badge = Image(systemName: symbol)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .frame(width: 24, height: 24)
+                .background(showTrash ? Color.red : EditsPalette.pendingBadge, in: Circle())
+                .scaleEffect(showTrash && !reduceMotion ? 1.16 : 1)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: showTrash)
+                .padding(8)
+            if let onDeleteReview = resolvedDeleteReview {
+                Button {
+                    var next = removal
+                    switch next.tapBadge(for: candidate.id, isVisited: false) {
+                    case .ignore:
+                        return
+                    case .armed:
+                        SaveHaptics.tap()
+                        removal = next
+                    case .beginRemoval:
+                        withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+                            removal = next
+                        } completion: {
+                            removal.beginDeletionRequest()
+                            Task {
+                                var failed = false
+                                var cancelled = false
+                                do {
+                                    try await onDeleteReview(candidate)
+                                } catch is CancellationError {
+                                    cancelled = true
+                                } catch {
+                                    failed = true
+                                }
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                    removal.finishDeletion(failed: failed, isCancelled: cancelled)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    badge.frame(width: 44, height: 44, alignment: .topTrailing)
+                        .contentShape(Rectangle())
+                }
+                .savvyPressFeedback()
+                .disabled(removal.removingID != nil)
+                .accessibilityLabel((showTrash
+                    ? copy("Remove from To review", "從待確認移除", "从待确认移除", "確認待ちから削除", "확인 대기에서 삭제")
+                    : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시")) + ", " + title)
+                .accessibilityIdentifier("live.library.review.\(showTrash ? "trash" : "pending").\(candidate.id.uuidString)")
+                .onDisappear {
+                    removal.disarmIfMatching(candidate.id)
+                }
+            } else {
+                badge.accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
     }
 
     private func circularByteCell(_ entry: LiveLibraryCollection.Entry) -> some View {
@@ -2035,8 +2624,8 @@ struct LivePlanningLibraryView: View {
     }
 
     @ViewBuilder
-    private var emptyState: some View {
-        if places.isEmpty {
+    private func emptyState(hasAnyUnfilteredContent: Bool) -> some View {
+        if !hasAnyUnfilteredContent && searchText.isEmpty && !hasActiveFilters {
             LiveStarterEmptyStateCard(
                 title: copy("Save your first place", "存下你的第一個地方", "存下你的第一个地方", "最初の場所を保存", "첫 장소 저장하기"),
                 subtitle: starterPreview.map { bundle in
@@ -2114,8 +2703,8 @@ struct LivePlanningLibraryView: View {
         if city != .all {
             parts.append(city.displayName(language: language.language))
         }
-        if let status {
-            parts.append(status == .visited ? copy("Visited", "去過", "去过", "訪問済み", "방문함") : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음"))
+        if let effectiveSavedStatus {
+            parts.append(effectiveSavedStatus.title(in: language.language))
         }
         if let category {
             parts.append(category.displayName(language: language.language))
@@ -2136,6 +2725,7 @@ struct LivePlanningLibraryView: View {
                     onClearFilters()
                 } else {
                     onClearCity?()
+                    onSelectSavedStatus?(nil)
                     onSelectStatus?(nil)
                     onSelectCategory?(nil)
                 }
@@ -7787,10 +8377,42 @@ private struct LiveToolFilterGroup<Content: View>: View {
 /// Saved and Map share the same visit status and category, including their summary.
 private struct LiveToolPlaceFilters: View {
     let prefix: String
-    let status: PlaceStatus?
+    let status: LiveSavedStatusFilter?
+    let includePending: Bool
     let category: PlaceCategory?
-    let onStatus: (PlaceStatus?) -> Void
+    let onStatus: (LiveSavedStatusFilter?) -> Void
     let onCategory: (PlaceCategory?) -> Void
+
+    init(
+        prefix: String,
+        status: LiveSavedStatusFilter?,
+        includePending: Bool = true,
+        category: PlaceCategory?,
+        onStatus: @escaping (LiveSavedStatusFilter?) -> Void,
+        onCategory: @escaping (PlaceCategory?) -> Void
+    ) {
+        self.prefix = prefix
+        self.status = status
+        self.includePending = includePending
+        self.category = category
+        self.onStatus = onStatus
+        self.onCategory = onCategory
+    }
+
+    init(
+        prefix: String,
+        status: PlaceStatus?,
+        category: PlaceCategory?,
+        onStatus: @escaping (PlaceStatus?) -> Void,
+        onCategory: @escaping (PlaceCategory?) -> Void
+    ) {
+        self.prefix = prefix
+        self.status = LiveSavedStatusFilter(placeStatus: status)
+        self.includePending = false
+        self.category = category
+        self.onStatus = { next in onStatus(next?.placeStatus) }
+        self.onCategory = onCategory
+    }
 
     @Environment(\.appLanguageSettings) private var language
 
@@ -7803,14 +8425,22 @@ private struct LiveToolPlaceFilters: View {
         }
     }
 
+    static func statusTitle(_ status: LiveSavedStatusFilter, in language: AppLanguage) -> String {
+        status.title(in: language)
+    }
+
+    private var statusOptions: [LiveSavedStatusFilter] {
+        includePending ? [.pending, .wantToGo, .visited] : [.wantToGo, .visited]
+    }
+
     var body: some View {
         let all = language.localized(english: "All", traditionalChinese: "全部", simplifiedChinese: "全部", japanese: "すべて", korean: "전체")
         LiveToolFilterGroup(title: language.localized(english: "Visit status", traditionalChinese: "造訪狀態", simplifiedChinese: "造访状态", japanese: "訪問ステータス", korean: "방문 상태")) {
             LiveToolChip(title: all, selected: status == nil, id: "\(prefix).status.all") { onStatus(nil) }
-            ForEach([PlaceStatus.wantToGo, .visited], id: \.self) { option in
+            ForEach(statusOptions) { option in
                 LiveToolChip(
                     title: Self.statusTitle(option, in: language.language), selected: status == option,
-                    id: "\(prefix).status.\(option == .visited ? "visited" : "want")"
+                    id: "\(prefix).status.\(option.filterChipID)"
                 ) { onStatus(status == option ? nil : option) }
             }
         }
@@ -9856,18 +10486,17 @@ struct LiveUnifiedChatHistoryView: View {
     }
 }
 
-/// Saved display modes and filters. The header owns Add directly via the inline capture dock.
+/// Saved display modes and filters. The header owns Add directly via the inline capture dock,
+/// and pending items live directly in Saved alongside confirmed saves.
 @MainActor
 struct LiveSavedV2ToolsUpwardSheet: View {
     let selectedCity: LiveCityFilter
-    let selectedStatus: PlaceStatus?
+    let selectedStatus: LiveSavedStatusFilter?
     let selectedCategory: PlaceCategory?
-    let pendingReviewCount: Int
     let onSelectCity: (LiveCityFilter) -> Void
-    let onSelectStatus: (PlaceStatus?) -> Void
+    let onSelectStatus: (LiveSavedStatusFilter?) -> Void
     let onSelectCategory: (PlaceCategory?) -> Void
     let onResetFilters: () -> Void
-    let onOpenReviewInbox: () -> Void
     enum Page { case overview, filters, display }
     @Binding var page: Page
     var onFinishDisplaySelection: (() -> Void)? = nil
@@ -9931,11 +10560,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                 Divider().padding(.leading, 40)
                 LiveToolRow(icon: activeViewMode.iconName, title: displayTitle, value: activeViewMode.title(language: language.language),
                             id: "live.saved.glass.tools.display") { show(.display) }
-                if pendingReviewCount > 0 {
-                    Divider().padding(.leading, 40)
-                    LiveToolRow(icon: "tray", title: copy("To review", "待確認", "待确认", "確認待ち", "확인 대기"),
-                                value: "\(pendingReviewCount)", id: "live.saved.glass.tools.review", action: onOpenReviewInbox)
-                }
             case .filters:
                 filterOptions.accessibilityAction(.escape) { show(.overview) }
             case .display:
@@ -9955,8 +10579,8 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                     ) { onSelectCity(option) }
                 }
             }
-            LiveToolPlaceFilters(prefix: "live.saved.glass", status: selectedStatus, category: selectedCategory,
-                                 onStatus: onSelectStatus, onCategory: onSelectCategory)
+            LiveToolPlaceFilters(prefix: "live.saved.glass", status: selectedStatus, includePending: true,
+                                 category: selectedCategory, onStatus: onSelectStatus, onCategory: onSelectCategory)
         }
     }
 

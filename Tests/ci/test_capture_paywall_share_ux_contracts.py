@@ -77,7 +77,9 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         tools = library.split("struct LiveSavedV2ToolsUpwardSheet: View {")[1].split("struct LiveJourneyV2ToolsUpwardSheet")[0]
         self.assertNotIn("live.saved.glass.capture", tools)
         self.assertNotIn("onCapture", tools)
-        for token in ("savedViewModePicker", "onSelectCity", "onSelectStatus", "onSelectCategory", "onOpenReviewInbox"):
+        self.assertNotIn("live.saved.glass.tools.review", tools, "Pending clues belong directly in Saved, never tucked inside Organize saves")
+        self.assertNotIn("onOpenReviewInbox", tools)
+        for token in ("savedViewModePicker", "onSelectCity", "onSelectStatus", "onSelectCategory", "includePending: true"):
             self.assertIn(token, tools)
         self.assertIn("captureMode: .savedAdd", content)
         self.assertIn("onSavedAdd()", map_root)

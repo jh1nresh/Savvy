@@ -2270,16 +2270,15 @@ struct SavedPullToRefreshState: Equatable, Sendable {
 
 /// 5-stroke brush mask matching `/pull-preview/index.html` (`viewBox 0 0 2172 724`).
 /// One continuous subpath order reveals S -> a -> v -> v -> y without drawing across pen lifts.
+/// Caches both the unscaled `CGPath` and the standard 136pt SwiftUI `Path` as `static let`
+/// for zero per-frame `CGMutablePath` allocation while scrubbing pull-to-refresh.
 nonisolated struct SavedSignatureMaskShape: Shape {
     static let sourceWidth: CGFloat = 2172
     static let sourceHeight: CGFloat = 724
     static let sourceStrokeWidth: CGFloat = 148
+    static let cachedWordmarkWidth: CGFloat = 136
 
-    func path(in rect: CGRect) -> Path {
-        Path(Self.signature(width: rect.width))
-    }
-
-    static func signature(width: CGFloat) -> CGPath {
+    private static let cachedSourcePath: Path = {
         let path = CGMutablePath()
         func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: CGPoint(x: x, y: y)) }
         func curve(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ x: CGFloat, _ y: CGFloat) {
@@ -2307,25 +2306,228 @@ nonisolated struct SavedSignatureMaskShape: Shape {
         curve(1614, 558, 1773, 478, 1975, 116)
         curve(1912, 552, 1763, 690, 1603, 686)
         quad(1484, 683, 1486, 592)
-        var transform = CGAffineTransform(scaleX: width / sourceWidth, y: width / sourceWidth)
-        return path.copy(using: &transform) ?? path
+        return Path(path.copy() ?? path)
+    }()
+
+    static let cachedWordmarkPath: Path = cachedSourcePath.applying(
+        CGAffineTransform(scaleX: cachedWordmarkWidth / sourceWidth, y: cachedWordmarkWidth / sourceWidth)
+    )
+
+    func path(in rect: CGRect) -> Path {
+        if abs(rect.width - Self.cachedWordmarkWidth) < 0.5 {
+            return Self.cachedWordmarkPath
+        }
+        let scale = rect.width / Self.sourceWidth
+        return Self.cachedSourcePath.applying(CGAffineTransform(scaleX: scale, y: scale))
+    }
+
+    static func signature(width: CGFloat) -> CGPath {
+        let scale = width / sourceWidth
+        return cachedSourcePath.applying(CGAffineTransform(scaleX: scale, y: scale)).cgPath
+    }
+}
+
+/// Isolated overscroll & refresh state model observed ONLY by `SavedPullToRefreshStageOverlay`,
+/// keeping `SavedPullToRefreshHost` and the wrapped `ScrollView` / `LazyVGrid` completely free of
+/// per-frame SwiftUI body re-evaluations.
+@MainActor
+private final class SavedPullToRefreshModel: ObservableObject {
+    @Published private(set) var state = SavedPullToRefreshState()
+    @Published private(set) var isFadingOut = false
+
+    private var isDragging = false
+    private var refreshTask: Task<Void, Never>?
+    var onRefreshingPinnedChanged: ((Bool) -> Void)?
+
+    func setDragging(_ dragging: Bool) {
+        isDragging = dragging
+    }
+
+    func handleOverscroll(
+        _ distance: CGFloat,
+        reduceMotion: Bool,
+        onRefresh: (@MainActor () async -> Void)?
+    ) {
+        guard !isFadingOut else { return }
+        // Fast path: ignore zero overscroll when already completely idle so zero objectWillChange fires.
+        if distance <= 0 && state.phase == .idle && state.pullDistance == 0 && state.progress == 0 {
+            return
+        }
+        var next = state
+        let event = next.updateOverscroll(distance, isDragging: isDragging)
+        if next != state {
+            state = next
+        }
+        switch event {
+        case .none, .reset:
+            break
+        case .crossedThreshold:
+            SaveHaptics.select()
+        case .triggerRefresh:
+            startRefresh(reduceMotion: reduceMotion, onRefresh: onRefresh)
+        }
+    }
+
+    func handleDragEnded(
+        reduceMotion: Bool,
+        onRefresh: (@MainActor () async -> Void)?
+    ) {
+        guard !isFadingOut else { return }
+        var next = state
+        let event = next.handleDragEnded()
+        if next != state {
+            state = next
+        }
+        if event == .triggerRefresh {
+            startRefresh(reduceMotion: reduceMotion, onRefresh: onRefresh)
+        }
+    }
+
+    private func startRefresh(
+        reduceMotion: Bool,
+        onRefresh: (@MainActor () async -> Void)?
+    ) {
+        guard refreshTask == nil, let onRefresh else {
+            state.finishRefresh()
+            onRefreshingPinnedChanged?(false)
+            return
+        }
+        SaveHaptics.tap()
+        isFadingOut = false
+        onRefreshingPinnedChanged?(true)
+        refreshTask = Task { @MainActor [weak self] in
+            let start = ContinuousClock.now
+            await onRefresh()
+            guard let self, !Task.isCancelled else { return }
+            if !reduceMotion {
+                try? await Task.sleep(until: start + .milliseconds(460), clock: .continuous)
+            }
+            guard !Task.isCancelled else { return }
+            self.onRefreshingPinnedChanged?(false)
+            if reduceMotion {
+                self.state.finishRefresh()
+                self.isFadingOut = false
+            } else {
+                // Fade opacity smoothly to 0 BEFORE resetting progress so the wordmark never flashes.
+                withAnimation(.easeOut(duration: 0.22)) {
+                    self.isFadingOut = true
+                }
+                try? await Task.sleep(for: .milliseconds(230))
+                guard !Task.isCancelled else { return }
+                self.state.finishRefresh()
+                self.isFadingOut = false
+            }
+            self.refreshTask = nil
+        }
+    }
+
+    func cancel() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        isDragging = false
+        isFadingOut = false
+        if state.phase != .idle || state.pullDistance != 0 || state.progress != 0 {
+            state.cancel()
+        }
+        onRefreshingPinnedChanged?(false)
+    }
+}
+
+/// Permanently mounted wordmark overlay — never inserted/removed mid-gesture so zero 1-frame flash occurs.
+@MainActor
+private struct SavedPullToRefreshStageOverlay: View {
+    @ObservedObject var model: SavedPullToRefreshModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appLanguageSettings) private var language
+    @State private var isBreathingDim = false
+
+    private let wordmarkWidth: CGFloat = SavedSignatureMaskShape.cachedWordmarkWidth
+
+    var body: some View {
+        let state = model.state
+        let resolvedOpacity: Double = {
+            if model.isFadingOut { return 0 }
+            if state.isRefreshing {
+                return reduceMotion ? 1.0 : (isBreathingDim ? 0.56 : 1.0)
+            }
+            return state.stageOpacity
+        }()
+
+        Group {
+            if reduceMotion {
+                HStack(spacing: 8) {
+                    if state.isRefreshing {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(
+                        state.isRefreshing
+                            ? language.localized(english: "Updating…", traditionalChinese: "更新中…", simplifiedChinese: "更新中…", japanese: "更新中…", korean: "업데이트 중…")
+                            : (state.phase == .armed
+                               ? language.localized(english: "Release to refresh", traditionalChinese: "放開更新", simplifiedChinese: "放开更新", japanese: "離して更新", korean: "놓아서 새로고침")
+                               : language.localized(english: "Pull to refresh", traditionalChinese: "下拉更新", simplifiedChinese: "下拉更新", japanese: "引っ張って更新", korean: "당겨서 새로고침"))
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(EditsPalette.muted)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(EditsPalette.canvas.opacity(0.92), in: Capsule())
+                .frame(height: 52)
+                .opacity(resolvedOpacity)
+                .accessibilityIdentifier("live.saved.refresh.stage")
+            } else {
+                let wordmarkHeight = wordmarkWidth * SavedSignatureMaskShape.sourceHeight / SavedSignatureMaskShape.sourceWidth
+                let strokeWidth = wordmarkWidth * SavedSignatureMaskShape.sourceStrokeWidth / SavedSignatureMaskShape.sourceWidth
+                Image("SavvyWordmark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: wordmarkWidth, height: wordmarkHeight)
+                    .mask {
+                        SavedSignatureMaskShape()
+                            .trim(from: 0, to: state.progress)
+                            .stroke(
+                                Color.black,
+                                style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
+                            )
+                            .frame(width: wordmarkWidth, height: wordmarkHeight)
+                    }
+                    .scaleEffect(state.stageScale)
+                    .opacity(resolvedOpacity)
+                    .offset(y: state.stageOffsetY)
+                    .frame(height: 56)
+                    .accessibilityIdentifier("live.saved.refresh.stage")
+            }
+        }
+        .onChange(of: state.isRefreshing) { _, refreshing in
+            guard !reduceMotion else {
+                isBreathingDim = false
+                return
+            }
+            if refreshing {
+                withAnimation(.easeInOut(duration: 0.72).repeatForever(autoreverses: true)) {
+                    isBreathingDim = true
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    isBreathingDim = false
+                }
+            }
+        }
     }
 }
 
 /// Native SwiftUI Savvy wordmark signature pull-to-refresh stage driven by real scroll overscroll.
 /// Works identically across `.gallery`, `.cards`, and empty state.
+/// Holds `SavedPullToRefreshModel` via `@State` (not `@StateObject`) so per-frame overscroll updates
+/// only invalidate `SavedPullToRefreshStageOverlay`, never the wrapped `ScrollView` / `LazyVGrid`.
 @MainActor
 private struct SavedPullToRefreshHost<Content: View>: View {
     let onRefresh: (@MainActor () async -> Void)?
     @ViewBuilder let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.appLanguageSettings) private var language
-    @State private var refreshState = SavedPullToRefreshState()
-    @State private var isDragging = false
-    @State private var refreshTask: Task<Void, Never>?
-
-    private let wordmarkWidth: CGFloat = 136
+    @State private var model = SavedPullToRefreshModel()
+    @State private var isRefreshingPinned = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -2333,118 +2535,37 @@ private struct SavedPullToRefreshHost<Content: View>: View {
                 content()
                     .scrollBounceBehavior(.always)
                     .modifier(SavedScrollOverscrollObserver(
-                        isDragging: $isDragging,
-                        onOverscroll: handleOverscroll,
-                        onDragEnded: handleDragEnded
+                        onDraggingChanged: { dragging in
+                            model.setDragging(dragging)
+                        },
+                        onOverscroll: { distance in
+                            model.handleOverscroll(distance, reduceMotion: reduceMotion, onRefresh: onRefresh)
+                        },
+                        onDragEnded: {
+                            model.handleDragEnded(reduceMotion: reduceMotion, onRefresh: onRefresh)
+                        }
                     ))
-                    .offset(y: refreshState.isRefreshing ? 56 : 0)
-                    .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: refreshState.isRefreshing)
+                    .offset(y: isRefreshingPinned ? 56 : 0)
+                    .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: isRefreshingPinned)
 
-                if refreshState.isVisible {
-                    refreshStage
-                        .padding(.top, 4)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                        .zIndex(5)
-                }
+                SavedPullToRefreshStageOverlay(model: model)
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .zIndex(5)
             } else {
                 content()
             }
         }
+        .onAppear {
+            model.onRefreshingPinnedChanged = { pinned in
+                if isRefreshingPinned != pinned {
+                    isRefreshingPinned = pinned
+                }
+            }
+        }
         .onDisappear {
-            refreshTask?.cancel()
-            refreshTask = nil
-            refreshState.cancel()
-        }
-    }
-
-    @ViewBuilder
-    private var refreshStage: some View {
-        if reduceMotion {
-            HStack(spacing: 8) {
-                if refreshState.isRefreshing {
-                    ProgressView().controlSize(.small)
-                }
-                Text(
-                    refreshState.isRefreshing
-                        ? language.localized(english: "Updating…", traditionalChinese: "更新中…", simplifiedChinese: "更新中…", japanese: "更新中…", korean: "업데이트 중…")
-                        : (refreshState.phase == .armed
-                           ? language.localized(english: "Release to refresh", traditionalChinese: "放開更新", simplifiedChinese: "放开更新", japanese: "離して更新", korean: "놓아서 새로고침")
-                           : language.localized(english: "Pull to refresh", traditionalChinese: "下拉更新", simplifiedChinese: "下拉更新", japanese: "引っ張って更新", korean: "당겨서 새로고침"))
-                )
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(EditsPalette.muted)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(EditsPalette.canvas.opacity(0.92), in: Capsule())
-            .frame(height: 52)
-            .accessibilityIdentifier("live.saved.refresh.stage")
-        } else {
-            let wordmarkHeight = wordmarkWidth * SavedSignatureMaskShape.sourceHeight / SavedSignatureMaskShape.sourceWidth
-            let strokeWidth = wordmarkWidth * SavedSignatureMaskShape.sourceStrokeWidth / SavedSignatureMaskShape.sourceWidth
-            Image("SavvyWordmark")
-                .resizable()
-                .scaledToFit()
-                .frame(width: wordmarkWidth, height: wordmarkHeight)
-                .mask {
-                    SavedSignatureMaskShape()
-                        .trim(from: 0, to: refreshState.progress)
-                        .stroke(
-                            Color.black,
-                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
-                        )
-                        .frame(width: wordmarkWidth, height: wordmarkHeight)
-                        .animation(
-                            refreshState.isRefreshing ? .easeOut(duration: 0.24) : .interactiveSpring(response: 0.16, dampingFraction: 0.92),
-                            value: refreshState.progress
-                        )
-                }
-                .scaleEffect(refreshState.stageScale)
-                .opacity(refreshState.stageOpacity)
-                .offset(y: refreshState.stageOffsetY)
-                .frame(height: 56)
-                .accessibilityIdentifier("live.saved.refresh.stage")
-        }
-    }
-
-    private func handleOverscroll(_ distance: CGFloat) {
-        let event = refreshState.updateOverscroll(distance, isDragging: isDragging)
-        switch event {
-        case .none, .reset:
-            break
-        case .crossedThreshold:
-            SaveHaptics.select()
-        case .triggerRefresh:
-            startRefresh()
-        }
-    }
-
-    private func handleDragEnded() {
-        let event = refreshState.handleDragEnded()
-        if event == .triggerRefresh {
-            startRefresh()
-        }
-    }
-
-    private func startRefresh() {
-        guard refreshTask == nil, let onRefresh else {
-            refreshState.finishRefresh()
-            return
-        }
-        SaveHaptics.tap()
-        refreshTask = Task { @MainActor in
-            let start = ContinuousClock.now
-            await onRefresh()
-            guard !Task.isCancelled else { return }
-            if !reduceMotion {
-                try? await Task.sleep(until: start + .milliseconds(460), clock: .continuous)
-            }
-            guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
-                refreshState.finishRefresh()
-            }
-            refreshTask = nil
+            model.cancel()
         }
     }
 }
@@ -2452,7 +2573,7 @@ private struct SavedPullToRefreshHost<Content: View>: View {
 /// Drives real scroll overscroll on iOS 18+ via native `onScrollGeometryChange` + `onScrollPhaseChange`,
 /// with a lightweight KVO `contentOffset` fallback on iOS 17. Performs zero work when scrolling down.
 private struct SavedScrollOverscrollObserver: ViewModifier {
-    @Binding var isDragging: Bool
+    let onDraggingChanged: (Bool) -> Void
     let onOverscroll: (CGFloat) -> Void
     let onDragEnded: () -> Void
 
@@ -2461,9 +2582,7 @@ private struct SavedScrollOverscrollObserver: ViewModifier {
             content
                 .onScrollPhaseChange { oldPhase, newPhase in
                     let dragging = newPhase == .interacting
-                    if isDragging != dragging {
-                        isDragging = dragging
-                    }
+                    onDraggingChanged(dragging)
                     if oldPhase == .interacting && !dragging {
                         onDragEnded()
                     }
@@ -2477,7 +2596,7 @@ private struct SavedScrollOverscrollObserver: ViewModifier {
             content.background {
                 SavedLegacyOverscrollAnchor(
                     onOverscroll: { distance, dragging in
-                        if isDragging != dragging { isDragging = dragging }
+                        onDraggingChanged(dragging)
                         onOverscroll(distance)
                     },
                     onDragEnded: onDragEnded
@@ -9192,6 +9311,7 @@ struct LiveMapUpwardGlassSheet: View {
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var filtersExpanded = false
 
     private func copy(
         _ english: String,
@@ -9217,23 +9337,68 @@ struct LiveMapUpwardGlassSheet: View {
         reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)
     }
 
+    private var accordionSpring: Animation? {
+        reduceMotion ? nil : .interpolatingSpring(mass: 0.72, stiffness: 240, damping: 22)
+    }
+
+    private var accordionTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top))
+    }
+
+    private var activeDetailSummary: String {
+        var parts: [String] = []
+        if let selectedStatus {
+            parts.append(LiveToolPlaceFilters.statusTitle(selectedStatus, in: language.language))
+        }
+        if let selectedCategory {
+            parts.append(selectedCategory.displayName(language: language.language))
+        }
+        if activeFieldFilters.contains(.multiSource) {
+            parts.append(LiveMapFieldFilter.multiSource.title(language: language.language))
+        }
+        return parts.isEmpty
+            ? copy("All", "全部", "全部", "すべて", "전체")
+            : parts.joined(separator: " · ")
+    }
+
+    private var hasActiveDetailFilters: Bool {
+        selectedStatus != nil || selectedCategory != nil || activeFieldFilters.contains(.multiSource)
+    }
+
     @ViewBuilder
-    private var quickFilters: some View {
-        LiveToolChip(
-            title: friendLayerEnabled
-                ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
-                : copy("Saved only", "只看收藏", "只看收藏", "保存済み", "내 저장만"),
-            selected: savedOnly, id: "live.map.glass.scope.saved"
-        ) { onSelectSavedOnly(!savedOnly) }
-        if let onToggleFieldFilter {
-            ForEach([LiveMapFieldFilter.openNow, .walk10m, .multiSource]) { filter in
+    private var quickFocusRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
                 LiveToolChip(
-                    title: filter.title(language: language.language),
-                    selected: activeFieldFilters.contains(filter),
-                    id: "live.map.glass.fieldFilter.\(filter.rawValue)"
-                ) { onToggleFieldFilter(filter) }
+                    title: friendLayerEnabled
+                        ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
+                        : copy("Saved only", "只看收藏", "只看收藏", "保存済み", "내 저장만"),
+                    selected: savedOnly,
+                    id: "live.map.glass.scope.saved"
+                ) { onSelectSavedOnly(!savedOnly) }
+
+                if let onToggleFieldFilter {
+                    ForEach([LiveMapFieldFilter.openNow, .walk10m]) { filter in
+                        LiveToolChip(
+                            title: filter.title(language: language.language),
+                            selected: activeFieldFilters.contains(filter),
+                            id: "live.map.glass.fieldFilter.\(filter.rawValue)"
+                        ) { onToggleFieldFilter(filter) }
+                    }
+                }
+
+                if let onOpenFriends {
+                    LiveToolChip(
+                        title: friendLayerEnabled
+                            ? copy("Friends · On", "朋友 · 已開", "朋友 · 已开", "友だち · オン", "친구 · 켜짐")
+                            : copy("Friends", "朋友分享", "朋友分享", "友だち", "친구 공유"),
+                        selected: friendLayerEnabled,
+                        id: "friends.map.open"
+                    ) { onOpenFriends() }
+                }
             }
         }
+        .scrollIndicators(.hidden)
     }
 
     /// Label button + unobstructed native `Toggle` so both label tap AND switch swipe/drag work natively.
@@ -9277,7 +9442,7 @@ struct LiveMapUpwardGlassSheet: View {
         case .primary:
             LiveToolPanel(identifier: "live.map.glass.filter") {
                 HStack(spacing: 8) {
-                    Text(copy("Map filters", "地圖篩選", "地图筛选", "地図フィルター", "지도 필터"))
+                    Text(copy("Map tools", "地圖工具", "地图工具", "地図ツール", "지도 도구"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
                         .padding(.leading, 4)
@@ -9300,21 +9465,12 @@ struct LiveMapUpwardGlassSheet: View {
                         .accessibilityIdentifier("live.map.glass.filter.reset")
                     }
                 }
+                .frame(minHeight: 34)
 
-                LiveToolFilterGroup(title: copy("Quick filters", "快速篩選", "快速筛选", "クイック絞り込み", "빠른 필터")) {
-                    quickFilters
-                }
+                // Tier 1: calm 1-row quick focus
+                quickFocusRow
 
-                LiveToolPlaceFilters(
-                    prefix: "live.map.glass",
-                    status: selectedStatus,
-                    category: selectedCategory,
-                    onStatus: onSelectStatus,
-                    onCategory: onSelectCategory
-                )
-
-                Divider().padding(.vertical, 2)
-
+                // Tier 1: native glow-zone switch
                 mapSwitch(
                     copy("Trending glow zones", "熱議區光暈", "热门区光晕", "注目エリアのグロー表示", "인기 구역 글로우"),
                     icon: showsHeatZones ? "flame.fill" : "flame",
@@ -9322,20 +9478,39 @@ struct LiveMapUpwardGlassSheet: View {
                     id: "live.map.glass.heatZones"
                 )
 
-                Divider().padding(.vertical, 2)
-
+                // Tier 1: expandable filter summary + half-day route pill
                 HStack(spacing: 8) {
-                    if let onOpenFriends {
-                        compactActionPill(
-                            icon: "person.2.fill",
-                            title: friendLayerEnabled
-                                ? copy("Friends · On", "朋友 · 已開", "朋友 · 已开", "友だち · オン", "친구 · 켜짐")
-                                : copy("Friends", "朋友分享", "朋友分享", "友だち", "친구 공유"),
-                            active: friendLayerEnabled,
-                            id: "friends.map.open",
-                            action: onOpenFriends
-                        )
+                    Button {
+                        SaveHaptics.select()
+                        withAnimation(accordionSpring) {
+                            filtersExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                                .font(.caption.weight(.semibold))
+                            Text(copy("Filters", "篩選條件", "筛选条件", "絞り込み", "필터"))
+                                .font(.caption.weight(.semibold))
+                            Text("· \(activeDetailSummary)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(hasActiveDetailFilters ? Color.white.opacity(0.86) : EditsPalette.muted)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.bold))
+                                .rotationEffect(.degrees(filtersExpanded ? 180 : 0))
+                        }
+                        .foregroundStyle(hasActiveDetailFilters ? Color.white : EditsPalette.ink)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(hasActiveDetailFilters ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+                        .overlay(Capsule().stroke(hasActiveDetailFilters ? Color.clear : EditsPalette.hairline, lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
                     }
+                    .savvyPressFeedback(prominent: hasActiveDetailFilters)
+                    .accessibilityIdentifier("live.map.glass.filter.expand")
+
                     if let onPlanMicroRoute {
                         compactActionPill(
                             icon: "point.topleft.down.curvedto.point.bottomright.up",
@@ -9344,16 +9519,34 @@ struct LiveMapUpwardGlassSheet: View {
                             id: "live.map.glass.action.microRoute",
                             action: onPlanMicroRoute
                         )
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    compactActionPill(
-                        icon: "plus",
-                        title: copy("Add place", "新增地點", "添加地点", "場所を追加", "장소 추가"),
-                        active: false,
-                        id: "live.map.glass.action.add",
-                        action: onCapturePhotoOrManual
-                    )
                 }
-                .padding(.top, 2)
+
+                // Tier 2: progressive disclosure accordion (Status, Category, Multi-source)
+                if filtersExpanded {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Divider().padding(.vertical, 3)
+                        LiveToolPlaceFilters(
+                            prefix: "live.map.glass",
+                            status: selectedStatus,
+                            category: selectedCategory,
+                            onStatus: onSelectStatus,
+                            onCategory: onSelectCategory
+                        )
+                        if let onToggleFieldFilter {
+                            LiveToolFilterGroup(title: copy("Signals", "社群訊號", "社交信号", "シグナル", "소셜 시그널")) {
+                                LiveToolChip(
+                                    title: LiveMapFieldFilter.multiSource.title(language: language.language),
+                                    selected: activeFieldFilters.contains(.multiSource),
+                                    id: "live.map.glass.fieldFilter.\(LiveMapFieldFilter.multiSource.rawValue)"
+                                ) { onToggleFieldFilter(.multiSource) }
+                            }
+                        }
+                    }
+                    .clipped()
+                    .transition(accordionTransition)
+                }
             }
 
         case .secondary:
@@ -11245,7 +11438,8 @@ struct LiveUnifiedChatHistoryView: View {
     }
 }
 
-/// Saved 1-tap Liquid Glass tools: view-mode capsule, inline filters, review badge, and reset directly on page 1.
+/// Saved calm Liquid Glass tools: Tier 1 view-mode capsule + compact 1-row status strip & filter toggle,
+/// Tier 2 progressive-disclosure accordion for City & Category chips.
 @MainActor
 struct LiveSavedV2ToolsUpwardSheet: View {
     let selectedCity: LiveCityFilter
@@ -11264,6 +11458,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
 
     @AppStorage(LiveSavedViewMode.storageKey) private var savedViewModeRaw: String = LiveSavedViewMode.gallery.rawValue
     @Namespace private var viewModeNS
+    @State private var filtersExpanded = false
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -11291,30 +11486,50 @@ struct LiveSavedV2ToolsUpwardSheet: View {
         selectedCity != .all || selectedStatus != nil || selectedCategory != nil
     }
 
+    private var activeAdvancedFilterCount: Int {
+        (selectedCity != .all ? 1 : 0) + (selectedCategory != nil ? 1 : 0)
+    }
+
     private var panelSpring: Animation? {
         reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)
+    }
+
+    private var accordionSpring: Animation? {
+        reduceMotion ? nil : .interpolatingSpring(mass: 0.72, stiffness: 240, damping: 22)
+    }
+
+    private var accordionTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top))
     }
 
     var body: some View {
         LiveToolPanel(identifier: "live.saved.glass.tools") {
             switch page {
             case .overview:
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     headerRow
                     savedViewModePicker
                     if pendingReviewCount > 0 {
                         reviewRow
                     }
-                    Divider().padding(.vertical, 2)
-                    inlineFilters
+                    statusAndFilterRow
+                    if filtersExpanded {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Divider().padding(.vertical, 2)
+                            advancedFilters
+                        }
+                        .clipped()
+                        .transition(accordionTransition)
+                    }
                 }
             case .filters:
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     headerRow
-                    inlineFilters
+                    statusAndFilterRow
+                    advancedFilters
                 }
             case .display:
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     headerRow
                     savedViewModePicker
                 }
@@ -11349,6 +11564,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                 .accessibilityIdentifier("live.saved.glass.tools.reset")
             }
         }
+        .frame(minHeight: 36)
     }
 
     private var reviewRow: some View {
@@ -11431,23 +11647,90 @@ struct LiveSavedV2ToolsUpwardSheet: View {
         .accessibilityIdentifier("live.saved.viewMode.picker")
     }
 
-    private var inlineFilters: some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private var statusAndFilterRow: some View {
+        let allTitle = copy("All", "全部", "全部", "すべて", "전체")
+        let hasBadge = activeAdvancedFilterCount > 0
+        return HStack(spacing: 6) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    LiveToolChip(
+                        title: allTitle,
+                        selected: selectedStatus == nil,
+                        id: "live.saved.glass.status.all"
+                    ) { onSelectStatus(nil) }
+                    ForEach([PlaceStatus.wantToGo, .visited], id: \.self) { option in
+                        LiveToolChip(
+                            title: LiveToolPlaceFilters.statusTitle(option, in: language.language),
+                            selected: selectedStatus == option,
+                            id: "live.saved.glass.status.\(option == .visited ? "visited" : "want")"
+                        ) { onSelectStatus(selectedStatus == option ? nil : option) }
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+
+            Button {
+                SaveHaptics.select()
+                withAnimation(accordionSpring) {
+                    filtersExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.caption2.weight(.bold))
+                    Text(copy("Filter", "篩選", "筛选", "絞り込み", "필터"))
+                        .font(.caption.weight(.semibold))
+                    if hasBadge {
+                        Text("\(activeAdvancedFilterCount)")
+                            .font(.caption2.weight(.bold))
+                            .monospacedDigit()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.24), in: Capsule())
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(filtersExpanded ? 180 : 0))
+                }
+                .foregroundStyle(hasBadge ? Color.white : EditsPalette.ink)
+                .padding(.horizontal, 11)
+                .frame(minHeight: 34)
+                .background(hasBadge ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+                .overlay(Capsule().stroke(hasBadge ? Color.clear : EditsPalette.hairline, lineWidth: 0.75))
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+            }
+            .savvyPressFeedback(prominent: hasBadge)
+            .accessibilityIdentifier("live.saved.glass.tools.filtersToggle")
+        }
+    }
+
+    private var advancedFilters: some View {
+        let allTitle = copy("All", "全部", "全部", "すべて", "전체")
+        return VStack(alignment: .leading, spacing: 2) {
             LiveToolFilterGroup(title: copy("City", "城市", "城市", "都市", "도시")) {
                 ForEach(LiveCityFilter.allCases) { option in
                     LiveToolChip(
-                        title: option == .all ? copy("All", "全部", "全部", "すべて", "전체") : option.displayName(language: language.language),
-                        selected: selectedCity == option, id: "live.saved.glass.city.\(option.rawValue)"
+                        title: option == .all ? allTitle : option.displayName(language: language.language),
+                        selected: selectedCity == option,
+                        id: "live.saved.glass.city.\(option.rawValue)"
                     ) { onSelectCity(option) }
                 }
             }
-            LiveToolPlaceFilters(
-                prefix: "live.saved.glass",
-                status: selectedStatus,
-                category: selectedCategory,
-                onStatus: onSelectStatus,
-                onCategory: onSelectCategory
-            )
+            LiveToolFilterGroup(title: copy("Category", "分類", "分类", "カテゴリ", "카테고리")) {
+                LiveToolChip(
+                    title: allTitle,
+                    selected: selectedCategory == nil,
+                    id: "live.saved.glass.cat.all"
+                ) { onSelectCategory(nil) }
+                ForEach(PlaceCategory.allCases, id: \.self) { option in
+                    LiveToolChip(
+                        title: option.displayName(language: language.language),
+                        selected: selectedCategory == option,
+                        id: "live.saved.glass.cat.\(option.rawValue)"
+                    ) { onSelectCategory(selectedCategory == option ? nil : option) }
+                }
+            }
         }
     }
 }
@@ -11743,7 +12026,7 @@ struct LiveJourneyV2ToolsUpwardSheet: View {
     }
 }
 
-/// Compact 1-tap Liquid Glass vertical pill list for Journey & Memory views and quick actions.
+/// Calm, scannable 2×2 Liquid Glass mode grid + compact horizontal quick-action row for Journey & Memory.
 @MainActor
 struct LiveJourneyMenuListSheet: View {
     let activeSubmode: LiveJourneySubmode
@@ -11782,85 +12065,199 @@ struct LiveJourneyMenuListSheet: View {
         overrideMemoryViewMode ?? memoryViewModeRaw
     }
 
+    private func modeTile(
+        icon: String,
+        title: String,
+        badge: String? = nil,
+        selected: Bool,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            SaveHaptics.select()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: selected ? .bold : .semibold))
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.subheadline.weight(selected ? .bold : .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+                Spacer(minLength: 2)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? EditsPalette.ink : Color.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(selected ? Color.white : EditsPalette.ink, in: Capsule())
+                }
+            }
+            .foregroundStyle(selected ? Color.white : EditsPalette.ink)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(
+                selected ? EditsPalette.ink : Color.white.opacity(0.64),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(selected ? Color.clear : EditsPalette.hairline, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .savvyPressFeedback(prominent: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+
+    private func quickActionPill(
+        icon: String,
+        title: String,
+        badge: String? = nil,
+        selected: Bool = false,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            SaveHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.caption.weight(selected ? .bold : .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? Color.white.opacity(0.85) : EditsPalette.muted)
+                }
+            }
+            .foregroundStyle(selected ? Color.white : EditsPalette.ink)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .background(selected ? EditsPalette.ink : Color.white.opacity(0.68), in: Capsule())
+            .overlay(Capsule().stroke(selected ? Color.clear : EditsPalette.hairline, lineWidth: 0.75))
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .savvyPressFeedback(prominent: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+
     var body: some View {
         let viewingMemory = activeSubmode == .mosey && !showsPassport
         let isWalkSelected = viewingMemory && activeMemoryViewMode != "calendar" && activeMemoryViewMode != "streak"
         LiveToolPanel(identifier: "live.journey.menu.sheet") {
-            LiveToolRow(
-                icon: "figure.walk",
-                title: copy("Walk wall", "散步牆", "散步墙", "散歩ウォール", "산책 월"),
-                selected: isWalkSelected,
-                disclosure: false,
-                id: "live.journey.menu.mosey"
-            ) {
-                memoryViewModeRaw = "walk"
-                onSelectMosey()
-            }
-            LiveToolRow(
-                icon: "calendar",
-                title: copy("Arch calendar", "拱門月曆", "拱门月历", "アーチカレンダー", "아치 캘린더"),
-                selected: viewingMemory && activeMemoryViewMode == "calendar",
-                disclosure: false,
-                id: "live.journey.menu.calendar"
-            ) {
-                memoryViewModeRaw = "calendar"
-                onSelectMosey()
-            }
-            LiveToolRow(
-                icon: "flame",
-                title: copy("Walk streak", "打卡連勝", "打卡连胜", "連続チェックイン", "연속 체크인"),
-                selected: viewingMemory && activeMemoryViewMode == "streak",
-                disclosure: false,
-                id: "live.journey.menu.streak"
-            ) {
-                memoryViewModeRaw = "streak"
-                onSelectMosey()
-            }
-            LiveToolRow(
-                icon: "suitcase",
-                title: copy("City trips", "城市行程", "城市行程", "都市プラン", "도시 일정"),
-                value: pendingReviewCount > 0
-                    ? copy("\(pendingReviewCount) to review", "待確認 \(pendingReviewCount)", "待确认 \(pendingReviewCount)", "確認待ち \(pendingReviewCount)", "확인 대기 \(pendingReviewCount)")
-                    : nil,
-                selected: activeSubmode == .trips,
-                disclosure: false,
-                id: "live.journey.menu.trips",
-                action: onSelectTrips
-            )
+            VStack(alignment: .leading, spacing: 8) {
+                // Calm 2×2 journey mode grid
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        modeTile(
+                            icon: "figure.walk",
+                            title: copy("Walk wall", "散步牆", "散步墙", "散歩ウォール", "산책 월"),
+                            selected: isWalkSelected,
+                            id: "live.journey.menu.mosey"
+                        ) {
+                            memoryViewModeRaw = "walk"
+                            onSelectMosey()
+                        }
+                        modeTile(
+                            icon: "calendar",
+                            title: copy("Calendar", "拱門月曆", "拱门月历", "月カレンダー", "아치 달력"),
+                            selected: viewingMemory && activeMemoryViewMode == "calendar",
+                            id: "live.journey.menu.calendar"
+                        ) {
+                            memoryViewModeRaw = "calendar"
+                            onSelectMosey()
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        modeTile(
+                            icon: "flame",
+                            title: copy("Streak", "打卡連勝", "打卡连胜", "連続記録", "연속 체크인"),
+                            selected: viewingMemory && activeMemoryViewMode == "streak",
+                            id: "live.journey.menu.streak"
+                        ) {
+                            memoryViewModeRaw = "streak"
+                            onSelectMosey()
+                        }
+                        modeTile(
+                            icon: "suitcase",
+                            title: copy("City trips", "城市行程", "城市行程", "都市プラン", "도시 일정"),
+                            badge: pendingReviewCount > 0 ? "\(pendingReviewCount)" : nil,
+                            selected: activeSubmode == .trips,
+                            id: "live.journey.menu.trips",
+                            action: onSelectTrips
+                        )
+                    }
+                }
 
-            Divider().padding(.vertical, 4)
+                Divider().padding(.vertical, 2)
 
-            LiveToolRow(
-                icon: "square.and.pencil",
-                title: copy("Check in today", "今天打卡", "今天打卡", "今日のチェックイン", "오늘 체크인"),
-                disclosure: false,
-                id: "live.journey.menu.checkIn",
-                action: onQuickCheckInToday
-            )
-            LiveToolRow(
-                icon: "medal",
-                title: copy("City passport", "城市護照", "城市护照", "シティパスポート", "도시 패스포트"),
-                value: unlockedCityCount > 0 ? "\(unlockedCityCount)" : nil,
-                selected: showsPassport,
-                disclosure: !showsPassport,
-                id: "live.journey.menu.passport",
-                action: onOpenCityPassport
-            )
-            LiveToolRow(
-                icon: hasSavedPlaces ? "person.2" : "plus",
-                title: hasSavedPlaces
-                    ? copy("Shared trips", "共編行程", "共编行程", "共有プラン", "공유 일정")
-                    : copy("Add a place", "新增地點", "添加地点", "場所を追加", "장소 추가"),
-                id: "live.journey.menu.add",
-                action: onAddOrManageTrips
-            )
-            if let onImportStarterPack {
-                LiveToolRow(
-                    icon: "sparkles",
-                    title: copy("Explore city packs", "探索城市精選包", "探索城市精选包", "都市パックを探す", "도시 추천 팩 둘러보기"),
-                    id: "live.saved.glass.tools.starterBundle",
-                    action: onImportStarterPack
-                )
+                // Compact horizontal quick-action row
+                HStack(spacing: 6) {
+                    quickActionPill(
+                        icon: "square.and.pencil",
+                        title: copy("Check in", "今天打卡", "今天打卡", "チェックイン", "오늘 체크인"),
+                        id: "live.journey.menu.checkIn",
+                        action: onQuickCheckInToday
+                    )
+                    quickActionPill(
+                        icon: "medal",
+                        title: copy("Passport", "城市護照", "城市护照", "パスポート", "패스포트"),
+                        badge: unlockedCityCount > 0 ? "\(unlockedCityCount)" : nil,
+                        selected: showsPassport,
+                        id: "live.journey.menu.passport",
+                        action: onOpenCityPassport
+                    )
+                    quickActionPill(
+                        icon: hasSavedPlaces ? "person.2" : "plus",
+                        title: hasSavedPlaces
+                            ? copy("Shared", "共編", "共编", "共有", "공유")
+                            : copy("Add", "新增", "添加", "追加", "추가"),
+                        id: "live.journey.menu.add",
+                        action: onAddOrManageTrips
+                    )
+                }
+
+                if let onImportStarterPack {
+                    Button {
+                        SaveHaptics.tap()
+                        onImportStarterPack()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.caption.weight(.semibold))
+                            Text(copy("Explore city packs", "探索城市精選包", "探索城市精选包", "都市パックを探す", "도시 추천 팩"))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(EditsPalette.muted)
+                        }
+                        .foregroundStyle(EditsPalette.ink)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(Color.white.opacity(0.54), in: Capsule())
+                        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                    }
+                    .savvyPressFeedback()
+                    .accessibilityIdentifier("live.saved.glass.tools.starterBundle")
+                }
             }
         }
     }

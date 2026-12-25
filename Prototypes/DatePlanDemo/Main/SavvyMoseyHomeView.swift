@@ -407,11 +407,11 @@ struct SavvyMoseyHomeView: View {
     }
 
     static var liquidGlassSpring: Animation {
-        .spring(response: 0.32, dampingFraction: 0.82)
+        .interpolatingSpring(mass: 0.9, stiffness: 260, damping: 20)
     }
 
     static var liquidGlassCloseSpring: Animation {
-        .spring(response: 0.26, dampingFraction: 0.90)
+        .interpolatingSpring(mass: 0.9, stiffness: 260, damping: 20)
     }
 
     static func glassTransitionAnimation(expanding: Bool, reduceMotion: Bool) -> Animation {
@@ -5346,11 +5346,11 @@ struct LiveUpwardGlassSheet<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     static var openSpring: Animation {
-        SavvyMoseyHomeView.liquidGlassSpring
+        .interpolatingSpring(mass: 0.6, stiffness: 140, damping: 15)
     }
 
     static var closeSpring: Animation {
-        SavvyMoseyHomeView.liquidGlassCloseSpring
+        .interpolatingSpring(mass: 0.6, stiffness: 150, damping: 22)
     }
 
     static func upwardTransition(reduceMotion: Bool) -> AnyTransition {

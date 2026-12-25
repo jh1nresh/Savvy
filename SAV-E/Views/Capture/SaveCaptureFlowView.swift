@@ -1222,6 +1222,8 @@ private struct SaveCaptureHeaderView: View {
 private struct SaveCaptureSavedAddPanelView: View {
     @Environment(\.appLanguageSettings) private var languageSettings
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var sourcePillNS
     @Binding var sharedText: String
     let isInputFocused: FocusState<Bool>.Binding
     let source: SaveCaptureAddSource
@@ -1245,37 +1247,46 @@ private struct SaveCaptureSavedAddPanelView: View {
         sharedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func sourceIcon(_ value: SaveCaptureAddSource) -> String {
+        switch value {
+        case .link: return "link"
+        case .manual: return "magnifyingglass"
+        case .photo: return "photo"
+        case .list: return "list.bullet"
+        }
+    }
+
     private func sourceTitle(_ value: SaveCaptureAddSource) -> String {
         switch value {
         case .link:
             languageSettings.localized(
                 english: "Link",
-                traditionalChinese: "貼上連結",
-                simplifiedChinese: "粘贴链接",
+                traditionalChinese: "連結",
+                simplifiedChinese: "链接",
                 japanese: "リンク",
                 korean: "링크"
             )
         case .manual:
             languageSettings.localized(
-                english: "Manual",
-                traditionalChinese: "手動輸入",
-                simplifiedChinese: "手动输入",
-                japanese: "手入力",
-                korean: "직접 입력"
+                english: "Search",
+                traditionalChinese: "搜尋",
+                simplifiedChinese: "搜索",
+                japanese: "検索",
+                korean: "검색"
             )
         case .photo:
             languageSettings.localized(
                 english: "Photo",
-                traditionalChinese: "截圖",
-                simplifiedChinese: "截图",
-                japanese: "スクショ",
-                korean: "스크린샷"
+                traditionalChinese: "照片",
+                simplifiedChinese: "照片",
+                japanese: "写真",
+                korean: "사진"
             )
         case .list:
             languageSettings.localized(
                 english: "List",
-                traditionalChinese: "匯入清單",
-                simplifiedChinese: "导入清单",
+                traditionalChinese: "清單",
+                simplifiedChinese: "清单",
                 japanese: "リスト",
                 korean: "목록"
             )
@@ -1319,134 +1330,193 @@ private struct SaveCaptureSavedAddPanelView: View {
         }
     }
 
+    private var pillSpring: Animation? {
+        reduceMotion ? nil : .interpolatingSpring(mass: 0.72, stiffness: 260, damping: 24)
+    }
+
+    private var modeContentSpring: Animation? {
+        reduceMotion ? nil : .interpolatingSpring(mass: 0.72, stiffness: 250, damping: 23)
+    }
+
+    private var contentTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom))
+    }
+
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 2))
             layout {
                 ForEach(SaveCaptureAddSource.allCases, id: \.self) { tab in
+                    let isSelected = source == tab
                     Button {
-                        onSelectSource(tab)
+                        SaveHaptics.select()
+                        withAnimation(pillSpring) {
+                            onSelectSource(tab)
+                        }
                     } label: {
-                        Text(sourceTitle(tab))
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            .minimumScaleFactor(0.75)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 6)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(source == tab ? Color.white : SaveCaptureAppearance.ink)
-                            .background(source == tab ? SaveCaptureAppearance.ink : Color.clear, in: Capsule())
-                            .contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            Image(systemName: sourceIcon(tab))
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                            Text(sourceTitle(tab))
+                                .font(.subheadline.weight(isSelected ? .bold : .semibold))
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                .minimumScaleFactor(0.84)
+                        }
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(isSelected ? Color.white : SaveCaptureAppearance.ink)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(SaveCaptureAppearance.ink)
+                                    .matchedGeometryEffect(id: "captureSourcePill", in: sourcePillNS)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(tab == source ? .isSelected : [])
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("capture.mode.\(tab.rawValue)")
                 }
             }
             .disabled(isBusy)
-            .padding(4)
-            .background(Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 26))
+            .padding(3)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(Color.black.opacity(0.05), lineWidth: 0.5)
+            )
 
-            if source == .photo {
-                let row = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-                row {
-                    HStack(spacing: 8) {
-                        Image(systemName: "photo").accessibilityHidden(true)
-                        Text(languageSettings.localized(
-                            english: "Find a place in a photo",
-                            traditionalChinese: "從照片找店",
-                            simplifiedChinese: "从照片找店",
-                            japanese: "写真から探す",
-                            korean: "사진으로 찾기"
-                        ))
-                        .font(.subheadline)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+            VStack(spacing: 10) {
+                if source == .photo {
                     Button(action: onOpenPhotoPicker) {
-                        Text(languageSettings.localized(
-                            english: "Choose photo",
-                            traditionalChinese: "選擇照片",
-                            simplifiedChinese: "选择照片",
-                            japanese: "写真を選択",
-                            korean: "사진 선택"
-                        ))
-                        .modifier(SaveCaptureAddActionStyle())
+                        HStack(spacing: 12) {
+                            Image(systemName: "photo.on.rectangle.angled")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(SaveCaptureAppearance.ink)
+                                .frame(width: 40, height: 40)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(languageSettings.localized(
+                                    english: "Find a place from a photo",
+                                    traditionalChinese: "從照片或截圖找店",
+                                    simplifiedChinese: "从照片或截图找店",
+                                    japanese: "写真・スクショから探す",
+                                    korean: "사진·스크린샷으로 장소 찾기"
+                                ))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(SaveCaptureAppearance.ink)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+
+                                Text(languageSettings.localized(
+                                    english: "Automatically detects place name & address",
+                                    traditionalChinese: "自動辨識畫面裡的店名與地址",
+                                    simplifiedChinese: "自动识别画面里的店名与地址",
+                                    japanese: "画像から店名と住所を自動認識",
+                                    korean: "이미지 속 가게 이름과 주소를 자동 인식"
+                                ))
+                                .font(.caption)
+                                .foregroundStyle(SaveCaptureAppearance.muted)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(SaveCaptureAppearance.muted)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+                        .background(Color.white.opacity(0.62), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(SaveCaptureAppearance.border, lineWidth: 0.5)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+                    .savvyPressFeedback()
                     .accessibilityIdentifier("capture.fromPhoto")
                     .disabled(isBusy)
+                    .transition(contentTransition)
                 }
-                .padding(8)
-                .padding(.leading, 6)
-                .background(Color.white, in: RoundedRectangle(cornerRadius: 18))
-            }
 
-            if source != .photo || (!sharedText.isEmpty && !isAnalyzing) {
-                let inlineActionView = SaveCaptureInlineActionView(
-                    source: source,
-                    trimmedText: trimmedText,
-                    submitTitle: submitTitle,
-                    hasProbableClipboardURL: hasProbableClipboardURL,
-                    isBusy: isBusy,
-                    canSubmitDraft: canSubmitDraft,
-                    onPasteFromClipboard: onPasteFromClipboard,
-                    onZeroPromptPaste: onZeroPromptPaste,
-                    onSubmitPanelDraft: onSubmitPanelDraft
-                )
-                SaveCaptureInputFieldView(
-                    sharedText: $sharedText,
-                    isInputFocused: isInputFocused,
-                    isAddInput: true,
-                    source: source,
-                    isBusy: isBusy,
-                    inlineAction: (!dynamicTypeSize.isAccessibilitySize && !isBusy) ? inlineActionView : nil,
-                    onClearError: onClearError
-                )
-                if dynamicTypeSize.isAccessibilitySize && !isBusy {
-                    inlineActionView
+                if source != .photo || (!sharedText.isEmpty && !isAnalyzing) {
+                    let inlineActionView = SaveCaptureInlineActionView(
+                        source: source,
+                        trimmedText: trimmedText,
+                        submitTitle: submitTitle,
+                        hasProbableClipboardURL: hasProbableClipboardURL,
+                        isBusy: isBusy,
+                        canSubmitDraft: canSubmitDraft,
+                        onPasteFromClipboard: onPasteFromClipboard,
+                        onZeroPromptPaste: onZeroPromptPaste,
+                        onSubmitPanelDraft: onSubmitPanelDraft
+                    )
+                    SaveCaptureInputFieldView(
+                        sharedText: $sharedText,
+                        isInputFocused: isInputFocused,
+                        isAddInput: true,
+                        source: source,
+                        isBusy: isBusy,
+                        inlineAction: (!dynamicTypeSize.isAccessibilitySize && !isBusy) ? inlineActionView : nil,
+                        onClearError: onClearError
+                    )
+                    .transition(contentTransition)
+                    if dynamicTypeSize.isAccessibilitySize && !isBusy {
+                        inlineActionView
+                    }
                 }
-            }
 
-            if isAnalyzing {
-                HStack {
-                    ProgressView()
-                    Text(languageSettings.localized(
-                        english: "Analyzing…",
-                        traditionalChinese: "分析中…",
-                        simplifiedChinese: "分析中…",
-                        japanese: "分析中…",
-                        korean: "분석 중…"
-                    ))
-                    Spacer()
-                    Button(languageSettings.localized(
-                        english: "Cancel",
-                        traditionalChinese: "取消",
-                        simplifiedChinese: "取消",
-                        japanese: "キャンセル",
-                        korean: "취소"
-                    )) { onCancelAnalysis() }
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("capture.cancelAnalysis")
-                }
-            } else if source == .list {
-                VStack(alignment: .leading, spacing: 4) {
+                if isAnalyzing {
+                    HStack {
+                        ProgressView()
+                        Text(languageSettings.localized(
+                            english: "Analyzing…",
+                            traditionalChinese: "分析中…",
+                            simplifiedChinese: "分析中…",
+                            japanese: "分析中…",
+                            korean: "분석 중…"
+                        ))
+                        Spacer()
+                        Button(languageSettings.localized(
+                            english: "Cancel",
+                            traditionalChinese: "取消",
+                            simplifiedChinese: "取消",
+                            japanese: "キャンセル",
+                            korean: "취소"
+                        )) { onCancelAnalysis() }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("capture.cancelAnalysis")
+                    }
+                } else if source == .list {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(sourceHelperHint)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        SaveCaptureTakeoutLinkView(
+                            isAddInput: true,
+                            isBusy: isBusy,
+                            onOpenGoogleTakeout: onOpenGoogleTakeout
+                        )
+                    }
+                    .padding(.horizontal, 2)
+                } else if !isReadingPhoto && source != .photo {
                     Text(sourceHelperHint)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    SaveCaptureTakeoutLinkView(
-                        isAddInput: true,
-                        isBusy: isBusy,
-                        onOpenGoogleTakeout: onOpenGoogleTakeout
-                    )
+                        .padding(.horizontal, 2)
                 }
-            } else if !isReadingPhoto {
-                Text(sourceHelperHint)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
+            .animation(modeContentSpring, value: source)
 
             if isAIQuotaExhausted {
                 SaveCaptureQuotaMessageView()
@@ -1655,7 +1725,7 @@ private struct SaveCaptureInputFieldView: View {
         .padding(.vertical, 8)
         .frame(minHeight: 52)
         .background(
-            isAddInput ? Color.white : SaveCaptureAppearance.surface,
+            isAddInput ? Color.white.opacity(0.62) : SaveCaptureAppearance.surface,
             in: RoundedRectangle(cornerRadius: SaveCaptureAppearance.inputRadius, style: .continuous)
         )
         .savvyInputFeedback()

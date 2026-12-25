@@ -5561,7 +5561,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             var state = SaveCaptureDraftState()
             var assistantLink: String? = nil
             var onboardingClue = ""
-            var refDrafts: [SaveCaptureAddSource: String] = [.link: "", .photo: "", .list: ""]
+            var refDrafts: [SaveCaptureAddSource: String] = Dictionary(uniqueKeysWithValues: allSources.map { ($0, "") })
             var refSelected: SaveCaptureAddSource = .link
 
             for step in 0..<300 {
@@ -5639,7 +5639,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
                     state.clearAll()
                     assistantLink = nil
                     onboardingClue = ""
-                    refDrafts = [.link: "", .photo: "", .list: ""]
+                    refDrafts = Dictionary(uniqueKeysWithValues: allSources.map { ($0, "") })
                     refSelected = .link
                 }
 

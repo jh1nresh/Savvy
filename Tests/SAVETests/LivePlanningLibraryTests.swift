@@ -2006,15 +2006,23 @@ final class LivePlanningLibraryTests: XCTestCase {
         var pendingTaipei = candidate(name: "Simple Kaffa", address: "台北市中正區忠孝東路", age: 1)
         pendingTaipei.category = .cafe
         pendingTaipei.city = "Taipei"
+        pendingTaipei.latitude = 25.044
+        pendingTaipei.longitude = 121.529
         var pendingShanghai = candidate(name: "Manner Coffee", address: "上海市靜安區南京西路", age: 2)
         pendingShanghai.category = .cafe
         pendingShanghai.city = "Shanghai"
+        pendingShanghai.latitude = 31.228
+        pendingShanghai.longitude = 121.454
+        var sourceOnlyWithLocation = candidate(name: "IG Post Clue", address: "台北市信義區松仁路", status: "source_only", age: 3)
+        sourceOnlyWithLocation.category = .cafe
+        sourceOnlyWithLocation.city = "Taipei"
+        sourceOnlyWithLocation.sourceHandle = "@taipei_eats"
         let terminal = candidate(name: "Already Confirmed", status: "confirmed", age: 0)
         var superseded = candidate(name: "Replaced Clue", status: "review", age: 0)
         superseded.supersededByCandidateID = pendingTaipei.id
 
         let allPlaces = [wantPlace, visitedPlace]
-        let allCandidates = [pendingShanghai, pendingTaipei, terminal, superseded]
+        let allCandidates = [pendingShanghai, pendingTaipei, sourceOnlyWithLocation, terminal, superseded]
 
         // 1. Default "All" shows pending items first (newest first), then confirmed places, with distinct badge symbols.
         let allFeed = LiveSavedLibraryFeed(
@@ -2026,18 +2034,29 @@ final class LivePlanningLibraryTests: XCTestCase {
             savedStatus: nil
         )
         XCTAssertTrue(allFeed.hasAnyUnfilteredContent)
-        XCTAssertEqual(allFeed.pendingMatches.map(\.id), [pendingTaipei.id, pendingShanghai.id])
-        XCTAssertEqual(allFeed.items.prefix(2).map(\.id), [pendingTaipei.id, pendingShanghai.id])
-        XCTAssertEqual(allFeed.items.count, 4, "Terminal and superseded clues must never appear in Saved")
+        XCTAssertEqual(allFeed.pendingMatches.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
+        XCTAssertEqual(allFeed.items.prefix(3).map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
+        XCTAssertEqual(allFeed.items.count, 5, "Terminal and superseded clues must never appear in Saved")
 
-        let pendingSymbols = Set(allFeed.items.filter(\.isPending).map(\.statusBadgeSymbol))
-        let wantSymbols = Set(allFeed.items.filter { !$0.isPending && !$0.isVisited }.map(\.statusBadgeSymbol))
-        let visitedSymbols = Set(allFeed.items.filter { !$0.isPending && $0.isVisited }.map(\.statusBadgeSymbol))
-        XCTAssertEqual(pendingSymbols, ["clock.fill"])
-        XCTAssertEqual(wantSymbols, ["bookmark.fill"])
-        XCTAssertEqual(visitedSymbols, ["checkmark.circle.fill"])
-        XCTAssertTrue(pendingSymbols.isDisjoint(with: wantSymbols))
-        XCTAssertTrue(pendingSymbols.isDisjoint(with: visitedSymbols))
+        let sourceClueItem = allFeed.items.first { $0.id == sourceOnlyWithLocation.id }
+        let locatedReviewItem = allFeed.items.first { $0.id == pendingTaipei.id }
+        let wantItem = allFeed.items.first { $0.id == wantPlace.id }
+        let visitedItem = allFeed.items.first { $0.id == visitedPlace.id }
+        XCTAssertEqual(sourceClueItem?.statusBadgeSymbol, "link", "Source clue with address/city/category must keep source-clue icon")
+        XCTAssertEqual(sourceClueItem?.pendingStateLabel(in: .traditionalChinese), "來源線索")
+        XCTAssertEqual(sourceClueItem?.pendingStateLabel(in: .english), "Source clue")
+        XCTAssertEqual(LiveLibraryReviewState(sourceOnlyWithLocation).coverSymbol(category: .cafe), "link")
+        XCTAssertEqual(locatedReviewItem?.statusBadgeSymbol, "clock.fill")
+        XCTAssertEqual(locatedReviewItem?.pendingStateLabel(in: .traditionalChinese), "待確認")
+        XCTAssertEqual(wantItem?.statusBadgeSymbol, "bookmark.fill")
+        XCTAssertEqual(visitedItem?.statusBadgeSymbol, "checkmark.circle.fill")
+        let allDistinctSymbols = Set([
+            sourceClueItem?.statusBadgeSymbol,
+            locatedReviewItem?.statusBadgeSymbol,
+            wantItem?.statusBadgeSymbol,
+            visitedItem?.statusBadgeSymbol,
+        ].compactMap { $0 })
+        XCTAssertEqual(allDistinctSymbols.count, 4, "Source Clue, Review Candidate, Want to go, and Visited must use 4 disjoint icons")
 
         // 2. Status filter = .pending includes only pending items; .wantToGo / .visited exclude pending items.
         let pendingOnly = LiveSavedLibraryFeed(
@@ -2048,7 +2067,7 @@ final class LivePlanningLibraryTests: XCTestCase {
             city: .all,
             savedStatus: .pending
         )
-        XCTAssertEqual(pendingOnly.items.map(\.id), [pendingTaipei.id, pendingShanghai.id])
+        XCTAssertEqual(pendingOnly.items.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
         XCTAssertTrue(pendingOnly.items.allSatisfy(\.isPending))
 
         for confirmedFilter in [LiveSavedStatusFilter.wantToGo, .visited] {
@@ -2074,7 +2093,7 @@ final class LivePlanningLibraryTests: XCTestCase {
             city: .taipei,
             savedStatus: nil
         )
-        XCTAssertEqual(taipeiCafes.items.map(\.id), [pendingTaipei.id, wantPlace.id])
+        XCTAssertEqual(taipeiCafes.items.map(\.id), [pendingTaipei.id, sourceOnlyWithLocation.id, wantPlace.id])
 
         // 4. Accounts with only pending items (0 confirmed places) still have unfiltered content (no starter empty state).
         let pendingOnlyAccount = LiveSavedLibraryFeed(

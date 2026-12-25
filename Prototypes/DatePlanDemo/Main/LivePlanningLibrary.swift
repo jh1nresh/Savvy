@@ -456,13 +456,21 @@ enum LiveSavedLibraryItem: Identifiable {
         }
     }
 
-    /// Distinct SF Symbol separating pending (`clock.fill`), confirmed want-to-go (`bookmark.fill`),
+    /// Distinct SF Symbol separating source clues (`link`), unplaced cap items (`tray.full.fill`),
+    /// located review candidates (`clock.fill`), confirmed want-to-go (`bookmark.fill`),
     /// and confirmed visited (`checkmark.circle.fill`).
+    @MainActor
     var statusBadgeSymbol: String {
         switch self {
-        case .pending: "clock.fill"
+        case .pending(let candidate, _): LiveLibraryReviewState(candidate).badgeSymbol
         case .saved(let entry): entry.place.status == .visited ? "checkmark.circle.fill" : "bookmark.fill"
         }
+    }
+
+    @MainActor
+    func pendingStateLabel(in language: AppLanguage) -> String? {
+        guard case .pending(let candidate, _) = self else { return nil }
+        return LiveLibraryReviewState(candidate).shortLabel(in: language)
     }
 }
 
@@ -751,9 +759,7 @@ private struct LiveSavedPlaceCards: View {
     private func status(_ item: LiveSavedLibraryItem) -> String {
         switch item {
         case .pending(let candidate, _):
-            return candidate.isUnplacedInbox
-                ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
-                : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
+            return LiveLibraryReviewState(candidate).shortLabel(in: language.language)
         case .saved(let entry):
             return entry.place.status == .visited
                 ? entry.place.status.memoryCardLabel(language: language.language)
@@ -767,7 +773,13 @@ private struct LiveSavedPlaceCards: View {
             return [entry.location, entry.place.category.displayName(language: language.language)]
                 .filter { !$0.isEmpty }.joined(separator: " · ")
         case .pending(let candidate, let location):
-            let fallback = LiveLibraryReviewState(candidate).title(language)
+            let state = LiveLibraryReviewState(candidate)
+            if state == .sourceClue || state == .analysisPending {
+                return [state.title(language), location.isEmpty ? nil : location]
+                    .compactMap { $0 }
+                    .joined(separator: " · ")
+            }
+            let fallback = state.title(language)
             return [location.isEmpty ? fallback : location, candidate.category?.displayName(language: language.language)]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
@@ -933,9 +945,10 @@ struct LiveSavedRolodexView: View {
                 .clipShape(Circle())
                 .overlay(Circle().stroke(Color(hex: "E5E5EA"), lineWidth: 0.75))
         case .pending(let candidate, _):
+            let state = LiveLibraryReviewState(candidate)
             ZStack {
                 Circle().fill(EditsPalette.pendingSurface)
-                Image(systemName: candidate.category?.iconName ?? LiveLibraryReviewState(candidate).symbol)
+                Image(systemName: state.coverSymbol(category: candidate.category))
                     .font(iconFont)
                     .foregroundStyle(EditsPalette.pendingInk)
             }
@@ -1207,9 +1220,7 @@ struct LiveSavedRolodexView: View {
     private func captionSubtitle(for item: LiveSavedLibraryItem) -> String {
         switch item {
         case .pending(let candidate, let location):
-            let statusLabel = candidate.isUnplacedInbox
-                ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
-                : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
+            let statusLabel = LiveLibraryReviewState(candidate).shortLabel(in: language.language)
             return location.isEmpty ? statusLabel : "\(location) · \(statusLabel)"
         case .saved(let entry):
             let cityLabel = LiveCityFilter.detect(
@@ -1652,6 +1663,25 @@ struct LivePlanningLibraryView: View {
                 activeSavedFilterSummaryBar
             }
 
+            if !reviewOnly, effectiveSavedStatus == .pending {
+                if let bulkStatusNotice, !bulkStatusNotice.isEmpty {
+                    Text(bulkStatusNotice)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(EditsPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(EditsPalette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 16)
+                        .accessibilityIdentifier("live.review.bulk.status")
+                }
+                if resolvedBulkActions != nil, !feed.pendingMatches.isEmpty {
+                    reviewBulkActionBar(matches: feed.pendingMatches)
+                        .padding(.horizontal, 16)
+                }
+            }
+
             if reviewOnly {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -1839,10 +1869,9 @@ struct LivePlanningLibraryView: View {
         let title = candidate.name.isEmpty
             ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
             : candidate.name
-        let statusLabel = candidate.isUnplacedInbox
-            ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
-            : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
-        let iconName = candidate.category?.iconName ?? LiveLibraryReviewState(candidate).symbol
+        let state = LiveLibraryReviewState(candidate)
+        let statusLabel = state.shortLabel(in: language.language)
+        let iconName = state.coverSymbol(category: candidate.category)
         return Button {
             SaveHaptics.tap()
             onOpenReview(candidate.id)
@@ -1866,7 +1895,7 @@ struct LivePlanningLibraryView: View {
                         )
                 )
                 .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "clock.fill")
+                    Image(systemName: state.badgeSymbol)
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 17, height: 17)
@@ -1878,7 +1907,7 @@ struct LivePlanningLibraryView: View {
                 .contentShape(Circle())
         }
         .savvyPressFeedback()
-        .accessibilityLabel([title, location.isEmpty ? nil : location, statusLabel].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([title, location.isEmpty ? nil : location, state.title(language)].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(statusLabel)
         .accessibilityIdentifier("live.library.review.byte.\(candidate.id.uuidString)")
     }
@@ -1888,15 +1917,18 @@ struct LivePlanningLibraryView: View {
             ? copy("Untitled clue", "未命名線索", "未命名线索", "無題の手がかり", "제목 없는 단서")
             : candidate.name
         let state = LiveLibraryReviewState(candidate)
-        let statusPillText = candidate.isUnplacedInbox
-            ? copy("Unplaced", "暫未放入", "暂未放入", "未配置", "미배치")
-            : copy("To review", "待確認", "待确认", "確認待ち", "확인 대기")
-        let subtitle = location.isEmpty ? state.title(language) : location
+        let statusPillText = state.shortLabel(in: language.language)
+        let subtitle: String = if state == .sourceClue || state == .analysisPending {
+            location.isEmpty ? state.title(language) : "\(state.title(language)) · \(location)"
+        } else {
+            location.isEmpty ? state.title(language) : location
+        }
         let showTrash = removal.showsTrash(for: candidate.id, isVisited: false)
         let cardID = candidate.isUnplacedInbox
             ? "saves.unplaced.row.\(candidate.id.uuidString)"
             : "live.library.review.\(candidate.id.uuidString)"
-        let accessibilitySummary = [title, subtitle, statusPillText]
+        let accessibilitySummary = [title, state.title(language), location.isEmpty ? nil : location]
+            .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: language.localized(
                 english: ", ",
@@ -1915,7 +1947,7 @@ struct LivePlanningLibraryView: View {
                 .overlay {
                     ZStack {
                         EditsPalette.pendingSurface
-                        Image(systemName: candidate.category?.iconName ?? state.symbol)
+                        Image(systemName: state.coverSymbol(category: candidate.category))
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundStyle(EditsPalette.pendingInk)
                             .frame(width: 52, height: 52)
@@ -1970,7 +2002,7 @@ struct LivePlanningLibraryView: View {
         .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才会收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
         .accessibilityIdentifier(cardID)
         .overlay(alignment: .topTrailing) {
-            let symbol = showTrash ? "trash.fill" : "clock.fill"
+            let symbol = showTrash ? "trash.fill" : state.badgeSymbol
             let badge = Image(systemName: symbol)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white)
@@ -3036,6 +3068,58 @@ enum LiveLibraryReviewState: Equatable {
         case .sourceClue: "link"
         case .possiblePlace: "mappin.and.ellipse"
         case .unplaced: "tray"
+        }
+    }
+
+    var badgeSymbol: String {
+        switch self {
+        case .sourceClue: "link"
+        case .unplaced: "tray.full.fill"
+        case .analysisPending, .possiblePlace: "clock.fill"
+        }
+    }
+
+    func coverSymbol(category: PlaceCategory?) -> String {
+        switch self {
+        case .sourceClue, .analysisPending: symbol
+        case .possiblePlace, .unplaced: category?.iconName ?? symbol
+        }
+    }
+
+    func shortLabel(in language: AppLanguage) -> String {
+        switch self {
+        case .analysisPending:
+            language.localized(
+                english: "Analysis pending",
+                traditionalChinese: "分析待完成",
+                simplifiedChinese: "分析待完成",
+                japanese: "解析待ち",
+                korean: "분석 대기"
+            )
+        case .sourceClue:
+            language.localized(
+                english: "Source clue",
+                traditionalChinese: "來源線索",
+                simplifiedChinese: "来源线索",
+                japanese: "元の手がかり",
+                korean: "출처 단서"
+            )
+        case .possiblePlace:
+            language.localized(
+                english: "To review",
+                traditionalChinese: "待確認",
+                simplifiedChinese: "待确认",
+                japanese: "確認待ち",
+                korean: "확인 대기"
+            )
+        case .unplaced:
+            language.localized(
+                english: "Unplaced",
+                traditionalChinese: "暫未放入",
+                simplifiedChinese: "暂未放入",
+                japanese: "未配置",
+                korean: "미배치"
+            )
         }
     }
 

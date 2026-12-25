@@ -2492,14 +2492,24 @@ final class LivePlanningLibraryTests: XCTestCase {
         let filters: [LiveSavedStatusFilter?] = [nil, .pending, .wantToGo, .visited]
         let queries = ["", "   ", "台北", "Cafe", "🍜", "nonexistent_xyz"]
 
-        var places: [Place] = (0..<12).map { idx in
-            savedPlace(
-                name: hostileNames[idx % hostileNames.count],
-                address: hostileAddresses[idx % hostileAddresses.count],
-                lat: 25.03 + Double(idx) * 0.005,
-                lon: 121.52 + Double(idx) * 0.003,
-                category: PlaceCategory.allCases[idx % PlaceCategory.allCases.count],
-                status: idx.isMultiple(of: 2) ? .visited : .wantToGo
+        var places: [Place] = []
+        places.reserveCapacity(12)
+        for idx in 0..<12 {
+            let name: String = hostileNames[idx % hostileNames.count]
+            let address: String = hostileAddresses[idx % hostileAddresses.count]
+            let lat: Double = 25.03 + Double(idx) * 0.005
+            let lon: Double = 121.52 + Double(idx) * 0.003
+            let category: PlaceCategory = PlaceCategory.allCases[idx % PlaceCategory.allCases.count]
+            let status: PlaceStatus = idx.isMultiple(of: 2) ? .visited : .wantToGo
+            places.append(
+                savedPlace(
+                    name: name,
+                    address: address,
+                    lat: lat,
+                    lon: lon,
+                    category: category,
+                    status: status
+                )
             )
         }
         var candidates: [PlaceReviewCandidate] = (0..<18).map { idx in

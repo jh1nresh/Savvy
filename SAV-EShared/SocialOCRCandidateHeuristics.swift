@@ -119,6 +119,9 @@ extension SocialOCRCandidateHeuristics {
                 ($0.address.isEmpty || address.isEmpty || $0.address == address) }) {
                 if !address.isEmpty { found[i].address = address }
                 if dining { found[i].hasDiningEvidence = true }
+                for line in supporting where !found[i].supportingLines.contains(line) {
+                    found[i].supportingLines.append(line)
+                }
                 return
             }
             guard found.count < 10 else { return }
@@ -144,8 +147,9 @@ extension SocialOCRCandidateHeuristics {
             name = name.trimmingCharacters(in: CharacterSet(charactersIn: " |｜"))
             // Reel covers often put a location between the title and a
             // descriptor. A descriptor alone is never a restaurant name.
-            let cover = name.matchesVisual(#"^[A-Z][a-z]+(?: [A-Z][a-z]+){1,4}$"#)
-                && lines.dropFirst(i + 1).prefix(2).contains(where: isVisualDescriptor)
+            let coverDescriptor = name.matchesVisual(#"^[A-Z][a-z]+(?: [A-Z][a-z]+){1,4}$"#)
+                ? lines.dropFirst(i + 1).prefix(2).first(where: isVisualDescriptor)
+                : nil
             let pairedDescriptor = name.matchesVisual(#"^[\p{Lu}][\p{Lu}\d &'.-]{2,30}$"#)
                 ? [i - 1, i + 1].filter { lines.indices.contains($0) }.map { lines[$0] }.first(where: isBrandDescriptor)
                 : nil
@@ -156,7 +160,8 @@ extension SocialOCRCandidateHeuristics {
                                                       with: "", options: .regularExpression)
             let street = containsAddress(address) ? address : ""
             let pair = editable && supportsAdjacentTitle(name, street: street, next: next)
-            guard labeled || cover || pairedDescriptor != nil || hasVenueSuffix(name) || pair else { continue }
+            let descriptor = coverDescriptor ?? pairedDescriptor
+            guard labeled || descriptor != nil || hasVenueSuffix(name) || pair else { continue }
             // OCR often reads the dash in a title as 一, and the left
             // border as l. Require a separately visible brand to repair it.
             if let stem = found.firstIndex(where: { $0.address.isEmpty && $0.name.count >= 3 &&
@@ -171,7 +176,7 @@ extension SocialOCRCandidateHeuristics {
                     name = expanded
                 }
             }
-            append(name, address: street, supporting: pairedDescriptor.map { [$0] } ?? [], dining: pair && street.isEmpty)
+            append(name, address: street, supporting: descriptor.map { [$0] } ?? [], dining: pair && street.isEmpty)
         }
 
         // Reuse Share's numbered list and prose extraction, but require a
@@ -238,7 +243,7 @@ extension SocialOCRCandidateHeuristics {
     }
 
     private static func isVisualDescriptor(_ value: String) -> Bool {
-        value.matchesVisual(#"(?i)^(?:(?:michelin|star|starred|best|specialty|coffee|fine|dining) )*(restaurant|cafe|café|coffee|bar|bakery|bistro|brunch|roastery|hotel|museum)$"#)
+        value.matchesVisual(#"(?i)^(?:(?:michelin|star|starred|best|specialty|coffee|fine|dining|cocktail|wine|rooftop|craft|artisan) )*(restaurant|cafe|café|coffee|bar|bakery|bistro|brunch|roastery|hotel|museum)$"#)
     }
 
     private static func isBrandDescriptor(_ value: String) -> Bool {
@@ -271,10 +276,27 @@ private extension String {
 }
 
 extension SocialOCRCandidateResult {
+    var categoryContext: String {
+        supportingLines.isEmpty ? name : supportingLines.joined(separator: " ")
+    }
+
     func reviewCategory(fallback: String) -> String {
         if isLandmark { return "attraction" }
         let foodTitle = name.matchesVisual(#"(?:豆[漿浆]大王|牛肉[麵面]|拉[麵面]|茶[樓楼]|冰室)$"#)
-        return (hasDiningEvidence || foodTitle) && fallback == "attraction" ? "food" : fallback
+        if (hasDiningEvidence || foodTitle) && fallback == "attraction" { return "food" }
+        if fallback == "attraction", let descriptor = descriptorCategory { return descriptor }
+        return fallback
+    }
+
+    private var descriptorCategory: String? {
+        let context = supportingLines.dropFirst().joined(separator: " ")
+            .folding(options: .diacriticInsensitive, locale: .current).lowercased()
+        guard !context.isEmpty else { return nil }
+        if context.range(of: #"\b(?:coffee|cafe|tea|roastery)\b"#, options: .regularExpression) != nil { return "cafe" }
+        if context.range(of: #"\b(?:bar|cocktail)\b"#, options: .regularExpression) != nil { return "bar" }
+        if context.range(of: #"\b(?:hotel|resort|inn|guest ?house|ryokan|motel|stay)\b"#, options: .regularExpression) != nil { return "stay" }
+        if context.range(of: #"\b(?:restaurant|bakery|bistro|brunch|basque|dessert|dining|food)\b"#, options: .regularExpression) != nil { return "food" }
+        return nil
     }
 
     var isLandmark: Bool {

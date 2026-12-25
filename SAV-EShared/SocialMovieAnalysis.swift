@@ -136,21 +136,37 @@ nonisolated enum SocialMovieAnalysis {
         func key(_ text: String) -> String {
             text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
         }
+        func merged(_ target: SocialOCRCandidateResult, with source: SocialOCRCandidateResult) -> SocialOCRCandidateResult {
+            var combined = target
+            if source.hasDiningEvidence { combined.hasDiningEvidence = true }
+            for line in source.supportingLines where !combined.supportingLines.contains(line) {
+                combined.supportingLines.append(line)
+            }
+            return combined
+        }
         var results: [Detection] = []
         for frame in frames.prefix(maxFrames) {
             for match in SocialOCRCandidateHeuristics.editableVisualCandidates(from: frame.lines) {
-                let hit = Detection(seconds: frame.seconds, place: match)
                 let sameName = results.indices.filter { key(results[$0].place.name) == key(match.name) }
                 if !sameName.isEmpty {
-                    if match.address.isEmpty || sameName.contains(where: {
-                        key(results[$0].place.address) == key(match.address)
-                    }) { continue }
+                    if match.address.isEmpty {
+                        if sameName.count == 1 {
+                            let existing = results[sameName[0]]
+                            results[sameName[0]] = Detection(seconds: existing.seconds, place: merged(existing.place, with: match))
+                        }
+                        continue
+                    }
+                    if let exact = sameName.first(where: { key(results[$0].place.address) == key(match.address) }) {
+                        let existing = results[exact]
+                        results[exact] = Detection(seconds: existing.seconds, place: merged(existing.place, with: match))
+                        continue
+                    }
                     if let index = sameName.first(where: { results[$0].place.address.isEmpty }) {
-                        results[index] = hit
+                        results[index] = Detection(seconds: frame.seconds, place: merged(match, with: results[index].place))
                         continue
                     }
                 }
-                if results.count < 10 { results.append(hit) }
+                if results.count < 10 { results.append(Detection(seconds: frame.seconds, place: match)) }
             }
         }
         return results

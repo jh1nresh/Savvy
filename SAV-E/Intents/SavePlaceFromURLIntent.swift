@@ -364,7 +364,7 @@ nonisolated enum ScreenshotPromptCaptureClient {
         let ocrContext = boundedOCRContext(from: lines)
         let sourceText = [trimmedNote, ocrContext].filter { !$0.isEmpty }.joined(separator: "\n")
         return SocialOCRCandidateHeuristics.visualCandidates(from: lines).map { match in
-            let category: PlaceCategory = match.isLandmark ? .attraction : .inferred(from: match.supportingLines.joined(separator: " "))
+            let category: PlaceCategory = match.isLandmark ? .attraction : .inferred(from: match.categoryContext)
             var evidence = [
                 "Input: screenshot shortcut (local OCR)",
                 "OCR-derived candidate: \(match.name)"

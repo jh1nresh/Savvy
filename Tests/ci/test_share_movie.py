@@ -49,3 +49,5 @@ class ShareMovieTests(unittest.TestCase):
         self.assertIn("editableVisualCandidates(from: ocrLines)", before_parser)
         self.assertIn("return [sharedImageSourceOnlyReviewCandidate(", before_parser)
         self.assertIn("return matches.map { visualReviewCandidate(", before_parser)
+        visual = code.split("private func visualReviewCandidate(", 1)[1].split("\n    private ", 1)[0]
+        self.assertIn("fallbackCategory(from: match.categoryContext)", visual)

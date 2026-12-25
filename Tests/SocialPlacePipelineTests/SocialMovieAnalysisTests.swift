@@ -87,6 +87,52 @@ final class SocialMovieAnalysisTests: XCTestCase {
         }
     }
 
+    func testAdjacentAndCoverDescriptorsDeriveCategoryWithoutLeakingAcrossVenues() throws {
+        let descriptorCases: [(lines: [String], name: String, descriptor: String, expectedCategory: String)] = [
+            (["TULA", "Restaurant"], "TULA", "Restaurant", "food"),
+            (["Restaurant", "TULA"], "TULA", "Restaurant", "food"),
+            (["TULA", "Bistro"], "TULA", "Bistro", "food"),
+            (["TULA", "Tula Basque"], "TULA", "Tula Basque", "food"),
+            (["FUGLEN", "SPECIALTY COFFEE"], "FUGLEN", "SPECIALTY COFFEE", "cafe"),
+            (["ONIBUS", "Cafe & Roastery"], "ONIBUS", "Cafe & Roastery", "cafe"),
+            (["SPEAKEASY", "Cocktail Bar"], "SPEAKEASY", "Cocktail Bar", "bar"),
+            (["RAON", "Hotel"], "RAON", "Hotel", "stay"),
+            (["TULA", "Museum"], "TULA", "Museum", "attraction"),
+            (["MUST VISIT", "Din Tai Fung", "101 Taipei", "Michelin Star Restaurant"], "Din Tai Fung", "Michelin Star Restaurant", "food"),
+            (["📍TULA", "TULA", "Restaurant"], "TULA", "Restaurant", "food")
+        ]
+        for entry in descriptorCases {
+            let place = try XCTUnwrap(
+                SocialOCRCandidateHeuristics.editableVisualCandidates(from: entry.lines).first,
+                "Expected candidate for \(entry.lines)"
+            )
+            XCTAssertEqual(place.name, entry.name)
+            XCTAssertTrue(place.categoryContext.contains(entry.descriptor), "\(entry.lines) -> \(place.categoryContext)")
+            XCTAssertEqual(place.reviewCategory(fallback: "attraction"), entry.expectedCategory, "\(entry.lines)")
+        }
+
+        // Scoped evidence invariant: a descriptor for one venue must never leak onto another venue in the same frame.
+        let multi = SocialOCRCandidateHeuristics.editableVisualCandidates(from: ["TULA", "Restaurant", "台北 101", "半島酒店"])
+        XCTAssertEqual(multi.map(\.name), ["TULA", "台北 101", "半島酒店"])
+        XCTAssertEqual(multi[0].reviewCategory(fallback: "attraction"), "food")
+        XCTAssertFalse(multi[1].categoryContext.contains("Restaurant"))
+        XCTAssertEqual(multi[1].reviewCategory(fallback: "food"), "attraction")
+        XCTAssertFalse(multi[2].categoryContext.contains("Restaurant"))
+        XCTAssertEqual(multi[2].reviewCategory(fallback: "stay"), "stay")
+
+        // Multi-frame invariant: merging an address frame with a descriptor frame preserves both in either order.
+        let street = "台北市信義區市府路45號"
+        for frames in [
+            [Movie.Frame(seconds: 1, lines: ["TULA", "Restaurant"]), Movie.Frame(seconds: 4, lines: ["TULA", street])],
+            [Movie.Frame(seconds: 1, lines: ["TULA", street]), Movie.Frame(seconds: 4, lines: ["TULA", "Restaurant"])]
+        ] {
+            let hits = Movie.candidates(in: frames)
+            XCTAssertEqual(hits.map(\.place.name), ["TULA"])
+            XCTAssertEqual(hits.map(\.place.address), [street])
+            XCTAssertEqual(hits.first?.place.reviewCategory(fallback: "attraction"), "food")
+        }
+    }
+
     func testTitleAndStreetMustBeAdjacentWithoutSocialControls() {
         let street = "台北市信義區市府路45號"
         let us = "6640 Washington St, Yountville, CA 94599"

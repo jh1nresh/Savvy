@@ -670,43 +670,98 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    private func switchFriendSetting(_ toggle: XCUIElement, to value: String) {
+        toggle.coordinate(withNormalizedOffset: .init(dx: 0.92, dy: 0.5)).tap()
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: stepTimeout), .completed)
+    }
+
+    @MainActor
+    private func openFriendTools(_ app: XCUIApplication, enable: Bool = false) {
+        tap(app.buttons["live.map.dock.filter"], in: app)
+        tap(app.buttons["friends.map.open"], in: app)
+        let toggle = app.switches["friends.overlay"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: stepTimeout))
+        if enable {
+            XCTAssertEqual(toggle.value as? String, "0")
+            switchFriendSetting(toggle, to: "1")
+        }
+    }
+
+    @MainActor
     func testFriendsMapGroupsFiltersAndReturnsToPersonalMap() {
         // The map accepts simulator taps only in the existing isolated venue fixture.
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
-            "--uitest-reviewed-venue-posts", "--preview-tab-map", "-save.appLanguage", "zh-Hant"], launchEnvironment: [
-            "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_FRIENDS": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"
+            "--uitest-reviewed-venue-posts", "--preview-tab-map", "--map-mode-personal", "-save.appLanguage", "zh-Hant"], launchEnvironment: [
+            "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_GALLERY_COLLECTION": "1",
+            "SAVE_UI_TEST_FRIENDS": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"
         ])
         launch(app)
         let prefix = "12345678-1234-4000-8000-00000000000"
         let first = app.buttons["friends.venue." + prefix + "1"]
         let visited = app.buttons["friends.venue." + prefix + "3"]
-        tap(app.buttons["friends.map.open"], in: app)
+        let pin = app.buttons["live.map.pin.post:" + prefix + "1"]
+        let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'live.map.pin.saved:'")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: stepTimeout))
+        let anchor = saved.frame.midX
+        XCTAssertFalse(pin.exists)
+        XCTAssertFalse(app.buttons["friends.map.open"].exists)
+        attach(app, name: "personal-map")
+        openFriendTools(app, enable: true)
+        XCTAssertTrue(pin.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["live.map.pin.post:" + prefix + "3"].exists)
+        XCTAssertTrue(app.segmentedControls["friends.filter"].buttons["推薦"].isSelected)
+        tap(app.buttons["friends.filters.close"], in: app)
+        XCTAssertEqual(saved.frame.midX, anchor, accuracy: 3)
+        XCTAssertTrue(app.buttons["live.map.pickArea"].exists)
+        attach(app, name: "friends-overlay")
+        tap(pin, in: app)
+        XCTAssertTrue(app.staticTexts["靠窗的位子很安靜。"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.staticTexts["想試手沖。"].exists)
+        XCTAssertTrue(app.buttons["live.map.dock.filter"].exists)
+        XCTAssertTrue(app.buttons["friends.reminders.open"].exists)
+        attach(app, name: "friends-card")
+        app.coordinate(withNormalizedOffset: .init(dx: 0.22, dy: 0.32)).tap()
+        XCTAssertTrue(app.buttons["friends.detail.close"].waitForNonExistence(timeout: stepTimeout))
+        openFriendTools(app)
+        switchFriendSetting(app.switches["friends.overlay"].firstMatch, to: "0")
+        XCTAssertTrue(pin.waitForNonExistence(timeout: stepTimeout))
+        XCTAssertTrue(saved.exists)
+        switchFriendSetting(app.switches["friends.overlay"].firstMatch, to: "1")
+        tap(app.segmentedControls["friends.filter"].buttons["全部"], in: app)
+        tap(app.buttons["friends.list"], in: app)
         XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(visited.waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(app.buttons["friends.venue." + prefix + "2"].exists)
         attach(app, name: "friends-all")
         tap(first, in: app)
         XCTAssertTrue(app.staticTexts["靠窗的位子很安靜。"].waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(app.staticTexts["想試手沖。"].exists)
+        tap(app.buttons["friends.more"], in: app)
+        XCTAssertTrue(app.staticTexts["想試手沖。"].waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(app.buttons["friends.place.save"].isEnabled)
         attach(app, name: "friends-place")
         tap(app.buttons["friends.detail.close"], in: app)
-        tap(app.buttons["friends.map.open"], in: app)
+        openFriendTools(app)
         tap(app.segmentedControls["friends.filter"].buttons["推薦"], in: app)
-        XCTAssertTrue(first.exists)
+        tap(app.buttons["friends.list"], in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(visited.exists)
         tap(app.buttons["friends.showMap"], in: app)
-        let pin = app.buttons["live.map.pin.post:" + prefix + "1"]
+        tap(app.buttons["friends.filters.close"], in: app)
         XCTAssertTrue(pin.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(pin.label.contains("米亞・去過・推薦"))
         XCTAssertFalse(app.buttons["live.map.pin.post:" + prefix + "3"].exists)
         attach(app, name: "friends-map")
-        tap(pin, in: app)
+        pin.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 1.23)).tap()
         XCTAssertTrue(app.staticTexts["靠窗的位子很安靜。"].waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(app.staticTexts["想試手沖。"].exists)
+        tap(app.buttons["friends.reminders.open"], in: app)
+        let reminder = app.switches["friends.reminders"].firstMatch
+        XCTAssertTrue(reminder.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(reminder.value as? String, "0")
+        attach(app, name: "friends-card-reminders")
+        tap(app.buttons["friends.settings.close"], in: app)
         tap(app.buttons["friends.detail.close"], in: app)
-        tap(app.buttons["friends.map.close"], in: app)
-        XCTAssertTrue(pin.waitForNonExistence(timeout: stepTimeout))
     }
 
     @MainActor
@@ -716,8 +771,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
             "SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_FRIENDS": "1", "SAVE_UI_TEST_LANGUAGE": "zh-Hant"
         ])
         launch(app)
-        tap(app.buttons["friends.map.open"], in: app)
-        let prefix = "friends.venue.12345678-1234-4000-8000-00000000000"
+        openFriendTools(app, enable: true)
+        let prefix = "live.map.pin.post:12345678-1234-4000-8000-00000000000"
         XCTAssertTrue(app.buttons[prefix + "1"].waitForExistence(timeout: stepTimeout))
         tap(app.segmentedControls["friends.filter"].buttons["去過"], in: app)
         tap(app.buttons["friends.author"], in: app)
@@ -726,13 +781,18 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertFalse(app.buttons[prefix + "1"].exists)
         XCTAssertFalse(app.buttons[prefix + "2"].exists)
         attach(app, name: "friends-visited")
+        tap(app.buttons[prefix + "3"], in: app)
+        XCTAssertTrue(app.staticTexts["樓上有二手書。"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["friends.reminders.open"].exists)
+        attach(app, name: "friends-book")
+        tap(app.buttons["friends.detail.close"], in: app)
+        openFriendTools(app)
         tap(app.buttons["friends.reminders.open"], in: app)
         let toggle = app.switches["friends.reminders"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(toggle.value as? String, "0")
         attach(app, name: "friends-reminders-off")
-        toggle.coordinate(withNormalizedOffset: .init(dx: 0.92, dy: 0.5)).tap()
-        XCTAssertEqual(toggle.value as? String, "1")
+        switchFriendSetting(toggle, to: "1")
     }
 
     @MainActor
@@ -747,14 +807,13 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertFalse(app.staticTexts["想試手沖。"].exists)
         attach(app, name: "friends-alert")
         tap(app.buttons["friends.detail.close"], in: app)
-        tap(app.buttons["friends.map.open"], in: app)
+        openFriendTools(app)
         tap(app.buttons["friends.reminders.open"], in: app)
         let toggle = app.switches["friends.reminders"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: stepTimeout))
         XCTAssertEqual(toggle.value as? String, "1")
         attach(app, name: "friends-reminders")
-        toggle.coordinate(withNormalizedOffset: .init(dx: 0.92, dy: 0.5)).tap()
-        XCTAssertEqual(toggle.value as? String, "0")
+        switchFriendSetting(toggle, to: "0")
     }
 
     @MainActor

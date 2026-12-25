@@ -7,17 +7,29 @@ struct LiveFriendReminderLink: View {
     @ObservedObject var manager: SaveNearbyWakeupManager
     let owner: String
     @Environment(\.appLanguageSettings) private var language
-    @State private var requesting = false
-
     var body: some View {
+        let copy = language.localized
         let title = copy("Nearby reminders", "附近提醒", "附近提醒", "周辺の通知", "주변 알림")
         let enabled = manager.friendRemindersEnabled(for: owner)
         NavigationLink {
-            Form { settings }.navigationTitle(title)
+            LiveFriendReminderSettings(manager: manager, owner: owner)
         } label: { Image(systemName: enabled ? "bell.fill" : "bell") }
         .accessibilityLabel(title)
         .accessibilityValue(enabled ? copy("On", "已開啟", "已开启", "オン", "켜짐") : copy("Off", "已關閉", "已关闭", "オフ", "꺼짐"))
         .accessibilityIdentifier("friends.reminders.open")
+    }
+}
+
+@MainActor
+struct LiveFriendReminderSettings: View {
+    @ObservedObject var manager: SaveNearbyWakeupManager
+    let owner: String
+    @Environment(\.appLanguageSettings) private var language
+    @State private var requesting = false
+
+    var body: some View {
+        Form { settings }
+            .navigationTitle(copy("Nearby reminders", "附近提醒", "附近提醒", "周辺の通知", "주변 알림"))
     }
 
     private var settings: some View {

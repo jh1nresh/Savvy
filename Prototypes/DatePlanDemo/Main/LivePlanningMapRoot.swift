@@ -12,6 +12,7 @@ struct LivePlanningDependencies {
     let discovery: LivePublicDiscoveryModel
     let sessionIsCurrent: @MainActor () -> Bool
     var friendPosts: (any LiveFriendPostsAPI)? = nil
+    var friendOverlayDefaults: UserDefaults? = nil
     var friendReminders: SaveNearbyWakeupManager? = nil
     var mapSearch: LiveMapSearchModel? = nil
     var consensusStore: CanonicalSocialConsensusStore? = nil
@@ -167,8 +168,8 @@ struct LivePlanningMapRoot: View {
     @StateObject private var friendFeed: LiveFriendMapFeed
     private let friendReminders: SaveNearbyWakeupManager?
     @State private var showingFriendAlert = false
-    @State private var showingFriends = false
-    @State private var browsingFriends = false
+    @State private var friendPanel: LiveFriendPanel?
+    @State private var friendSheet: LiveFriendSheet?
     @State private var pendingFriendPin: LiveMapPlace?
     @StateObject private var plan: LiveRoutePlan
     @StateObject private var microRoutePlan: LiveRoutePlan
@@ -326,7 +327,7 @@ struct LivePlanningMapRoot: View {
         let friendService: (any LiveFriendPostsAPI)? = liveFriends ? SupabaseService.shared : dependencies?.friendPosts
         let session = currentSession
         _friendFeed = StateObject(wrappedValue: LiveFriendMapFeed(service: friendService, owner: ownerSubject,
-                                                                 generation: sessionGeneration, isCurrent: session))
+                                                                 generation: sessionGeneration, overlayDefaults: liveFriends ? .standard : dependencies?.friendOverlayDefaults, isCurrent: session))
     }
 
     private var saved: [LiveMapPlace] { mapVM.places.compactMap(LiveMapPlace.saved) }
@@ -424,7 +425,8 @@ struct LivePlanningMapRoot: View {
     }
 
     private var friendsMapActive: Bool {
-        showingFriends && canBrowseFriends && exploreState.sourceFilter == .friends
+        friendFeed.overlayEnabled && friendFeed.available && canBrowseFriends
+            && (exploreState.sourceFilter == .saved || exploreState.sourceFilter == .all)
             && destination == .map && isMounted && scenePhase == .active && sessionIsCurrent
     }
 
@@ -588,10 +590,14 @@ struct LivePlanningMapRoot: View {
                     searchPin = nil
                 }
             }
-            .sheet(isPresented: $browsingFriends, onDismiss: finishFriendBrowser) {
-                LiveFriendBrowser(feed: friendFeed, mapVM: mapVM, reminders: friendReminders) { pin in
-                    pendingFriendPin = pin
-                    browsingFriends = false
+            .sheet(item: $friendSheet, onDismiss: finishFriendBrowser) { route in
+                Group {
+                    if route == .list {
+                        LiveFriendBrowser(feed: friendFeed, mapVM: mapVM, reminders: friendReminders) { pin in
+                            pendingFriendPin = pin
+                            friendSheet = nil
+                        }
+                    } else { friendSettings(route) }
                 }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -1005,7 +1011,6 @@ struct LivePlanningMapRoot: View {
             .task(id: friendsMapActive) {
                 guard friendsMapActive else { friendFeed.clear(); return }
                 await friendFeed.refresh()
-                if friendsMapActive, let first = friendFeed.filtered.first { focusCamera(on: first.pin.coordinate) }
             }
             .task(id: shouldRefreshOuting) {
                 await refreshOutingIfNeeded()
@@ -1019,6 +1024,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleBottomDockModeChange(_ mode: LiveDockExpandMode) {
+        if mode != .collapsed { friendPanel = nil }
         if mode == .primary {
             if LiveUnifiedSearchSheetRouter.shouldOpenDirectlyIntoChat(
                 existingTurnCount: unifiedChatTurns.count,
@@ -1070,7 +1076,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleDestinationChange(old: DemoDestination, next: DemoDestination) {
-        if next == .map { hasOpenedMap = true }
+        if next == .map { hasOpenedMap = true } else { friendPanel = nil; friendSheet = nil }
         if next == .passport, old != .passport { previousRootDestination = old }
         if next != .saved { savedSearchVisible = false }
         if next != .mosey && next != .trips {
@@ -1091,10 +1097,6 @@ struct LivePlanningMapRoot: View {
             mapQuickScope = .all
             return
         }
-        showingFriends = false
-        browsingFriends = false
-        pendingFriendPin = nil
-        friendFeed.clear(resetFilters: true)
         lifecycleRevision &+= 1
         guideAccess.invalidate()
         planOperation?.cancel()
@@ -1193,8 +1195,8 @@ struct LivePlanningMapRoot: View {
         pendingTripsLaunchPlace = nil
         pendingTripsLaunchCaptureURL = nil
         exploreState.reset()
-        showingFriends = false
-        browsingFriends = false
+        friendPanel = nil
+        friendSheet = nil
         pendingFriendPin = nil
         friendFeed.clear(resetFilters: true)
         reviewInboxPresented = false
@@ -1315,7 +1317,14 @@ struct LivePlanningMapRoot: View {
                 Spacer(minLength: 0)
                 if destination == .map {
                     let hasFloatingBottomCard = openNearbyPicker != nil || microRouteDraft != nil || microRouteEmptyPromptVisible
-                    if hasFloatingBottomCard {
+                    if let friendPanel, canBrowseFriends, friendFeed.available,
+                       friendPanel == .filters || friendsMapActive {
+                        friendMapCard(friendPanel)
+                            .id(friendPanel.pinID)
+                            .frame(maxHeight: height * 0.58, alignment: .bottom)
+                            .padding(.bottom, 6)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if hasFloatingBottomCard {
                         VStack(spacing: 10) {
                             HStack {
                                 Spacer()
@@ -1335,24 +1344,11 @@ struct LivePlanningMapRoot: View {
                         .padding(.bottom, 6)
                     } else {
                         HStack(alignment: .bottom) {
-                            if friendsMapActive {
-                                Button {
-                                    exploreState.select(.saved)
-                                } label: {
-                                    Label(copy("My map", "我的地圖", "我的地图", "マイマップ", "내 지도"), systemImage: "xmark")
-                                        .font(.subheadline.weight(.semibold))
-                                        .padding(.horizontal, 14).frame(minHeight: 44)
-                                        .background(EditsPalette.canvas, in: Capsule())
-                                }
-                                .accessibilityIdentifier("friends.map.close")
-                            } else if canPickSavedPlace && !hasActiveCollaborativeList {
+                            if canPickSavedPlace && !hasActiveCollaborativeList {
                                 pickButton(inMap: true)
                             }
                             Spacer()
-                            VStack(alignment: .trailing, spacing: 10) {
-                                if canBrowseFriends && friendFeed.available { friendMapButton }
-                                mapControls
-                            }
+                            mapControls
                         }
                         .padding(.bottom, 14)
                     }
@@ -2162,7 +2158,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var mapCanSelect: Bool {
-        !browsingFriends && !showingFriendAlert && LivePlanningModalStateGate.canSelectMapPin(
+        friendSheet == nil && !showingFriendAlert && LivePlanningModalStateGate.canSelectMapPin(
             isMounted: isMounted,
             scenePhaseActive: scenePhase == .active,
             isMapDestination: destination == .map,
@@ -2185,7 +2181,7 @@ struct LivePlanningMapRoot: View {
             unifiedAISheetPresented: isUnifiedAISheetPresented,
             assistantPresented: assistantPresented,
             hasTripsLaunchPlan: tripsLaunchPlan != nil
-        ) || starterBundlePresented || browsingFriends || showingFriendAlert
+        ) || starterBundlePresented || friendSheet != nil || showingFriendAlert
     }
 
     private func presentProPaywall(trigger: SavvyPaywallTrigger) {
@@ -2207,7 +2203,7 @@ struct LivePlanningMapRoot: View {
         case .dismissSiblingSheetsThenPresent:
             pendingProPaywallTrigger = trigger
             selected = nil
-            browsingFriends = false
+            friendSheet = nil
             showingFriendAlert = false
             searchPresented = false
             teamPresented = false
@@ -2266,6 +2262,7 @@ struct LivePlanningMapRoot: View {
 
     private func suspendPlanning() {
         friendFeed.clear()
+        friendPanel = nil
         pendingFriendPin = nil
         lifecycleRevision &+= 1
         guideAccess.invalidate()
@@ -2341,6 +2338,7 @@ struct LivePlanningMapRoot: View {
     @discardableResult
     private func selectMapPin(_ pin: LiveMapPlace, fromMapFeature: Bool = false) -> String? {
         guard sessionIsCurrent, mapCanSelect else { return nil }
+        friendPanel = nil
         if pin.id.hasPrefix("review:") {
             selected = nil
             if let reviewID = UUID(uuidString: String(pin.id.dropFirst("review:".count))),
@@ -2359,9 +2357,12 @@ struct LivePlanningMapRoot: View {
             resolvedPin: resolved,
             fromMapFeature: fromMapFeature
         )
-        if resolved.id.hasPrefix("post:") {
-            guard friendsMapActive, friendFeed.filtered.contains(where: { $0.pin.id == resolved.id }) else { return nil }
+        if let postID = resolved.friendPostID ?? (resolved.id.hasPrefix("post:") ? resolved.id : nil) {
+            guard friendsMapActive, friendFeed.filtered.contains(where: { $0.pin.id == postID }) else { return nil }
             friendFeed.refreshForSelection()
+            saveError = nil
+            friendPanel = .place(postID)
+            return resolved.id
         }
         selected = resolved
         return resolved.id
@@ -2415,7 +2416,7 @@ struct LivePlanningMapRoot: View {
     private var realMap: some View {
         LiveInteractiveMapSurface(
             position: $camera, pins: pins, routes: activeMapRoutes, isInteractive: mapCanSelect,
-            activePinID: selected?.id ?? openNearbyPicker?.current?.pin.id,
+            activePinID: selected?.id ?? friendPanel?.pinID ?? openNearbyPicker?.current?.pin.id,
             friends: friendsMapActive ? friendFeed.filtered : [],
             publicVenues: exploreState.wantsDiscovery(hasSelectedList: hasActiveCollaborativeList) ? (discovery.page?.venues ?? []) : [],
             consensusStore: usesCanonicalConsensusDiscovery ? consensusStore : nil,
@@ -2425,6 +2426,8 @@ struct LivePlanningMapRoot: View {
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
             quickScope: $mapQuickScope,
+            friendVisits: friendFeed.filter == .visited,
+            onTapBackground: friendPanel == nil ? nil : { friendPanel = nil },
             onSelect: { _ = selectMapPin($0, fromMapFeature: false) },
             onSelectMapFeature: { selectMapPin($0, fromMapFeature: true) },
             onCameraSettled: { _, region in
@@ -2831,7 +2834,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func openTripListOnMap(_ listID: UUID) {
-        showingFriends = false
+        friendPanel = nil
         activeMapFieldFilters = []
         dismissOpenNearbyPicker()
         dismissMicroRoute()
@@ -2945,37 +2948,50 @@ struct LivePlanningMapRoot: View {
         .background(EditsPalette.canvas.ignoresSafeArea())
     }
 
-    private var friendMapButton: some View {
-        Button {
-            guard canBrowseFriends, sessionIsCurrent else { return }
-            if !friendsMapActive {
-                clearFilters()
-                searchPin = nil
-                showingFriends = true
-                exploreState.select(.friends)
+    private func friendSettings(_ route: LiveFriendSheet) -> some View {
+        NavigationStack {
+            Group {
+                if route == .connections {
+                    LiveFriendConnections(mapVM: mapVM, feed: friendFeed, reminders: friendReminders)
+                } else if let manager = friendReminders {
+                    LiveFriendReminderSettings(manager: manager, owner: ownerSubject)
+                }
             }
-            browsingFriends = true
-        } label: {
-            Label(LiveExploreSourceFilter.friends.title(language: language.language), systemImage: "person.2.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(friendsMapActive ? EditsPalette.canvas : EditsPalette.ink)
-                .padding(.horizontal, 14).frame(minHeight: 44)
-                .background(friendsMapActive ? EditsPalette.ink : EditsPalette.canvas, in: Capsule())
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button(copy("Done", "完成", "完成", "完了", "완료")) { friendSheet = nil }
+                    .accessibilityIdentifier("friends.settings.close")
+            }
         }
-        .savvyPressFeedback()
-        .accessibilityIdentifier("friends.map.open")
+    }
+
+    private var friendFilterAction: (() -> Void)? {
+        guard canBrowseFriends, friendFeed.available else { return nil }
+        return {
+            guard canBrowseFriends, friendFeed.available, sessionIsCurrent else { return }
+            bottomDockMode.dismiss()
+            friendPanel = .filters
+        }
+    }
+
+    private func friendMapCard(_ panel: LiveFriendPanel) -> some View {
+        LiveFriendMapCard(panel: panel, feed: friendFeed, reminders: friendReminders, alreadySaved: isOwnedFriendVenue,
+            isSaving: savingPinID != nil, saveError: saveError, open: { friendSheet = $0 }, close: { friendPanel = nil },
+            onSave: { pin in
+                if let key = SaveFriendReminderPoint.key(pin.place),
+                   let mine = mapVM.places.first(where: { SaveFriendReminderPoint.key($0) == key }) {
+                    friendPanel = nil
+                    selected = LiveMapPlace.savedDetail(mine)
+                } else { saveFriendPost(pin, source: friendFeed) }
+            }, onDirections: { openWalkingDirections(to: $0) })
     }
 
     private func finishFriendBrowser() {
         defer { pendingFriendPin = nil }
-        guard !flushPendingProPaywallIfReady(), friendsMapActive else { return }
-        if let pin = pendingFriendPin, friendFeed.filtered.contains(where: { $0.pin.id == pin.id }) {
-            focusCamera(on: pin.coordinate)
-            _ = selectMapPin(pin)
-        } else if let first = friendFeed.filtered.first {
-            focusCamera(on: first.pin.coordinate)
-        }
+        guard !flushPendingProPaywallIfReady(), friendsMapActive,
+              let pin = pendingFriendPin, friendFeed.filtered.contains(where: { $0.pin.id == pin.id }) else { return }
+        focusCamera(on: pin.coordinate)
+        _ = selectMapPin(pin)
     }
 
     private var mapControls: some View {
@@ -3401,7 +3417,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var activeMapFilterCount: Int {
-        (exploreState.savedOnly ? 1 : 0)
+        (exploreState.savedOnly ? 1 : 0) + (friendsMapActive ? 1 : 0)
             + (statusFilter != nil ? 1 : 0)
             + (savedCategory != nil ? 1 : 0)
             + (showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled ? 1 : 0)
@@ -4087,9 +4103,9 @@ struct LivePlanningMapRoot: View {
                         onPickOpenNearby: {
                             activateOpenNearbyPicker()
                         },
-                        onPlanMicroRoute: {
-                            activateMicroRoute()
-                        }
+                        onPlanMicroRoute: { activateMicroRoute() },
+                        friendLayerEnabled: friendsMapActive,
+                        onOpenFriends: friendFilterAction
                     )
                 } else {
                     LiveJourneyMenuListSheet(
@@ -4332,13 +4348,7 @@ struct LivePlanningMapRoot: View {
         let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place)
         let owned = ownedSavedPlace(for: pin, key: key, isCanonicalDiscovery: isCanonicalDiscovery)
         let detailPin = resolvedDetailPin(for: pin, owned: owned, isCanonicalDiscovery: isCanonicalDiscovery)
-        if pin.id.hasPrefix("post:") {
-            if friendsMapActive {
-                LiveFriendVenueSheet(feed: friendFeed, pinID: pin.id, alreadySaved: isOwnedFriendVenue,
-                    isSaving: savingPinID != nil, saveError: saveError,
-                    onSave: { saveFriendPost($0, source: friendFeed) }, onDirections: { openWalkingDirections(to: $0) })
-            }
-        } else if pin.origin == .publicPost,
+        if pin.origin == .publicPost,
            let venue = discovery.page?.venues.first(where: { "public:\($0.id)" == pin.id }) {
             publicDiscoveryDetailCard(pin: pin, venue: venue, owned: owned)
         } else if pin.origin != .publicPost || isCanonicalDiscovery {
@@ -4730,18 +4740,23 @@ struct LivePlanningMapRoot: View {
             defer { savingPinID = nil; saveOperation = nil }
             do {
                 let place = try await source.savePost(id: friend.postID, into: mapVM)
-                if selected?.id == pin.id { selected = LiveMapPlace.savedDetail(place) }
+                if friendPanel?.pinID == pin.id {
+                    friendPanel = nil
+                    selected = LiveMapPlace.savedDetail(place)
+                } else if selected?.id == pin.id {
+                    selected = LiveMapPlace.savedDetail(place)
+                }
                 await mapVM.loadPlaces(force: true)
             } catch {
                 guard !(error is CancellationError), sessionIsCurrent, !Task.isCancelled else { return }
                 if error is SavePlaceLimitError,
                    (try? mapVM.parkPlaceInUnplacedInbox(friend.unplacedVenue(ownerSubject: ownerSubject))) != nil {
-                    if selected?.id == pin.id { selected = nil }
+                    if friendPanel?.pinID == pin.id { friendPanel = nil }
                 } else if case SupabaseError.apiError(404, _) = error {
-                    if selected?.id == pin.id { selected = nil }
+                    if friendPanel?.pinID == pin.id { friendPanel = nil }
                     if showingFriendAlert { source.clear() }
                     else if friendsMapActive { await source.refresh() }
-                } else if showingFriendAlert || selected?.id == pin.id {
+                } else if showingFriendAlert || friendPanel?.pinID == pin.id {
                     saveError = copy("Couldn’t save. Try again.", "無法收藏，請重試。", "无法收藏，请重试。", "保存できませんでした。再試行してください。", "저장하지 못했어요. 다시 시도해 주세요.")
                 }
             }

@@ -154,6 +154,7 @@ final class LivePlanningReviewFixture {
         }
         if ProcessInfo.processInfo.environment["SAVE_UI_TEST_FRIENDS"] == "1" {
             dependencies.friendPosts = OfflineFriendPosts()
+            dependencies.friendOverlayDefaults = defaults
             let stub = OfflineFriendAlerts()
             let alerts = SaveNearbyWakeupManager(userDefaults: defaults, stateStore: InMemorySaveNearbyWakeupStateStore(),
                 monitor: stub, notificationScheduler: stub, friendOwner: { owner }, friendSource: { _ in [stub.point] },

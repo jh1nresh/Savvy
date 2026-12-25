@@ -23,6 +23,19 @@ struct LiveFriendMapPlace: Identifiable {
         "\(localizedAuthorName(language))・\(statusName(language))"
     }
 
+    func mapByline(_ language: AppLanguage, visits: Bool = false) -> String {
+        let name = localizedAuthorName(language)
+        if isRecommended && !visits {
+            return language.localized(english: "\(name) recommends", traditionalChinese: "\(name)推薦",
+                simplifiedChinese: "\(name)推荐", japanese: "\(name)のおすすめ", korean: "\(name) 추천")
+        }
+        if hasVisited {
+            return language.localized(english: "\(name) visited", traditionalChinese: "\(name)去過",
+                simplifiedChinese: "\(name)去过", japanese: "\(name)が訪問", korean: "\(name) 방문")
+        }
+        return statusTitle(language)
+    }
+
     func localizedAuthorName(_ language: AppLanguage) -> String {
         hasNamedAuthor
             ? authorName
@@ -72,20 +85,22 @@ struct LiveFriendMapPlace: Identifiable {
         }
     }
 
-    /// Exact normalized name plus five-decimal coordinate cells, never fuzzy venue matching.
+    /// Never merge different provider IDs just because two branches share a building.
+    var venueKey: String {
+        if let key = SaveFriendReminderPoint.key(pin.place) { return key }
+        let name = pin.place.name.precomposedStringWithCanonicalMapping
+            .lowercased(with: Locale(identifier: "en_US_POSIX")).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let latitude = Int64((pin.coordinate.latitude * 100_000).rounded())
+        let longitude = Int64((pin.coordinate.longitude * 100_000).rounded())
+        return "\(name.utf8.count):\(name)|\(latitude)|\(longitude)"
+    }
+
     /// Groups and their posts retain first-appearance order; no coordinate or author is rewritten.
     static func groupedByVenue(_ values: [LiveFriendMapPlace]) -> [[LiveFriendMapPlace]] {
         var indices: [String: Int] = [:]
         var groups: [[LiveFriendMapPlace]] = []
-        let locale = Locale(identifier: "en_US_POSIX")
         for value in values {
-            let name = value.pin.place.name.precomposedStringWithCanonicalMapping
-                .lowercased(with: locale).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            let coordinate = value.pin.coordinate
-            // Projection construction already requires finite, valid WGS84 coordinates.
-            let latitude = Int64((coordinate.latitude * 100_000).rounded())
-            let longitude = Int64((coordinate.longitude * 100_000).rounded())
-            let key = "\(name.utf8.count):\(name)|\(latitude)|\(longitude)"
+            let key = value.venueKey
             if let index = indices[key] {
                 groups[index].append(value)
             } else {

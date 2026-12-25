@@ -1369,12 +1369,18 @@ final class CanonicalSocialConsensusTests: XCTestCase {
         XCTAssertNotNil(byAmapID["B000A8WB65"])                                              // 四季民福烤鴨店（東四十條店）
         XCTAssertNotNil(byAmapID["B0FFK2MS0Z"])                                              // 四季民福烤鴨店（前門店）
 
-        // Scenic destinations & distinct museums must preserve identity & category (never bind to eponymous restaurants/hotels or merge distinct museums)
+        // Scenic destinations & distinct museums/sub-destinations must preserve identity & category (never merge outer bazaar with ticketed garden or distinct museums)
         XCTAssertEqual(byID["svp_xiamen_poi_40db6d2c"]?.category, "attraction")   // 鼓浪嶼
         XCTAssertEqual(byID["svp_chengdu_poi_acc1e510"]?.category, "street_walk") // 寬窄巷子
         XCTAssertEqual(byID["svp_hangzhou_poi_2c9ac5c5"]?.category, "attraction") // 曲院風荷
         XCTAssertEqual(byID["svp_xian_poi_7a9150b5"]?.externalRefs.amapId, "B0FFF9WLTM") // 西安曲江藝術博物院 != 西安博物院 (B001D06AOS)
         XCTAssertEqual(byID["svp_xian_poi_c2f317c3"]?.externalRefs.amapId, "B001D06AOS") // 西安博物院（小雁塔）
+        let yuyuanGarden = try XCTUnwrap(byID["svp_shanghai_poi_c374c501"], "Ticketed Yuyuan Garden must remain distinct from outer Yuyuan Bazaar")
+        let yuyuanBazaar = try XCTUnwrap(byID["svp_shanghai_poi_5800adef"], "Outer Yuyuan Bazaar must remain distinct from ticketed Yuyuan Garden")
+        XCTAssertEqual(yuyuanGarden.externalRefs.amapId, "B00155MF55")
+        XCTAssertNotEqual(yuyuanBazaar.externalRefs.amapId, "B00155MF55")
+        XCTAssertFalse((yuyuanGarden.nearestTransit ?? "").contains("西藏南路"), "Yuyuan Garden must not carry stale South Xizang Rd transit")
+        XCTAssertFalse((yuyuanBazaar.aliases ?? []).contains("Yuyuan Garden"), "Outer Yuyuan Bazaar must not hijack exact lookup for Yuyuan Garden")
 
         // Brand-only no-address multi-branch card must remain un-collapsed (never forced onto Sichuan Middle Rd branch)
         XCTAssertNil(byID["svp_shanghai_cat_d47a070fb7"]?.externalRefs.amapId)

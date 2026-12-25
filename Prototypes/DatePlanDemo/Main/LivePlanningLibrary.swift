@@ -103,6 +103,43 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
         }
     }
 
+    @MainActor
+    private static var addressCityCache: [String: LiveCityFilter?] = [:]
+
+    @MainActor
+    private static func cachedAddressCity(for address: String) -> LiveCityFilter? {
+        if let cached = addressCityCache[address] { return cached }
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        var detected: LiveCityFilter?
+        if !trimmed.isEmpty {
+            let normalized = trimmed.replacingOccurrences(of: "臺", with: "台")
+            let lower = normalized.lowercased()
+            if normalized.contains("上海") || lower.contains("shanghai") {
+                detected = .shanghai
+            } else if normalized.contains("北京") || lower.contains("beijing") || lower.contains("peking") {
+                detected = .beijing
+            } else if normalized.contains("台北") || normalized.contains("新北") || normalized.contains("基隆")
+                || lower.contains("taipei") || lower.contains("keelung") {
+                detected = .taipei
+            } else if let resolved = SaveAddressLocality.resolve(trimmed) {
+                if resolved.metroKey == "taipei"
+                    || resolved.metroKey == "newTaipei"
+                    || resolved.metroKey == "keelung"
+                    || resolved.cityID.hasPrefix("taipei")
+                    || resolved.cityID.hasPrefix("new taipei") {
+                    detected = .taipei
+                } else if resolved.cityID.hasPrefix("shanghai") || resolved.label.contains("上海") {
+                    detected = .shanghai
+                } else if resolved.cityID.hasPrefix("beijing") || resolved.label.contains("北京") {
+                    detected = .beijing
+                }
+            }
+        }
+        if addressCityCache.count >= 4_096 { addressCityCache.removeAll(keepingCapacity: true) }
+        addressCityCache[address] = detected
+        return detected
+    }
+
     static func detect(address: String, coordinate: CLLocationCoordinate2D?) -> LiveCityFilter? {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
@@ -142,6 +179,20 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
         return nil
     }
 
+    @MainActor
+    func matchesCached(address: String, coordinate: CLLocationCoordinate2D?) -> Bool {
+        if self == .all { return true }
+        if let detected = Self.cachedAddressCity(for: address) {
+            return detected == self
+        }
+        if let coordinate {
+            for candidate in [LiveCityFilter.taipei, .shanghai, .beijing] where candidate.contains(coordinate) {
+                return candidate == self
+            }
+        }
+        return false
+    }
+
     func matches(address: String, coordinate: CLLocationCoordinate2D?) -> Bool {
         if self == .all { return true }
         return Self.detect(address: address, coordinate: coordinate) == self
@@ -150,6 +201,13 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
     func matches(place: Place) -> Bool {
         let coord: CLLocationCoordinate2D? = place.hasValidCoordinate ? place.coordinate : nil
         return matches(address: place.address, coordinate: coord)
+    }
+
+    @MainActor
+    func matchesCached(place: Place) -> Bool {
+        if self == .all { return true }
+        let coord: CLLocationCoordinate2D? = place.hasValidCoordinate ? place.coordinate : nil
+        return matchesCached(address: place.address, coordinate: coord)
     }
 
     func matches(reviewCandidate candidate: PlaceReviewCandidate) -> Bool {
@@ -164,6 +222,20 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         return matches(address: address, coordinate: coord)
+    }
+
+    @MainActor
+    func matchesCached(reviewCandidate candidate: PlaceReviewCandidate) -> Bool {
+        if self == .all { return true }
+        let coord: CLLocationCoordinate2D? = if let lat = candidate.latitude, let lon = candidate.longitude {
+            CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        } else {
+            nil
+        }
+        if let city = candidate.city, !city.isEmpty, let detected = Self.cachedAddressCity(for: city) {
+            return detected == self
+        }
+        return matchesCached(address: candidate.address, coordinate: coord)
     }
 }
 
@@ -476,12 +548,32 @@ enum LiveSavedLibraryItem: Identifiable {
 
 /// Deterministic projection combining pending review candidates (first, newest first)
 /// and confirmed saved places (newest first) for the unified Saved (`收藏`) surface.
+/// Invariant: confirmed `Place` IDs always take precedence over stale review candidates.
 @MainActor
 struct LiveSavedLibraryFeed {
+    private static var pendingAddressLabelCache: [String: String] = [:]
+
     let pendingMatches: [PlaceReviewCandidate]
     let savedMatches: [LiveLibraryCollection.Entry]
     let items: [LiveSavedLibraryItem]
     let hasAnyUnfilteredContent: Bool
+
+    /// Mathematically identical to `lhs.uuidString < rhs.uuidString` (uppercase hex is
+    /// strictly monotonic with byte order and hyphens sit at fixed offsets) with zero allocations.
+    private static func uuidLessThan(_ lhs: UUID, _ rhs: UUID) -> Bool {
+        let a = lhs.uuid
+        let b = rhs.uuid
+        let aHi = (UInt64(a.0) << 56) | (UInt64(a.1) << 48) | (UInt64(a.2) << 40) | (UInt64(a.3) << 32)
+            | (UInt64(a.4) << 24) | (UInt64(a.5) << 16) | (UInt64(a.6) << 8) | UInt64(a.7)
+        let bHi = (UInt64(b.0) << 56) | (UInt64(b.1) << 48) | (UInt64(b.2) << 40) | (UInt64(b.3) << 32)
+            | (UInt64(b.4) << 24) | (UInt64(b.5) << 16) | (UInt64(b.6) << 8) | UInt64(b.7)
+        if aHi != bHi { return aHi < bHi }
+        let aLo = (UInt64(a.8) << 56) | (UInt64(a.9) << 48) | (UInt64(a.10) << 40) | (UInt64(a.11) << 32)
+            | (UInt64(a.12) << 24) | (UInt64(a.13) << 16) | (UInt64(a.14) << 8) | UInt64(a.15)
+        let bLo = (UInt64(b.8) << 56) | (UInt64(b.9) << 48) | (UInt64(b.10) << 40) | (UInt64(b.11) << 32)
+            | (UInt64(b.12) << 24) | (UInt64(b.13) << 16) | (UInt64(b.14) << 8) | UInt64(b.15)
+        return aLo < bLo
+    }
 
     init(
         places: [Place],
@@ -491,34 +583,63 @@ struct LiveSavedLibraryFeed {
         city: LiveCityFilter,
         savedStatus: LiveSavedStatusFilter?
     ) {
-        let reviewProjection = LiveLibraryReviewProjection(candidates: reviewCandidates, batchIDs: nil, query: query)
+        let text = query.isEmpty ? "" : query.trimmingCharacters(in: .whitespacesAndNewlines)
         let includesPending = savedStatus == nil || savedStatus == .pending
         let includesSaved = savedStatus != .pending
 
-        if includesPending {
-            pendingMatches = reviewProjection.matches.filter { candidate in
-                city.matches(reviewCandidate: candidate)
-                    && (category == nil || candidate.category == category)
+        var hasEligiblePending = false
+        var filteredPending: [PlaceReviewCandidate] = []
+        if !reviewCandidates.isEmpty {
+            let confirmedPlaceIDs = Set(places.map(\.id))
+            for candidate in reviewCandidates where LiveLibraryReviewProjection.isPending(candidate) && !confirmedPlaceIDs.contains(candidate.id) {
+                hasEligiblePending = true
+                guard includesPending else { continue }
+                if let category, candidate.category != category { continue }
+                if city != .all && !city.matchesCached(reviewCandidate: candidate) { continue }
+                if !text.isEmpty && !candidate.name.localizedStandardContains(text) && !candidate.address.localizedStandardContains(text) {
+                    continue
+                }
+                filteredPending.append(candidate)
             }
-        } else {
-            pendingMatches = []
+            if filteredPending.count > 1 {
+                filteredPending.sort {
+                    if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+                    return Self.uuidLessThan($0.id, $1.id)
+                }
+            }
         }
+        pendingMatches = filteredPending
 
         if includesSaved {
-            let collection = LiveLibraryCollection(
-                places: places,
-                query: query,
-                regionID: nil,
-                category: category,
-                city: city,
-                status: savedStatus?.placeStatus
-            )
-            savedMatches = collection.matches
+            let targetPlaceStatus = savedStatus?.placeStatus
+            var filteredPlaces: [Place] = []
+            filteredPlaces.reserveCapacity(places.count)
+            for place in places {
+                if let targetPlaceStatus, place.status != targetPlaceStatus { continue }
+                if let category, place.category != category { continue }
+                if city != .all && !city.matchesCached(place: place) { continue }
+                filteredPlaces.append(place)
+            }
+            filteredPlaces.sort {
+                if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+                return Self.uuidLessThan($0.id, $1.id)
+            }
+            if text.isEmpty {
+                savedMatches = filteredPlaces.map(LiveLibraryCollection.Entry.init)
+            } else {
+                savedMatches = filteredPlaces.compactMap { place in
+                    let entry = LiveLibraryCollection.Entry(place: place)
+                    let matchesQuery = place.name.localizedStandardContains(text)
+                        || place.address.localizedStandardContains(text)
+                        || entry.location.localizedStandardContains(text)
+                    return matchesQuery ? entry : nil
+                }
+            }
         } else {
             savedMatches = []
         }
 
-        var seen = Set<UUID>()
+        var seen = Set<UUID>(minimumCapacity: pendingMatches.count + savedMatches.count)
         var combined: [LiveSavedLibraryItem] = []
         combined.reserveCapacity(pendingMatches.count + savedMatches.count)
         for candidate in pendingMatches where seen.insert(candidate.id).inserted {
@@ -528,19 +649,26 @@ struct LiveSavedLibraryFeed {
             combined.append(.saved(entry))
         }
         items = combined
-        hasAnyUnfilteredContent = !places.isEmpty || !reviewProjection.eligible.isEmpty
+        hasAnyUnfilteredContent = !places.isEmpty || hasEligiblePending
     }
 
     static func pendingLocation(for candidate: PlaceReviewCandidate) -> String {
-        let address = candidate.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !address.isEmpty {
-            if let area = SaveAddressLocality.resolve(address) {
-                return area.label
+        let rawAddress = candidate.address
+        if !rawAddress.isEmpty {
+            if let cached = pendingAddressLabelCache[rawAddress] {
+                if !cached.isEmpty { return cached }
+            } else {
+                let address = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolved = address.isEmpty ? "" : (SaveAddressLocality.resolve(address)?.label ?? address)
+                if pendingAddressLabelCache.count >= 4_096 { pendingAddressLabelCache.removeAll(keepingCapacity: true) }
+                pendingAddressLabelCache[rawAddress] = resolved
+                if !resolved.isEmpty { return resolved }
             }
-            return address
         }
-        let city = candidate.city?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !city.isEmpty { return city }
+        if let rawCity = candidate.city, !rawCity.isEmpty {
+            let city = rawCity.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !city.isEmpty { return city }
+        }
         if let handle = SaveSourceHandle.resolved(candidate.sourceHandle) {
             return handle
         }
@@ -2553,7 +2681,9 @@ struct LivePlanningLibraryView: View {
     }
 
     private func runBulkSaveReady(_ candidates: [PlaceReviewCandidate]) {
-        guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, let actions = resolvedBulkActions, !candidates.isEmpty else { return }
+        guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, removal.removingID == nil,
+              let actions = resolvedBulkActions, !candidates.isEmpty else { return }
+        removal.disarm()
         activeBulkOperation = .saveReady
         bulkStatusNotice = nil
         bulkOperationTask = Task { @MainActor in
@@ -2636,7 +2766,9 @@ struct LivePlanningLibraryView: View {
     }
 
     private func runBulkClearAll(_ candidates: [PlaceReviewCandidate]) {
-        guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, let actions = resolvedBulkActions, !candidates.isEmpty else { return }
+        guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, removal.removingID == nil,
+              let actions = resolvedBulkActions, !candidates.isEmpty else { return }
+        removal.disarm()
         activeBulkOperation = .clearAll
         bulkStatusNotice = nil
         bulkOperationTask = Task { @MainActor in
@@ -2744,7 +2876,6 @@ struct LivePlanningLibraryView: View {
     }
 
 
-    @ViewBuilder
     private var activeSavedFilterSummaryBar: some View {
         var parts: [String] = []
         if city != .all {
@@ -3535,8 +3666,16 @@ struct LiveLibraryCollection {
         init(place: Place) {
             id = place.id
             self.place = place
-            let address = place.address.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let cached = Self.localityCache[address] {
+            let rawAddress = place.address
+            if let cached = Self.localityCache[rawAddress] {
+                region = cached.region
+                location = cached.location
+                return
+            }
+            let address = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            if address != rawAddress, let cached = Self.localityCache[address] {
+                if Self.localityCache.count >= 4_096 { Self.localityCache.removeAll(keepingCapacity: true) }
+                Self.localityCache[rawAddress] = cached
                 region = cached.region
                 location = cached.location
                 return
@@ -3568,7 +3707,7 @@ struct LiveLibraryCollection {
                 resolvedLocation = address
             }
             if Self.localityCache.count >= 4_096 { Self.localityCache.removeAll(keepingCapacity: true) }
-            Self.localityCache[address] = (resolvedRegion, resolvedLocation)
+            Self.localityCache[rawAddress] = (resolvedRegion, resolvedLocation)
             region = resolvedRegion
             location = resolvedLocation
         }

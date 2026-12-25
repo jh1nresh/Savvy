@@ -1261,6 +1261,8 @@ struct LivePlanningMapRoot: View {
                 settingsEarExpanded = false
             }
         }
+        friendPanel = nil
+        selected = nil
         savedSearchVisible = false
         savedQuery = ""
         cityFilter = .all
@@ -2586,58 +2588,6 @@ struct LivePlanningMapRoot: View {
         .savvyPressFeedback()
         .accessibilityLabel(copy("Search Saved", "搜尋收藏", "搜索收藏", "保存済みを検索", "저장한 장소 검색"))
         .accessibilityIdentifier("live.library.search.toggle")
-    }
-
-    private var savedUtilityMenu: some View {
-        let profileSummary = LiveProfileShareSummary.text(places: mapVM.places, language: language.language)
-        return Menu {
-            if pendingReviewCount > 0 {
-                Button { openPendingInSaved(filterPendingOnly: true) } label: {
-                    Label(copy("To review (\(pendingReviewCount))", "待確認 (\(pendingReviewCount))", "待确认 (\(pendingReviewCount))", "確認待ち (\(pendingReviewCount))", "확인 대기 (\(pendingReviewCount))"), systemImage: "tray.full")
-                }
-            }
-            Section(copy("City", "城市", "城市", "都市", "도시")) {
-                ForEach(LiveCityFilter.allCases) { option in
-                    Button { selectCityFilter(option) } label: {
-                        if cityFilter == option {
-                            Label(option.displayName(language: language.language), systemImage: "checkmark")
-                        } else {
-                            Text(option.displayName(language: language.language))
-                        }
-                    }
-                }
-            }
-            Section(copy("Share", "分享", "分享", "共有", "공유")) {
-                ShareLink(item: profileSummary, subject: Text(copy("My Savvy Map", "我的 Savvy 地圖", "我的 Savvy 地图", "マイ Savvy マップ", "내 Savvy 지도"))) {
-                    Label(copy("Share profile", "分享個人檔案", "分享个人资料", "プロフィールを共有", "프로필 공유"), systemImage: "person.crop.circle")
-                }
-            }
-            if hasActiveScopeFilters {
-                Button(role: .destructive) { clearFilters() } label: {
-                    Label(copy("Clear filters", "清除全部篩選", "清除全部筛选", "フィルターをすべて解除", "필터 모두 지우기"), systemImage: "xmark.circle")
-                }
-            }
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(EditsPalette.ink)
-                    .frame(width: 44, height: 44)
-                if pendingReviewCount > 0 {
-                    Circle()
-                        .fill(EditsPalette.ink)
-                        .frame(width: 7, height: 7)
-                        .offset(x: -9, y: 10)
-                }
-            }
-            .contentShape(Circle())
-        }
-        .accessibilityLabel(
-            pendingReviewCount > 0
-                ? copy("Sort, city and review", "篩選、城市與待確認", "筛选、城市与待确认", "絞り込み・都市・確認待ち", "필터, 도시 및 확인 대기")
-                : copy("City and share", "城市與分享", "城市与分享", "都市と共有", "도시 및 공유")
-        )
-        .accessibilityIdentifier("live.review.inbox.open")
     }
 
     private var sectionTitleMenu: some View {
@@ -4051,7 +4001,9 @@ struct LivePlanningMapRoot: View {
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: {
                             exploreState.setSavedOnly(false)
-                            statusFilter = nil
+                            if statusFilter != .pending {
+                                statusFilter = nil
+                            }
                             savedCategory = nil
                             activeMapFieldFilters = []
                             mapQuickScope = .all

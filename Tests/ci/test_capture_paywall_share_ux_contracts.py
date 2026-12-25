@@ -193,6 +193,33 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         )
         self.assertIn("payload.lat != 0 || payload.lng != 0", detail)
 
+    def test_05_unified_saved_pending_boundaries_and_bulk_mutual_exclusion(self) -> None:
+        library = LIBRARY_VIEW.read_text(encoding="utf-8")
+        map_root = MAP_ROOT_VIEW.read_text(encoding="utf-8")
+
+        # 1. No separate review inbox modal or Organize Saves review row regression.
+        self.assertNotIn("private var reviewInboxSheet", map_root)
+        self.assertNotIn("private var savedUtilityMenu", map_root)
+        self.assertIn("openPendingInSaved(", map_root)
+
+        # 2. Confirmed Map Stamps always take precedence over stale pending candidates with the same UUID.
+        feed = library.split("struct LiveSavedLibraryFeed {")[1].split("private struct LiveSavedPlaceCards")[0]
+        self.assertIn("let confirmedPlaceIDs = Set(places.map(\\.id))", feed)
+        self.assertIn("!confirmedPlaceIDs.contains(candidate.id)", feed)
+
+        # 3. Source Clues remain visually and semantically distinct from located Review Candidates.
+        state_enum = library.split("enum LiveLibraryReviewState: Equatable {")[1].split("private struct LiveLibraryReviewRow")[0]
+        self.assertIn('case .sourceClue: "link"', state_enum)
+        self.assertIn('case .unplaced: "tray.full.fill"', state_enum)
+        self.assertIn('case .analysisPending, .possiblePlace: "clock.fill"', state_enum)
+        self.assertIn("func shortLabel(in language: AppLanguage)", state_enum)
+        self.assertIn("func coverSymbol(category: PlaceCategory?)", state_enum)
+
+        # 4. Bulk review operations and single-card removal are mutually exclusive.
+        self.assertIn("let isBusy = activeBulkOperation != nil || !deletingReviewIDs.isEmpty || removal.removingID != nil", library)
+        self.assertIn(".disabled(removal.removingID != nil || activeBulkOperation != nil)", library)
+        self.assertIn("guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, removal.removingID == nil,", library)
+
 
 if __name__ == "__main__":
     unittest.main()

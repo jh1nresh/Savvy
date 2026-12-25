@@ -8,7 +8,13 @@ struct LiveFriendMapPlace: Identifiable {
     nonisolated var id: UUID { postID }
     let postID: UUID
     let pin: LiveMapPlace
+    let authorID: String
     let authorName: String
+    let isRecommended: Bool
+    private let post: SharedPlacePost
+    var caption: String? { post.caption }
+    var handle: String? { post.author_handle }
+    func unplacedVenue(ownerSubject: String) -> Place { post.asUnplacedPlace(ownerSubject: ownerSubject) }
     let avatarURL: URL?
     let hasVisited: Bool
     private let hasNamedAuthor: Bool
@@ -30,7 +36,14 @@ struct LiveFriendMapPlace: Identifiable {
     }
 
     func statusName(_ language: AppLanguage) -> String {
-        hasVisited
+        if isRecommended {
+            return hasVisited
+                ? language.localized(english: "Visited & recommended", traditionalChinese: "去過・推薦",
+                                     simplifiedChinese: "去过・推荐", japanese: "訪問済み・おすすめ", korean: "방문 및 추천")
+                : language.localized(english: "Recommended", traditionalChinese: "推薦",
+                                     simplifiedChinese: "推荐", japanese: "おすすめ", korean: "추천")
+        }
+        return hasVisited
             ? language.localized(
                 english: "Visited",
                 traditionalChinese: "去過",
@@ -51,8 +64,9 @@ struct LiveFriendMapPlace: Identifiable {
         posts.compactMap { post in
             guard post.visible_to_followers, let pin = LiveMapPlace.sharedPost(post) else { return nil }
             let name = post.author_name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return LiveFriendMapPlace(postID: post.id, pin: pin,
+            return LiveFriendMapPlace(postID: post.id, pin: pin, authorID: post.author_id,
                                       authorName: name.isEmpty ? "朋友" : name,
+                                      isRecommended: post.recommended == true, post: post,
                                       avatarURL: safeAvatarURL(post.author_avatar_url),
                                       hasVisited: post.status == .visited, hasNamedAuthor: !name.isEmpty)
         }

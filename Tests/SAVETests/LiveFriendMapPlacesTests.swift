@@ -82,6 +82,13 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertTrue(payload.photoURLs.isEmpty)
         XCTAssertTrue(payload.addedByDisplayName.isEmpty)
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(payload), as: UTF8.self).contains("private-"))
+        let parked = value.unplacedVenue(ownerSubject: "viewer")
+        XCTAssertNotEqual(parked.id, source.id)
+        XCTAssertNotEqual(parked.id, value.unplacedVenue(ownerSubject: "someone-else").id)
+        XCTAssertEqual(parked.status, .wantToGo)
+        XCTAssertNil(parked.note)
+        XCTAssertNil(parked.rating)
+        XCTAssertNil(parked.recommender)
         XCTAssertEqual(source.caption, "private-caption")
         XCTAssertEqual(source.status, .visited)
     }
@@ -125,6 +132,316 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertEqual(LiveFriendMapPlace.groupedByVenue(values).map { $0.map(\.postID) }, expected)
     }
 
+    func testOnlyExplicitRecommendationsCarryAnEndorsement() throws {
+        let old = post(status: .visited)
+        var rec = post(id: secondID, status: .wantToGo)
+        rec.recommended = true
+        var both = post(id: thirdID, status: .visited)
+        both.recommended = true
+        let projections = LiveFriendMapPlace.projections(posts: [old, rec, both])
+        XCTAssertEqual(projections.map(\.isRecommended), [false, true, true])
+        XCTAssertEqual(projections.map(\.hasVisited), [true, false, true])
+        XCTAssertEqual(projections[1].statusTitle(.traditionalChinese), "Author・推薦")
+        XCTAssertEqual(projections[2].statusTitle(.english), "Author・Visited & recommended")
+        let draft = SharedPostDraft(status: .visited, stars: nil, caption: "", recommended: true)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(draft)) as? [String: Any])
+        XCTAssertEqual(json["recommended"] as? Bool, true)
+        XCTAssertEqual(Set(json.keys), ["recommended", "status", "stars", "caption"])
+        XCTAssertFalse(SharedPostDraft(status: .visited, stars: 5, caption: "").recommended)
+    }
+
+    func testFriendMapReadsEveryPageFiltersAuthorsBeforeGroupingAndClearsOnFailure() async throws {
+        let backend = TestFriendPosts()
+        let first = post(id: firstID, author: "Sam", status: .visited)
+        var second = post(id: secondID, author: "Sam")
+        second.recommended = true
+        let third = post(id: thirdID, name: "Library")
+        backend.pages = [
+            "": .init(items: [first, post(id: fourthID, visible: false)], nextCursor: "more"),
+            "more": .init(items: [first, second, third], nextCursor: nil)
+        ]
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        await feed.refresh()
+        XCTAssertEqual(backend.reads, ["", "more"])
+        XCTAssertEqual(feed.venues.map(\.count), [2, 1])
+        XCTAssertEqual(feed.authors.count, 3, "Different people can have the same display name")
+        feed.filter = .recommended
+        XCTAssertEqual(feed.filtered.map(\.id), [secondID])
+        feed.filter = .visited
+        XCTAssertEqual(feed.filtered.map(\.id), [firstID])
+        feed.authorID = second.author_id
+        XCTAssertTrue(feed.filtered.isEmpty)
+        feed.filter = .all
+        XCTAssertEqual(feed.filtered.map(\.id), [secondID])
+        backend.pages["more"] = nil
+        await feed.refresh()
+        XCTAssertTrue(feed.failed)
+        XCTAssertTrue(feed.entries.isEmpty, "Do not keep a partial or previously authorized feed")
+        backend.pages["more"] = .init(items: [second], nextCursor: "more")
+        await feed.refresh()
+        XCTAssertTrue(feed.failed)
+        XCTAssertTrue(feed.entries.isEmpty)
+    }
+
+    func testFeedRejectsLatePageAfterNewerRefreshDismissalOrSessionChange() async {
+        let backend = TestFriendPosts()
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        var current = true
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { current })
+        backend.beforeReturn = { feed.clear(resetFilters: true) }
+        await feed.refresh()
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertFalse(feed.isLoading)
+        backend.beforeReturn = { current = false }
+        await feed.refresh()
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertFalse(feed.failed)
+    }
+
+    func testSelectionRevalidatesAndFollowCompletionCannotReviveSuspendedMap() async throws {
+        let backend = TestFriendPosts()
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        await feed.refresh()
+        XCTAssertEqual(feed.filtered.count, 1)
+        backend.pages[""] = .init(items: [], nextCursor: nil)
+        let selection = feed.refreshForSelection()
+        XCTAssertTrue(feed.entries.isEmpty)
+        await selection.value
+        XCTAssertFalse(feed.isLoading)
+        XCTAssertTrue(feed.filtered.isEmpty)
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        try await feed.updateFollowing {
+            XCTAssertEqual(SAVEPendingImportSessionScope.current?.owner, "viewer")
+            feed.clear()
+        }
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertEqual(backend.reads.count, 2)
+    }
+
+    func testUnfollowDefersResumedFeedUntilWriteSettles() async throws {
+        let backend = TestFriendPosts()
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        await feed.refresh()
+        XCTAssertEqual(feed.entries.count, 1)
+        try await feed.updateFollowing {
+            feed.clear()
+            await feed.refresh()
+            XCTAssertTrue(feed.entries.isEmpty, "A foreground read must not republish a pending unfollow")
+            XCTAssertEqual(backend.reads.count, 1)
+            backend.pages[""] = .init(items: [], nextCursor: nil)
+        }
+        XCTAssertEqual(backend.reads.count, 2)
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertFalse(feed.isLoading)
+    }
+
+    func testFriendsModeOverridesQuickScopeSoFriendPinsRemainVisible() {
+        let entries = LiveFriendMapPlace.projections(posts: [
+            post(id: firstID, author: "Author A", status: .visited, name: "Visited Cafe"),
+            post(id: secondID, author: "Author B", status: .wantToGo, name: "Shared Bakery")
+        ])
+        let pins = entries.map(\.pin)
+        XCTAssertEqual(pins.count, 2)
+        XCTAssertTrue(LiveMapQuickScope.wantToGo.filter(pins: pins, heatZones: []).isEmpty)
+        XCTAssertTrue(LiveMapQuickScope.hot.filter(pins: pins, heatZones: []).isEmpty)
+
+        XCTAssertEqual(LiveInteractiveMapSurface.effectiveQuickScope(.wantToGo, showingFriends: false), .wantToGo)
+        XCTAssertEqual(LiveInteractiveMapSurface.effectiveQuickScope(.hot, showingFriends: false), .hot)
+
+        for scope in LiveMapQuickScope.allCases {
+            let effective = LiveInteractiveMapSurface.effectiveQuickScope(scope, showingFriends: true)
+            XCTAssertEqual(effective, .all)
+            XCTAssertEqual(effective.filter(pins: pins, heatZones: []).map(\.id), pins.map(\.id))
+        }
+    }
+
+    func testSaveFriendPostAcceptsLocallyBeforeFailedOrConcurrentRefreshAndEnforcesSessionScope() async throws {
+        let auth = PrivyAuthService.shared
+        let previousAuth = auth.authState
+        let previousDefaults = SavePlaceLimitHandoff.testDefaults
+        let suite = "friend-save-accept-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        SavePlaceLimitHandoff.testDefaults = defaults
+        FriendSaveRefreshStubURLProtocol.reset()
+        defer {
+            FriendSaveRefreshStubURLProtocol.reset()
+            auth.authState = previousAuth
+            SavePlaceLimitHandoff.testDefaults = previousDefaults
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        auth.authState = .authenticated(userId: "viewer")
+        let generation = auth.sessionGeneration
+
+        let vault = SaveLocalVaultService(overrideVaultURL: directory.appendingPathComponent("vault.json"))
+        let pendingImport = PendingPlaceImportService(overrideContainerURL: directory)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FriendSaveRefreshStubURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        var tokenGateStarted: CheckedContinuation<Void, Never>?
+        var tokenGateRelease: CheckedContinuation<String, Never>?
+        var shouldPauseNextToken = false
+
+        let supabase = SupabaseService(
+            apiBaseURL: "https://api.example.invalid",
+            session: session,
+            accessTokenProvider: {
+                if shouldPauseNextToken {
+                    shouldPauseNextToken = false
+                    return await withCheckedContinuation { release in
+                        tokenGateRelease = release
+                        tokenGateStarted?.resume()
+                        tokenGateStarted = nil
+                    }
+                }
+                return "test-access-token"
+            }
+        )
+
+        let mapVM = MapViewModel(
+            supabaseService: supabase,
+            pendingImportService: pendingImport,
+            saveLocalVaultService: vault,
+            entitlementResolvedProvider: { true },
+            usesRemotePersistence: true
+        )
+
+        let backend = TestFriendPosts()
+        backend.expectedGeneration = generation
+        let feed = LiveFriendMapFeed(
+            service: backend,
+            owner: "viewer",
+            generation: generation,
+            isCurrent: { auth.currentUserId == "viewer" && auth.sessionGeneration == generation }
+        )
+
+        // 1. Save succeeds, subsequent collection fetch fails: place must already be in mapVM.places and local vault.
+        FriendSaveRefreshStubURLProtocol.handler = { _ in (500, #"{"error":"refresh failed"}"#) }
+        let savedFirst = Place(
+            id: firstID,
+            name: "First Friend Cafe",
+            address: "100 Main St",
+            latitude: 25.031,
+            longitude: 121.541,
+            googlePlaceId: "ChIJFirst",
+            category: .cafe,
+            status: .wantToGo,
+            rating: nil,
+            note: nil,
+            sourceUrl: nil,
+            sourcePlatform: .other,
+            coordinateSystem: .wgs84,
+            sourceImageUrl: nil,
+            extractedDishes: nil,
+            priceRange: nil,
+            recommender: nil,
+            googleRating: nil,
+            googlePriceLevel: nil,
+            openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_750_000_000)
+        )
+        backend.savedPlaces[firstID] = savedFirst
+
+        let acceptedFirst = try await feed.savePost(id: firstID, into: mapVM)
+        XCTAssertEqual(acceptedFirst.id, savedFirst.id)
+        await mapVM.loadPlaces(force: true)
+        XCTAssertEqual(mapVM.places.map(\.id), [savedFirst.id])
+        XCTAssertEqual(try vault.confirmedPlaces(belongingTo: "viewer").map(\.id), [savedFirst.id])
+        XCTAssertTrue(try vault.confirmedPlaces(belongingTo: "other-viewer").isEmpty)
+
+        // Repeat save of the same authoritative server place updates in place without duplicating.
+        let repeatFirst = try await feed.savePost(id: firstID, into: mapVM)
+        XCTAssertEqual(repeatFirst.id, savedFirst.id)
+        XCTAssertEqual(mapVM.places.map(\.id), [savedFirst.id])
+
+        // 2. Concurrent loadPlaces is already running and finishes with stale empty remote data:
+        //    savePost accepts locally and mirrors to vault so the new place is visible immediately and survives.
+        FriendSaveRefreshStubURLProtocol.handler = { _ in (200, "[]") }
+        shouldPauseNextToken = true
+        let inflightLoad = Task { await mapVM.loadPlaces(force: true) }
+        await withCheckedContinuation { continuation in
+            if tokenGateRelease != nil {
+                continuation.resume()
+            } else {
+                tokenGateStarted = continuation
+            }
+        }
+
+        let savedSecond = Place(
+            id: secondID,
+            name: "Second Friend Bakery",
+            address: "200 Park Ave",
+            latitude: 25.035,
+            longitude: 121.545,
+            googlePlaceId: "ChIJSecond",
+            category: .cafe,
+            status: .wantToGo,
+            rating: nil,
+            note: nil,
+            sourceUrl: nil,
+            sourcePlatform: .other,
+            coordinateSystem: .wgs84,
+            sourceImageUrl: nil,
+            extractedDishes: nil,
+            priceRange: nil,
+            recommender: nil,
+            googleRating: nil,
+            googlePriceLevel: nil,
+            openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_750_000_100)
+        )
+        backend.savedPlaces[secondID] = savedSecond
+
+        let acceptedSecond = try await feed.savePost(id: secondID, into: mapVM)
+        XCTAssertEqual(acceptedSecond.id, savedSecond.id)
+        // Returns immediately because isLoadingPlaces is true, yet secondPlace is already accepted.
+        await mapVM.loadPlaces(force: true)
+        XCTAssertEqual(Set(mapVM.places.map(\.id)), Set([savedFirst.id, savedSecond.id]))
+        XCTAssertEqual(Set(try vault.confirmedPlaces(belongingTo: "viewer").map(\.id)), Set([savedFirst.id, savedSecond.id]))
+
+        tokenGateRelease?.resume(returning: "test-access-token")
+        tokenGateRelease = nil
+        await inflightLoad.value
+        XCTAssertEqual(Set(mapVM.places.map(\.id)), Set([savedFirst.id, savedSecond.id]))
+
+        // 3. Account/session change refuses stale local acceptance into the new account.
+        auth.authState = .authenticated(userId: "other-viewer")
+        let staleThird = Place(
+            id: thirdID,
+            name: "Stale Session Bistro",
+            address: "300 Side St",
+            latitude: 25.039,
+            longitude: 121.549,
+            googlePlaceId: "ChIJThird",
+            category: .food,
+            status: .wantToGo,
+            rating: nil,
+            note: nil,
+            sourceUrl: nil,
+            sourcePlatform: .other,
+            coordinateSystem: .wgs84,
+            sourceImageUrl: nil,
+            extractedDishes: nil,
+            priceRange: nil,
+            recommender: nil,
+            googleRating: nil,
+            googlePriceLevel: nil,
+            openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_750_000_200)
+        )
+        XCTAssertFalse(mapVM.acceptFriendRestaurantSave(staleThird, startedBy: "viewer", generation: generation))
+        XCTAssertFalse(mapVM.places.contains(where: { $0.id == staleThird.id }))
+        XCTAssertTrue(try vault.confirmedPlaces(belongingTo: "other-viewer").isEmpty)
+        XCTAssertFalse(try vault.confirmedPlaces(belongingTo: "viewer").contains(where: { $0.id == staleThird.id }))
+    }
+
     private func post(id: UUID? = nil, author: String = "Author", status: PlaceStatus = .wantToGo,
                       visible: Bool = true, avatar: String? = nil, name: String = "Fixture Cafe") -> SharedPlacePost {
         SharedPlacePost(id: id ?? firstID, name: name, address: "Fixture Street 1",
@@ -134,5 +451,66 @@ final class LiveFriendMapPlacesTests: XCTestCase {
                         author_id: (id ?? firstID).uuidString, author_name: author, author_handle: nil,
                         author_avatar_url: avatar, visible_to_followers: visible, photo_count: 3)
     }
+}
+
+@MainActor
+private final class TestFriendPosts: LiveFriendPostsAPI {
+    var expectedGeneration = 7
+    var reads: [String] = []
+    var pages: [String: SharedPlacePostsPage] = [:]
+    var savedPlaces: [UUID: Place] = [:]
+    var beforeReturn: (() -> Void)?
+    func fetchSharedPosts(mine: Bool, filter: SharedPostFilter, cursor: String?) async throws -> SharedPlacePostsPage {
+        XCTAssertEqual(SAVEPendingImportSessionScope.current?.owner, "viewer")
+        XCTAssertEqual(SAVEPendingImportSessionScope.current?.generation, expectedGeneration)
+        XCTAssertFalse(mine)
+        XCTAssertEqual(filter, .all)
+        reads.append(cursor ?? "")
+        guard let page = pages[cursor ?? ""] else { throw URLError(.notConnectedToInternet) }
+        beforeReturn?()
+        return page
+    }
+    func fetchSharedPost(id: UUID) async throws -> SharedPlacePost { throw URLError(.unsupportedURL) }
+    func putSharedPost(id: UUID, draft: SharedPostDraft) async throws -> SharedPlacePost { throw URLError(.unsupportedURL) }
+    func withdrawSharedPost(id: UUID) async throws { throw URLError(.unsupportedURL) }
+    func saveSharedPost(id: UUID) async throws -> Place {
+        XCTAssertEqual(SAVEPendingImportSessionScope.current?.owner, "viewer")
+        XCTAssertEqual(SAVEPendingImportSessionScope.current?.generation, expectedGeneration)
+        guard let place = savedPlaces[id] else { throw URLError(.unsupportedURL) }
+        return place
+    }
+}
+
+private final class FriendSaveRefreshStubURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, String))?
+
+    static func reset() {
+        lock.lock(); defer { lock.unlock() }
+        handler = nil
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        let currentHandler = Self.handler
+        Self.lock.unlock()
+
+        let url = request.url ?? URL(string: "https://api.example.invalid/places")!
+        let (status, payload) = currentHandler?(request) ?? (200, "[]")
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: status,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 #endif

@@ -44,6 +44,10 @@ final class LivePlanningReviewFixture {
     static let shared: LivePlanningReviewFixture = {
         // The wrapper checks these before referencing shared. Keep the factory fail-closed as well.
         precondition(isRequested && hasNoActiveIdentity)
+        if let initialViewMode = ProcessInfo.processInfo.environment["SAVE_UI_TEST_INITIAL_VIEW_MODE"],
+           !initialViewMode.isEmpty {
+            UserDefaults.standard.set(initialViewMode, forKey: LiveSavedViewMode.storageKey)
+        }
         let namespace = requestedNamespace(arguments: ProcessInfo.processInfo.arguments,
                                            environment: ProcessInfo.processInfo.environment)!
         return LivePlanningReviewFixture(namespace: namespace, directoryURL: ReviewDemoStorage.directoryURL,

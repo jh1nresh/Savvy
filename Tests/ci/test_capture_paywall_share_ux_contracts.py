@@ -215,10 +215,13 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         library = LIBRARY_VIEW.read_text(encoding="utf-8")
         map_root = MAP_ROOT_VIEW.read_text(encoding="utf-8")
 
-        # 1. No separate review inbox modal or Organize Saves review row regression.
+        # 1. No separate review inbox modal or Organize Saves review row regression,
+        # and batch-import notifications land directly in Saved pending view with bulk actions.
         self.assertNotIn("private var reviewInboxSheet", map_root)
         self.assertNotIn("private var savedUtilityMenu", map_root)
         self.assertIn("openPendingInSaved(", map_root)
+        did_receive = map_root.split("SaveReviewJobNotification.didReceiveCandidates")[1][:240]
+        self.assertIn("openPendingInSaved(filterPendingOnly: true)", did_receive)
 
         # 2. Confirmed Map Stamps always take precedence over stale pending candidates with the same UUID.
         feed = library.split("struct LiveSavedLibraryFeed {")[1].split("private struct LiveSavedPlaceCards")[0]
@@ -233,9 +236,11 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         self.assertIn("func shortLabel(in language: AppLanguage)", state_enum)
         self.assertIn("func coverSymbol(category: PlaceCategory?)", state_enum)
 
-        # 4. Bulk review operations and single-card removal are mutually exclusive.
-        self.assertIn("let isBusy = activeBulkOperation != nil || !deletingReviewIDs.isEmpty || removal.removingID != nil", library)
-        self.assertIn(".disabled(removal.removingID != nil || activeBulkOperation != nil)", library)
+        # 4. Bulk review operations and single-card removal are mutually exclusive across Gallery and Cards,
+        # with immediate Task + defer cleanup so view unmount can never leak deletingReviewIDs.
+        self.assertIn("LiveSavedReviewActionGate.isBulkBusy(", library)
+        self.assertIn("LiveSavedReviewActionGate.isIndividualPendingDisabled(", library)
+        self.assertGreaterEqual(library.count("defer { deletingReviewIDs.remove(candidate.id) }"), 2)
         self.assertIn("guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, removal.removingID == nil,", library)
 
 

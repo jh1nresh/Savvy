@@ -989,7 +989,7 @@ private struct LiveSavedPlaceCards: View {
     var onDeletePlace: ((Place) async throws -> Void)? = nil
     var onDeleteReview: ((PlaceReviewCandidate) async throws -> Void)? = nil
     @Binding var deletingReviewIDs: Set<UUID>
-    var isBulkOperationActive: Bool = false
+    var activeBulkOperation: LiveReviewBulkOperationKind? = nil
     var onRefresh: (@MainActor () async -> Void)? = nil
 
     @Environment(\.appLanguageSettings) private var language
@@ -1041,8 +1041,8 @@ private struct LiveSavedPlaceCards: View {
         .onChange(of: deck.focused) { _, _ in
             lastFocusedIndex = focusedIndex
         }
-        .onChange(of: isBulkOperationActive) { _, active in
-            if active {
+        .onChange(of: activeBulkOperation) { _, operation in
+            if operation != nil {
                 disarmRemoval()
             }
         }
@@ -1329,7 +1329,11 @@ private struct LiveSavedPlaceCards: View {
             language: language
         )
         let showTrash = removal.showsTrash(for: candidate.id, isVisited: false)
-        let isPendingDisabled = isBulkOperationActive || deletingReviewIDs.contains(candidate.id)
+        let isPendingDisabled = LiveSavedReviewActionGate.isIndividualPendingDisabled(
+            activeBulkOperation: activeBulkOperation,
+            deletingReviewIDs: deletingReviewIDs,
+            removingID: removal.removingID
+        )
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
         return Button(action: onCardTap) {
@@ -1457,7 +1461,13 @@ private struct LiveSavedPlaceCards: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(removal.removingID != nil || isBulkOperationActive || !deletingReviewIDs.isEmpty)
+            .disabled(
+                LiveSavedReviewActionGate.isIndividualPendingDisabled(
+                    activeBulkOperation: activeBulkOperation,
+                    deletingReviewIDs: deletingReviewIDs,
+                    removingID: removal.removingID
+                )
+            )
             .accessibilityLabel(
                 (showTrash
                     ? copy("Remove from To review", "從待確認移除", "从待确认移除", "確認待ちから削除", "확인 대기에서 삭제")
@@ -1525,7 +1535,11 @@ private struct LiveSavedPlaceCards: View {
         candidate: PlaceReviewCandidate,
         onDeleteReview: @escaping (PlaceReviewCandidate) async throws -> Void
     ) {
-        guard !isBulkOperationActive, deletingReviewIDs.isEmpty else { return }
+        guard !LiveSavedReviewActionGate.isIndividualPendingDisabled(
+            activeBulkOperation: activeBulkOperation,
+            deletingReviewIDs: deletingReviewIDs,
+            removingID: removal.removingID
+        ) else { return }
         var next = removal
         switch next.tapBadge(for: candidate.id, isVisited: false) {
         case .ignore:
@@ -1545,25 +1559,26 @@ private struct LiveSavedPlaceCards: View {
             disarmTask?.cancel()
             disarmTask = nil
             SaveHaptics.tap()
+            let exitDuration: Double = reduceMotion ? 0.12 : 0.24
             deletingReviewIDs.insert(candidate.id)
-            withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+            withAnimation(.easeIn(duration: exitDuration)) {
                 removal = next
-            } completion: {
+            }
+            Task { @MainActor in
+                defer { deletingReviewIDs.remove(candidate.id) }
+                try? await Task.sleep(for: .seconds(exitDuration))
                 removal.beginDeletionRequest()
-                Task { @MainActor in
-                    defer { deletingReviewIDs.remove(candidate.id) }
-                    var failed = false
-                    var cancelled = false
-                    do {
-                        try await onDeleteReview(candidate)
-                    } catch is CancellationError {
-                        cancelled = true
-                    } catch {
-                        failed = true
-                    }
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                        removal.finishDeletion(failed: failed, isCancelled: cancelled)
-                    }
+                var failed = false
+                var cancelled = false
+                do {
+                    try await onDeleteReview(candidate)
+                } catch is CancellationError {
+                    cancelled = true
+                } catch {
+                    failed = true
+                }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                    removal.finishDeletion(failed: failed, isCancelled: cancelled)
                 }
             }
         }
@@ -1628,7 +1643,11 @@ private struct LiveSavedPlaceCards: View {
             SaveHaptics.tap()
             onOpen(entry.place)
         case .pending(let candidate, _):
-            guard !isBulkOperationActive, !deletingReviewIDs.contains(candidate.id) else { return }
+            guard !LiveSavedReviewActionGate.isIndividualPendingDisabled(
+                activeBulkOperation: activeBulkOperation,
+                deletingReviewIDs: deletingReviewIDs,
+                removingID: removal.removingID
+            ) else { return }
             SaveHaptics.tap()
             onOpenReview(candidate.id)
         }
@@ -1642,7 +1661,12 @@ private struct LiveSavedPlaceCards: View {
     ) {
         disarmRemoval()
         if deck.wouldOpenOnTap(item.id) {
-            if case .pending(let candidate, _) = item, isBulkOperationActive || deletingReviewIDs.contains(candidate.id) {
+            if case .pending = item,
+               LiveSavedReviewActionGate.isIndividualPendingDisabled(
+                   activeBulkOperation: activeBulkOperation,
+                   deletingReviewIDs: deletingReviewIDs,
+                   removingID: removal.removingID
+               ) {
                 return
             }
             _ = deck.tap(item.id)
@@ -1700,6 +1724,26 @@ private struct LiveSavedPlaceCards: View {
 
     private func copy(_ en: String, _ tw: String, _ cn: String, _ ja: String, _ ko: String) -> String {
         language.localized(english: en, traditionalChinese: tw, simplifiedChinese: cn, japanese: ja, korean: ko)
+    }
+}
+
+/// Deterministic mutual-exclusion gate ensuring bulk review operations ("Save ready" / "Clear all")
+/// and individual pending card actions (open / remove) can never overlap across Gallery or Cards.
+nonisolated enum LiveSavedReviewActionGate {
+    static func isBulkBusy(
+        activeBulkOperation: LiveReviewBulkOperationKind?,
+        deletingReviewIDs: Set<UUID>,
+        removingID: UUID?
+    ) -> Bool {
+        activeBulkOperation != nil || !deletingReviewIDs.isEmpty || removingID != nil
+    }
+
+    static func isIndividualPendingDisabled(
+        activeBulkOperation: LiveReviewBulkOperationKind?,
+        deletingReviewIDs: Set<UUID>,
+        removingID: UUID?
+    ) -> Bool {
+        activeBulkOperation != nil || !deletingReviewIDs.isEmpty || removingID != nil
     }
 }
 
@@ -2565,13 +2609,17 @@ struct LivePlanningLibraryView: View {
                             items: feed.items,
                             onOpen: onOpen,
                             onOpenReview: { id in
-                                guard activeBulkOperation == nil, deletingReviewIDs.isEmpty else { return }
+                                guard !LiveSavedReviewActionGate.isIndividualPendingDisabled(
+                                    activeBulkOperation: activeBulkOperation,
+                                    deletingReviewIDs: deletingReviewIDs,
+                                    removingID: removal.removingID
+                                ) else { return }
                                 onOpenReview(id)
                             },
                             onDeletePlace: onDeletePlace,
                             onDeleteReview: resolvedDeleteReview,
                             deletingReviewIDs: $deletingReviewIDs,
-                            isBulkOperationActive: activeBulkOperation != nil,
+                            activeBulkOperation: activeBulkOperation,
                             onRefresh: activeRefresh
                         )
                     }
@@ -2707,8 +2755,13 @@ struct LivePlanningLibraryView: View {
             ? "saves.unplaced.row.\(candidate.id.uuidString)"
             : "live.library.review.\(candidate.id.uuidString)"
         let accessibilitySummary = presentation.accessibilityLabel
+        let isPendingActionDisabled = LiveSavedReviewActionGate.isIndividualPendingDisabled(
+            activeBulkOperation: activeBulkOperation,
+            deletingReviewIDs: deletingReviewIDs,
+            removingID: removal.removingID
+        )
         return Button {
-            guard activeBulkOperation == nil, deletingReviewIDs.isEmpty else { return }
+            guard !isPendingActionDisabled else { return }
             SaveHaptics.tap()
             removal.disarm()
             onOpenReview(candidate.id)
@@ -2768,7 +2821,7 @@ struct LivePlanningLibraryView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .savvyPressFeedback()
-        .disabled(activeBulkOperation != nil || !deletingReviewIDs.isEmpty)
+        .disabled(isPendingActionDisabled)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityValue(statusPillText)
         .accessibilityHint(copy("Open this clue to check it before saving", "打開線索，確認後才會收藏", "打开线索，确认后才會收藏", "この手がかりを開いて保存前に確認します", "이 단서를 열어 저장 전에 확인하세요"))
@@ -2786,7 +2839,7 @@ struct LivePlanningLibraryView: View {
                 .padding(8)
             if let onDeleteReview = resolvedDeleteReview {
                 Button {
-                    guard activeBulkOperation == nil, deletingReviewIDs.isEmpty else { return }
+                    guard !isPendingActionDisabled else { return }
                     var next = removal
                     switch next.tapBadge(for: candidate.id, isVisited: false) {
                     case .ignore:
@@ -2795,23 +2848,26 @@ struct LivePlanningLibraryView: View {
                         SaveHaptics.tap()
                         removal = next
                     case .beginRemoval:
-                        withAnimation(.easeIn(duration: reduceMotion ? 0.12 : 0.24)) {
+                        let exitDuration: Double = reduceMotion ? 0.12 : 0.24
+                        deletingReviewIDs.insert(candidate.id)
+                        withAnimation(.easeIn(duration: exitDuration)) {
                             removal = next
-                        } completion: {
+                        }
+                        Task { @MainActor in
+                            defer { deletingReviewIDs.remove(candidate.id) }
+                            try? await Task.sleep(for: .seconds(exitDuration))
                             removal.beginDeletionRequest()
-                            Task {
-                                var failed = false
-                                var cancelled = false
-                                do {
-                                    try await onDeleteReview(candidate)
-                                } catch is CancellationError {
-                                    cancelled = true
-                                } catch {
-                                    failed = true
-                                }
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                                    removal.finishDeletion(failed: failed, isCancelled: cancelled)
-                                }
+                            var failed = false
+                            var cancelled = false
+                            do {
+                                try await onDeleteReview(candidate)
+                            } catch is CancellationError {
+                                cancelled = true
+                            } catch {
+                                failed = true
+                            }
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                removal.finishDeletion(failed: failed, isCancelled: cancelled)
                             }
                         }
                     }
@@ -2820,7 +2876,7 @@ struct LivePlanningLibraryView: View {
                         .contentShape(Rectangle())
                 }
                 .savvyPressFeedback()
-                .disabled(removal.removingID != nil || activeBulkOperation != nil)
+                .disabled(isPendingActionDisabled)
                 .accessibilityLabel((showTrash
                     ? copy("Remove from To review", "從待確認移除", "从待确认移除", "確認待ちから削除", "확인 대기에서 삭제")
                     : copy("Show remove button", "顯示移除按鈕", "显示移除按钮", "削除ボタンを表示", "삭제 버튼 표시")) + ", " + title)
@@ -3153,7 +3209,11 @@ struct LivePlanningLibraryView: View {
     private func reviewBulkActionBar(matches: [PlaceReviewCandidate]) -> some View {
         let ready = LiveReviewBulkActionPolicy.readyToSave(in: matches)
         let clearable = LiveReviewBulkActionPolicy.clearable(in: matches)
-        let isBusy = activeBulkOperation != nil || !deletingReviewIDs.isEmpty || removal.removingID != nil
+        let isBusy = LiveSavedReviewActionGate.isBulkBusy(
+            activeBulkOperation: activeBulkOperation,
+            deletingReviewIDs: deletingReviewIDs,
+            removingID: removal.removingID
+        )
         if !clearable.isEmpty {
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -3670,7 +3730,7 @@ extension EnvironmentValues {
     }
 }
 
-private enum LiveReviewBulkOperationKind: Equatable {
+enum LiveReviewBulkOperationKind: Equatable, Sendable {
     case saveReady
     case clearAll
 }

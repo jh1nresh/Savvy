@@ -1151,6 +1151,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let app = launchGallery()
         let tools = app.buttons["live.library.add"]
         let close = app.buttons["live.saved.dock.tools.expanded"]
+        let pendingCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.library.review.card.")).firstMatch
         let first = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000001"]
         let second = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000002"]
         let layout = app.buttons["live.saved.cards.layout"]
@@ -1159,6 +1160,9 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "cards-tools")
         tap(app.buttons["live.saved.viewMode.cards"], in: app)
         if close.exists { tap(close, in: app) }
+        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(pendingCard.label.contains("來源線索"), "Pending source clue must preserve source-clue label in Wallet Cascade Cards")
+        XCTAssertEqual(pendingCard.value as? String, "確認線索")
         XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(second.isHittable)
         XCTAssertFalse(layout.exists, "Single-view Wallet Cascade must not show sub-mode layout switcher")
@@ -1166,7 +1170,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(second.label.contains("阜杭豆漿"))
         XCTAssertTrue(first.label.contains("去過"))
         XCTAssertTrue(second.label.contains("想去"))
-        XCTAssertEqual(first.value as? String, "查看地點")
+        XCTAssertEqual(first.value as? String, "展開卡片")
         XCTAssertEqual(second.value as? String, "展開卡片")
         attach(app, name: "cards-stack")
         tap(second, in: app)
@@ -1247,6 +1251,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--map-mode-personal", "--uitest-force-light", "--preview-tab-saved", "-save.appLanguage", "zh-Hant"],
             launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_INITIAL_VIEW_MODE": "gallery",
                                 "SAVE_UI_TEST_GALLERY_NOTE": "司機推薦，下次帶爸媽來\nSource URL: https://example.com",
                                 "SAVE_UI_TEST_LANGUAGE": "zh-Hant", "SAVE_UI_TEST_GALLERY_COLLECTION": "1"])
         launch(app)

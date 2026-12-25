@@ -2620,7 +2620,37 @@ final class LivePlanningLibraryTests: XCTestCase {
             XCTAssertGreaterThan(size.height, 100, "Saved pending view must render in \(mode)")
         }
 
-        // Thread 2 + Thread 3 source contracts across Gallery, Cards, and Bulk Bar.
+        // Thread 3: Behavioral mutual-exclusion matrix across bulk ops, deletingReviewIDs, and gallery removal.
+        let idA = UUID()
+        let idB = UUID()
+        XCTAssertFalse(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: [], removingID: nil))
+        XCTAssertFalse(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: [], removingID: nil))
+
+        for bulkOp in [LiveReviewBulkOperationKind.saveReady, .clearAll] {
+            XCTAssertTrue(
+                LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: bulkOp, deletingReviewIDs: [], removingID: nil),
+                "Individual pending open/remove actions must be disabled while \(bulkOp) is active"
+            )
+            XCTAssertTrue(
+                LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: bulkOp, deletingReviewIDs: [], removingID: nil),
+                "Concurrent bulk action must be blocked while \(bulkOp) is active"
+            )
+        }
+
+        // Individual pending deletion (from either Gallery or Cards) blocks bulk actions AND other pending card actions.
+        XCTAssertTrue(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: [idA], removingID: nil))
+        XCTAssertTrue(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: [idA], removingID: nil))
+        XCTAssertTrue(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: [], removingID: idB))
+        XCTAssertTrue(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: [], removingID: idB))
+
+        // Once single deletion releases deletingReviewIDs & removingID, both bulk and individual actions re-enable.
+        var inFlight: Set<UUID> = [idA]
+        XCTAssertTrue(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: inFlight, removingID: idA))
+        inFlight.remove(idA)
+        XCTAssertFalse(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: inFlight, removingID: nil))
+        XCTAssertFalse(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: inFlight, removingID: nil))
+
+        // Thread 2 + Thread 3 wiring contracts across Gallery, Cards, and Bulk Bar.
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -2632,7 +2662,7 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertTrue(library.contains("if !reviewOnly, effectiveSavedStatus == .pending"), "Production Saved pending view must expose bulk actions")
         XCTAssertTrue(library.contains("reviewBulkActionBar(matches: feed.pendingMatches)"))
         XCTAssertTrue(library.contains("deletingReviewIDs: $deletingReviewIDs"), "Wallet Cascade Cards must share deletingReviewIDs with bulk mutual exclusion")
-        XCTAssertTrue(library.contains("isBulkOperationActive: activeBulkOperation != nil"), "Wallet Cascade Cards must disable individual pending actions during bulk operations")
+        XCTAssertTrue(library.contains("activeBulkOperation: activeBulkOperation"), "Wallet Cascade Cards must disable individual pending actions during bulk operations")
         XCTAssertTrue(library.contains("LiveSavedPendingCardPresentation.make("), "Both Gallery and Cards must share source-clue presentation")
     }
 

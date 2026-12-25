@@ -1165,7 +1165,7 @@ struct LivePlanningMapRoot: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: SaveReviewJobNotification.didReceiveCandidates)) { _ in
                 guard sessionIsCurrent else { return }
-                openPendingInSaved(filterPendingOnly: false)
+                openPendingInSaved(filterPendingOnly: true)
             }
             .preferredColorScheme(.light)
             .tint(EditsPalette.ink)

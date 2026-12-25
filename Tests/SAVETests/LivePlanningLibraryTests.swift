@@ -8,6 +8,37 @@ import XCTest
 
 @MainActor
 final class LivePlanningLibraryTests: XCTestCase {
+    func testSavedCardsFollowOnlyFilteredPlaceIDsAndNeverSelectANeighbor() {
+        let west = savedPlace(name: "Cafe", address: "台北市大同區民生西路", lat: 25.058, lon: 121.516,
+                              category: .cafe, status: .visited)
+        let east = savedPlace(name: "Cafe", address: "台北市信義區信義路", lat: 25.035, lon: 121.563,
+                              category: .cafe, status: .wantToGo)
+        let bakery = savedPlace(name: "Flour", address: "台北市中山區", lat: 25.05, lon: 121.52,
+                                category: .food, status: .wantToGo)
+        let places = [west, east, bakery]
+        let cafes = LiveLibraryCollection(places: places, query: "Cafe", regionID: nil, category: nil)
+        let ids = cafes.matches.map(\.id)
+        XCTAssertEqual(Set(ids), Set([west.id, east.id]))
+        guard ids.count == 2 else { return XCTFail("Expected only the two matching cafes") }
+        var deck = LiveSavedCardDeckState()
+        deck.reconcile(ids)
+        XCTAssertEqual(deck.focused, ids.first)
+        XCTAssertFalse(deck.spread)
+        XCTAssertFalse(deck.tap(ids[1]), "A folded card unfolds before detail")
+        XCTAssertTrue(deck.tap(ids[1]))
+        let selected = deck.focused
+        deck.reconcile(Array(ids.reversed()))
+        XCTAssertEqual(deck.focused, selected)
+        deck.spread = true
+        XCTAssertTrue(deck.tap(ids[0]), "All photos are already open when spread")
+        deck.reconcile([bakery.id])
+        XCTAssertEqual(deck.focused, bakery.id)
+        deck.reconcile([])
+        XCTAssertNil(deck.focused)
+        deck.reconcile(ids)
+        XCTAssertEqual(deck.focused, ids.first)
+    }
+
     func testSavedSignatureScrubsWithoutRequestingUntilNativeRelease() throws {
         let control = SavedSignatureControl()
         let mark = try XCTUnwrap(control.subviews.compactMap { $0 as? UIImageView }.first { $0.layer.mask is CAShapeLayer })

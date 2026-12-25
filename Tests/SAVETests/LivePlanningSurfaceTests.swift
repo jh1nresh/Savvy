@@ -5856,7 +5856,10 @@ final class LivePlanningSurfaceTests: XCTestCase {
     func testSavedViewModesRolodexGeometryAndJourneyArchCalendarMenuContract() throws {
         // 1. LiveSavedViewMode enum & storage fallback
         XCTAssertEqual(LiveSavedViewMode.storageKey, "savvy.saved.viewMode")
-        XCTAssertEqual(LiveSavedViewMode.allCases, [.gallery, .bytes, .rolodex])
+        XCTAssertEqual(LiveSavedViewMode.allCases, [.gallery, .bytes, .rolodex, .cards])
+        XCTAssertEqual(LiveSavedViewMode.resolved(from: "cards"), .cards)
+        XCTAssertEqual(LiveSavedViewMode.cards.title(language: .traditionalChinese), "卡片")
+        XCTAssertEqual(LiveSavedViewMode.cards.accessibilityIdentifier, "live.saved.viewMode.cards")
         XCTAssertEqual(LiveSavedViewMode.resolved(from: "bytes"), .bytes)
         XCTAssertEqual(LiveSavedViewMode.resolved(from: "rolodex"), .rolodex)
         XCTAssertEqual(LiveSavedViewMode.resolved(from: "unknown-value"), .gallery)

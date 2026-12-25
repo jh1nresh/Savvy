@@ -1179,6 +1179,74 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     }
 
     @MainActor
+    func testSavedPlaceCardsStackExpandAndReturnToTheSamePlace() {
+        let app = launchGallery()
+        let tools = app.buttons["live.library.add"]
+        let close = app.buttons["live.saved.dock.tools.expanded"]
+        let first = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000001"]
+        let second = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000002"]
+        let layout = app.buttons["live.saved.cards.layout"]
+        tap(tools, in: app)
+        tap(app.buttons["live.saved.glass.tools.display"], in: app)
+        XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].waitForExistence(timeout: stepTimeout))
+        attach(app, name: "cards-tools")
+        tap(app.buttons["live.saved.viewMode.cards"], in: app)
+        if close.exists { tap(close, in: app) }
+        XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(second.isHittable)
+        XCTAssertTrue(first.label.contains("福州世祖胡椒餅"))
+        XCTAssertTrue(second.label.contains("阜杭豆漿"))
+        XCTAssertTrue(first.label.contains("去過"))
+        XCTAssertTrue(second.label.contains("想去"))
+        XCTAssertGreaterThan(first.frame.height, second.frame.height)
+        attach(app, name: "cards-stack")
+        tap(second, in: app)
+        XCTAssertTrue(layout.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["live.place.close"].exists)
+        XCTAssertGreaterThan(second.frame.height, first.frame.height)
+        attach(app, name: "cards-focus")
+        tap(layout, in: app)
+        XCTAssertTrue(second.waitForExistence(timeout: stepTimeout))
+        XCTAssertEqual(first.frame.height, second.frame.height, accuracy: 4)
+        attach(app, name: "cards-spread")
+        tap(second, in: app)
+        XCTAssertTrue(app.buttons["live.place.close"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.staticTexts["阜杭豆漿"].firstMatch.waitForExistence(timeout: stepTimeout))
+        attach(app, name: "cards-detail")
+        tap(app.buttons["live.place.close"], in: app)
+        tap(layout, in: app)
+        XCTAssertTrue(second.waitForExistence(timeout: stepTimeout))
+        XCTAssertGreaterThan(second.frame.height, first.frame.height)
+        XCTAssertTrue(second.isHittable)
+        attach(app, name: "cards-return")
+        tap(tools, in: app)
+        tap(app.buttons["live.saved.glass.tools.display"], in: app)
+        tap(app.buttons["live.saved.viewMode.gallery"], in: app)
+        if close.exists { tap(close, in: app) }
+        XCTAssertTrue(app.buttons["live.library.place.00000000-0000-4000-8000-000000000002"].waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(layout.exists)
+        attach(app, name: "cards-gallery")
+    }
+
+    @MainActor
+    func testSavedCardsExposeOpenPlacesAtAccessibilitySizes() {
+        let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
+            "--map-mode-personal", "--uitest-force-light", "--preview-tab-saved", "-save.appLanguage", "zh-Hant",
+            "-savvy.saved.viewMode", "cards", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"],
+            launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_LANGUAGE": "zh-Hant", "SAVE_UI_TEST_GALLERY_COLLECTION": "1"])
+        launch(app)
+        let first = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000001"]
+        let second = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000002"]
+        XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["live.saved.cards.layout"].exists)
+        XCTAssertEqual(first.value as? String, "查看地點")
+        attach(app, name: "cards-large")
+        tap(second, in: app)
+        XCTAssertTrue(app.buttons["live.place.close"].waitForExistence(timeout: stepTimeout))
+    }
+
+    @MainActor
     func testSavedAddSwitchesSourcesInPlaceAndKeepsToolsSeparate() {
         let app = launchGallery()
         tap(app.buttons["live.saved.capture"], in: app)

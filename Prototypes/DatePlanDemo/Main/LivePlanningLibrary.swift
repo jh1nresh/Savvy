@@ -256,6 +256,7 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
     case gallery
     case bytes
     case rolodex
+    case cards
 
     static let storageKey = "savvy.saved.viewMode"
 
@@ -266,6 +267,7 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .gallery: return "square.grid.2x2"
         case .bytes: return "circle.grid.3x3"
         case .rolodex: return "square.stack.3d.up"
+        case .cards: return "rectangle.stack"
         }
     }
 
@@ -274,6 +276,7 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .gallery: return "square.grid.2x2.fill"
         case .bytes: return "circle.grid.3x3.fill"
         case .rolodex: return "square.stack.3d.up.fill"
+        case .cards: return "rectangle.stack.fill"
         }
     }
 
@@ -295,6 +298,9 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
                 japanese: "ドット",
                 korean: "도트"
             )
+        case .cards:
+            return language.localized(english: "Cards", traditionalChinese: "卡片", simplifiedChinese: "卡片",
+                                      japanese: "カード", korean: "카드")
         case .rolodex:
             return language.localized(
                 english: "3D Stack",
@@ -312,6 +318,180 @@ enum LiveSavedViewMode: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     static func resolved(from raw: String) -> LiveSavedViewMode {
         LiveSavedViewMode(rawValue: raw) ?? .gallery
+    }
+}
+
+/// Selection belongs to the filtered collection. Changing a view never writes a place.
+struct LiveSavedCardDeckState {
+    var focused: UUID?
+    var spread = false
+
+    mutating func reconcile(_ ids: [UUID]) {
+        if let focused, ids.contains(focused) { return }
+        focused = ids.first
+    }
+
+    /// The exposed edge unfolds first. An open card leads to its existing detail.
+    mutating func tap(_ id: UUID) -> Bool {
+        let open = spread || id == focused
+        focused = id
+        return open
+    }
+}
+
+@MainActor
+private struct LiveSavedPlaceCards: View {
+    let entries: [LiveLibraryCollection.Entry]
+    let onOpen: (Place) -> Void
+    @Environment(\.appLanguageSettings) private var language
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @ScaledMetric(relativeTo: .headline) private var lip: CGFloat = 72
+    @State private var deck = LiveSavedCardDeckState()
+
+    private var useList: Bool { typeSize.isAccessibilitySize || voiceOver }
+    private var spread: Bool { deck.spread || useList }
+    private var motion: Animation? { reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86) }
+
+    var body: some View {
+        GeometryReader { space in
+            let width = max(1, min(540, space.size.width - 32))
+            let height = max(188, width * 0.61)
+            ScrollViewReader { proxy in
+                VStack(spacing: 8) {
+                    if !useList && entries.count > 1 {
+                        HStack {
+                            Text(copy("\(entries.count) places", "\(entries.count) 個地點", "\(entries.count) 个地点",
+                                      "\(entries.count) 件", "장소 \(entries.count)곳"))
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(EditsPalette.muted)
+                            Spacer()
+                            Button {
+                                SaveHaptics.select()
+                                withAnimation(motion) {
+                                    deck.spread.toggle()
+                                    if let id = deck.focused { proxy.scrollTo(id, anchor: .center) }
+                                }
+                            } label: {
+                                Label(spread ? copy("Stack", "疊起", "叠放", "重ねる", "모아 보기")
+                                      : copy("Expand", "展開", "展开", "広げる", "펼치기"),
+                                      systemImage: spread ? "square.stack" : "rectangle.grid.1x2")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("live.saved.cards.layout")
+                        }
+                        .frame(width: width)
+                    }
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(entries) { entry in
+                                let open = spread || deck.focused == entry.id
+                                Button {
+                                    if useList || deck.tap(entry.id) {
+                                        SaveHaptics.tap()
+                                        onOpen(entry.place)
+                                    } else {
+                                        SaveHaptics.select()
+                                        withAnimation(motion) { proxy.scrollTo(entry.id, anchor: .center) }
+                                    }
+                                } label: {
+                                    postcard(entry, open: open, width: width, height: height)
+                                }
+                                .buttonStyle(.plain)
+                                .id(entry.id)
+                                .accessibilityLabel(accessibleName(entry))
+                                .accessibilityValue(open ? copy("Open place", "查看地點", "查看地点", "場所を開く", "장소 보기")
+                                                    : copy("Unfold", "展開卡片", "展开卡片", "カードを開く", "카드 펼치기"))
+                                .accessibilityIdentifier("live.saved.cards.\(entry.id.uuidString)")
+                            }
+                        }
+                        .animation(motion, value: deck.focused)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 112)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollIndicators(.hidden)
+                }
+                .onChange(of: entries.map(\.id), initial: true) { _, ids in deck.reconcile(ids) }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("live.saved.cards")
+            }
+        }
+    }
+
+    private func postcard(_ entry: LiveLibraryCollection.Entry, open: Bool, width: CGFloat, height: CGFloat) -> some View {
+        let place = entry.place
+        let overlap: CGFloat = !open && entry.id != entries.last?.id ? 18 : 0
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: place.name)
+                        .font(.title3.bold()).lineLimit(useList ? nil : (open ? 2 : 1))
+                    Text(verbatim: subtitle(entry))
+                        .font(.subheadline.weight(.medium)).lineLimit(useList ? nil : 1)
+                }
+                Spacer(minLength: 0)
+                if !open {
+                    Image(systemName: place.status == .visited ? "checkmark.circle.fill" : "bookmark.fill")
+                        .font(.headline).frame(width: 24, height: 24)
+                }
+            }
+            if open {
+                Spacer(minLength: 4)
+                HStack {
+                    Label(status(place), systemImage: place.status == .visited ? "checkmark" : "bookmark")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.black.opacity(0.52), in: Capsule())
+                    Spacer()
+                    Image(systemName: "arrow.up.right").font(.body.bold())
+                        .frame(width: 34, height: 34).background(.black.opacity(0.52), in: Circle())
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, open ? 16 : overlap)
+        .frame(width: width, alignment: .topLeading)
+        .frame(minHeight: open ? height : lip + overlap, alignment: .topLeading)
+        .foregroundStyle(.white)
+        .background {
+            GeometryReader { rect in
+                LiveSavedPlaceCover(place: place)
+                    .frame(width: width, height: max(height, rect.size.height))
+                    .overlay(alignment: .top) {
+                        LinearGradient(colors: [.black.opacity(0.72), .black.opacity(0.4), .clear],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: useList ? rect.size.height : max(132, lip * 1.7))
+                    }
+            }
+        }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.35), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.14), radius: 5, y: -1)
+        .contentShape(shape)
+        .padding(.bottom, open ? 12 : -overlap)
+    }
+
+    private func status(_ place: Place) -> String {
+        place.status == .visited ? place.status.memoryCardLabel(language: language.language)
+            : copy("Want to go", "想去", "想去", "行きたい", "가고 싶음")
+    }
+
+    private func subtitle(_ entry: LiveLibraryCollection.Entry) -> String {
+        [entry.location, entry.place.category.displayName(language: language.language)]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func accessibleName(_ entry: LiveLibraryCollection.Entry) -> String {
+        [entry.place.name, subtitle(entry), status(entry.place)].joined(separator: ", ")
+    }
+
+    private func copy(_ en: String, _ tw: String, _ cn: String, _ ja: String, _ ko: String) -> String {
+        language.localized(english: en, traditionalChinese: tw, simplifiedChinese: cn, japanese: ja, korean: ko)
     }
 }
 
@@ -1126,6 +1306,8 @@ struct LivePlanningLibraryView: View {
                         editsPhotoGrid(collection)
                     case .bytes:
                         circularBytesGrid(collection)
+                    case .cards:
+                        LiveSavedPlaceCards(entries: collection.matches, onOpen: onOpen)
                     case .rolodex:
                         LiveSavedRolodexView(
                             entries: collection.matches,

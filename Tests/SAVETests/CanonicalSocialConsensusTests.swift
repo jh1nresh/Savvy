@@ -1284,16 +1284,28 @@ final class CanonicalSocialConsensusTests: XCTestCase {
         XCTAssertEqual(byID["svp_shanghai_poi_e2989b95"]?.externalRefs.amapId, "B00154YTJR") // 蘭心餐廳（進賢路店）
         XCTAssertEqual(byID["svp_shanghai_poi_ea7696c2"]?.externalRefs.amapId, "B00154YOWW") // 春餐廳
 
-        // Split mixed-branch & repaired misplanted-address records resolve to distinct Amap branch POIs
+        // Split mixed-branch & repaired misplanted-address records resolve to distinct Amap branch POIs with clean branch-specific transit & highlights
         XCTAssertEqual(byID["svp_shanghai_poi_544381ae"]?.externalRefs.amapId, "B00156E61G") // 小楊生煎（黃河路店） 黄河路97号
         XCTAssertNotNil(byAmapID["B0FFHWFO0U"])                                              // 小楊生煎（宏伊廣場店）
         XCTAssertEqual(byID["svp_shanghai_poi_2682c87a"]?.externalRefs.amapId, "B0GRUR6E73") // 佳家湯包（黃河路店） 黄河路127号
-        XCTAssertNotNil(byAmapID["B0FFHOCSCB"])                                              // 佳家湯包（晶品店）
+        XCTAssertFalse(
+            (byID["svp_shanghai_poi_2682c87a"]?.unbiasedConsensus.highlights ?? []).joined().contains("晶品"),
+            "Huanghe Rd parent must not advertise Crystal Galleria branch"
+        )
+        let jiajiaCrystal = try XCTUnwrap(byAmapID["B0FFHOCSCB"])                            // 佳家湯包（晶品店）
+        XCTAssertFalse((jiajiaCrystal.nearestTransit ?? "").contains("人民廣場"), "Crystal Galleria branch must not inherit People's Square transit")
+        XCTAssertTrue((jiajiaCrystal.inboundChinaKit?.nearestMetroExit ?? "").contains("静安寺"))
         XCTAssertEqual(byID["svp_shanghai_poi_eb2ed5f8"]?.externalRefs.amapId, "B0FFKXLHMM") // 滬西老弄堂麵館（廣東路店）
-        XCTAssertNotNil(byAmapID["B0I3KZ95RQ"])                                              // 滬西老弄堂麵館（靜安寺店）
+        let huxiJingan = try XCTUnwrap(byAmapID["B0I3KZ95RQ"])                               // 滬西老弄堂麵館（靜安寺店）
+        XCTAssertTrue((huxiJingan.inboundChinaKit?.nearestMetroExit ?? "").contains("静安寺"))
         XCTAssertEqual(byID["svp_beijing_poi_ce7fca84"]?.externalRefs.amapId, "B0FFG9V1R9")  // 四季民福烤鴨店（故宮店） 南池子大街11号
         XCTAssertNotNil(byAmapID["B000A8WB65"])                                              // 四季民福烤鴨店（東四十條店）
         XCTAssertNotNil(byAmapID["B0FFK2MS0Z"])                                              // 四季民福烤鴨店（前門店）
+
+        // Scenic destinations must preserve destination identity & category (never bind to eponymous restaurants or hotels)
+        XCTAssertEqual(byID["svp_xiamen_poi_40db6d2c"]?.category, "attraction")   // 鼓浪嶼
+        XCTAssertEqual(byID["svp_chengdu_poi_acc1e510"]?.category, "street_walk") // 寬窄巷子
+        XCTAssertEqual(byID["svp_hangzhou_poi_2c9ac5c5"]?.category, "attraction") // 曲院風荷
 
         // Brand-only no-address multi-branch card must remain un-collapsed (never forced onto Sichuan Middle Rd branch)
         XCTAssertNil(byID["svp_shanghai_cat_d47a070fb7"]?.externalRefs.amapId)

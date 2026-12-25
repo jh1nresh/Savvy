@@ -567,6 +567,23 @@ struct LivePlanningMapRoot: View {
         bottomDockMode == .collapsed && !settingsEarExpanded
     }
 
+    private var showsFloatingAddButton: Bool {
+        destination != .passport
+            && bottomDockMode == .collapsed
+            && savedAddDock == nil
+            && !settingsEarExpanded
+            && !showSignOutConfirmation
+            && !savedSearchVisible
+            && !moseySearchVisible
+            && !tripsSearchVisible
+            && friendPanel == nil
+            && openNearbyPicker == nil
+            && microRouteDraft == nil
+            && !microRouteEmptyPromptVisible
+            && !showsFriendsEmptyCard
+            && !bottomOverlayBlocked
+    }
+
     var body: some View {
         rootLifecycleView
             .sheet(isPresented: $searchPresented, onDismiss: finishSearchSelection) {
@@ -777,6 +794,7 @@ struct LivePlanningMapRoot: View {
                     .padding(.top, 8)
                     .frame(width: canvasWidth, height: canvasHeight, alignment: .top)
                     .background(EditsPalette.canvas.ignoresSafeArea())
+                    .clipShape(LiveHorizontalPageClip())
                     .offset(x: pageOffset(for: .saved, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting(destination == .saved && isCanvasInteractive)
@@ -785,7 +803,9 @@ struct LivePlanningMapRoot: View {
                 // Tab 2: Map (full-bleed 2D canvas, zero top-left clutter)
                 if hasOpenedMap || destination == .map {
                     mapPage(height: canvasHeight)
-                        .transition(reduceMotion ? .identity : .opacity)
+                        .frame(width: canvasWidth, height: canvasHeight, alignment: .top)
+                        .clipShape(LiveHorizontalPageClip())
+                        .transition(reduceMotion ? .identity : .move(edge: .trailing))
                         .offset(x: pageOffset(for: .map, width: canvasWidth))
                         .opacity(destination == .passport ? 0 : 1)
                         .allowsHitTesting(destination == .map && isCanvasInteractive)
@@ -794,6 +814,7 @@ struct LivePlanningMapRoot: View {
 
                 // Tab 3: Unified Journey & Memory Hub (zero header switch — controlled cleanly from bottom List Menu)
                 unifiedJourneyPage(width: canvasWidth, height: canvasHeight)
+                    .clipShape(LiveHorizontalPageClip())
                     .offset(x: pageOffset(for: .trips, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting((destination == .trips || destination == .mosey) && isCanvasInteractive)
@@ -913,6 +934,32 @@ struct LivePlanningMapRoot: View {
                 }
             }
             .frame(width: canvasWidth, height: canvasHeight)
+            .overlay(alignment: .bottomTrailing) {
+                if showsFloatingAddButton {
+                    Button {
+                        SaveHaptics.tap()
+                        onSavedAdd()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(EditsPalette.ink)
+                            .frame(width: 52, height: 52)
+                            .modifier(MoseyLiquidGlassSurface(shape: Circle()))
+                            .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+                            .contentShape(Circle())
+                    }
+                    .savvyPressFeedback(prominent: true)
+                    .accessibilityLabel(copy("Add place", "新增地點", "添加地点", "場所を追加", "장소 추가"))
+                    .accessibilityIdentifier("live.saved.capture")
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 14)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.82).combined(with: .opacity))
+                }
+            }
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
+                value: showsFloatingAddButton
+            )
             .foregroundStyle(EditsPalette.ink)
         }
         .statusBarHidden(destination != .passport)
@@ -971,6 +1018,10 @@ struct LivePlanningMapRoot: View {
             .onAppear(perform: handleRootAppear)
             .task {
                 await handlePreviewAccountTaskIfNeeded()
+                guard !hasOpenedMap else { return }
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, isMounted, !hasOpenedMap else { return }
+                hasOpenedMap = true
             }
             .onChange(of: destination) { old, next in
                 handleDestinationChange(old: old, next: next)
@@ -1399,9 +1450,10 @@ struct LivePlanningMapRoot: View {
                             HStack(alignment: .bottom) {
                                 Spacer()
                                 mapControls
+                                    .padding(.trailing, showsFloatingAddButton ? 4 : 0)
                             }
                         }
-                        .padding(.bottom, 14)
+                        .padding(.bottom, showsFloatingAddButton ? 70 : 14)
                     }
                 }
             }
@@ -2465,12 +2517,7 @@ struct LivePlanningMapRoot: View {
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
             quickScope: $mapQuickScope,
-            showsQuickScopeFilter: destination == .map
-                && !hasActiveCollaborativeList
-                && openNearbyPicker == nil
-                && microRouteDraft == nil
-                && !microRouteEmptyPromptVisible
-                && friendPanel == nil,
+            showsQuickScopeFilter: false,
             showsFriendsScope: canBrowseFriends,
             isFriendsScopeActive: friendFeed.overlayEnabled && canBrowseFriends,
             onToggleFriendsScope: canBrowseFriends ? {
@@ -3112,32 +3159,6 @@ struct LivePlanningMapRoot: View {
                       saveOperation == nil, !isImportingStarterPack else { return }
                 await mapVM.refreshSavedPlaces()
             }
-        )
-        .overlay(alignment: .bottomTrailing) {
-            if !savedSearchVisible && bottomDockMode == .collapsed && savedAddDock == nil {
-                Button {
-                    SaveHaptics.tap()
-                    onSavedAdd()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(EditsPalette.ink)
-                        .frame(width: 52, height: 52)
-                        .modifier(MoseyLiquidGlassSurface(shape: Circle()))
-                        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
-                        .contentShape(Circle())
-                }
-                .savvyPressFeedback(prominent: true)
-                .accessibilityLabel(copy("Add place", "新增地點", "添加地点", "場所を追加", "장소 추가"))
-                .accessibilityIdentifier("live.saved.capture")
-                .padding(.trailing, 16)
-                .padding(.bottom, 14)
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.82).combined(with: .opacity))
-            }
-        }
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
-            value: savedSearchVisible || bottomDockMode != .collapsed || savedAddDock != nil
         )
     }
 
@@ -4083,7 +4104,7 @@ struct LivePlanningMapRoot: View {
                             }
                         )
                     }
-                } else if destination == .saved, let savedAddDock {
+                } else if let savedAddDock {
                     LiveUpwardGlassSheet(identifier: "live.saved.glass.add") {
                         savedAddDock
                             .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
@@ -4234,17 +4255,31 @@ struct LivePlanningMapRoot: View {
     }
 
     private var activeDockConfiguration: DockConfiguration {
+        if savedAddDock != nil {
+            let title = copy("Add to Saved", "新增收藏", "新增收藏", "保存先に追加", "저장 목록에 추가")
+            let tabIcon: String = {
+                switch destination {
+                case .saved: "bookmark.fill"
+                case .map: "map.fill"
+                case .trips, .mosey, .passport: "suitcase.fill"
+                }
+            }()
+            let dockID: String = {
+                switch destination {
+                case .saved: "live.saved.dock"
+                case .map: "live.map.dock"
+                case .trips, .mosey, .passport: "live.trips.dock"
+                }
+            }()
+            return DockConfiguration(
+                collapsedTabIcon: tabIcon, secondaryIcon: "plus",
+                secondaryLabel: title, secondaryExpandedTitle: title, secondaryHasIndicator: false,
+                secondaryID: "live.library.add", secondaryExpandedID: "live.saved.dock.add.expanded",
+                dockID: dockID
+            )
+        }
         switch destination {
         case .saved:
-            if savedAddDock != nil {
-                let title = copy("Add to Saved", "新增收藏", "新增收藏", "保存先に追加", "저장 목록에 추가")
-                return DockConfiguration(
-                    collapsedTabIcon: "bookmark.fill", secondaryIcon: "plus",
-                    secondaryLabel: title, secondaryExpandedTitle: title, secondaryHasIndicator: false,
-                    secondaryID: "live.library.add", secondaryExpandedID: "live.saved.dock.add.expanded",
-                    dockID: "live.saved.dock"
-                )
-            }
             let organize = copy("Organize saves", "整理收藏", "整理收藏", "保存を整理", "저장 정리")
             return DockConfiguration(
                 collapsedTabIcon: "bookmark.fill",
@@ -7243,6 +7278,12 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                     .environment(\.appLanguageSettings, language)
             }
         }
+    }
+}
+
+nonisolated private struct LiveHorizontalPageClip: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: 0, y: -320, width: rect.width, height: rect.height + 640))
     }
 }
 

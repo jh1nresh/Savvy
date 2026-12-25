@@ -151,8 +151,8 @@ final class LivePlanningLibraryTests: XCTestCase {
             contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift"),
             encoding: .utf8
         )
-        let mapSurface = try String(
-            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LiveInteractiveMapSurface.swift"),
+        let capture = try String(
+            contentsOf: rootDir.appendingPathComponent("SAV-E/Views/Capture/SaveCaptureFlowView.swift"),
             encoding: .utf8
         )
 
@@ -173,15 +173,19 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertFalse(library.contains("EditsPalette.canvas.opacity(0.52)"))
         XCTAssertFalse(library.contains(".easeInOut(duration: 0.18)"))
 
-        // 4. Friends surfaced directly in Map quick-scope bar (with 0-friends inline card) + top-right gear ear.
-        XCTAssertTrue(mapSurface.contains("live.map.quickScope.friends"))
+        // 4. Bottom-left Map quick-scope bar stays hidden; Friends surfaced in top-right gear ear + Map Tools quick-focus row (+ 0-friends inline card).
+        XCTAssertTrue(mapRoot.contains("showsQuickScopeFilter: false"))
+        XCTAssertTrue(library.contains("friends.map.open"))
         XCTAssertTrue(mapRoot.contains("LiveFriendEmptyMapCard("))
         XCTAssertTrue(home.contains("live.settingsEar.friends"))
         XCTAssertTrue(mapRoot.contains("onOpenFriends:"))
 
-        // 5. Global stiffness eliminated: zero full-canvas blur(radius: 3.0), unified dock/sheet springs, no opaque black secondary dock slab.
+        // 5. Global stiffness eliminated + original bouncy springs restored: zero full-canvas blur(radius: 3.0), no duplicate dock .animation, no opaque black secondary dock slab.
         XCTAssertFalse(mapRoot.contains(".blur(radius: (isCanvasBlurred"))
         XCTAssertFalse(home.contains(".animation(glassAnimation, value: mode)"))
+        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.9, stiffness: 260, damping: 20)"))
+        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.6, stiffness: 140, damping: 15)"))
+        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.6, stiffness: 150, damping: 22)"))
         let secondaryDock = try XCTUnwrap(home.components(separatedBy: "private func dockSecondarySegment(").last?
             .components(separatedBy: "private struct DockMorphBlur:").first)
         XCTAssertFalse(
@@ -193,6 +197,17 @@ final class LivePlanningLibraryTests: XCTestCase {
         // 6. Ask Savvy right-ear retract/close hook wired cleanly in LiveUnifiedFullScreenAISheetContainer.
         XCTAssertTrue(mapRoot.contains("isWelcomeRailPresented"))
         XCTAssertTrue(mapRoot.contains("dismissWithEarRetract"))
+
+        // 7. Smooth side-by-side Saved <-> Map slide, shared floating '+', calm progressive-disclosure tools, and zero-flash isolated PTR.
+        XCTAssertTrue(mapRoot.contains("LiveHorizontalPageClip()"))
+        XCTAssertFalse(mapRoot.contains(".transition(reduceMotion ? .identity : .opacity)"))
+        XCTAssertTrue(mapRoot.contains("private var showsFloatingAddButton: Bool"))
+        XCTAssertTrue(library.contains("final class SavedPullToRefreshModel: ObservableObject"))
+        XCTAssertTrue(library.contains("static let cachedWordmarkPath: Path"))
+        XCTAssertTrue(library.contains("live.saved.glass.tools.filtersToggle"))
+        XCTAssertTrue(library.contains("live.map.glass.filter.expand"))
+        XCTAssertTrue(capture.contains("captureSourcePill"))
+        XCTAssertTrue(capture.contains("photo.on.rectangle.angled"))
     }
 
     func testOnlyCurrentPendingCandidatesAppearAndResolvedRowsCannotReopen() {

@@ -1330,10 +1330,17 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
     private var friendRevision: UInt64 = 0
     private var evaluatingFriendEntry: UInt64?
     private var changingFriendAudience: UUID?
+    private enum FriendLoadState {
+        case unloaded
+        case loaded
+        case failedTransient
+        case revoked
+    }
+
     private var friendPoints: [SaveFriendReminderPoint] = []
     private var friendGeoPoints: [SaveNearbyWakeupGeoPoint] = []
     private var friendMuteIDsByToken: [UUID: UUID] = [:]
-    private var friendNeedsRecoveryRetry = false
+    private var friendLoadState: FriendLoadState = .unloaded
     @Published private(set) var isProactivePromptPresented: Bool = false
 
     private let userDefaults: UserDefaults
@@ -1562,8 +1569,12 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
     private var monitorsEither: Bool { isEnabled || monitorsFriends }
 
-    private var keepsSignificantLocationForFriendRecovery: Bool {
-        monitorsFriends && friendNeedsRecoveryRetry
+    private var needsFriendRecoveryRefresh: Bool {
+        monitorsFriends && (friendLoadState == .unloaded || friendLoadState == .failedTransient)
+    }
+
+    private var preservesUnloadedFriendFences: Bool {
+        monitorsFriends && friendLoadState == .unloaded
     }
 
     private static func isRevokedFriendAccessError(_ error: Error) -> Bool {
@@ -1587,7 +1598,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         friendPoints = []
         friendGeoPoints = []
         friendRefreshFailed = false
-        friendNeedsRecoveryRetry = false
+        friendLoadState = .unloaded
     }
 
     /// Only invoked by the Friends toggle. No personal save-count requirement.
@@ -1628,7 +1639,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         friendRevision &+= 1
         pendingFriendToken = nil
         friendPoints = []
-        friendNeedsRecoveryRetry = false
+        friendLoadState = .loaded
         rebuildFriendGeoPoints()
         refreshMonitoredRegionsIfPossible()
         let result: Result<Void, Error>
@@ -1658,7 +1669,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         guard monitorsFriends, status == .authorized || status == .provisional else {
             friendPoints = []
             friendRefreshFailed = false
-            friendNeedsRecoveryRetry = false
+            friendLoadState = .revoked
             rebuildFriendGeoPoints()
             refreshMonitoredRegionsIfPossible()
             return false
@@ -1669,18 +1680,19 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
                   !Task.isCancelled else { return false }
             friendPoints = points
             friendRefreshFailed = false
-            friendNeedsRecoveryRetry = false
+            friendLoadState = .loaded
         } catch {
             if Task.isCancelled { return false }
             guard ticket == friendRevision, friendRemindersEnabled(for: owner) else { return false }
             if Self.isRevokedFriendAccessError(error) {
                 friendPoints = []
-                friendNeedsRecoveryRetry = false
-            } else {
-                // Retain last-known monitoring geometry so future crossings or
-                // significant-location updates can retry once connectivity returns.
-                // Notifications still require a fresh successful fetch before firing.
-                friendNeedsRecoveryRetry = true
+                friendLoadState = .revoked
+            } else if friendLoadState != .unloaded {
+                // Retain last-known monitoring geometry (or OS friend fences while
+                // `.unloaded` after cold launch) so future crossings or SLC wakeups
+                // can retry once connectivity returns. Notifications still require
+                // a fresh successful fetch before firing.
+                friendLoadState = .failedTransient
             }
             friendRefreshFailed = true
         }
@@ -1891,7 +1903,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
             friendRevision &+= 1
             friendPoints = []
             friendRefreshFailed = false
-            friendNeedsRecoveryRetry = false
+            friendLoadState = .revoked
             rebuildFriendGeoPoints()
             stopAllMonitoring()
         case .authorizedAlways, .authorizedWhenInUse:
@@ -1929,11 +1941,15 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
 
         guard let anchor = resolvedAnchor,
               SaveNearbyWakeupPolicy.hasValidCoordinate(latitude: anchor.latitude, longitude: anchor.longitude) else {
-            stopOwnedRegions()
-            if keepsSignificantLocationForFriendRecovery {
+            if preservesUnloadedFriendFences {
                 monitor.startMonitoringSignificantLocationChanges()
             } else {
-                monitor.stopMonitoringSignificantLocationChanges()
+                stopOwnedRegions()
+                if needsFriendRecoveryRefresh {
+                    monitor.startMonitoringSignificantLocationChanges()
+                } else {
+                    monitor.stopMonitoringSignificantLocationChanges()
+                }
             }
             return SaveNearbyWakeupFencePlan(placeFences: [], outerRecenterFence: nil)
         }
@@ -1953,12 +1969,34 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         let desiredRegions = plan.makeCircularRegions()
         let desiredByID = Dictionary(uniqueKeysWithValues: desiredRegions.map { ($0.identifier, $0) })
 
-        let existingOwned = monitor.monitoredRegions.filter {
-            SaveNearbyWakeupPolicy.isOwnedRegionIdentifier($0.identifier)
-        }
+        let existingOwned = monitor.monitoredRegions
+            .filter { SaveNearbyWakeupPolicy.isOwnedRegionIdentifier($0.identifier) }
+            .sorted { $0.identifier < $1.identifier }
+        let preserveFriendRegions = preservesUnloadedFriendFences
+        let maxPreservedFriends = max(0, SaveNearbyWakeupPolicy.maxPlaceRegions - plan.placeFences.count)
         var keptIDs = Set<String>()
+        var preservedFriendCount = 0
 
         for existing in existingOwned {
+            if preserveFriendRegions, SaveNearbyWakeupPolicy.friendID(existing.identifier) != nil {
+                if preservedFriendCount < maxPreservedFriends {
+                    keptIDs.insert(existing.identifier)
+                    preservedFriendCount += 1
+                } else {
+                    monitor.stopMonitoring(for: existing)
+                }
+                continue
+            }
+            if preserveFriendRegions,
+               existing.identifier == SaveNearbyWakeupPolicy.outerRecenterRegionIdentifier,
+               desiredByID[existing.identifier] == nil {
+                if preservedFriendCount > 0 {
+                    keptIDs.insert(existing.identifier)
+                } else {
+                    monitor.stopMonitoring(for: existing)
+                }
+                continue
+            }
             guard let desired = desiredByID[existing.identifier] else {
                 monitor.stopMonitoring(for: existing)
                 continue
@@ -1979,9 +2017,9 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
             monitor.startMonitoring(for: desired)
         }
 
-        monitoredPlaceCount = plan.placeFences.count
+        monitoredPlaceCount = plan.placeFences.count + preservedFriendCount
 
-        if plan.totalRegionCount > 0 || keepsSignificantLocationForFriendRecovery {
+        if plan.totalRegionCount > 0 || preservedFriendCount > 0 || needsFriendRecoveryRefresh {
             monitor.startMonitoringSignificantLocationChanges()
         } else {
             monitor.stopMonitoringSignificantLocationChanges()
@@ -2087,7 +2125,7 @@ final class SaveNearbyWakeupManager: NSObject, ObservableObject, @preconcurrency
         let previouslyMonitoredIDs = Set(
             monitor.monitoredRegions.map(\.identifier)
         )
-        if keepsSignificantLocationForFriendRecovery {
+        if needsFriendRecoveryRefresh {
             await refreshFriendReminders()
             guard monitorsEither else {
                 return SaveNearbyWakeupFencePlan(placeFences: [], outerRecenterFence: nil)

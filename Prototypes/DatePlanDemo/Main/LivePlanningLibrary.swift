@@ -10144,6 +10144,9 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     headerRow
                     savedViewModePicker
+                    if pendingReviewCount > 0 {
+                        reviewRow
+                    }
                     Divider().padding(.vertical, 2)
                     inlineFilters
                 }
@@ -10170,30 +10173,6 @@ struct LiveSavedV2ToolsUpwardSheet: View {
 
             Spacer(minLength: 4)
 
-            if pendingReviewCount > 0 {
-                Button {
-                    SaveHaptics.tap()
-                    onOpenReviewInbox()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "tray.full.fill")
-                            .font(.caption2.weight(.semibold))
-                        Text(copy("Review \(pendingReviewCount)", "待確認 \(pendingReviewCount)", "待确认 \(pendingReviewCount)", "確認待ち \(pendingReviewCount)", "확인 대기 \(pendingReviewCount)"))
-                            .font(.caption.weight(.bold))
-                            .monospacedDigit()
-                    }
-                    .foregroundStyle(EditsPalette.ink)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 32)
-                    .background(Color.white.opacity(0.76), in: Capsule())
-                    .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                    .frame(minHeight: 44)
-                    .contentShape(Capsule())
-                }
-                .savvyPressFeedback()
-                .accessibilityIdentifier("live.saved.glass.tools.review")
-            }
-
             if hasAnyFilter {
                 Button {
                     SaveHaptics.tap()
@@ -10212,6 +10191,42 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                 .accessibilityIdentifier("live.saved.glass.tools.reset")
             }
         }
+    }
+
+    private var reviewRow: some View {
+        Button {
+            SaveHaptics.tap()
+            onOpenReviewInbox()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "tray.full.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(EditsPalette.ink)
+                Text(copy("Review pending", "待確認", "待确认", "確認待ち", "확인 대기"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(EditsPalette.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Text("\(pendingReviewCount)")
+                    .font(.caption.weight(.bold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(EditsPalette.ink, in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(Color.white.opacity(0.76), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(EditsPalette.hairline, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .savvyPressFeedback()
+        .accessibilityIdentifier("live.saved.glass.tools.review")
     }
 
     private var savedViewModePicker: some View {

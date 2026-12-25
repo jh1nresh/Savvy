@@ -6969,8 +6969,6 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     @State private var closeRetractTask: Task<Void, Never>?
     @FocusState private var composerFocused: Bool
 
-    private static let welcomeEarRetractDuration: Duration = .milliseconds(150)
-
     private var selectedMode: SavvyAIMode { mode ?? (prefersTripPrompts ? .planner : .explore) }
     private var welcome: Bool { !showsConversation && !showTools && query.isEmpty && turns.isEmpty }
 
@@ -6990,7 +6988,7 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
         isWelcomeRailPresented = false
         closeRetractTask?.cancel()
         closeRetractTask = Task { @MainActor in
-            try? await Task.sleep(for: Self.welcomeEarRetractDuration)
+            try? await Task.sleep(for: SavvyAIWelcome.closeRetractDuration)
             guard !Task.isCancelled else { return }
             closeRetractTask = nil
             onDismiss()
@@ -7100,8 +7098,6 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                 )
                 .transition(.opacity)
             } else if welcome {
-                // INTEGRATOR-WIRE: after merging @fix-ask-ear's SavvyAICompanion.swift, pass
-                // `isComposerFocused: composerFocused, isRailPresented: isWelcomeRailPresented` here.
                 SavvyAIWelcome(
                     mode: Binding(get: { selectedMode }, set: { mode = $0 }),
                     prompt: selectedMode.prompt(language.language, hasPlaces: !places.isEmpty),
@@ -7112,7 +7108,9 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                         isWelcomeRailPresented = false
                         composerFocused = false
                         isShowingHistory.wrappedValue = true
-                    }
+                    },
+                    isComposerFocused: composerFocused,
+                    isRailPresented: isWelcomeRailPresented
                 )
                 .transition(.opacity)
             } else {
@@ -7218,6 +7216,16 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
         .animation(sheetTransitionAnimation, value: showsConversation)
         .onChange(of: welcome) { _, isWelcome in
             isWelcomeRailPresented = isWelcome
+        }
+        .onChange(of: isShowingHistory.wrappedValue) { _, showing in
+            if !showing && welcome {
+                isWelcomeRailPresented = true
+            }
+        }
+        .onChange(of: showTrips) { _, showing in
+            if !showing && welcome {
+                isWelcomeRailPresented = true
+            }
         }
         .onDisappear {
             closeRetractTask?.cancel()

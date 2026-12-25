@@ -407,11 +407,20 @@ struct SavvyMoseyHomeView: View {
     }
 
     static var liquidGlassSpring: Animation {
-        .interpolatingSpring(mass: 0.9, stiffness: 260, damping: 20)
+        .spring(response: 0.32, dampingFraction: 0.82)
+    }
+
+    static var liquidGlassCloseSpring: Animation {
+        .spring(response: 0.26, dampingFraction: 0.90)
+    }
+
+    static func glassTransitionAnimation(expanding: Bool, reduceMotion: Bool) -> Animation {
+        if reduceMotion { return .easeOut(duration: 0.18) }
+        return expanding ? liquidGlassSpring : liquidGlassCloseSpring
     }
 
     private var glassAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.2) : Self.liquidGlassSpring
+        Self.glassTransitionAnimation(expanding: true, reduceMotion: reduceMotion)
     }
 
     private struct ShowcaseCitySpec {
@@ -2761,6 +2770,9 @@ struct SavvyAIAvatar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var pose: SavvyAIEyePose = .rest
+    @State private var bounceScale = CGSize(width: 1, height: 1)
+    @State private var bounceOffsetY: CGFloat = 0
+    @State private var bounceTask: Task<Void, Never>?
 
     private var animated: Bool { !reduceMotion && scenePhase == .active }
 
@@ -2769,7 +2781,10 @@ struct SavvyAIAvatar: View {
             if interactive {
                 Button {
                     SaveHaptics.tap()
-                    if animated && mood != .thinking { pose = .smile }
+                    if animated {
+                        if mood != .thinking { pose = .smile }
+                        triggerBounce()
+                    }
                 } label: {
                     face.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
@@ -2780,6 +2795,15 @@ struct SavvyAIAvatar: View {
         }
         .onChange(of: animated ? mood : nil, initial: true) { previous, current in
             pose = .initial(for: mood, animated: current != nil, previous: previous ?? current)
+            if animated, previous != current, (current == .happy || current == .celebrate) {
+                triggerBounce()
+            }
+        }
+        .onDisappear {
+            bounceTask?.cancel()
+            bounceTask = nil
+            bounceScale = CGSize(width: 1, height: 1)
+            bounceOffsetY = 0
         }
         .task(id: animated ? pose : nil) {
             guard animated else { return }
@@ -2795,8 +2819,34 @@ struct SavvyAIAvatar: View {
         }
     }
 
+    private func triggerBounce() {
+        guard animated else { return }
+        bounceTask?.cancel()
+        withAnimation(.spring(response: 0.14, dampingFraction: 0.72)) {
+            bounceScale = CGSize(width: 1.09, height: 0.91)
+            bounceOffsetY = size * 0.03
+        }
+        bounceTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.56)) {
+                bounceScale = CGSize(width: 0.95, height: 1.07)
+                bounceOffsetY = -size * 0.06
+            }
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.64)) {
+                bounceScale = CGSize(width: 1, height: 1)
+                bounceOffsetY = 0
+            }
+            bounceTask = nil
+        }
+    }
+
     private var face: some View {
         SavvyAIAvatarFace(size: size, expression: animated ? pose : .rest)
+            .scaleEffect(x: bounceScale.width, y: bounceScale.height, anchor: .bottom)
+            .offset(y: bounceOffsetY)
             .animation(animated ? .easeInOut(duration: pose.transitionDuration) : nil, value: pose)
     }
 }
@@ -3526,6 +3576,7 @@ struct LiveTopRightSettingsEar: View {
     let onOpenReviewInbox: () -> Void
     var onSignOut: (() -> Void)? = nil
     var onBeforeExpand: () -> Void = {}
+    var onOpenFriends: (() -> Void)? = nil
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -3597,6 +3648,9 @@ struct LiveTopRightSettingsEar: View {
                     .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 2) {
+                    let friendsOffset = onOpenFriends != nil ? 1 : 0
+                    let reviewOffset = pendingReviewCount > 0 ? 1 : 0
+
                     earRow(
                         title: copy("Profile", "個人檔案", "个人资料", "プロフィール", "프로필"),
                         id: "live.settingsEar.profile",
@@ -3605,10 +3659,20 @@ struct LiveTopRightSettingsEar: View {
                         collapseAndRun(onOpenAccount)
                     }
 
+                    if let onOpenFriends {
+                        earRow(
+                            title: copy("Friends & Following", "朋友與追蹤", "朋友与关注", "友だちとフォロー", "친구 및 팔로우"),
+                            id: "live.settingsEar.friends",
+                            staggerIndex: 1
+                        ) {
+                            collapseAndRun(onOpenFriends)
+                        }
+                    }
+
                     earRow(
                         title: "Savvy Pro",
                         id: "live.settingsEar.pro",
-                        staggerIndex: 1
+                        staggerIndex: 1 + friendsOffset
                     ) {
                         collapseAndRun(onOpenPaywall)
                     }
@@ -3617,13 +3681,13 @@ struct LiveTopRightSettingsEar: View {
                         earRow(
                             title: copy("To review (\(pendingReviewCount))", "待確認線索 (\(pendingReviewCount))", "待确认线索 (\(pendingReviewCount))", "確認待ち (\(pendingReviewCount))", "확인 대기 단서 (\(pendingReviewCount))"),
                             id: "live.settingsEar.review",
-                            staggerIndex: 2
+                            staggerIndex: 2 + friendsOffset
                         ) {
                             collapseAndRun(onOpenReviewInbox)
                         }
                     }
 
-                    earLanguageMenuRow(staggerIndex: pendingReviewCount > 0 ? 3 : 2)
+                    earLanguageMenuRow(staggerIndex: 2 + friendsOffset + reviewOffset)
 
                     if let onSignOut {
                         Rectangle()
@@ -3633,7 +3697,7 @@ struct LiveTopRightSettingsEar: View {
                             .padding(.vertical, 6)
                             .modifier(EarMenuRowMorph(
                                 isVisible: debugMorphProgressOverride.map { $0 > 0.6 } ?? isExpanded,
-                                staggerIndex: pendingReviewCount > 0 ? 4 : 3,
+                                staggerIndex: 3 + friendsOffset + reviewOffset,
                                 reduceMotion: reduceMotion
                             ))
                             .accessibilityHidden(true)
@@ -3641,7 +3705,7 @@ struct LiveTopRightSettingsEar: View {
                         earRow(
                             title: copy("Sign Out", "登出", "退出登录", "サインアウト", "로그아웃"),
                             id: "live.settingsEar.signOut",
-                            staggerIndex: pendingReviewCount > 0 ? 4 : 3,
+                            staggerIndex: 3 + friendsOffset + reviewOffset,
                             isDestructive: true
                         ) {
                             collapseAndRun(onSignOut)
@@ -4864,8 +4928,8 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         self.customPrimaryExpanded = nil
     }
 
-    private var glassAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.2) : SavvyMoseyHomeView.liquidGlassSpring
+    private func glassAnimation(expanding: Bool) -> Animation {
+        SavvyMoseyHomeView.glassTransitionAnimation(expanding: expanding, reduceMotion: reduceMotion)
     }
 
     private func copy(
@@ -4888,7 +4952,6 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         dockRowContent
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .animation(glassAnimation, value: mode)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(dockID)
     }
@@ -4930,7 +4993,7 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                 Button {
                     SaveHaptics.tap()
                     onBeforeCollapse()
-                    withAnimation(glassAnimation) {
+                    withAnimation(glassAnimation(expanding: false)) {
                         mode.dismiss()
                     }
                 } label: {
@@ -5058,7 +5121,7 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                 if let onPrimaryTap {
                     onPrimaryTap()
                 } else {
-                    withAnimation(glassAnimation) {
+                    withAnimation(glassAnimation(expanding: mode != .primary)) {
                         mode.toggle(.primary)
                     }
                 }
@@ -5104,7 +5167,7 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                     } else {
                         Button {
                             SaveHaptics.tap()
-                            withAnimation(glassAnimation) {
+                            withAnimation(glassAnimation(expanding: false)) {
                                 mode.dismiss()
                             }
                         } label: {
@@ -5151,16 +5214,17 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         hideSecondaryNow: Bool
     ) -> some View {
         // Segment 2: Persistent secondary circle <-> expanded secondary pill (Filter / Tools)
+        // Keeps pure native Liquid Glass (no opaque #111111 slab) so the dock matches the upward glass sheet.
         ZStack {
             Capsule()
-                .fill(EditsPalette.ink)
+                .fill(EditsPalette.ink.opacity(0.08))
                 .opacity(isSecondary ? 1 : 0)
                 .allowsHitTesting(false)
 
             Button {
                 SaveHaptics.tap()
                 onBeforeToggle()
-                withAnimation(glassAnimation) {
+                withAnimation(glassAnimation(expanding: !isSecondary)) {
                     mode.toggle(.secondary)
                 }
             } label: {
@@ -5187,23 +5251,23 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                 Button {
                     SaveHaptics.tap()
                     onBeforeCollapse()
-                    withAnimation(glassAnimation) {
+                    withAnimation(glassAnimation(expanding: false)) {
                         mode.dismiss()
                     }
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: secondaryIcon)
-                            .font(.system(size: 16, weight: .bold))
+                            .font(.system(size: 16, weight: .semibold))
                         Text(secondaryExpandedTitle)
                             .font(.subheadline.weight(.bold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(EditsPalette.ink)
                     .padding(.horizontal, 14)
                     .frame(width: standardWideWidth, height: 52)
                     .contentShape(Capsule())
                 }
-                .savvyPressFeedback(prominent: true)
+                .savvyPressFeedback()
                 .accessibilityIdentifier(secondaryExpandedID)
                 .modifier(DockMorphBlur(isVisible: isSecondary, reduceMotion: reduceMotion))
             }
@@ -5282,24 +5346,24 @@ struct LiveUpwardGlassSheet<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     static var openSpring: Animation {
-        .interpolatingSpring(mass: 0.6, stiffness: 140, damping: 15)
+        SavvyMoseyHomeView.liquidGlassSpring
     }
 
     static var closeSpring: Animation {
-        .interpolatingSpring(mass: 0.6, stiffness: 150, damping: 22)
+        SavvyMoseyHomeView.liquidGlassCloseSpring
     }
 
     static func upwardTransition(reduceMotion: Bool) -> AnyTransition {
         if reduceMotion {
-            return .opacity.animation(.easeInOut(duration: 0.2))
+            return .opacity.animation(.easeInOut(duration: 0.18))
         }
         return .asymmetric(
             insertion: .modifier(
-                active: UpwardGlassMorphModifier(scale: 0.92, yOffset: 16, blurRadius: 8, opacityValue: 0),
+                active: UpwardGlassMorphModifier(scale: 0.95, yOffset: 14, blurRadius: 0, opacityValue: 0),
                 identity: UpwardGlassMorphModifier(scale: 1.0, yOffset: 0, blurRadius: 0, opacityValue: 1)
             ).animation(openSpring),
             removal: .modifier(
-                active: UpwardGlassMorphModifier(scale: 0.92, yOffset: 16, blurRadius: 8, opacityValue: 0),
+                active: UpwardGlassMorphModifier(scale: 0.95, yOffset: 14, blurRadius: 0, opacityValue: 0),
                 identity: UpwardGlassMorphModifier(scale: 1.0, yOffset: 0, blurRadius: 0, opacityValue: 1)
             ).animation(closeSpring)
         )

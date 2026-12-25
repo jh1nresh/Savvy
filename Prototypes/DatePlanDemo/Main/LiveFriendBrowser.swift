@@ -330,6 +330,126 @@ struct LiveFriendBrowser: View {
     }
 }
 
+/// Compact inline card shown directly on the Map tab when the user selects the Friends
+/// quick-scope pill before following any friends yet. Offers 1-tap Add Friend / Paste Invite Code
+/// and Share My Invite Link.
+@MainActor
+struct LiveFriendEmptyMapCard: View {
+    let referralURL: URL?
+    let onAddFriend: () -> Void
+    let onDismiss: () -> Void
+
+    @Environment(\.appLanguageSettings) private var language
+
+    private var shareItem: String {
+        if let referralURL {
+            return copy(
+                "Join me on Savvy so we can share our favorite places on the map: \(referralURL.absoluteString)",
+                "來 Savvy 追蹤我，一起在地圖上看彼此的口袋名單：\(referralURL.absoluteString)",
+                "来 Savvy 关注我，一起在地图上看彼此的宝藏名单：\(referralURL.absoluteString)",
+                "Savvy でお気に入りの場所を地図で共有しよう：\(referralURL.absoluteString)",
+                "Savvy에서 나를 팔로우하고 서로의 맛집 지도를 공유해요: \(referralURL.absoluteString)"
+            )
+        }
+        return copy(
+            "Join me on Savvy to share our favorite places on the map: https://savvy.jeezlabs.io",
+            "來 Savvy 一起在地圖上分享彼此的口袋名單：https://savvy.jeezlabs.io",
+            "来 Savvy 一起在地图上分享彼此的宝藏名单：https://savvy.jeezlabs.io",
+            "Savvy でお気に入りの場所を地図で共有しよう：https://savvy.jeezlabs.io",
+            "Savvy에서 서로의 맛집 지도를 공유해요: https://savvy.jeezlabs.io"
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(EditsPalette.ink)
+                    .frame(width: 34, height: 34)
+                    .background(Color.white.opacity(0.75), in: Circle())
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(copy("No friends on your map yet", "地圖上還沒有朋友分享", "地图上还没有朋友分享", "まだ友だちのスポットがありません", "지도에 아직 친구 장소가 없어요"))
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(EditsPalette.ink)
+                    Text(copy("Follow friends or send your invite link to see their saved spots here.", "加上朋友或分享你的邀請連結，就能直接在地圖上看到他們的口袋名單。", "加上朋友或分享你的邀请链接，就能直接在地图上看到他们的宝藏名单。", "友だちをフォローするか招待リンクを送ると、ここにスポットが表示されます。", "친구를 추가하거나 초대 링크를 보내면 친구의 저장 장소를 지도에서 볼 수 있어요."))
+                        .font(.caption)
+                        .foregroundStyle(EditsPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    SaveHaptics.tap()
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.72), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copy("Close", "關閉", "关闭", "閉じる", "닫기"))
+                .accessibilityIdentifier("friends.map.empty.close")
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    SaveHaptics.tap()
+                    onAddFriend()
+                } label: {
+                    Label(
+                        copy("Add friend / code", "加朋友 / 貼邀請碼", "加朋友 / 贴邀请码", "友だち追加 / コード", "친구 추가 / 초대 코드"),
+                        systemImage: "person.badge.plus"
+                    )
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(EditsPalette.ink, in: Capsule())
+                }
+                .savvyPressFeedback(prominent: true)
+                .accessibilityIdentifier("friends.map.empty.add")
+
+                ShareLink(
+                    item: shareItem,
+                    subject: Text(copy("Join me on Savvy", "邀請你加入 Savvy", "邀请你加入 Savvy", "Savvy への招待", "Savvy 초대"))
+                ) {
+                    Label(
+                        copy("Share invite link", "分享我的邀請連結", "分享我的邀请链接", "招待リンクを共有", "내 초대 링크 공유"),
+                        systemImage: "square.and.arrow.up"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
+                    .foregroundStyle(EditsPalette.ink)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.white.opacity(0.78), in: Capsule())
+                    .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+                }
+                .savvyPressFeedback()
+                .accessibilityIdentifier("friends.map.empty.share")
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(MoseyLiquidGlassSurface(shape: RoundedRectangle(cornerRadius: 22, style: .continuous)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("friends.map.emptyCard")
+    }
+
+    private func copy(_ en: String, _ tw: String, _ cn: String, _ ja: String, _ ko: String) -> String {
+        language.localized(english: en, traditionalChinese: tw, simplifiedChinese: cn, japanese: ja, korean: ko)
+    }
+}
+
 @MainActor
 struct LiveFriendConnections: View {
     @ObservedObject var mapVM: MapViewModel
@@ -339,10 +459,42 @@ struct LiveFriendConnections: View {
     @State private var invite = ""
     @State private var busy = false
     @State private var failed = false
+    @State private var myReferralURL: URL?
+
+    private var inviteShareText: String {
+        if let myReferralURL {
+            return copy(
+                "Join me on Savvy so we can share our favorite places on the map: \(myReferralURL.absoluteString)",
+                "來 Savvy 追蹤我，一起在地圖上看彼此的口袋名單：\(myReferralURL.absoluteString)",
+                "来 Savvy 关注我，一起在地图上看彼此的宝藏名单：\(myReferralURL.absoluteString)",
+                "Savvy でお気に入りの場所を地図で共有しよう：\(myReferralURL.absoluteString)",
+                "Savvy에서 나를 팔로우하고 서로의 맛집 지도를 공유해요: \(myReferralURL.absoluteString)"
+            )
+        }
+        return copy(
+            "Join me on Savvy to share our favorite places on the map: https://savvy.jeezlabs.io",
+            "來 Savvy 一起在地圖上分享彼此的口袋名單：https://savvy.jeezlabs.io",
+            "来 Savvy 一起在地图上分享彼此的宝藏名单：https://savvy.jeezlabs.io",
+            "Savvy でお気に入りの場所を地図で共有しよう：https://savvy.jeezlabs.io",
+            "Savvy에서 서로의 맛집 지도를 공유해요: https://savvy.jeezlabs.io"
+        )
+    }
 
     var body: some View {
         Form {
-            Section {
+            Section(copy("Share your map", "分享我的邀請連結", "分享我的邀请链接", "招待リンクを共有", "내 초대 링크 공유")) {
+                ShareLink(
+                    item: inviteShareText,
+                    subject: Text(copy("Join me on Savvy", "邀請你加入 Savvy", "邀请你加入 Savvy", "Savvy への招待", "Savvy 초대"))
+                ) {
+                    Label(
+                        copy("Share my invite link", "分享我的邀請連結", "分享我的邀请链接", "自分の招待リンクを共有", "내 초대 링크 공유"),
+                        systemImage: "square.and.arrow.up"
+                    )
+                }
+                .accessibilityIdentifier("friends.connections.shareInvite")
+            }
+            Section(copy("Add a friend", "加朋友 / 貼邀請碼", "加朋友 / 贴邀请码", "友だちを追加", "친구 추가")) {
                 TextField(copy("Invite link or code", "邀請連結或邀請碼", "邀请链接或邀请码", "招待リンクまたはコード", "초대 링크 또는 코드"), text: $invite)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button(copy("Follow", "追蹤", "关注", "フォローする", "팔로우")) {
@@ -374,8 +526,14 @@ struct LiveFriendConnections: View {
                 }
             }
         }
+        .navigationTitle(copy("Friends & Following", "朋友與追蹤", "朋友与关注", "友だちとフォロー", "친구 및 팔로우"))
         .disabled(busy)
-        .task { if feed.available { await mapVM.refreshFollowedFriends(query: "", force: true) } }
+        .task {
+            if myReferralURL == nil {
+                myReferralURL = await mapVM.myReferralURL()
+            }
+            if feed.available { await mapVM.refreshFollowedFriends(query: "", force: true) }
+        }
     }
 
     private func update(_ friend: SaveFollowedFriend?) {

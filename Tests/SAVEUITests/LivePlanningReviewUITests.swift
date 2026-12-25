@@ -9,27 +9,26 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     func testSavedToolsSeparateCaptureFiltersAndDisplay() {
         let app = launchGallery()
         let tools = app.buttons["live.library.add"]
-        let filters = app.buttons["live.saved.glass.tools.filters"]
-        let display = app.buttons["live.saved.glass.tools.display"]
-        let back = app.buttons["live.tools.back"]
         let close = app.buttons["live.saved.dock.tools.expanded"]
         let add = app.buttons["live.saved.capture"]
         XCTAssertTrue(add.waitForExistence(timeout: launchTimeout))
+        XCTAssertFalse(app.buttons["live.saved.pick"].exists, "Redundant top 'Where to now?' pill must be removed")
         let circles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.library.byte."))
         if circles.firstMatch.exists {
             tap(tools, in: app)
-            tap(display, in: app)
             tap(app.buttons["live.saved.viewMode.gallery"], in: app)
         }
         attach(app, name: "saved-home")
         tap(tools, in: app)
-        XCTAssertTrue(filters.waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(display.isHittable)
+        let galleryMode = app.buttons["live.saved.viewMode.gallery"]
+        XCTAssertTrue(galleryMode.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["live.saved.viewMode.bytes"].isHittable)
+        XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].isHittable)
+        XCTAssertTrue(app.buttons["live.saved.viewMode.rolodex"].isHittable)
+        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
         let review = app.buttons["live.saved.glass.tools.review"]
         XCTAssertTrue(review.isHittable)
         XCTAssertFalse(app.buttons["live.saved.glass.capture.manual"].exists)
-        XCTAssertFalse(app.buttons["live.saved.glass.city.all"].exists)
-        XCTAssertFalse(app.buttons["live.saved.viewMode.gallery"].exists)
         XCTAssertFalse(app.buttons["live.saved.glass.tools.starterBundle"].exists)
         attach(app, name: "after-saved")
         tap(review, in: app)
@@ -38,43 +37,32 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "saved-review")
         tap(done, in: app)
         tap(tools, in: app)
-        tap(filters, in: app)
-        XCTAssertFalse(display.exists)
-        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
+        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
         attach(app, name: "saved-filters")
         tap(app.buttons["live.saved.glass.city.taipei"], in: app)
         tap(app.buttons["live.saved.glass.status.want"], in: app)
         XCTAssertTrue(app.buttons["live.saved.glass.status.want"].isSelected)
         attach(app, name: "saved-filters-active")
-        tap(back, in: app)
-        XCTAssertTrue(filters.label.contains("台北") && filters.label.contains("想去"), filters.label)
-        attach(app, name: "saved-summary")
-        tap(filters, in: app)
         tap(app.buttons["live.saved.glass.tools.reset"], in: app)
         XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
         XCTAssertTrue(app.buttons["live.saved.glass.status.all"].isSelected)
-        tap(back, in: app)
-        tap(display, in: app)
-        XCTAssertTrue(app.buttons["live.saved.viewMode.rolodex"].isHittable)
-        attach(app, name: "saved-display")
         tap(app.buttons["live.saved.viewMode.bytes"], in: app)
         let byte = circles.firstMatch
         XCTAssertTrue(byte.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(byte.isHittable)
         attach(app, name: "saved-bytes")
         tap(tools, in: app)
-        XCTAssertTrue(display.label.contains("圓點海"))
-        tap(display, in: app)
+        XCTAssertTrue(app.buttons["live.saved.viewMode.bytes"].isSelected)
         tap(app.buttons["live.saved.viewMode.gallery"], in: app)
+        if close.exists { tap(close, in: app) }
         tap(add, in: app)
         XCTAssertTrue(app.buttons["capture.mode.link"].waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(app.buttons["capture.mode.photo"].isHittable)
-        XCTAssertFalse(filters.exists)
-        XCTAssertFalse(display.exists)
+        XCTAssertFalse(galleryMode.exists)
         attach(app, name: "saved-add")
         tap(app.buttons["live.saved.dock.add.expanded"], in: app)
         tap(tools, in: app)
-        XCTAssertTrue(filters.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(galleryMode.waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(app.buttons["capture.mode.link"].exists)
     }
 
@@ -82,8 +70,6 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     func testSavedToolsReopenAtOverviewAfterInterruptedNavigation() {
         let app = launchGallery()
         let tools = app.buttons["live.library.add"]
-        let filters = app.buttons["live.saved.glass.tools.filters"]
-        let display = app.buttons["live.saved.glass.tools.display"]
         let addMode = app.buttons["capture.mode.link"]
         let close = app.buttons["live.saved.dock.tools.expanded"]
         XCTAssertTrue(tools.waitForExistence(timeout: launchTimeout))
@@ -94,21 +80,14 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
         tap(tools, in: app)
         XCTAssertFalse(addMode.exists, "The previous Add page leaked into Organize")
-        XCTAssertTrue(filters.isHittable && display.isHittable)
+        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isHittable)
+        XCTAssertTrue(app.buttons["live.saved.viewMode.gallery"].isHittable)
 
-        for (child, marker) in [(filters, "live.saved.glass.city.all"), (display, "live.saved.viewMode.gallery")] {
-            tap(child, in: app)
-            XCTAssertTrue(app.buttons[marker].waitForExistence(timeout: stepTimeout))
-            tap(close, in: app)
-            tap(tools, in: app)
-            XCTAssertFalse(app.buttons[marker].exists, "Child page remained open after closing and reopening")
-            XCTAssertTrue(filters.isHittable && display.isHittable)
-        }
         tap(close, in: app)
         tap(app.buttons["demo.tab.trips"], in: app)
         tap(app.buttons["live.trips.dock.ai"], in: app)
-        XCTAssertTrue(app.buttons["live.journey.menu.memories"].isHittable)
-        XCTAssertFalse(filters.exists || display.exists || addMode.exists)
+        XCTAssertTrue(app.buttons["live.journey.menu.mosey"].isHittable)
+        XCTAssertFalse(addMode.exists)
     }
 
     @MainActor
@@ -119,69 +98,40 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let savedOnly = app.buttons["live.map.glass.scope.saved"]
         let open = app.buttons["live.map.glass.fieldFilter.openNow"]
         let walk = app.buttons["live.map.glass.fieldFilter.walk10m"]
-        let more = app.buttons["live.map.glass.more"]
-        let multi = app.switches["live.map.glass.fieldFilter.multiSource"].firstMatch
+        let multi = app.buttons["live.map.glass.fieldFilter.multiSource"]
         let heat = app.switches["live.map.glass.heatZones"].firstMatch
         let visited = app.buttons["live.map.glass.status.visited"]
-        let back = app.buttons["live.tools.back"]
         XCTAssertTrue(tools.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(app.buttons["live.map.pickArea"].exists, "Redundant 'Pick in this area' button must be removed")
         attach(app, name: "map-home")
         tap(tools, in: app)
-        XCTAssertTrue(more.waitForExistence(timeout: stepTimeout))
-        for button in [savedOnly, open, walk, more] {
+        XCTAssertTrue(savedOnly.waitForExistence(timeout: stepTimeout))
+        for button in [savedOnly, open, walk, visited] {
             XCTAssertTrue(button.isHittable)
             XCTAssertGreaterThanOrEqual(button.frame.height, 44)
         }
         XCTAssertTrue(savedOnly.isSelected)
-        XCTAssertFalse(visited.exists)
-        XCTAssertFalse(multi.exists)
-        XCTAssertFalse(heat.exists)
-        for id in ["live.map.glass.filter.paste", "live.map.glass.filter.add", "live.map.dock.quick.openNearby", "live.map.dock.quick.microRoute"] {
-            XCTAssertFalse(app.buttons[id].exists)
-        }
+        XCTAssertTrue(heat.isHittable)
         attach(app, name: "after-map")
         tap(open, in: app)
         tap(walk, in: app)
-        XCTAssertTrue(open.isSelected && walk.isSelected)
-        attach(app, name: "map-quick-active")
-        tap(more, in: app)
-        XCTAssertTrue(visited.waitForExistence(timeout: stepTimeout))
-        XCTAssertFalse(more.exists)
-        XCTAssertTrue(multi.isHittable && heat.isHittable)
-        attach(app, name: "map-more")
+        tap(multi, in: app)
+        XCTAssertTrue(open.isSelected && walk.isSelected && multi.isSelected)
         tap(visited, in: app)
         tap(app.buttons["live.map.glass.cat.food"], in: app)
-        // The text area and native switch must both be interactive.
-        let label = multi.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: -100, dy: 0))
-        label.tap()
-        XCTAssertEqual(multi.value as? String, "1")
-        tap(multi, in: app)
-        XCTAssertEqual(multi.value as? String, "0")
-        tap(multi, in: app)
-        XCTAssertEqual(heat.value as? String, "0")
-        // Replay the missed hit one point inside the switch's upper-leading corner.
-        heat.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 1, dy: 1)).tap()
-        XCTAssertEqual(heat.value as? String, "1")
-        heat.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertEqual(heat.value as? String, "0")
         tap(heat, in: app)
-        XCTAssertEqual(multi.value as? String, "1")
         XCTAssertEqual(heat.value as? String, "1")
         attach(app, name: "map-more-active")
-        tap(back, in: app)
-        XCTAssertTrue(more.label.contains("去過"), more.label)
-        XCTAssertTrue(open.isSelected && walk.isSelected)
-        attach(app, name: "map-more-summary")
-        tap(more, in: app)
         tap(app.buttons["live.map.glass.filter.reset"], in: app)
         XCTAssertTrue(app.buttons["live.map.glass.status.all"].isSelected)
         XCTAssertTrue(app.buttons["live.map.glass.cat.all"].isSelected)
-        XCTAssertEqual(multi.value as? String, "0")
+        XCTAssertFalse(open.isSelected || walk.isSelected || multi.isSelected || savedOnly.isSelected)
         XCTAssertEqual(heat.value as? String, "0")
         tap(app.buttons["live.map.dock.filter.expanded"], in: app)
         tap(tools, in: app)
-        XCTAssertTrue(more.waitForExistence(timeout: stepTimeout))
-        XCTAssertFalse(open.isSelected || walk.isSelected || savedOnly.isSelected)
+        XCTAssertTrue(savedOnly.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(savedOnly.isSelected)
         attach(app, name: "map-clear")
         tap(savedOnly, in: app)
         XCTAssertTrue(savedOnly.isSelected)
@@ -192,48 +142,30 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let app = launchGallery()
         tap(app.buttons["demo.tab.trips"], in: app)
         let tools = app.buttons["live.trips.dock.ai"]
-        let cities = app.buttons["live.journey.menu.cities"]
-        let memories = app.buttons["live.journey.menu.memories"]
         let checkIn = app.buttons["live.journey.menu.checkIn"]
-        let back = app.buttons["live.tools.back"]
         XCTAssertTrue(tools.waitForExistence(timeout: stepTimeout))
         attach(app, name: "trips-home")
         tap(tools, in: app)
-        XCTAssertTrue(memories.waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(cities.isHittable && checkIn.isHittable)
-        XCTAssertFalse(app.buttons["live.journey.menu.add"].exists)
-        XCTAssertFalse(app.buttons["live.journey.menu.calendar"].exists)
-        attach(app, name: "after-trips")
-        tap(cities, in: app)
-        XCTAssertFalse(memories.exists)
-        XCTAssertTrue(app.buttons["live.journey.menu.trips"].isHittable)
-        XCTAssertTrue(app.buttons["live.journey.menu.add"].isHittable)
-        XCTAssertTrue(app.buttons["live.saved.glass.tools.starterBundle"].isHittable)
-        attach(app, name: "trips-cities")
-        tap(back, in: app)
-        tap(memories, in: app)
-        XCTAssertFalse(cities.exists)
-        for id in ["mosey", "calendar", "streak", "passport"] {
+        for id in ["mosey", "calendar", "streak", "trips", "checkIn", "passport", "add"] {
+            XCTAssertTrue(app.buttons["live.journey.menu." + id].waitForExistence(timeout: stepTimeout))
             XCTAssertTrue(app.buttons["live.journey.menu." + id].isHittable)
         }
-        attach(app, name: "trips-memories")
+        XCTAssertTrue(app.buttons["live.saved.glass.tools.starterBundle"].isHittable)
+        attach(app, name: "after-trips")
         tap(app.buttons["live.journey.menu.calendar"], in: app)
         XCTAssertTrue(app.descendants(matching: .any)["live.mosey.calendar"].firstMatch.waitForExistence(timeout: stepTimeout))
         attach(app, name: "trips-calendar")
         tap(tools, in: app)
-        tap(memories, in: app)
         XCTAssertTrue(app.buttons["live.journey.menu.calendar"].isSelected)
         tap(app.buttons["live.journey.menu.streak"], in: app)
         XCTAssertTrue(app.buttons["live.mosey.streak.openCalendar"].waitForExistence(timeout: stepTimeout))
         attach(app, name: "trips-streak")
         tap(tools, in: app)
-        tap(memories, in: app)
         XCTAssertTrue(app.buttons["live.journey.menu.streak"].isSelected)
         tap(app.buttons["live.journey.menu.passport"], in: app)
         XCTAssertTrue(app.buttons["live.mosey.badges.backToWalk"].waitForExistence(timeout: stepTimeout))
         attach(app, name: "trips-passport")
         tap(tools, in: app)
-        tap(memories, in: app)
         XCTAssertTrue(app.buttons["live.journey.menu.passport"].isSelected)
         XCTAssertFalse(app.buttons["live.journey.menu.streak"].isSelected)
         tap(app.buttons["live.journey.menu.mosey"], in: app)
@@ -244,7 +176,6 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "trips-checkin")
         tap(app.buttons["live.mosey.checkin.close"], in: app)
         tap(tools, in: app)
-        tap(cities, in: app)
         tap(app.buttons["live.journey.menu.trips"], in: app)
         XCTAssertTrue(app.descendants(matching: .any)["live.trips"].firstMatch.waitForExistence(timeout: stepTimeout))
         attach(app, name: "trips-itineraries")
@@ -302,7 +233,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let tools = app.buttons["live.map.dock.filter"]
         XCTAssertTrue(tools.waitForExistence(timeout: stepTimeout))
         tools.tap()
-        XCTAssertTrue(app.buttons["live.map.glass.more"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["live.map.glass.scope.saved"].waitForExistence(timeout: stepTimeout))
         attach(app, name: "business-cover-map-no-google-id")
         tap(app.buttons["live.map.dock.filter.expanded"], in: app)
         tap(app.buttons["live.ai.open"], in: app)
@@ -839,14 +770,12 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
 
         if largeType {
             tap(app.buttons["live.library.add"], in: app)
-            let display = app.buttons["live.saved.glass.tools.display"]
-            XCTAssertTrue(display.waitForExistence(timeout: stepTimeout))
-            XCTAssertTrue(display.isHittable)
+            let galleryMode = app.buttons["live.saved.viewMode.gallery"]
+            XCTAssertTrue(galleryMode.waitForExistence(timeout: stepTimeout))
+            XCTAssertTrue(galleryMode.isHittable)
             attach(app, name: "large-saved")
-            tap(app.buttons["live.saved.glass.tools.filters"], in: app)
             XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
             attach(app, name: "large-saved-filters")
-            tap(app.buttons["live.tools.back"], in: app)
             tap(app.buttons["live.saved.dock.tools.expanded"], in: app)
         }
         tap(app.buttons["live.saved.capture"], in: app)
@@ -982,7 +911,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(app.segmentedControls["friends.filter"].buttons["推薦"].isSelected)
         tap(app.buttons["friends.filters.close"], in: app)
         XCTAssertEqual(saved.frame.midX, anchor, accuracy: 3)
-        XCTAssertTrue(app.buttons["live.map.pickArea"].exists)
+        XCTAssertFalse(app.buttons["live.map.pickArea"].exists)
         attach(app, name: "friends-overlay")
         tap(pin, in: app)
         XCTAssertTrue(app.staticTexts["靠窗的位子很安靜。"].waitForExistence(timeout: stepTimeout))
@@ -1118,11 +1047,19 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     @MainActor
     func testSavedPickOpensMapWithHonestHoursAndActions() {
         let app = launchGallery()
-        let pick = app.buttons["live.saved.pick"]
-        XCTAssertTrue(pick.waitForExistence(timeout: launchTimeout))
-        XCTAssertTrue(pick.isHittable)
+        XCTAssertFalse(app.buttons["live.saved.pick"].exists, "Redundant top 'Where to now?' pill must be removed")
+        XCTAssertTrue(app.buttons["live.saved.capture"].waitForExistence(timeout: launchTimeout))
+        tap(app.buttons["live.ai.open"], in: app)
+        let toolsToggle = app.buttons["live.searchAI.tools"]
+        if toolsToggle.waitForExistence(timeout: stepTimeout) {
+            tap(toolsToggle, in: app)
+        }
+        let openNearby = app.buttons["live.searchAI.quick.openNearby"]
+        guard openNearby.waitForExistence(timeout: stepTimeout) else {
+            return XCTFail("Expected open-nearby quick action in Savvy AI tools")
+        }
         attach(app, name: "saved-actions")
-        pick.tap()
+        openNearby.tap()
         let details = app.buttons["live.map.openNearby.openDetail"]
         let hours = app.staticTexts["live.map.openNearby.hours"]
         XCTAssertTrue(hours.waitForExistence(timeout: stepTimeout))
@@ -1151,7 +1088,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
     @MainActor
     func testUnavailableSharedListsReturnToPersonalSavesAndCapture() {
         let app = launchGallery()
-        for id in ["demo.tab.trips", "live.trips.dock.ai", "live.journey.menu.cities",
+        for id in ["demo.tab.trips", "live.trips.dock.ai",
                    "live.journey.menu.add", "live.team.viewSaved", "live.saved.capture"] {
             let button = app.buttons[id]
             guard button.waitForExistence(timeout: launchTimeout) else { return XCTFail("Missing \(id)") }
@@ -1187,7 +1124,6 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let second = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000002"]
         let layout = app.buttons["live.saved.cards.layout"]
         tap(tools, in: app)
-        tap(app.buttons["live.saved.glass.tools.display"], in: app)
         XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].waitForExistence(timeout: stepTimeout))
         attach(app, name: "cards-tools")
         tap(app.buttons["live.saved.viewMode.cards"], in: app)
@@ -1220,7 +1156,6 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(second.isHittable)
         attach(app, name: "cards-return")
         tap(tools, in: app)
-        tap(app.buttons["live.saved.glass.tools.display"], in: app)
         tap(app.buttons["live.saved.viewMode.gallery"], in: app)
         if close.exists { tap(close, in: app) }
         XCTAssertTrue(app.buttons["live.library.place.00000000-0000-4000-8000-000000000002"].waitForExistence(timeout: stepTimeout))

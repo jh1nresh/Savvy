@@ -40,22 +40,159 @@ final class LivePlanningLibraryTests: XCTestCase {
     }
 
     func testSavedSignatureScrubsWithoutRequestingUntilNativeRelease() throws {
-        let control = SavedSignatureControl()
-        let mark = try XCTUnwrap(control.subviews.compactMap { $0 as? UIImageView }.first { $0.layer.mask is CAShapeLayer })
-        let mask = try XCTUnwrap(mark.layer.mask as? CAShapeLayer)
-        XCTAssertNotNil(mark.image)
+        XCTAssertNotNil(UIImage(named: "SavvyWordmark"))
         var strokes = 0
-        SavedSignatureControl.signature(width: 132).applyWithBlock { element in
+        SavedSignatureMaskShape.signature(width: 132).applyWithBlock { element in
             if element.pointee.type == .moveToPoint { strokes += 1 }
         }
-        XCTAssertEqual(strokes, 5)
-        for (distance, progress) in [(0.0, 0.0), (50, 0.5), (150, 1), (20, 0.2), (-10, 0)] {
-            control.preview(distance: distance)
-            XCTAssertEqual(mask.strokeEnd, progress, accuracy: 0.001)
-            XCTAssertFalse(control.isRefreshing)
+        XCTAssertEqual(strokes, 5, "Savvy wordmark brush mask must keep all 5 letter strokes")
+
+        var state = SavedPullToRefreshState()
+        // Zero work when scrolling downward from rest.
+        XCTAssertEqual(state.updateOverscroll(0, isDragging: true), .none)
+        XCTAssertEqual(state.updateOverscroll(-40, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0, accuracy: 0.001)
+        XCTAssertFalse(state.isVisible)
+
+        // Smooth forward pull below threshold does not trigger refresh.
+        XCTAssertEqual(state.updateOverscroll(47, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .pulling)
+        XCTAssertEqual(state.progress, 0.5, accuracy: 0.01)
+        XCTAssertFalse(state.isRefreshing)
+
+        // Early release tracks bounce-back smoothly down to zero without refreshing.
+        XCTAssertEqual(state.updateOverscroll(26, isDragging: false), .none)
+        XCTAssertGreaterThan(state.progress, 0)
+        XCTAssertEqual(state.updateOverscroll(0, isDragging: false), .reset)
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0, accuracy: 0.001)
+
+        // Crossing threshold arms once with haptic detent, then releasing triggers refresh.
+        XCTAssertEqual(state.updateOverscroll(SavedPullToRefreshState.threshold, isDragging: true), .crossedThreshold)
+        XCTAssertEqual(state.updateOverscroll(SavedPullToRefreshState.threshold + 20, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .armed)
+        XCTAssertEqual(state.progress, 1, accuracy: 0.001)
+        XCTAssertEqual(state.handleDragEnded(), .triggerRefresh)
+        XCTAssertTrue(state.isRefreshing)
+        XCTAssertEqual(state.progress, 1, accuracy: 0.001)
+
+        // While refreshing, scroll jitter does not re-trigger or reset progress.
+        XCTAssertEqual(state.updateOverscroll(0, isDragging: false), .none)
+        XCTAssertTrue(state.isRefreshing)
+
+        // Completion resets cleanly back to idle / 0.
+        state.finishRefresh()
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0, accuracy: 0.001)
+        XCTAssertEqual(state.pullDistance, 0, accuracy: 0.001)
+        XCTAssertFalse(state.isVisible)
+    }
+
+    func testSavedPullToRefreshStateBoundaryAndMonotonicityProperties() {
+        var state = SavedPullToRefreshState()
+
+        // Non-finite distances never poison progress or phase.
+        for bad in [CGFloat.nan, .infinity, -.infinity, -200, -1, 0] {
+            XCTAssertEqual(state.updateOverscroll(bad, isDragging: true), .none)
+            XCTAssertEqual(state.progress, 0)
+            XCTAssertEqual(state.phase, .idle)
+            XCTAssertFalse(state.isVisible)
         }
-        control.reduceMotion = true
-        XCTAssertTrue(mark.isHidden)
+
+        // Monotonic progress, opacity, and scale across forward pull sweep.
+        var previousProgress: CGFloat = -1
+        var previousOpacity: Double = -1
+        var previousScale: CGFloat = 0
+        for distance: CGFloat in [0, 5.9, 6, 15, 30, 47, 70, 87.9, 88, 120, 400] {
+            _ = state.updateOverscroll(distance, isDragging: true)
+            XCTAssertGreaterThanOrEqual(state.progress, previousProgress)
+            XCTAssertGreaterThanOrEqual(state.stageOpacity, previousOpacity)
+            XCTAssertGreaterThanOrEqual(state.stageScale, previousScale)
+            XCTAssertTrue((0...1).contains(state.progress))
+            XCTAssertTrue((0...1).contains(state.stageOpacity))
+            XCTAssertTrue((0.76...1.0).contains(state.stageScale))
+            previousProgress = state.progress
+            previousOpacity = state.stageOpacity
+            previousScale = state.stageScale
+        }
+        XCTAssertEqual(state.phase, .armed)
+
+        // Dragging back below threshold before release disarms so release does NOT trigger refresh.
+        XCTAssertEqual(state.updateOverscroll(30, isDragging: true), .none)
+        XCTAssertEqual(state.phase, .pulling)
+        XCTAssertEqual(state.handleDragEnded(), .none)
+        XCTAssertFalse(state.isRefreshing)
+
+        // Cancel from mid-refresh always returns cleanly to idle / 0.
+        XCTAssertEqual(state.updateOverscroll(SavedPullToRefreshState.threshold, isDragging: true), .crossedThreshold)
+        XCTAssertEqual(state.handleDragEnded(), .triggerRefresh)
+        XCTAssertTrue(state.isRefreshing)
+        state.cancel()
+        XCTAssertEqual(state.phase, .idle)
+        XCTAssertEqual(state.progress, 0)
+        XCTAssertEqual(state.pullDistance, 0)
+    }
+
+    func testUxShellOverhaulInvariantsAcrossAllDeliverables() throws {
+        let rootDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let library = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
+            encoding: .utf8
+        )
+        let mapRoot = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"),
+            encoding: .utf8
+        )
+        let home = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift"),
+            encoding: .utf8
+        )
+        let mapSurface = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LiveInteractiveMapSurface.swift"),
+            encoding: .utf8
+        )
+
+        // 1. Saved Pull-to-Refresh uses native SwiftUI signature host across all 4 modes + empty state, zero UIRefreshControl hack.
+        XCTAssertFalse(library.contains("UIRefreshControl"), "Broken UIRefreshControl hack must be removed")
+        XCTAssertTrue(library.contains("SavedPullToRefreshHost(onRefresh: onRefresh)"), "Cards/Rolodex must wrap scroll in SavedPullToRefreshHost")
+        XCTAssertTrue(library.contains("LiveSavedPlaceCards(entries: collection.matches, onOpen: onOpen, onRefresh: activeRefresh)"))
+
+        // 2. Redundant top Saved header & Map 'Pick in this area' removed; floating right-side '+' FAB present.
+        XCTAssertFalse(mapRoot.contains("live.saved.pick"))
+        XCTAssertFalse(mapRoot.contains("live.map.pickArea"))
+        XCTAssertFalse(mapRoot.contains("在這區找"))
+        XCTAssertFalse(mapRoot.contains("現在去哪？"))
+        XCTAssertTrue(mapRoot.contains(".overlay(alignment: .bottomTrailing)"))
+        XCTAssertTrue(mapRoot.contains("\"live.saved.capture\""))
+
+        // 3. Liquid Glass tool panels have zero opaque canvas slab behind LiveUpwardGlassSheet and zero flat 0.18s drill-down.
+        XCTAssertFalse(library.contains("EditsPalette.canvas.opacity(0.52)"))
+        XCTAssertFalse(library.contains(".easeInOut(duration: 0.18)"))
+
+        // 4. Friends surfaced directly in Map quick-scope bar (with 0-friends inline card) + top-right gear ear.
+        XCTAssertTrue(mapSurface.contains("live.map.quickScope.friends"))
+        XCTAssertTrue(mapRoot.contains("LiveFriendEmptyMapCard("))
+        XCTAssertTrue(home.contains("live.settingsEar.friends"))
+        XCTAssertTrue(mapRoot.contains("onOpenFriends:"))
+
+        // 5. Global stiffness eliminated: zero full-canvas blur(radius: 3.0), unified dock/sheet springs, no opaque black secondary dock slab.
+        XCTAssertFalse(mapRoot.contains(".blur(radius: (isCanvasBlurred"))
+        XCTAssertFalse(home.contains(".animation(glassAnimation, value: mode)"))
+        let secondaryDock = try XCTUnwrap(home.components(separatedBy: "private func dockSecondarySegment(").last?
+            .components(separatedBy: "private struct DockMorphBlur:").first)
+        XCTAssertFalse(
+            secondaryDock.contains("Capsule()\n                .fill(EditsPalette.ink)\n"),
+            "Expanded secondary dock must use pure Liquid Glass, not opaque black fill"
+        )
+        XCTAssertTrue(secondaryDock.contains("EditsPalette.ink.opacity(0.08)"))
+
+        // 6. Ask Savvy right-ear retract/close hook wired cleanly in LiveUnifiedFullScreenAISheetContainer.
+        XCTAssertTrue(mapRoot.contains("isWelcomeRailPresented"))
+        XCTAssertTrue(mapRoot.contains("dismissWithEarRetract"))
     }
 
     func testOnlyCurrentPendingCandidatesAppearAndResolvedRowsCannotReopen() {

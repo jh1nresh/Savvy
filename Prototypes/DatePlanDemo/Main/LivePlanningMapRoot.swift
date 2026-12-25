@@ -175,6 +175,9 @@ struct LivePlanningMapRoot: View {
     @State private var friendPanel: LiveFriendPanel?
     @State private var friendSheet: LiveFriendSheet?
     @State private var pendingFriendPin: LiveMapPlace?
+    @State private var myReferralURL: URL?
+    @State private var dismissedFriendEmptyCard = false
+    @State private var friendsInitialCheckComplete = false
     @StateObject private var plan: LiveRoutePlan
     @StateObject private var microRoutePlan: LiveRoutePlan
     @StateObject private var discovery: LivePublicDiscoveryModel
@@ -560,10 +563,6 @@ struct LivePlanningMapRoot: View {
         CGFloat(tabIndex(tab) - tabIndex(destination)) * width
     }
 
-    private var isCanvasBlurred: Bool {
-        !reduceMotion && bottomDockMode != .collapsed
-    }
-
     private var isCanvasInteractive: Bool {
         bottomDockMode == .collapsed && !settingsEarExpanded
     }
@@ -778,7 +777,6 @@ struct LivePlanningMapRoot: View {
                     .padding(.top, 8)
                     .frame(width: canvasWidth, height: canvasHeight, alignment: .top)
                     .background(EditsPalette.canvas.ignoresSafeArea())
-                    .blur(radius: (isCanvasBlurred && destination == .saved) ? 3.0 : 0)
                     .offset(x: pageOffset(for: .saved, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting(destination == .saved && isCanvasInteractive)
@@ -788,7 +786,6 @@ struct LivePlanningMapRoot: View {
                 if hasOpenedMap || destination == .map {
                     mapPage(height: canvasHeight)
                         .transition(reduceMotion ? .identity : .opacity)
-                        .blur(radius: (isCanvasBlurred && destination == .map) ? 3.0 : 0)
                         .offset(x: pageOffset(for: .map, width: canvasWidth))
                         .opacity(destination == .passport ? 0 : 1)
                         .allowsHitTesting(destination == .map && isCanvasInteractive)
@@ -797,7 +794,6 @@ struct LivePlanningMapRoot: View {
 
                 // Tab 3: Unified Journey & Memory Hub (zero header switch — controlled cleanly from bottom List Menu)
                 unifiedJourneyPage(width: canvasWidth, height: canvasHeight)
-                    .blur(radius: (isCanvasBlurred && (destination == .trips || destination == .mosey)) ? 3.0 : 0)
                     .offset(x: pageOffset(for: .trips, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting((destination == .trips || destination == .mosey) && isCanvasInteractive)
@@ -815,17 +811,18 @@ struct LivePlanningMapRoot: View {
                     }
                 } else {
                     // Subtle white top-fade for crisp top-left Ampersand clock legibility across all 3 clean tabs
+                    // Kept compact on Saved so the pull-to-refresh Savvy wordmark is never occluded.
                     VStack(spacing: 0) {
                         LinearGradient(
                             stops: [
-                                .init(color: Color.white.opacity(0.90), location: 0.0),
-                                .init(color: Color.white.opacity(0.42), location: 0.58),
+                                .init(color: Color.white.opacity(0.88), location: 0.0),
+                                .init(color: Color.white.opacity(0.36), location: 0.56),
                                 .init(color: Color.white.opacity(0.0), location: 1.0)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: 84)
+                        .frame(height: destination == .saved ? 56 : 84)
                         .ignoresSafeArea(edges: .top)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -891,6 +888,10 @@ struct LivePlanningMapRoot: View {
                                 onBeforeExpand: {
                                     showSignOutConfirmation = false
                                     dismissUnifiedSearchAndKeyboard()
+                                },
+                                onOpenFriends: {
+                                    dismissUnifiedSearchAndKeyboard()
+                                    friendSheet = .connections
                                 }
                             )
                         }
@@ -1031,9 +1032,22 @@ struct LivePlanningMapRoot: View {
                 handleDiscoveryPageIndexChange()
             }
             .task(id: friendsMapActive) {
-                guard friendsMapActive else { friendFeed.clear(); return }
+                guard friendsMapActive else {
+                    friendFeed.clear()
+                    friendsInitialCheckComplete = false
+                    return
+                }
+                dismissedFriendEmptyCard = false
+                friendsInitialCheckComplete = false
                 mapQuickScope = .all
                 await friendFeed.refresh()
+                guard !Task.isCancelled, sessionIsCurrent else { return }
+                await mapVM.refreshFollowedFriends(query: "", force: false)
+                guard !Task.isCancelled, sessionIsCurrent else { return }
+                friendsInitialCheckComplete = true
+                if myReferralURL == nil {
+                    myReferralURL = await mapVM.myReferralURL()
+                }
             }
             .task(id: shouldRefreshOuting) {
                 await refreshOutingIfNeeded()
@@ -1221,6 +1235,9 @@ struct LivePlanningMapRoot: View {
         friendPanel = nil
         friendSheet = nil
         pendingFriendPin = nil
+        myReferralURL = nil
+        dismissedFriendEmptyCard = false
+        friendsInitialCheckComplete = false
         friendFeed.clear(resetFilters: true)
         reviewInboxPresented = false
         pendingReviewCandidateID = nil
@@ -1366,12 +1383,23 @@ struct LivePlanningMapRoot: View {
                         }
                         .padding(.bottom, 6)
                     } else {
-                        HStack(alignment: .bottom) {
-                            if canPickSavedPlace && !hasActiveCollaborativeList {
-                                pickButton(inMap: true)
+                        VStack(spacing: 10) {
+                            if showsFriendsEmptyCard {
+                                LiveFriendEmptyMapCard(
+                                    referralURL: myReferralURL,
+                                    onAddFriend: { friendSheet = .connections },
+                                    onDismiss: {
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                                            dismissedFriendEmptyCard = true
+                                        }
+                                    }
+                                )
+                                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                             }
-                            Spacer()
-                            mapControls
+                            HStack(alignment: .bottom) {
+                                Spacer()
+                                mapControls
+                            }
                         }
                         .padding(.bottom, 14)
                     }
@@ -1484,28 +1512,18 @@ struct LivePlanningMapRoot: View {
         .accessibilityIdentifier("live.map.activeFilters")
     }
 
-    private var canPickSavedPlace: Bool {
-        mapVM.places.contains { $0.status == .wantToGo && $0.isMapKitMappable }
-    }
-
-    private func pickButton(inMap: Bool) -> some View {
-        Button {
-            SaveHaptics.tap()
-            activateOpenNearbyPicker(inMapArea: inMap)
-        } label: {
-            Label(inMap
-                  ? copy("Pick in this area", "在這區找", "在这区找", "このエリアで探す", "이 지역에서 찾기")
-                  : copy("Where to now?", "現在去哪？", "现在去哪？", "今どこ行く？", "지금 어디 갈까?"),
-                  systemImage: inMap ? "map" : "shuffle")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .padding(.horizontal, 16)
-                .frame(minHeight: 44)
-                .foregroundStyle(Color.white)
-                .background(EditsPalette.ink, in: Capsule())
-        }
-        .savvyPressFeedback(prominent: true)
-        .accessibilityIdentifier(inMap ? "live.map.pickArea" : "live.saved.pick")
+    private var showsFriendsEmptyCard: Bool {
+        let isFriendsSelected = friendFeed.overlayEnabled && canBrowseFriends && destination == .map
+        let readyToEvaluate = !friendFeed.available || friendsInitialCheckComplete
+        return isFriendsSelected
+            && readyToEvaluate
+            && friendPanel == nil
+            && !dismissedFriendEmptyCard
+            && !friendFeed.isLoading
+            && !friendFeed.failed
+            && !mapVM.isLoadingFollowedFriends
+            && mapVM.followedFriends.isEmpty
+            && friendFeed.entries.isEmpty
     }
 
     private func activateOpenNearbyPicker(inMapArea: Bool = false) {
@@ -1888,13 +1906,11 @@ struct LivePlanningMapRoot: View {
                     .foregroundStyle(EditsPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    Text(canPickSavedPlace && !hasActiveCollaborativeList ? copy(
-                        "Closed places are excluded. Move the map and pick in another area.",
-                        "已排除休息中的店家。移動地圖後，點「在這區找」。",
-                        "已排除休息中的店家。移动地图后，点“在这区找”。",
-                        "営業時間外の場所は除外されます。地図を移動して別のエリアで探せます。",
-                        "영업이 끝난 곳은 제외했어요. 지도를 옮겨 다른 지역에서 찾아보세요."
-                    ) : copy("Try another saved place or add a place to visit.", "看看其他收藏，或新增想去的地點。", "看看其他收藏，或添加想去的地点。", "他の保存先を見るか、行きたい場所を追加してください。", "다른 저장 장소를 확인하거나 가고 싶은 장소를 추가하세요."))
+                    Text(copy("Closed places are excluded. Try another area or add a place to visit.",
+                              "已排除休息中的店家。試試其他區域，或新增想去的地點。",
+                              "已排除休息中的店家。试试其他区域，或添加想去的地点。",
+                              "営業時間外の場所は除外されます。別のエリアを見るか行きたい場所を追加してください。",
+                              "영업이 끝난 곳은 제외했어요. 다른 지역을 보거나 가고 싶은 장소를 추가하세요."))
                     .font(.caption)
                     .foregroundStyle(EditsPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2449,6 +2465,24 @@ struct LivePlanningMapRoot: View {
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
             quickScope: $mapQuickScope,
+            showsQuickScopeFilter: destination == .map
+                && !hasActiveCollaborativeList
+                && openNearbyPicker == nil
+                && microRouteDraft == nil
+                && !microRouteEmptyPromptVisible
+                && friendPanel == nil,
+            showsFriendsScope: canBrowseFriends,
+            isFriendsScopeActive: friendFeed.overlayEnabled && canBrowseFriends,
+            onToggleFriendsScope: canBrowseFriends ? {
+                let next = !friendFeed.overlayEnabled
+                if next {
+                    dismissedFriendEmptyCard = false
+                    if exploreState.sourceFilter != .saved && exploreState.sourceFilter != .all {
+                        exploreState.select(.all)
+                    }
+                }
+                friendFeed.setOverlayEnabled(next)
+            } : nil,
             friendVisits: friendFeed.filter == .visited,
             onTapBackground: friendPanel == nil ? nil : { friendPanel = nil },
             onSelect: { _ = selectMapPin($0, fromMapFeature: false) },
@@ -2931,7 +2965,7 @@ struct LivePlanningMapRoot: View {
         settingsEarExpanded = false
         let switchesTabs = destination != .passport && resolved != .passport
         let pageAnimation: Animation? = switchesTabs && !reduceMotion
-            ? .spring(response: 0.34, dampingFraction: 0.80)
+            ? .spring(response: 0.30, dampingFraction: 0.84)
             : nil
         withAnimation(pageAnimation) { destination = resolved }
     }
@@ -2992,7 +3026,9 @@ struct LivePlanningMapRoot: View {
         guard canBrowseFriends, friendFeed.available else { return nil }
         return {
             guard canBrowseFriends, friendFeed.available, sessionIsCurrent else { return }
-            bottomDockMode.dismiss()
+            withAnimation(moseyGlassAnimation) {
+                bottomDockMode.dismiss()
+            }
             friendPanel = .filters
         }
     }
@@ -3077,31 +3113,32 @@ struct LivePlanningMapRoot: View {
                 await mapVM.refreshSavedPlaces()
             }
         )
-        .safeAreaInset(edge: .top, spacing: 8) {
-            if !savedSearchVisible {
-                let layout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                    : AnyLayout(HStackLayout(spacing: 10))
-                layout {
-                    if canPickSavedPlace { pickButton(inMap: false) }
-                    Button {
-                        SaveHaptics.tap()
-                        onSavedAdd()
-                    } label: {
-                        Label(copy("Add", "新增", "添加", "追加", "추가"), systemImage: "plus")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .foregroundStyle(EditsPalette.ink)
-                            .background(EditsPalette.searchField, in: Capsule())
-                    }
-                    .savvyPressFeedback()
-                    .accessibilityIdentifier("live.saved.capture")
+        .overlay(alignment: .bottomTrailing) {
+            if !savedSearchVisible && bottomDockMode == .collapsed && savedAddDock == nil {
+                Button {
+                    SaveHaptics.tap()
+                    onSavedAdd()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(EditsPalette.ink)
+                        .frame(width: 52, height: 52)
+                        .modifier(MoseyLiquidGlassSurface(shape: Circle()))
+                        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+                        .contentShape(Circle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .savvyPressFeedback(prominent: true)
+                .accessibilityLabel(copy("Add place", "新增地點", "添加地点", "場所を追加", "장소 추가"))
+                .accessibilityIdentifier("live.saved.capture")
+                .padding(.trailing, 16)
+                .padding(.bottom, 14)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.82).combined(with: .opacity))
             }
         }
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
+            value: savedSearchVisible || bottomDockMode != .collapsed || savedAddDock != nil
+        )
     }
 
     private func importStarterPack() {
@@ -3899,7 +3936,7 @@ struct LivePlanningMapRoot: View {
     private var unifiedBottomGlassOverlay: some View {
         let showsLargeChat = isShowingLargeUnifiedAIChat
         return ZStack(alignment: .bottom) {
-            Color.black.opacity(showsLargeChat ? 0.14 : 0.10)
+            Color.black.opacity(showsLargeChat ? 0.22 : 0.14)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -4113,7 +4150,11 @@ struct LivePlanningMapRoot: View {
                             }
                         },
                         friendLayerEnabled: friendsMapActive,
-                        onOpenFriends: friendFilterAction
+                        onOpenFriends: friendFilterAction,
+                        onPlanMicroRoute: {
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                            activateMicroRoute()
+                        }
                     )
                 } else {
                     LiveJourneyMenuListSheet(
@@ -6924,19 +6965,42 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     @State private var showTools = false
     @State private var route: SavvyAIDayRoute?
     @State private var showTrips = false
+    @State private var isWelcomeRailPresented = true
+    @State private var closeRetractTask: Task<Void, Never>?
     @FocusState private var composerFocused: Bool
+
+    private static let welcomeEarRetractDuration: Duration = .milliseconds(150)
 
     private var selectedMode: SavvyAIMode { mode ?? (prefersTripPrompts ? .planner : .explore) }
     private var welcome: Bool { !showsConversation && !showTools && query.isEmpty && turns.isEmpty }
 
     private func send(_ text: String) {
+        isWelcomeRailPresented = false
         composerFocused = false
         onSendFollowUp(text)
+    }
+
+    private func dismissWithEarRetract() {
+        let wasFocused = composerFocused
+        composerFocused = false
+        guard welcome, !reduceMotion, !wasFocused, isWelcomeRailPresented else {
+            onDismiss()
+            return
+        }
+        isWelcomeRailPresented = false
+        closeRetractTask?.cancel()
+        closeRetractTask = Task { @MainActor in
+            try? await Task.sleep(for: Self.welcomeEarRetractDuration)
+            guard !Task.isCancelled else { return }
+            closeRetractTask = nil
+            onDismiss()
+        }
     }
 
     private func newChat() {
         composerFocused = false
         showTools = false
+        isWelcomeRailPresented = true
         onNewChat()
     }
 
@@ -7036,13 +7100,16 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                 )
                 .transition(.opacity)
             } else if welcome {
+                // INTEGRATOR-WIRE: after merging @fix-ask-ear's SavvyAICompanion.swift, pass
+                // `isComposerFocused: composerFocused, isRailPresented: isWelcomeRailPresented` here.
                 SavvyAIWelcome(
                     mode: Binding(get: { selectedMode }, set: { mode = $0 }),
                     prompt: selectedMode.prompt(language.language, hasPlaces: !places.isEmpty),
                     namespace: avatarSpace,
                     onAsk: { send(selectedMode.prompt(language.language, hasPlaces: !places.isEmpty)) },
-                    onClose: onDismiss,
+                    onClose: dismissWithEarRetract,
                     onHistory: savedThreads.isEmpty ? nil : {
+                        isWelcomeRailPresented = false
                         composerFocused = false
                         isShowingHistory.wrappedValue = true
                     }
@@ -7129,10 +7196,12 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                     onStopAI: onStopAI,
                     onDismiss: onDismiss,
                     onTools: showsConversation || !turns.isEmpty ? nil : {
+                        isWelcomeRailPresented = false
                         composerFocused = false
                         showTools.toggle()
                     },
                     onTrips: tripStore == nil ? nil : {
+                        isWelcomeRailPresented = false
                         composerFocused = false
                         showTrips = true
                     },
@@ -7147,6 +7216,13 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
         .background(SavvyAISky(mode: selectedMode, compact: !welcome))
         .animation(sheetTransitionAnimation, value: welcome)
         .animation(sheetTransitionAnimation, value: showsConversation)
+        .onChange(of: welcome) { _, isWelcome in
+            isWelcomeRailPresented = isWelcome
+        }
+        .onDisappear {
+            closeRetractTask?.cancel()
+            closeRetractTask = nil
+        }
         .sheet(item: $route) { selection in
             if let tripStore {
                 SavvyAITripReview(route: selection, mode: selectedMode, store: tripStore, canSave: canSave)

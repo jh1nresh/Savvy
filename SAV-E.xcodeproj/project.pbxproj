@@ -216,6 +216,7 @@
 		BC55C57A6C88072A588A5531 /* SaveSearchIntentEvalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A813005C5623C1488B3AE00 /* SaveSearchIntentEvalTests.swift */; };
 		BCB68390F26FDDB75ADF5ED1 /* SaveSearchControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 314BD93E28C21731D98997C0 /* SaveSearchControllerTests.swift */; };
 		BD0E7D3591A1689599757C36 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5C0F414A1F7A8AF0A1F2D883 /* Assets.xcassets */; };
+		BFE813909F4133986AECCF49 /* SavvyAICompanion.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6325B2E11CB8A6D52071E7C /* SavvyAICompanion.swift */; };
 		C0324A4D03C2E9E7C7CF77F0 /* LivePublicGuideModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 690FA8194F5E9857970A233A /* LivePublicGuideModel.swift */; };
 		C0C01F4DA92E366AEBDD9004 /* SaveEntitlementWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 857A694A16CBDB5622A5AD11 /* SaveEntitlementWiringTests.swift */; };
 		C0CA250900E451E53AB765F0 /* ClipSaveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B48663C61E720DE4BD4915F3 /* ClipSaveService.swift */; };
@@ -648,6 +649,7 @@
 		D2F4B8194900DFE494D2EBCB /* LiveFriendMapFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveFriendMapFeed.swift; sourceTree = "<group>"; };
 		D33F54434C7C3C426A11CC47 /* PocketCityForecast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PocketCityForecast.swift; sourceTree = "<group>"; };
 		D5E05EEAB63E7202D6474428 /* SavePlaceShareButtonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavePlaceShareButtonTests.swift; sourceTree = "<group>"; };
+		D6325B2E11CB8A6D52071E7C /* SavvyAICompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavvyAICompanion.swift; sourceTree = "<group>"; };
 		D874F1D0FD76DECBCE8398FF /* SocialCaptionVenueExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SocialCaptionVenueExtractor.swift; sourceTree = "<group>"; };
 		DA12FE6B62F67B6E9EBFCB7C /* SavvyAIChatHistoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavvyAIChatHistoryStoreTests.swift; sourceTree = "<group>"; };
 		DAC992445A40583A02036EBB /* ImportedLinkNoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportedLinkNoteTests.swift; sourceTree = "<group>"; };
@@ -877,6 +879,7 @@
 				7027416E7C8D026A60B70658 /* LiveSourcePostView.swift */,
 				D33F54434C7C3C426A11CC47 /* PocketCityForecast.swift */,
 				1FE30572A51C99441DFB8941 /* ReviewedOriginalLinks.json */,
+				D6325B2E11CB8A6D52071E7C /* SavvyAICompanion.swift */,
 				C157D0836C9C176F056F8A24 /* SavvyMoseyHomeView.swift */,
 			);
 			name = Main;
@@ -2022,6 +2025,7 @@
 				620EFD4BCF446FCB18A843DA /* SaveStoreKitService.swift in Sources */,
 				D84C166D8B51EAB41CCD7F23 /* SavedPlaceTripRecommender.swift in Sources */,
 				81D9AAD06ECE3F2C6198FD93 /* SavvyAIChatHistoryStore.swift in Sources */,
+				BFE813909F4133986AECCF49 /* SavvyAICompanion.swift in Sources */,
 				4EE59CD5694D7A744A504306 /* SavvyBrandMark.swift in Sources */,
 				C8CA7AED5931881E93ABBDC3 /* SavvyMoseyHomeView.swift in Sources */,
 				EBEBD947A33BC0A87E28A8F1 /* SavvyPaywallComponents.swift in Sources */,

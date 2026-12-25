@@ -8192,6 +8192,9 @@ struct LiveUnifiedBottomSearchBar: View {
     let onAskSavvy: () -> Void
     let onStopAI: () -> Void
     var onDismiss: (() -> Void)? = nil
+    var onTools: (() -> Void)? = nil
+    var onTrips: (() -> Void)? = nil
+    var suggestedPrompt: String? = nil
 
     @Environment(\.appLanguageSettings) private var language
 
@@ -8220,7 +8223,15 @@ struct LiveUnifiedBottomSearchBar: View {
         let promptView = Text(placeholderText)
             .foregroundStyle(Color(hex: "6E6D6A"))
 
-        HStack(spacing: 10) {
+        HStack(spacing: 4) {
+            if trimmed.isEmpty, !aiState.isThinking, let onTools {
+                Button(action: onTools) {
+                    Image(systemName: suggestedPrompt == nil ? "chevron.backward" : "plus")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(copy("Toggle prompts", "切換建議問法", "切换建议问法", "質問候補を切り替える", "추천 질문 전환"))
+                .accessibilityIdentifier("live.searchAI.prompts")
+            }
             Group {
                 if let focusBinding {
                     TextField("", text: $query, prompt: promptView)
@@ -8291,7 +8302,27 @@ struct LiveUnifiedBottomSearchBar: View {
                 }
                 .savvyPressFeedback(prominent: true)
                 .accessibilityIdentifier("live.searchAI.ask")
-            } else if !isEmbeddedInUnifiedSheet, let onDismiss {
+            } else if isEmbeddedInUnifiedSheet {
+                if let onTrips {
+                    Button(action: onTrips) {
+                        Image(systemName: "bookmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(copy("My trips", "我的行程", "我的行程", "旅行プラン", "내 일정"))
+                    .accessibilityIdentifier("live.searchAI.trips")
+                }
+                if let suggestedPrompt {
+                    Button {
+                        query = suggestedPrompt
+                        focusBinding?.wrappedValue = true
+                    } label: {
+                        Image(systemName: "arrow.up.right").foregroundStyle(.white)
+                            .frame(width: 40, height: 40).background(EditsPalette.ink, in: Circle())
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(copy("Use prompt", "填入建議問句", "填入建议问题", "質問を入力", "추천 질문 입력"))
+                    .accessibilityIdentifier("live.searchAI.fill")
+                }
+            } else if let onDismiss {
                 Button {
                     SaveHaptics.tap()
                     onDismiss()
@@ -8312,7 +8343,7 @@ struct LiveUnifiedBottomSearchBar: View {
         .padding(.leading, 14)
         .padding(.trailing, 10)
         .frame(maxWidth: .infinity, minHeight: isEmbeddedInUnifiedSheet ? 54 : 52, maxHeight: isEmbeddedInUnifiedSheet ? 56 : 52)
-        .background(isEmbeddedInUnifiedSheet ? EditsPalette.canvas : Color.clear)
+        .foregroundStyle(EditsPalette.ink)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.searchAI.bar")
     }
@@ -8345,6 +8376,7 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
     var onSelectHistoryThread: ((SavvyAIChatThreadRecord) -> Void)? = nil
     var onPickOpenNearby: (() -> Void)? = nil
     var onPlanMicroRoute: (() -> Void)? = nil
+    var avatarSpace: Namespace.ID?
 
     @Environment(\.appLanguageSettings) private var language
 
@@ -8386,6 +8418,7 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
 
                 HStack(spacing: 9) {
                     SavvyAIAvatar(size: SavvyAIAvatar.headerSize, mood: companionMood)
+                        .modifier(SavvyAIAnchor(space: avatarSpace))
                     Text(copy("Search your map or ask Savvy", "搜尋你的收藏，或直接問 Savvy", "搜索你的收藏，或直接问 Savvy", "マップを検索、または Savvy に質問", "내 지도 검색 또는 Savvy에게 묻기"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
@@ -8539,28 +8572,6 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
             if isFullScreenSheet {
                 contentBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .background(EditsPalette.canvas)
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if let composerQuery {
-                            VStack(spacing: 0) {
-                                Rectangle()
-                                    .fill(Color(hex: "E6E5E2"))
-                                    .frame(height: 1)
-
-                                LiveUnifiedBottomSearchBar(
-                                    query: composerQuery,
-                                    aiState: aiState,
-                                    focusBinding: composerFocusBinding,
-                                    isEmbeddedInUnifiedSheet: true,
-                                    onClear: onComposerClear ?? {},
-                                    onAskSavvy: onComposerAskSavvy ?? { onAskSavvy(composerQuery.wrappedValue) },
-                                    onStopAI: onStopAI,
-                                    onDismiss: onDismiss
-                                )
-                            }
-                            .background(EditsPalette.canvas)
-                        }
-                    }
             } else {
                 contentBody
                     .background(

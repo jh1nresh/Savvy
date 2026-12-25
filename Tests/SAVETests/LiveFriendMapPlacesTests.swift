@@ -82,6 +82,13 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertTrue(payload.photoURLs.isEmpty)
         XCTAssertTrue(payload.addedByDisplayName.isEmpty)
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(payload), as: UTF8.self).contains("private-"))
+        let parked = value.unplacedVenue(ownerSubject: "viewer")
+        XCTAssertNotEqual(parked.id, source.id)
+        XCTAssertNotEqual(parked.id, value.unplacedVenue(ownerSubject: "someone-else").id)
+        XCTAssertEqual(parked.status, .wantToGo)
+        XCTAssertNil(parked.note)
+        XCTAssertNil(parked.rating)
+        XCTAssertNil(parked.recommender)
         XCTAssertEqual(source.caption, "private-caption")
         XCTAssertEqual(source.status, .visited)
     }
@@ -125,6 +132,93 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertEqual(LiveFriendMapPlace.groupedByVenue(values).map { $0.map(\.postID) }, expected)
     }
 
+    func testOnlyExplicitRecommendationsCarryAnEndorsement() throws {
+        let old = post(status: .visited)
+        var rec = post(id: secondID, status: .wantToGo)
+        rec.recommended = true
+        var both = post(id: thirdID, status: .visited)
+        both.recommended = true
+        let projections = LiveFriendMapPlace.projections(posts: [old, rec, both])
+        XCTAssertEqual(projections.map(\.isRecommended), [false, true, true])
+        XCTAssertEqual(projections.map(\.hasVisited), [true, false, true])
+        XCTAssertEqual(projections[1].statusTitle(.traditionalChinese), "Author・推薦")
+        XCTAssertEqual(projections[2].statusTitle(.english), "Author・Visited & recommended")
+        let draft = SharedPostDraft(status: .visited, stars: nil, caption: "", recommended: true)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(draft)) as? [String: Any])
+        XCTAssertEqual(json["recommended"] as? Bool, true)
+        XCTAssertEqual(Set(json.keys), ["recommended", "status", "stars", "caption"])
+        XCTAssertFalse(SharedPostDraft(status: .visited, stars: 5, caption: "").recommended)
+    }
+
+    func testFriendMapReadsEveryPageFiltersAuthorsBeforeGroupingAndClearsOnFailure() async throws {
+        let backend = TestFriendPosts()
+        let first = post(id: firstID, author: "Sam", status: .visited)
+        var second = post(id: secondID, author: "Sam")
+        second.recommended = true
+        let third = post(id: thirdID, name: "Library")
+        backend.pages = [
+            "": .init(items: [first, post(id: fourthID, visible: false)], nextCursor: "more"),
+            "more": .init(items: [first, second, third], nextCursor: nil)
+        ]
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        await feed.refresh()
+        XCTAssertEqual(backend.reads, ["", "more"])
+        XCTAssertEqual(feed.venues.map(\.count), [2, 1])
+        XCTAssertEqual(feed.authors.count, 3, "Different people can have the same display name")
+        feed.filter = .recommended
+        XCTAssertEqual(feed.filtered.map(\.id), [secondID])
+        feed.filter = .visited
+        XCTAssertEqual(feed.filtered.map(\.id), [firstID])
+        feed.authorID = second.author_id
+        XCTAssertTrue(feed.filtered.isEmpty)
+        feed.filter = .all
+        XCTAssertEqual(feed.filtered.map(\.id), [secondID])
+        backend.pages["more"] = nil
+        await feed.refresh()
+        XCTAssertTrue(feed.failed)
+        XCTAssertTrue(feed.entries.isEmpty, "Do not keep a partial or previously authorized feed")
+        backend.pages["more"] = .init(items: [second], nextCursor: "more")
+        await feed.refresh()
+        XCTAssertTrue(feed.failed)
+        XCTAssertTrue(feed.entries.isEmpty)
+    }
+
+    func testFeedRejectsLatePageAfterNewerRefreshDismissalOrSessionChange() async {
+        let backend = TestFriendPosts()
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        var current = true
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { current })
+        backend.beforeReturn = { feed.clear(resetFilters: true) }
+        await feed.refresh()
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertFalse(feed.isLoading)
+        backend.beforeReturn = { current = false }
+        await feed.refresh()
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertFalse(feed.failed)
+    }
+
+    func testSelectionRevalidatesAndFollowCompletionCannotReviveSuspendedMap() async throws {
+        let backend = TestFriendPosts()
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        await feed.refresh()
+        XCTAssertEqual(feed.filtered.count, 1)
+        backend.pages[""] = .init(items: [], nextCursor: nil)
+        feed.refreshForSelection()
+        XCTAssertTrue(feed.entries.isEmpty)
+        for _ in 0..<20 where feed.isLoading { await Task.yield() }
+        XCTAssertFalse(feed.isLoading)
+        XCTAssertTrue(feed.filtered.isEmpty)
+        backend.pages[""] = .init(items: [post()], nextCursor: nil)
+        try await feed.updateFollowing {
+            XCTAssertEqual(SAVEPendingImportSessionScope.current?.owner, "viewer")
+            feed.clear()
+        }
+        XCTAssertTrue(feed.entries.isEmpty)
+        XCTAssertEqual(backend.reads.count, 2)
+    }
+
     private func post(id: UUID? = nil, author: String = "Author", status: PlaceStatus = .wantToGo,
                       visible: Bool = true, avatar: String? = nil, name: String = "Fixture Cafe") -> SharedPlacePost {
         SharedPlacePost(id: id ?? firstID, name: name, address: "Fixture Street 1",
@@ -134,5 +228,26 @@ final class LiveFriendMapPlacesTests: XCTestCase {
                         author_id: (id ?? firstID).uuidString, author_name: author, author_handle: nil,
                         author_avatar_url: avatar, visible_to_followers: visible, photo_count: 3)
     }
+}
+
+@MainActor
+private final class TestFriendPosts: LiveFriendPostsAPI {
+    var reads: [String] = []
+    var pages: [String: SharedPlacePostsPage] = [:]
+    var beforeReturn: (() -> Void)?
+    func fetchSharedPosts(mine: Bool, filter: SharedPostFilter, cursor: String?) async throws -> SharedPlacePostsPage {
+        XCTAssertEqual(SAVEPendingImportSessionScope.current?.owner, "viewer")
+        XCTAssertEqual(SAVEPendingImportSessionScope.current?.generation, 7)
+        XCTAssertFalse(mine)
+        XCTAssertEqual(filter, .all)
+        reads.append(cursor ?? "")
+        guard let page = pages[cursor ?? ""] else { throw URLError(.notConnectedToInternet) }
+        beforeReturn?()
+        return page
+    }
+    func fetchSharedPost(id: UUID) async throws -> SharedPlacePost { throw URLError(.unsupportedURL) }
+    func putSharedPost(id: UUID, draft: SharedPostDraft) async throws -> SharedPlacePost { throw URLError(.unsupportedURL) }
+    func withdrawSharedPost(id: UUID) async throws { throw URLError(.unsupportedURL) }
+    func saveSharedPost(id: UUID) async throws -> Place { throw URLError(.unsupportedURL) }
 }
 #endif

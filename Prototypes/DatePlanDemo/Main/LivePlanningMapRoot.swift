@@ -11,6 +11,7 @@ struct LivePlanningDependencies {
     let plan: LiveRoutePlan
     let discovery: LivePublicDiscoveryModel
     let sessionIsCurrent: @MainActor () -> Bool
+    var friendPosts: (any LiveFriendPostsAPI)? = nil
     var mapSearch: LiveMapSearchModel? = nil
     var consensusStore: CanonicalSocialConsensusStore? = nil
 }
@@ -161,6 +162,7 @@ struct LivePlanningMapRoot: View {
     private let usesCanonicalConsensusDiscovery: Bool
     private let currentSession: @MainActor () -> Bool
     @StateObject private var outing: LiveOutingModel
+    @StateObject private var friendFeed: LiveFriendMapFeed
     @StateObject private var plan: LiveRoutePlan
     @StateObject private var microRoutePlan: LiveRoutePlan
     @StateObject private var discovery: LivePublicDiscoveryModel
@@ -309,6 +311,10 @@ struct LivePlanningMapRoot: View {
                 return auth.currentUserId == ownerSubject && auth.sessionGeneration == sessionGeneration
             }
         }
+        let friendService: (any LiveFriendPostsAPI)? = dependencies == nil ? SupabaseService.shared : dependencies?.friendPosts
+        let session = currentSession
+        _friendFeed = StateObject(wrappedValue: LiveFriendMapFeed(service: friendService, owner: ownerSubject,
+                                                                 generation: sessionGeneration, isCurrent: session))
     }
 
     private var saved: [LiveMapPlace] { mapVM.places.compactMap(LiveMapPlace.saved) }
@@ -4343,6 +4349,7 @@ struct LivePlanningMapRoot: View {
             ownerSubject: ownerSubject,
             sessionGeneration: sessionGeneration,
             publicVenue: matchedPublicVenue,
+            friendFeed: pin.origin == .saved && owned != nil ? friendFeed : nil,
             onSave: onSaveAction,
             onShowOnMap: onShowOnMapAction,
             onDirections: onDirectionsAction,

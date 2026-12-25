@@ -10,6 +10,7 @@
 		015B50B9D1A5FCEEC4639D58 /* LiveSourcePostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DB9B8A72DFC94DADBF96113 /* LiveSourcePostTests.swift */; };
 		01A98CD36F269D99DE917C6C /* QuickSaveActionQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1014215B3244165B22D05FC6 /* QuickSaveActionQueueTests.swift */; };
 		026DF29E01E0957BC96CADD3 /* LiveFriendMapPlacesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 603BA17A24E62414E84244C2 /* LiveFriendMapPlacesTests.swift */; };
+		B8C1E2F3A4D5061728394A5B /* OverlordCrossFlowInvariantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9D2F3A4B5E61728394A5B6C /* OverlordCrossFlowInvariantTests.swift */; };
 		02DE60D15D2DF8B7A7E5BB0C /* SavvyOnboardingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2A9D9E72AE73E970028239A /* SavvyOnboardingTests.swift */; };
 		037F6AE1272B9772ADA686FA /* PassportDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43C92E32F95DCF3EFB70E271 /* PassportDetails.swift */; };
 		0512EF44CF881380427E4ADE /* PlaceDetailComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96798BDCFBB7EAD27BC404DE /* PlaceDetailComponents.swift */; };
@@ -521,6 +522,7 @@
 		5E1CAB36A11288E7007AEBF7 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
 		5E961813ED4A19C0BABCCB99 /* ActionViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActionViewController.swift; sourceTree = "<group>"; };
 		603BA17A24E62414E84244C2 /* LiveFriendMapPlacesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveFriendMapPlacesTests.swift; sourceTree = "<group>"; };
+		C9D2F3A4B5E61728394A5B6C /* OverlordCrossFlowInvariantTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlordCrossFlowInvariantTests.swift; sourceTree = "<group>"; };
 		60519D6BFB0288BF784C1A26 /* DebugBridgeCore.framework */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.framework; path = DebugBridgeCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		628182911DB12E7F80806BA7 /* DebugQAState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugQAState.swift; sourceTree = "<group>"; };
 		629C82F55BE43AD1BF6165D4 /* TripGapSuggestionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripGapSuggestionEngine.swift; sourceTree = "<group>"; };
@@ -1246,6 +1248,7 @@
 				B64C129A25227EA8C065A75A /* LiveBusinessWebsitePhotoTests.swift */,
 				567A27E072B396D194F4F5B3 /* LiveCreatorCatalogTests.swift */,
 				603BA17A24E62414E84244C2 /* LiveFriendMapPlacesTests.swift */,
+				C9D2F3A4B5E61728394A5B6C /* OverlordCrossFlowInvariantTests.swift */,
 				38421B34261F8429EEB09CBC /* LiveMapPlaceTests.swift */,
 				83480638F69DB37FA2F3EC3B /* LiveOutingModelTests.swift */,
 				20F67BE3996DEC6799EF0C56 /* LivePlaceInformationTests.swift */,
@@ -1792,6 +1795,7 @@
 				D5A4BD090B8E09E3B4FB806F /* LiveBusinessWebsitePhotoTests.swift in Sources */,
 				12C9A6196E8157312AD19145 /* LiveCreatorCatalogTests.swift in Sources */,
 				026DF29E01E0957BC96CADD3 /* LiveFriendMapPlacesTests.swift in Sources */,
+				B8C1E2F3A4D5061728394A5B /* OverlordCrossFlowInvariantTests.swift in Sources */,
 				2958419CA220F8464A1432FE /* LiveMapPlaceTests.swift in Sources */,
 				B02E50BC0BE1BD8AE64373A9 /* LiveOutingModelTests.swift in Sources */,
 				E8A12D557EBD818E19338D25 /* LivePlaceInformationTests.swift in Sources */,

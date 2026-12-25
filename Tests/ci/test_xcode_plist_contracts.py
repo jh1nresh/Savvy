@@ -13,6 +13,8 @@ Runs in CI / contracts (<0.1s, zero macOS/Xcode required) to prevent:
    *.entitlements, and PrivacyInfo.xcprivacy files.
 """
 
+from __future__ import annotations
+
 import plistlib
 import re
 import unittest
@@ -142,6 +144,92 @@ def find_project_sync_violations(project_yml: str, pbxproj: str, repo_root: Path
     return violations
 
 
+def extract_project_yml_swift_source_specs(project_yml: str) -> list[tuple[str, list[str]]]:
+    """Extract `(source_path, [exclude_rel_paths])` for directory entries under `targets:`."""
+    specs: list[tuple[str, list[str]]] = []
+    in_targets = False
+    in_sources = False
+    in_excludes = False
+    current_path: str | None = None
+    current_excludes: list[str] = []
+
+    def flush() -> None:
+        nonlocal current_path, current_excludes
+        if current_path is not None:
+            specs.append((current_path, list(current_excludes)))
+            current_path = None
+            current_excludes = []
+
+    for raw in project_yml.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0:
+            flush()
+            in_targets = stripped == "targets:"
+            in_sources = False
+            in_excludes = False
+            continue
+        if not in_targets:
+            continue
+        if indent == 2 and stripped.endswith(":"):
+            flush()
+            in_sources = False
+            in_excludes = False
+            continue
+        if indent == 4:
+            flush()
+            in_sources = stripped == "sources:"
+            in_excludes = False
+            continue
+        if not in_sources:
+            continue
+        if indent == 6 and stripped.startswith("- path:"):
+            flush()
+            current_path = stripped.split(":", 1)[1].strip().strip("'\"")
+            in_excludes = False
+            continue
+        if indent == 8 and stripped == "excludes:":
+            in_excludes = True
+            continue
+        if indent == 8 and not stripped.startswith("- "):
+            in_excludes = False
+            continue
+        if in_excludes and indent == 10 and stripped.startswith("- "):
+            current_excludes.append(stripped[2:].strip().strip("'\""))
+
+    flush()
+    return specs
+
+
+def find_unregistered_swift_files(project_yml: str, pbxproj: str, repo_root: Path) -> list[str]:
+    """Catch `.swift` files under `project.yml` source directories missing from `project.pbxproj`."""
+    pbx_swift_refs = set(
+        re.findall(r'\bpath\s*=\s*"?([^";\n/]+\.swift)"?;', pbxproj)
+    )
+    violations: list[str] = []
+    seen_files: set[Path] = set()
+    for rel_dir, excludes in extract_project_yml_swift_source_specs(project_yml):
+        src_dir = repo_root / rel_dir
+        if not src_dir.is_dir():
+            continue
+        excluded_paths = [(src_dir / ex).resolve() for ex in excludes]
+        for swift_file in sorted(src_dir.rglob("*.swift")):
+            resolved = swift_file.resolve()
+            if resolved in seen_files:
+                continue
+            if any(resolved == ex or ex in resolved.parents for ex in excluded_paths):
+                continue
+            seen_files.add(resolved)
+            if swift_file.name not in pbx_swift_refs:
+                violations.append(
+                    f"Swift file under project.yml source `{rel_dir}` is not registered in "
+                    f"SAV-E.xcodeproj/project.pbxproj: {swift_file.relative_to(repo_root).as_posix()}"
+                )
+    return sorted(violations)
+
+
 class XcodePlistContractTests(unittest.TestCase):
     def test_no_silent_drop_infoplist_key_build_settings(self):
         project_yml = (ROOT / "project.yml").read_text(encoding="utf-8")
@@ -153,6 +241,12 @@ class XcodePlistContractTests(unittest.TestCase):
         project_yml = (ROOT / "project.yml").read_text(encoding="utf-8")
         pbxproj = (ROOT / "SAV-E.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
         violations = find_project_sync_violations(project_yml, pbxproj, ROOT)
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_all_project_yml_swift_files_are_registered_in_pbxproj(self):
+        project_yml = (ROOT / "project.yml").read_text(encoding="utf-8")
+        pbxproj = (ROOT / "SAV-E.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+        violations = find_unregistered_swift_files(project_yml, pbxproj, ROOT)
         self.assertEqual(violations, [], "\n".join(violations))
 
     def test_shipping_plists_entitlements_and_privacy_manifests_parse_and_hold_invariants(self):
@@ -286,6 +380,23 @@ class XcodePlistContractTests(unittest.TestCase):
         self.assertTrue(
             any("CURRENT_PROJECT_VERSION drift" in msg for msg in sync_hits),
             f"Expected CURRENT_PROJECT_VERSION drift, got: {sync_hits}",
+        )
+
+        # Negative probe for unregistered Swift source file in project.pbxproj
+        unregistered_hits = find_unregistered_swift_files(
+            project_yml=(
+                "targets:\n"
+                "  SAVETests:\n"
+                "    type: bundle.unit-test\n"
+                "    sources:\n"
+                "      - path: Tests/SAVETests\n"
+            ),
+            pbxproj='/* empty pbxproj without any Swift file references */',
+            repo_root=ROOT,
+        )
+        self.assertTrue(
+            any("OverlordCrossFlowInvariantTests.swift" in msg for msg in unregistered_hits),
+            f"Expected missing Swift file detection, got: {unregistered_hits[:5]}",
         )
 
 

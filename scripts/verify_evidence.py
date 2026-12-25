@@ -98,6 +98,33 @@ def extract_xcresult_attachments(xcresult: Path, attach_dir: Path) -> tuple[dict
     return step, images
 
 
+def detect_default_simulator_destination() -> str:
+    """Pick the currently booted iPhone simulator, else first available iPhone simulator."""
+    try:
+        proc = subprocess.run(
+            ["xcrun", "simctl", "list", "devices", "available", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode == 0:
+            devices_by_runtime = json.loads(proc.stdout).get("devices", {})
+            iphone_devices: list[dict[str, Any]] = []
+            for runtime, devices in devices_by_runtime.items():
+                if "iOS" not in runtime:
+                    continue
+                for dev in devices:
+                    if dev.get("isAvailable", True) and "iPhone" in dev.get("name", ""):
+                        iphone_devices.append(dev)
+            booted = next((d for d in iphone_devices if d.get("state") == "Booted"), None)
+            chosen = booted or (iphone_devices[0] if iphone_devices else None)
+            if chosen and chosen.get("udid"):
+                return f"platform=iOS Simulator,id={chosen['udid']}"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return "generic/platform=iOS Simulator"
+
+
 def run_ui_test(
     out_dir: Path,
     only_testing: str,
@@ -159,10 +186,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--destination",
-        default="platform=iOS Simulator,name=iPhone 16",
-        help="xcodebuild destination for --ui-test",
+        default=None,
+        help="xcodebuild destination for --ui-test (default: auto-detected booted/available iPhone simulator)",
     )
     args = parser.parse_args()
+    destination = args.destination or detect_default_simulator_destination()
 
     run_contracts = args.contracts or (not args.sim_screenshot and not args.ui_test)
 
@@ -194,7 +222,7 @@ def main() -> int:
 
     if args.ui_test:
         ui_steps, ui_shots = run_ui_test(
-            out_dir, args.ui_test, args.scheme, args.destination
+            out_dir, args.ui_test, args.scheme, destination
         )
         steps.extend(ui_steps)
         screenshots.extend(ui_shots)

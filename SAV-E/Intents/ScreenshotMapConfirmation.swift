@@ -63,7 +63,8 @@ enum ScreenshotMapConfirmation {
     }
 
     private static func exactKey(_ value: String) -> String {
-        let folded = value.precomposedStringWithCompatibilityMapping
+        let folded = SocialOCRCandidateHeuristics.strippingInvisibleFormatters(value)
+            .precomposedStringWithCompatibilityMapping
             .replacingOccurrences(of: "臺", with: "台").lowercased()
         return (folded.applyingTransform(StringTransform("Hans-Hant"), reverse: false) ?? folded)
             .filter { !$0.isWhitespace && $0 != "(" && $0 != ")" }

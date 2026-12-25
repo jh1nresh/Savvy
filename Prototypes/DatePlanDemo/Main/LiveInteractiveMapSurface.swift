@@ -1058,11 +1058,12 @@ struct LiveInteractiveMapSurface: View {
     }
 
     private var quickScopeBar: some View {
-        HStack(spacing: 2) {
+        let displayedScope = Self.effectiveQuickScope(activeQuickScope, showingFriends: !friends.isEmpty)
+        return HStack(spacing: 2) {
             ForEach(LiveMapQuickScope.allCases) { scope in
-                let selected = activeQuickScope == scope
+                let selected = displayedScope == scope
                 Button {
-                    guard activeQuickScope != scope else { return }
+                    guard displayedScope != scope else { return }
                     SaveHaptics.select()
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                         if let quickScopeBinding {

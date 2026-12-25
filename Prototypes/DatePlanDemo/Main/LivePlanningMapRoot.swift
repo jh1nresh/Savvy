@@ -1032,6 +1032,7 @@ struct LivePlanningMapRoot: View {
             }
             .task(id: friendsMapActive) {
                 guard friendsMapActive else { friendFeed.clear(); return }
+                mapQuickScope = .all
                 await friendFeed.refresh()
             }
             .task(id: shouldRefreshOuting) {
@@ -4087,6 +4088,7 @@ struct LivePlanningMapRoot: View {
                             statusFilter = nil
                             savedCategory = nil
                             activeMapFieldFilters = []
+                            mapQuickScope = .all
                             showsHeatZones = LiveMapHeatZoneEngine.defaultEnabled
                         },
                         onPasteLinkFromClipboard: handleSavedPasteLinkTap,

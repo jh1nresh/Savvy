@@ -159,6 +159,7 @@ struct LivePlanningMapRoot: View {
     let onCaptureLink: ((String) -> Void)?
     let onCapturePhoto: (() -> Void)?
     let onCaptureEmptyPaste: (() -> Void)?
+    private let tripStore: TripPackStore?
     private let usesCustomDependencies: Bool
     private let usesCanonicalConsensusDiscovery: Bool
     private let currentSession: @MainActor () -> Bool
@@ -179,6 +180,7 @@ struct LivePlanningMapRoot: View {
     @State private var cityFilter: LiveCityFilter = .all
     @State private var statusFilter: PlaceStatus? = nil
     @State private var exploreState = LiveExploreSourceState()
+    @State private var mapQuickScope: LiveMapQuickScope = .all
     @State private var savedQuery = ""
     @State private var savedSearchVisible = false
     @State private var moseyQuery = ""
@@ -289,7 +291,9 @@ struct LivePlanningMapRoot: View {
          onCaptureLink: ((String) -> Void)? = nil,
          onCapturePhoto: (() -> Void)? = nil,
          onCaptureEmptyPaste: (() -> Void)? = nil,
+         tripStore: TripPackStore? = nil,
          dependencies: LivePlanningDependencies? = nil) {
+        self.tripStore = tripStore
         self.mapVM = mapVM; self.ownerSubject = ownerSubject; self.sessionGeneration = sessionGeneration
         self.onOpenAccount = onOpenAccount; self.onSignOut = onSignOut
         self.onCapture = onCapture; self.onCaptureLink = onCaptureLink
@@ -680,6 +684,10 @@ struct LivePlanningMapRoot: View {
                     onPlanMicroRoute: {
                         pendingUnifiedMapAction = .microRoute
                         isUnifiedAISheetPresented = false
+                    },
+                    tripStore: tripStore,
+                    canSave: { ids in
+                        sessionIsCurrent && Set(ids).isSubset(of: Set(mapVM.places.map(\.id)))
                     }
                 )
                 .preferredColorScheme(.light)
@@ -1079,7 +1087,10 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleShowsFriendsChange(_ enabled: Bool) {
-        guard !enabled else { return }
+        if enabled {
+            mapQuickScope = .all
+            return
+        }
         showingFriends = false
         browsingFriends = false
         pendingFriendPin = nil
@@ -1142,6 +1153,7 @@ struct LivePlanningMapRoot: View {
         savedCategory = nil
         statusFilter = nil
         activeMapFieldFilters = []
+        mapQuickScope = .all
     }
 
     private func resetSessionScopedFilters() {
@@ -2412,6 +2424,7 @@ struct LivePlanningMapRoot: View {
             trendingSpotlights: unsavedTrendingSpotlights,
             savedVenueKeys: savedVenueKeys,
             ownerSubject: ownerSubject, sessionGeneration: sessionGeneration,
+            quickScope: $mapQuickScope,
             onSelect: { _ = selectMapPin($0, fromMapFeature: false) },
             onSelectMapFeature: { selectMapPin($0, fromMapFeature: true) },
             onCameraSettled: { _, region in
@@ -3018,7 +3031,12 @@ struct LivePlanningMapRoot: View {
             onClearCity: { cityFilter = .all },
             onClearFilters: clearFilters,
             onImportStarterPack: importStarterPack,
-            isImportingStarterPack: isImportingStarterPack
+            isImportingStarterPack: isImportingStarterPack,
+            onRefresh: {
+                guard sessionIsCurrent, scenePhase == .active, destination == .saved,
+                      saveOperation == nil, !isImportingStarterPack else { return }
+                await mapVM.refreshSavedPlaces()
+            }
         )
         .safeAreaInset(edge: .top, spacing: 8) {
             if !savedSearchVisible {
@@ -4188,17 +4206,8 @@ struct LivePlanningMapRoot: View {
     }
 
     private var dockAvatarMood: SavvyCompanionMood {
-        if unifiedAIState.isThinking { return .thinking }
-        if unifiedAIState.isFailed { return .confused }
-        if dockRecentlySavedCelebration { return .happy }
-        if isUnifiedAISheetPresented || bottomDockMode == .primary {
-            if unifiedAIState.isAnswered { return .happy }
-            if !unifiedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .searching
-            }
-            return .listening
-        }
-        return .idle
+        // The sheet owns the conversation. Its state must not animate the dock underneath.
+        dockRecentlySavedCelebration && !isUnifiedAISheetPresented ? .happy : .idle
     }
 
     private var dock: some View {
@@ -4720,11 +4729,11 @@ struct LivePlanningMapRoot: View {
         saveOperation = Task {
             defer { savingPinID = nil; saveOperation = nil }
             do {
-                let place = try await source.request { try await $0.saveSharedPost(id: friend.postID) }
+                let place = try await source.savePost(id: friend.postID, into: mapVM)
                 if selected?.id == pin.id { selected = LiveMapPlace.savedDetail(place) }
                 await mapVM.loadPlaces(force: true)
             } catch {
-                guard sessionIsCurrent, !Task.isCancelled else { return }
+                guard !(error is CancellationError), sessionIsCurrent, !Task.isCancelled else { return }
                 if error is SavePlaceLimitError,
                    (try? mapVM.parkPlaceInUnplacedInbox(friend.unplacedVenue(ownerSubject: ownerSubject))) != nil {
                     if selected?.id == pin.id { selected = nil }
@@ -6126,9 +6135,12 @@ struct LiveUnifiedSearchAIConversationSheet: View {
     var isFullScreenSheet: Bool = false
     var savedHistoryCount: Int = 0
     var onOpenHistory: (() -> Void)? = nil
+    var avatarSpace: Namespace.ID?
+    var onReviewRoute: (([Place]) -> Void)?
 
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var copiedTaxiTurnID: UUID? = nil
 
     private func copy(
@@ -6168,12 +6180,37 @@ struct LiveUnifiedSearchAIConversationSheet: View {
 
     private var headerAvatarMood: SavvyCompanionMood {
         if aiState.isThinking { return .thinking }
+        if let draft = composerQuery?.wrappedValue, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .searching
+        }
         if aiState.isFailed { return .confused }
         if let last = turns.last {
             if last.isDailyAILimitReached || last.isError { return .confused }
             if last.role == .assistant { return .happy }
         }
         return .listening
+    }
+
+    // Keep the avatar anchored when the keyboard adds a fifth action on iPhone.
+    private func headerControl(_ symbol: String, title: String? = nil) -> some View {
+        let visibleTitle = horizontalSizeClass == .regular ? title : nil
+        return HStack(spacing: 3) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+            if let visibleTitle {
+                Text(visibleTitle)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(EditsPalette.ink)
+        .padding(.horizontal, visibleTitle == nil ? 0 : 10)
+        .frame(minWidth: 30, minHeight: 30)
+        .background(EditsPalette.card, in: Capsule())
+        .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        .fixedSize()
     }
 
     var body: some View {
@@ -6191,25 +6228,34 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         .accessibilityHidden(true)
                 }
 
-                HStack(spacing: 10) {
-                    SavvyMiniCompanionEyes(
-                        size: 40,
+                HStack(spacing: 6) {
+                    SavvyAIAvatar(
+                        size: SavvyAIAvatar.headerSize,
                         mood: headerAvatarMood,
                         interactive: true
                     )
+                    .modifier(SavvyAIAnchor(space: avatarSpace))
                     .accessibilityLabel(copy("Savvy trip planner companion", "Savvy 行程規劃夥伴", "Savvy 行程规划伙伴", "Savvy 旅行プランナー", "Savvy 여행 플래너"))
                     .accessibilityIdentifier("live.searchAI.headerAvatar")
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Savvy AI")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(EditsPalette.ink)
-                        Text(headerSubtitle)
-                            .font(.caption2.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(EditsPalette.muted)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        ViewThatFits(in: .horizontal) {
+                            Text(headerSubtitle)
+                            Text(activeCity == .all
+                                ? copy("Trip planner", "行程規劃", "行程规划", "旅行プランナー", "여행 플래너")
+                                : activeCity.displayName(language: language.language))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(EditsPalette.muted)
+                        .lineLimit(1)
+                        .accessibilityLabel(headerSubtitle)
                     }
-                    Spacer(minLength: 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 2) {
                         if isKeyboardFocused, let onDismissKeyboard {
@@ -6217,14 +6263,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onDismissKeyboard()
                             } label: {
-                                Image(systemName: "keyboard.chevron.compact.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("keyboard.chevron.compact.down")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Hide keyboard", "收起鍵盤", "收起键盘", "キーボードを閉じる", "키보드 숨기기"))
@@ -6236,14 +6275,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onOpenHistory()
                             } label: {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("clock.arrow.circlepath")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Chat history (\(savedHistoryCount))", "歷史對話紀錄（\(savedHistoryCount)）", "历史对话记录（\(savedHistoryCount)）", "チャット履歴（\(savedHistoryCount)）", "채팅 기록 (\(savedHistoryCount))"))
@@ -6255,22 +6287,8 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onSwitchToSearch()
                             } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "magnifyingglass")
-                                        .font(.caption2.weight(.bold))
-                                    Text(copy("Search", "搜尋", "搜索", "検索", "검색"))
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(EditsPalette.card, in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                                headerControl("magnifyingglass", title: copy("Search", "搜尋", "搜索", "検索", "검색"))
                             }
-                            .fixedSize()
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Search saved places", "搜尋收藏", "搜索收藏", "保存した場所を検索", "저장한 장소 검색"))
                             .accessibilityIdentifier("live.searchAI.switchToSearch")
@@ -6281,23 +6299,10 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onNewChat()
                             } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "square.and.pencil")
-                                        .font(.caption2.weight(.bold))
-                                    Text(copy("New", "新對話", "新对话", "新規", "새 채팅"))
-                                        .font(.caption.weight(.bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(EditsPalette.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 30)
-                                .background(EditsPalette.card, in: Capsule())
-                                .overlay(Capsule().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                                headerControl("square.and.pencil", title: copy("New", "新對話", "新对话", "新規", "새 채팅"))
                             }
-                            .fixedSize()
                             .savvyPressFeedback()
+                            .accessibilityLabel(copy("New chat", "新對話", "新对话", "新規チャット", "새 채팅"))
                             .accessibilityIdentifier("live.searchAI.newChat")
                         }
 
@@ -6306,14 +6311,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                                 SaveHaptics.tap()
                                 onDismiss()
                             } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(EditsPalette.ink)
-                                    .frame(width: 30, height: 30)
-                                    .background(EditsPalette.card, in: Circle())
-                                    .overlay(Circle().stroke(EditsPalette.hairline, lineWidth: 0.75))
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                headerControl("xmark")
                             }
                             .savvyPressFeedback()
                             .accessibilityLabel(copy("Close chat", "關閉對話", "关闭对话", "チャットを閉じる", "채팅 닫기"))
@@ -6321,7 +6319,8 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         }
                     }
                 }
-                .padding(.horizontal, isFullScreenSheet ? 16 : 14)
+                .padding(.leading, isFullScreenSheet ? 12 : 10)
+                .padding(.trailing, isFullScreenSheet ? 16 : 14)
                 .padding(.top, isFullScreenSheet ? 14 : 0)
                 .padding(.bottom, isFullScreenSheet ? 12 : 10)
             }
@@ -6337,8 +6336,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                     }
             )
 
-            Divider()
-                .overlay(EditsPalette.hairline)
+            if !isFullScreenSheet { Divider().overlay(EditsPalette.hairline) }
 
             // Full-height scrollable conversation history (zero competing gestures)
             ScrollViewReader { proxy in
@@ -6441,28 +6439,6 @@ struct LiveUnifiedSearchAIConversationSheet: View {
             if isFullScreenSheet {
                 sheetBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(EditsPalette.canvas)
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if let composerQuery {
-                            VStack(spacing: 0) {
-                                Rectangle()
-                                    .fill(EditsPalette.hairline)
-                                    .frame(height: 1)
-
-                                LiveUnifiedBottomSearchBar(
-                                    query: composerQuery,
-                                    aiState: aiState,
-                                    focusBinding: composerFocusBinding,
-                                    isEmbeddedInUnifiedSheet: true,
-                                    onClear: onComposerClear ?? {},
-                                    onAskSavvy: onComposerAskSavvy ?? { onSendFollowUp(composerQuery.wrappedValue) },
-                                    onStopAI: onStopAI,
-                                    onDismiss: onDismiss
-                                )
-                            }
-                            .background(EditsPalette.canvas)
-                        }
-                    }
             } else {
                 sheetBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -6497,11 +6473,12 @@ struct LiveUnifiedSearchAIConversationSheet: View {
             Spacer(minLength: 42)
             Text(turn.text)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(EditsPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 9)
-                .background(EditsPalette.ink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("live.searchAI.turn.user")
@@ -6511,7 +6488,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
         _ turn: LiveUnifiedSearchChatTurn,
         placesByID: [UUID: Place]
     ) -> some View {
-        let matchedPlaces = turn.matchedPlaceIDs.compactMap { placesByID[$0] }
+        let matchedPlaces = SavvyAIDayRoute.matches(turn, in: placesByID)
         let validGrounding: [(place: LiveAssistantGroundingPlace, url: URL)] = turn.groundingPlaces.compactMap { item in
             guard let url = LiveGroundedAssistantClient.validatedPublicHTTPSURL(item.uri) else { return nil }
             return (item, url)
@@ -6577,7 +6554,7 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         }
                     } else {
                         Text(LiveAssistantMarkdownRenderer.attributedText(from: turn.text))
-                            .font(.subheadline)
+                            .font(.body.weight(.medium))
                             .foregroundStyle(EditsPalette.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -6600,17 +6577,15 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                         .accessibilityIdentifier("live.searchAI.retry")
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(EditsPalette.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(turn.isError ? Color.saveError.opacity(0.45) : EditsPalette.ink, lineWidth: turn.isError ? 1 : 1.25)
-                )
             }
 
-            // Tappable matched saved place pills
             if !matchedPlaces.isEmpty {
+                if isFullScreenSheet {
+                    SavvyAIPhotoFan(places: matchedPlaces, onOpen: onOpenPlace)
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
                         ForEach(matchedPlaces) { place in
@@ -6638,6 +6613,19 @@ struct LiveUnifiedSearchAIConversationSheet: View {
                             .savvyPressFeedback(prominent: true)
                         }
                     }
+                }
+                if let onReviewRoute, (2...100).contains(matchedPlaces.count) {
+                    Button {
+                        onReviewRoute(matchedPlaces)
+                    } label: {
+                        Label(copy("Review day trip", "預覽一日行程", "预览一日行程", "日帰りプランを見る", "당일 코스 보기"),
+                              systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(EditsPalette.ink, in: Capsule())
+                    }
+                    .accessibilityIdentifier("live.searchAI.reviewRoute")
                 }
             }
 
@@ -6789,12 +6777,13 @@ struct LiveUnifiedSearchAIConversationSheet: View {
             ? copy("Planning around your saves…", "正在整理收藏與路線…", "正在整理收藏与路线…", "保存した場所をもとに計画中…", "저장한 장소로 일정 짜는 중…")
             : copy("Checking neighborhoods & hours…", "比對區域動線與營業時間…", "比对区域动线与营业时间…", "エリアと営業時間を確認中…", "지역 동선과 영업시간 확인 중…")
         return HStack(spacing: 10) {
-            SavvyMiniCompanionEyes(size: 34, mood: .thinking)
             HStack(spacing: 7) {
                 Text(bubbleText)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(EditsPalette.ink)
                     .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: phase)
                 UnifiedChatThinkingDots()
             }
             .padding(.horizontal, 12)
@@ -6889,7 +6878,30 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     var onPlanMicroRoute: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var tripStore: TripPackStore?
+    var canSave: ([UUID]) -> Bool = { _ in false }
+
+    @Environment(\.appLanguageSettings) private var language
+    @Namespace private var avatarSpace
+    @State private var mode: SavvyAIMode?
+    @State private var showTools = false
+    @State private var route: SavvyAIDayRoute?
+    @State private var showTrips = false
     @FocusState private var composerFocused: Bool
+
+    private var selectedMode: SavvyAIMode { mode ?? (prefersTripPrompts ? .planner : .explore) }
+    private var welcome: Bool { !showsConversation && !showTools && query.isEmpty && turns.isEmpty }
+
+    private func send(_ text: String) {
+        composerFocused = false
+        onSendFollowUp(text)
+    }
+
+    private func newChat() {
+        composerFocused = false
+        showTools = false
+        onNewChat()
+    }
 
     private var sheetTransitionAnimation: Animation? {
         reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86)
@@ -6900,7 +6912,7 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if isShowingHistory.wrappedValue {
                 LiveUnifiedChatHistoryView(
                     threads: savedThreads,
@@ -6914,11 +6926,7 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                         withAnimation(sheetTransitionAnimation) {
                             isShowingHistory.wrappedValue = false
                         }
-                        onNewChat()
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(120))
-                            composerFocused = true
-                        }
+                        newChat()
                     },
                     onSelectThread: { thread in
                         composerFocused = false
@@ -6947,13 +6955,10 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                     },
                     onStopAI: onStopAI,
                     onNewChat: {
-                        onNewChat()
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(120))
-                            composerFocused = true
-                        }
+                        newChat()
                     },
                     onSwitchToSearch: {
+                        showTools = true
                         withAnimation(sheetTransitionAnimation) {
                             isChatExpanded = false
                         }
@@ -6985,6 +6990,24 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                         withAnimation(sheetTransitionAnimation) {
                             isShowingHistory.wrappedValue = true
                         }
+                    },
+                    avatarSpace: reduceMotion ? nil : avatarSpace,
+                    onReviewRoute: tripStore == nil ? nil : { matches in
+                        composerFocused = false
+                        route = SavvyAIDayRoute(places: matches)
+                    }
+                )
+                .transition(.opacity)
+            } else if welcome {
+                SavvyAIWelcome(
+                    mode: Binding(get: { selectedMode }, set: { mode = $0 }),
+                    prompt: selectedMode.prompt(language.language, hasPlaces: !places.isEmpty),
+                    namespace: avatarSpace,
+                    onAsk: { send(selectedMode.prompt(language.language, hasPlaces: !places.isEmpty)) },
+                    onClose: onDismiss,
+                    onHistory: savedThreads.isEmpty ? nil : {
+                        composerFocused = false
+                        isShowingHistory.wrappedValue = true
                     }
                 )
                 .transition(.opacity)
@@ -7050,20 +7073,54 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
                             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                             handler()
                         }
-                    }
+                    },
+                    avatarSpace: reduceMotion ? nil : avatarSpace
                 )
                 .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(EditsPalette.canvas)
-        .task {
-            // Avoid premature synchronous keyboard-focus bounce during native .sheet presentation:
-            // only focus after the .large detent settles when opening fresh empty Search.
-            guard !isShowingHistory.wrappedValue, !showsConversation, turns.isEmpty else { return }
-            try? await Task.sleep(for: .milliseconds(320))
-            guard !Task.isCancelled, !isShowingHistory.wrappedValue, !showsConversation else { return }
-            composerFocused = true
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isShowingHistory.wrappedValue {
+                LiveUnifiedBottomSearchBar(
+                    query: $query,
+                    aiState: aiState,
+                    focusBinding: $composerFocused,
+                    isEmbeddedInUnifiedSheet: true,
+                    onClear: onClearQuery,
+                    onAskSavvy: { send(query) },
+                    onStopAI: onStopAI,
+                    onDismiss: onDismiss,
+                    onTools: showsConversation || !turns.isEmpty ? nil : {
+                        composerFocused = false
+                        showTools.toggle()
+                    },
+                    onTrips: tripStore == nil ? nil : {
+                        composerFocused = false
+                        showTrips = true
+                    },
+                    suggestedPrompt: welcome ? selectedMode.prompt(language.language, hasPlaces: !places.isEmpty) : nil
+                )
+                .background(.white, in: .rect(cornerRadius: 26))
+                .shadow(color: .black.opacity(0.09), radius: 12, y: 4)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+        }
+        .background(SavvyAISky(mode: selectedMode, compact: !welcome))
+        .animation(sheetTransitionAnimation, value: welcome)
+        .animation(sheetTransitionAnimation, value: showsConversation)
+        .sheet(item: $route) { selection in
+            if let tripStore {
+                SavvyAITripReview(route: selection, mode: selectedMode, store: tripStore, canSave: canSave)
+                    .environment(\.appLanguageSettings, language)
+            }
+        }
+        .sheet(isPresented: $showTrips) {
+            if let tripStore {
+                SavvyAITrips(store: tripStore)
+                    .environment(\.appLanguageSettings, language)
+            }
         }
     }
 }

@@ -136,13 +136,15 @@ final class SaveNearbyWakeupTests: XCTestCase {
         source.result = .failure(URLError(.notConnectedToInternet))
         _ = await engine.processRegionEntry(regionIdentifier: region)
         XCTAssertTrue(engine.friendRefreshFailed)
-        XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+        XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == region })
+        XCTAssertTrue(monitor.isMonitoringSignificantChanges)
+        XCTAssertTrue(scheduler.scheduledContents.isEmpty)
         XCTAssertTrue(store.load().recentFireTimestamps.isEmpty)
         source.result = .success([cafe, other])
-        await engine.refreshFriendReminders()
         let fast = await engine.processRegionEntry(regionIdentifier: region, locationSpeed: 12)
         XCTAssertEqual(fast, .suppressedFastTransit(speedMetersPerSecond: 12))
         _ = await engine.processRegionEntry(regionIdentifier: region, locationSpeed: 1)
+        XCTAssertFalse(engine.friendRefreshFailed)
         let alert = try XCTUnwrap(scheduler.scheduledContents.first)
         XCTAssertEqual(alert.title, "附近有朋友推薦的地點")
         XCTAssertEqual(alert.payload.userInfo, ["action": "nearby_friend", "placeId": id.uuidString])
@@ -312,6 +314,570 @@ final class SaveNearbyWakeupTests: XCTestCase {
         XCTAssertTrue(scheduler.scheduledContents.isEmpty)
         XCTAssertTrue(monitor.monitoredRegions.isEmpty)
         XCTAssertFalse(engine.friendRemindersEnabled(for: "alice"))
+    }
+
+    func testTransientFriendFetchFailurePreservesRecoveryPathAndRevokedAccessClearsFences() async throws {
+        // Parameterized over transient network/server errors and both initial states (populated vs empty).
+        let transientErrors: [(label: String, error: Error)] = [
+            ("offline", URLError(.notConnectedToInternet)),
+            ("timedOut", URLError(.timedOut)),
+            ("connectionLost", URLError(.networkConnectionLost)),
+            ("wrappedNetwork", SupabaseError.networkError(URLError(.cannotConnectToHost))),
+            ("server503", SupabaseError.apiError(503, "Service Unavailable")),
+        ]
+
+        for entry in transientErrors {
+            let suite = "friends.recovery.\(entry.label).\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            let cafe = SaveFriendReminderPoint(latitude: 25.001, longitude: 121.0, google_place_id: "recovery-cafe")
+            let other = SaveFriendReminderPoint(latitude: 25.002, longitude: 121.0, google_place_id: "recovery-book")
+            let cafeID = try XCTUnwrap(cafe.geoPoint(owner: "alice")?.placeID)
+            let otherID = try XCTUnwrap(other.geoPoint(owner: "alice")?.placeID)
+            let cafeRegion = SaveNearbyWakeupPolicy.friendPrefix + cafeID.uuidString
+            let otherRegion = SaveNearbyWakeupPolicy.friendPrefix + otherID.uuidString
+
+            @MainActor final class Source {
+                var result: Result<[SaveFriendReminderPoint], Error> = .failure(URLError(.timedOut))
+            }
+            let source = Source()
+            source.result = .failure(entry.error)
+            let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0, longitude: 121.0))
+            let scheduler = FakeWakeupNotificationScheduler()
+            let store = InMemorySaveNearbyWakeupStateStore()
+            let engine = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in try source.result.get() },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+
+            // 1. Initial opt-in fails transiently with personal reminders off: keep SLC active so a later location update recovers.
+            await engine.setFriendReminders(true, owner: "alice")
+            XCTAssertFalse(engine.isEnabled, entry.label)
+            XCTAssertTrue(engine.friendRefreshFailed, entry.label)
+            XCTAssertTrue(monitor.monitoredRegions.isEmpty, entry.label)
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges, entry.label)
+
+            // Connectivity returns -> significant location update near `cafe` retries and notifies without explicit refresh.
+            source.result = .success([cafe, other])
+            _ = await engine.handleLocationUpdate(CLLocation(latitude: 25.001, longitude: 121.0))
+            XCTAssertFalse(engine.friendRefreshFailed, entry.label)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion }, entry.label)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == otherRegion }, entry.label)
+            XCTAssertEqual(scheduler.scheduledContents.count, 1, entry.label)
+
+            // 2. Subsequent transient crossing failure retains last-known fences & SLC, blocks offline alert, and honors withdrawal upon recovery.
+            source.result = .failure(entry.error)
+            let offlineDecision = await engine.processRegionEntry(regionIdentifier: otherRegion)
+            XCTAssertEqual(offlineDecision, .suppressedDisabled, entry.label)
+            XCTAssertTrue(engine.friendRefreshFailed, entry.label)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == otherRegion }, entry.label)
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges, entry.label)
+            XCTAssertEqual(scheduler.scheduledContents.count, 1, entry.label)
+
+            source.result = .success([cafe]) // `other` was withdrawn while offline
+            let withdrawnDecision = await engine.processRegionEntry(regionIdentifier: otherRegion)
+            XCTAssertEqual(withdrawnDecision, .suppressedDisabled, entry.label)
+            XCTAssertFalse(engine.friendRefreshFailed, entry.label)
+            XCTAssertFalse(monitor.monitoredRegions.contains { $0.identifier == otherRegion }, entry.label)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion }, entry.label)
+            XCTAssertEqual(scheduler.scheduledContents.count, 1, entry.label)
+        }
+
+        // 3. Revoked server auth (401/403/notAuthenticated) clears fences and stops SLC immediately; cancelled foreground task preserves geometry.
+        let suite = "friends.revoked.matrix.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cafe = SaveFriendReminderPoint(latitude: 25.001, longitude: 121.0, google_place_id: "recovery-cafe")
+        let cafeID = try XCTUnwrap(cafe.geoPoint(owner: "alice")?.placeID)
+        let cafeRegion = SaveNearbyWakeupPolicy.friendPrefix + cafeID.uuidString
+        @MainActor final class RevokeSource {
+            var result: Result<[SaveFriendReminderPoint], Error> = .success([])
+        }
+        let revokeSource = RevokeSource()
+        revokeSource.result = .success([cafe])
+        let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0, longitude: 121.0))
+        let scheduler = FakeWakeupNotificationScheduler()
+        let engine = SaveNearbyWakeupManager(
+            userDefaults: defaults,
+            stateStore: InMemorySaveNearbyWakeupStateStore(),
+            monitor: monitor,
+            notificationScheduler: scheduler,
+            friendOwner: { "alice" },
+            friendSource: { _ in try revokeSource.result.get() },
+            requestFriendLocation: {},
+            locationAuthorizationStatusProvider: { .authorizedAlways }
+        )
+        await engine.setFriendReminders(true, owner: "alice")
+        XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+
+        // Cancelled task must not falsely wipe fences or flag failure.
+        let cancelledTask = Task {
+            try? await Task.sleep(nanoseconds: 1)
+            return await engine.refreshFriendReminders()
+        }
+        cancelledTask.cancel()
+        _ = await cancelledTask.value
+        XCTAssertFalse(engine.friendRefreshFailed)
+        XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+
+        let revokedErrors: [Error] = [
+            SupabaseError.apiError(401, "Unauthorized"),
+            SupabaseError.apiError(403, "Forbidden"),
+            SupabaseError.notAuthenticated,
+        ]
+        for revokedError in revokedErrors {
+            revokeSource.result = .success([cafe])
+            await engine.refreshFriendReminders()
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+
+            revokeSource.result = .failure(revokedError)
+            let revokedDecision = await engine.processRegionEntry(regionIdentifier: cafeRegion)
+            XCTAssertEqual(revokedDecision, .suppressedDisabled)
+            XCTAssertTrue(engine.friendRefreshFailed)
+            XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+            XCTAssertFalse(monitor.isMonitoringSignificantChanges)
+        }
+    }
+
+    func testSevenDayVenueMuteSharedAcrossFriendAndPersonalReminders() async throws {
+        // Verify canonical venue mute key parity & non-collision invariants across providers.
+        var googleByField = makePlace(latitude: 25.001, longitude: 121.0)
+        googleByField.googlePlaceId = "ChIJSharedCafe"
+        var googleByProvider = makePlace(latitude: 25.001, longitude: 121.0)
+        googleByProvider.locationProvider = .googlePlaces
+        googleByProvider.providerPlaceId = "ChIJSharedCafe"
+        var amapSameRawID = makePlace(latitude: 31.23, longitude: 121.47, coordinateSystem: .gcj02)
+        amapSameRawID.locationProvider = .amap
+        amapSameRawID.providerPlaceId = "ChIJSharedCafe"
+        let noProviderPlace = makePlace(latitude: 25.003, longitude: 121.0)
+        XCTAssertEqual(SaveFriendReminderPoint.muteID(for: googleByField), SaveFriendReminderPoint.muteID(for: googleByProvider))
+        XCTAssertNotEqual(SaveFriendReminderPoint.muteID(for: googleByField), SaveFriendReminderPoint.muteID(for: amapSameRawID))
+        XCTAssertNil(SaveFriendReminderPoint.muteID(for: noProviderPlace))
+
+        struct ProviderCase {
+            let label: String
+            let friendPoint: SaveFriendReminderPoint
+            let makeSavedPlace: () -> Place
+        }
+
+        let cases: [ProviderCase] = [
+            ProviderCase(
+                label: "google-with-coord-drift",
+                friendPoint: SaveFriendReminderPoint(latitude: 25.00100, longitude: 121.00000, google_place_id: "ChIJSharedCafe"),
+                makeSavedPlace: {
+                    var place = self.makePlace(name: "Shared Cafe", latitude: 25.00105, longitude: 121.00005)
+                    place.googlePlaceId = "ChIJSharedCafe"
+                    return place
+                }
+            ),
+            ProviderCase(
+                label: "google-provider-field-parity",
+                friendPoint: SaveFriendReminderPoint(latitude: 25.00100, longitude: 121.00000, google_place_id: "ChIJParity"),
+                makeSavedPlace: {
+                    var place = self.makePlace(name: "Parity Cafe", latitude: 25.00100, longitude: 121.00000)
+                    place.locationProvider = .googlePlaces
+                    place.providerPlaceId = "ChIJParity"
+                    return place
+                }
+            ),
+            ProviderCase(
+                label: "amap-gcj02",
+                friendPoint: SaveFriendReminderPoint(
+                    latitude: 31.2300, longitude: 121.4700, coordinate_system: .gcj02,
+                    location_provider: .amap, provider_place_id: "B001AMAP"
+                ),
+                makeSavedPlace: {
+                    var place = self.makePlace(name: "Shanghai Tea", latitude: 31.2300, longitude: 121.4700, coordinateSystem: .gcj02)
+                    place.locationProvider = .amap
+                    place.providerPlaceId = "B001AMAP"
+                    return place
+                }
+            ),
+            ProviderCase(
+                label: "baidu-bd09",
+                friendPoint: SaveFriendReminderPoint(
+                    latitude: 39.9500, longitude: 116.4000, coordinate_system: .bd09,
+                    location_provider: .baidu, provider_place_id: "BD9981"
+                ),
+                makeSavedPlace: {
+                    var place = self.makePlace(name: "Beijing Roast", latitude: 39.9500, longitude: 116.4000, coordinateSystem: .bd09)
+                    place.locationProvider = .baidu
+                    place.providerPlaceId = "BD9981"
+                    return place
+                }
+            ),
+            ProviderCase(
+                label: "apple-maps-wgs84",
+                friendPoint: SaveFriendReminderPoint(
+                    latitude: 35.6812, longitude: 139.7671, coordinate_system: .wgs84,
+                    location_provider: .appleMaps, provider_place_id: "MK12345"
+                ),
+                makeSavedPlace: {
+                    var place = self.makePlace(name: "Tokyo Coffee", latitude: 35.6812, longitude: 139.7671, coordinateSystem: .wgs84)
+                    place.locationProvider = .appleMaps
+                    place.providerPlaceId = "MK12345"
+                    return place
+                }
+            ),
+        ]
+
+        let muteOffsets: [TimeInterval] = [
+            SaveNearbyWakeupPolicy.minIntervalBetweenNotifications - 1,
+            SaveNearbyWakeupPolicy.minIntervalBetweenNotifications + 1,
+            SaveNearbyWakeupPolicy.perPlaceMuteDuration - 1,
+        ]
+
+        for providerCase in cases {
+            let suite = "friends.sharedMute.\(providerCase.label).\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(true, forKey: SaveNearbyWakeupManager.enabledDefaultsKey)
+
+            let baseTime = Self.fixedDate(year: 2026, month: 7, day: 15, hour: 10, minute: 0)
+            var currentNow = baseTime
+            let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: providerCase.friendPoint.latitude, longitude: providerCase.friendPoint.longitude))
+            let scheduler = FakeWakeupNotificationScheduler()
+            let store = InMemorySaveNearbyWakeupStateStore()
+            let engine = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in [providerCase.friendPoint] },
+                requestFriendLocation: {},
+                nowProvider: { currentNow },
+                calendarProvider: { Self.utcCalendar },
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+
+            var otherSaved = makePlace(name: "Other Spot", latitude: 25.002, longitude: 121.0)
+            otherSaved.googlePlaceId = "ChIJOtherSpot-\(providerCase.label)"
+            engine.syncMonitoredPlaces([otherSaved], ownerID: "alice")
+            await engine.setFriendReminders(true, owner: "alice")
+
+            // Direction 1: Friend fires -> user saves venue -> personal entry muted across 4h-1s, 4h+1s, 7d-1s; notifies at exact 7d expiry.
+            let friendID = try XCTUnwrap(providerCase.friendPoint.geoPoint(owner: "alice")?.placeID)
+            let friendRegion = SaveNearbyWakeupPolicy.friendPrefix + friendID.uuidString
+            let friendDecision = await engine.processRegionEntry(regionIdentifier: friendRegion)
+            guard case .notify = friendDecision else {
+                return XCTFail("[\(providerCase.label)] Expected initial friend notify, got \(friendDecision)")
+            }
+
+            let savedVenue = providerCase.makeSavedPlace()
+            engine.syncMonitoredPlaces([otherSaved, savedVenue], ownerID: "alice")
+            XCTAssertFalse(monitor.monitoredRegions.contains { $0.identifier == friendRegion }, providerCase.label)
+            let personalRegion = SaveNearbyWakeupPolicy.placeRegionIdentifier(for: savedVenue.id)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == personalRegion }, providerCase.label)
+
+            for offset in muteOffsets {
+                currentNow = baseTime.addingTimeInterval(offset)
+                let suppressed = await engine.processRegionEntry(regionIdentifier: personalRegion)
+                guard case .suppressedPerPlaceMute = suppressed else {
+                    return XCTFail("[\(providerCase.label)] Expected shared 7-day mute at +\(offset)s, got \(suppressed)")
+                }
+            }
+
+            // Different venue is NOT affected by the shared mute (past 4h cooldown).
+            currentNow = baseTime.addingTimeInterval(5 * 3_600)
+            let otherDecision = await engine.processRegionEntry(regionIdentifier: SaveNearbyWakeupPolicy.placeRegionIdentifier(for: otherSaved.id))
+            guard case .notify = otherDecision else {
+                return XCTFail("[\(providerCase.label)] Unrelated venue should not be muted, got \(otherDecision)")
+            }
+
+            // Exact 7-day boundary: mute expires (`expiry > now` is false when `expiry == now`).
+            currentNow = baseTime.addingTimeInterval(SaveNearbyWakeupPolicy.perPlaceMuteDuration)
+            let personalAfterExpiry = await engine.processRegionEntry(regionIdentifier: personalRegion)
+            guard case .notify = personalAfterExpiry else {
+                return XCTFail("[\(providerCase.label)] Expected personal notify at exact 7d expiry, got \(personalAfterExpiry)")
+            }
+
+            // Direction 2: Personal just fired -> disable personal reminders -> friend entry muted through 7d-1s, notifies at 7d.
+            let secondFireTime = currentNow
+            _ = await engine.setEnabled(false, places: [otherSaved, savedVenue], ownerID: "alice")
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == friendRegion }, providerCase.label)
+
+            for offset in muteOffsets {
+                currentNow = secondFireTime.addingTimeInterval(offset)
+                let suppressed = await engine.processRegionEntry(regionIdentifier: friendRegion)
+                guard case .suppressedPerPlaceMute = suppressed else {
+                    return XCTFail("[\(providerCase.label)] Expected shared 7-day mute on friend alert at +\(offset)s, got \(suppressed)")
+                }
+            }
+
+            currentNow = secondFireTime.addingTimeInterval(SaveNearbyWakeupPolicy.perPlaceMuteDuration)
+            let friendAfterExpiry = await engine.processRegionEntry(regionIdentifier: friendRegion)
+            guard case .notify = friendAfterExpiry else {
+                return XCTFail("[\(providerCase.label)] Expected friend notify at exact 7d expiry, got \(friendAfterExpiry)")
+            }
+
+            // Direction 3: Marking saved venue `.visited` then removing it from personal library still mutes friend entry for 7 days.
+            let visitedTime = currentNow.addingTimeInterval(SaveNearbyWakeupPolicy.perPlaceMuteDuration + 3_600)
+            currentNow = visitedTime
+            var visitedVenue = providerCase.makeSavedPlace()
+            visitedVenue.status = .visited
+            engine.syncMonitoredPlaces([visitedVenue], ownerID: "alice")
+            engine.syncMonitoredPlaces([], ownerID: "alice")
+            currentNow = visitedTime.addingTimeInterval(5 * 3_600)
+            let friendAfterVisitedDelete = await engine.processRegionEntry(regionIdentifier: friendRegion)
+            guard case .suppressedPerPlaceMute = friendAfterVisitedDelete else {
+                return XCTFail("[\(providerCase.label)] Expected visited venue mute to persist for friend alert, got \(friendAfterVisitedDelete)")
+            }
+
+            // Cold restart with friend-only consent persisted for alice -> switching directly to bob clears mutes.
+            let restarted = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "bob" },
+                friendSource: { _ in [providerCase.friendPoint] },
+                requestFriendLocation: {},
+                nowProvider: { currentNow },
+                calendarProvider: { Self.utcCalendar },
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            restarted.handleAccountChange(currentUserId: "bob")
+            XCTAssertTrue(store.load().mutedPlacesUntil.isEmpty, providerCase.label)
+        }
+    }
+
+    func testColdRelaunchSLCAndOuterRecenterPreserveFriendRecoveryAndOSFences() async throws {
+        let cafe = SaveFriendReminderPoint(latitude: 25.001, longitude: 121.0, google_place_id: "cold-cafe")
+        let other = SaveFriendReminderPoint(latitude: 25.002, longitude: 121.0, google_place_id: "cold-book")
+        let cafeID = try XCTUnwrap(cafe.geoPoint(owner: "alice")?.placeID)
+        let otherID = try XCTUnwrap(other.geoPoint(owner: "alice")?.placeID)
+        let cafeRegion = SaveNearbyWakeupPolicy.friendPrefix + cafeID.uuidString
+        let otherRegion = SaveNearbyWakeupPolicy.friendPrefix + otherID.uuidString
+
+        // Case A: Cold relaunch with OS-registered friend.* + outer-recenter fences and personal reminders OFF.
+        do {
+            let suite = "friends.cold.populated.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            @MainActor final class Source {
+                var result: Result<[SaveFriendReminderPoint], Error> = .success([])
+            }
+            let source = Source()
+            source.result = .success([cafe, other])
+            let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0, longitude: 121.0))
+            let scheduler = FakeWakeupNotificationScheduler()
+            let store = InMemorySaveNearbyWakeupStateStore()
+
+            let session1 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in try source.result.get() },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            await session1.setFriendReminders(true, owner: "alice")
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == otherRegion })
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == SaveNearbyWakeupPolicy.outerRecenterRegionIdentifier })
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges)
+
+            // Cold relaunch into a fresh SaveNearbyWakeupManager while still offline.
+            source.result = .failure(URLError(.notConnectedToInternet))
+            let session2 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in try source.result.get() },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            XCTAssertFalse(session2.isEnabled)
+            XCTAssertTrue(session2.friendRemindersEnabled(for: "alice"))
+
+            // Both SLC location update, outer recenter exit, and empty personal sync while offline must keep OS friend fences & SLC alive.
+            _ = await session2.handleLocationUpdate(CLLocation(latitude: 25.005, longitude: 121.0))
+            XCTAssertTrue(session2.friendRefreshFailed)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == otherRegion })
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == SaveNearbyWakeupPolicy.outerRecenterRegionIdentifier })
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges)
+            XCTAssertTrue(scheduler.scheduledContents.isEmpty)
+
+            _ = await session2.handleOuterRecenterExit(anchorOverride: CLLocationCoordinate2D(latitude: 25.006, longitude: 121.0))
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges)
+
+            session2.syncMonitoredPlaces([], ownerID: "alice")
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges)
+
+            // Connectivity returns -> SLC location update recovers automatically and subsequent entry notifies.
+            source.result = .success([cafe, other])
+            _ = await session2.handleLocationUpdate(CLLocation(latitude: 25.005, longitude: 121.0))
+            XCTAssertFalse(session2.friendRefreshFailed)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+            let decision = await session2.processRegionEntry(regionIdentifier: cafeRegion)
+            guard case .notify = decision else {
+                return XCTFail("Expected recovered cold-relaunch friend entry to notify, got \(decision)")
+            }
+        }
+
+        // Case B: Cold relaunch after empty-friendPoints offline opt-in (only SLC active) -> online SLC wakeup recovers & notifies.
+        do {
+            let suite = "friends.cold.empty.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            @MainActor final class Source {
+                var result: Result<[SaveFriendReminderPoint], Error> = .failure(URLError(.timedOut))
+            }
+            let source = Source()
+            let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0, longitude: 121.0))
+            let scheduler = FakeWakeupNotificationScheduler()
+            let store = InMemorySaveNearbyWakeupStateStore()
+
+            let session1 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in try source.result.get() },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            await session1.setFriendReminders(true, owner: "alice")
+            XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges)
+
+            // Cold relaunch while still offline: SLC must remain active.
+            let session2 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in try source.result.get() },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            _ = await session2.handleLocationUpdate(CLLocation(latitude: 25.005, longitude: 121.0))
+            XCTAssertTrue(session2.friendRefreshFailed)
+            XCTAssertTrue(monitor.isMonitoringSignificantChanges)
+            XCTAssertTrue(scheduler.scheduledContents.isEmpty)
+
+            // Connectivity returns -> SLC wakeup near `cafe` loads friend points, installs fence, and notifies.
+            source.result = .success([cafe])
+            _ = await session2.handleLocationUpdate(CLLocation(latitude: 25.001, longitude: 121.0))
+            XCTAssertFalse(session2.friendRefreshFailed)
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+            XCTAssertEqual(scheduler.scheduledContents.count, 1)
+        }
+
+        // Case C: Cold relaunch with OS friend fences + revoked 401 clears fences and stops SLC immediately.
+        do {
+            let suite = "friends.cold.revoked.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+
+            @MainActor final class Source {
+                var result: Result<[SaveFriendReminderPoint], Error> = .success([])
+            }
+            let source = Source()
+            source.result = .success([cafe])
+            let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0, longitude: 121.0))
+            let scheduler = FakeWakeupNotificationScheduler()
+            let store = InMemorySaveNearbyWakeupStateStore()
+
+            let session1 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in try source.result.get() },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            await session1.setFriendReminders(true, owner: "alice")
+            XCTAssertTrue(monitor.monitoredRegions.contains { $0.identifier == cafeRegion })
+
+            source.result = .failure(SupabaseError.apiError(401, "Unauthorized"))
+            let session2 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: store,
+                monitor: monitor,
+                notificationScheduler: scheduler,
+                friendOwner: { "alice" },
+                friendSource: { _ in try source.result.get() },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            _ = await session2.handleLocationUpdate(CLLocation(latitude: 25.005, longitude: 121.0))
+            XCTAssertTrue(session2.friendRefreshFailed)
+            XCTAssertTrue(monitor.monitoredRegions.isEmpty)
+            XCTAssertFalse(monitor.isMonitoringSignificantChanges)
+        }
+
+        // Case D: Cold relaunch with personal reminders ON (19 places) + existing OS friend fences never exceeds 20-region ceiling.
+        do {
+            let suite = "friends.cold.ceiling.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(true, forKey: SaveNearbyWakeupManager.enabledDefaultsKey)
+
+            let monitor = FakeGeofenceMonitor(lastKnownLocation: CLLocation(latitude: 25.0330, longitude: 121.5654))
+            for idx in 0..<5 {
+                let region = CLCircularRegion(
+                    center: CLLocationCoordinate2D(latitude: 25.033 + Double(idx) * 0.001, longitude: 121.565),
+                    radius: 200,
+                    identifier: SaveNearbyWakeupPolicy.friendPrefix + UUID().uuidString
+                )
+                monitor.startMonitoring(for: region)
+            }
+            let session1 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: InMemorySaveNearbyWakeupStateStore(),
+                monitor: monitor,
+                notificationScheduler: FakeWakeupNotificationScheduler(),
+                friendOwner: { "alice" },
+                friendSource: { _ in [] },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            await session1.setFriendReminders(true, owner: "alice")
+
+            // Re-seed 5 OS friend fences to simulate cold launch before friends loaded.
+            for idx in 0..<5 {
+                let region = CLCircularRegion(
+                    center: CLLocationCoordinate2D(latitude: 25.033 + Double(idx) * 0.001, longitude: 121.565),
+                    radius: 200,
+                    identifier: SaveNearbyWakeupPolicy.friendPrefix + UUID().uuidString
+                )
+                monitor.startMonitoring(for: region)
+            }
+            let session2 = SaveNearbyWakeupManager(
+                userDefaults: defaults,
+                stateStore: InMemorySaveNearbyWakeupStateStore(),
+                monitor: monitor,
+                notificationScheduler: FakeWakeupNotificationScheduler(),
+                friendOwner: { "alice" },
+                friendSource: { _ in throw URLError(.notConnectedToInternet) },
+                requestFriendLocation: {},
+                locationAuthorizationStatusProvider: { .authorizedAlways }
+            )
+            session2.syncMonitoredPlaces(makeGridPlaces(count: 25), ownerID: "alice")
+            XCTAssertLessThanOrEqual(monitor.monitoredRegions.count, SaveNearbyWakeupPolicy.maxMonitoredRegions)
+        }
     }
 
     func testTwentyRegionCeilingNeverExceededAcrossLibrarySizes() {

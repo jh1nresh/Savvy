@@ -35,6 +35,16 @@ struct SaveFriendReminderPoint: Decodable {
         return SaveRecipientPlaceIdentity.id(source: "nearby-friend:\(key):\(lat):\(lon)", ownerSubject: owner)
     }
 
+    /// Common venue mute identity shared across personal and friend reminders so
+    /// switching which type monitors a venue preserves its 7-day mute window.
+    static func muteID(key: String) -> UUID {
+        SaveRecipientPlaceIdentity.id(source: "nearby-venue-mute:\(key)", ownerSubject: nil)
+    }
+
+    static func muteID(for place: Place) -> UUID? {
+        key(place).map(muteID(key:))
+    }
+
     func geoPoint(owner: String) -> SaveNearbyWakeupGeoPoint? {
         guard let key = venueKey,
               Place.supportsMapProjection(coordinate_system ?? .wgs84, provider: location_provider),

@@ -33,6 +33,8 @@ async function seed() {
   await pool.query(await readFile(new URL('../../supabase/migrations/20260815010000_places_provider_coordinates.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../sql/friend-ratings.sql', import.meta.url), 'utf8'));
   await pool.query(await readFile(new URL('../sql/shared-posts.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../sql/shared-post-photos.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../sql/shared-post-recommendations.sql', import.meta.url), 'utf8'));
   await pool.query('delete from profiles where id = any($1)', [users]);
   for (const [i, user] of users.entries()) {
     await pool.query('insert into profiles(id,display_name,handle,referral_code) values($1,$2,$3,$4)',
@@ -109,7 +111,17 @@ try {
   const published = await api(1, postPath, 'PUT', post);
   assert.equal(published.status, 200); assert.equal(published.body.stars, null);
   assert.equal(published.body.status, 'wantToGo'); assert.equal(published.body.author_id, users[1]);
+  const reminders = '/v0/shared-posts/reminders';
+  assert.equal((await api(null, reminders)).status, 401);
+  assert.deepEqual((await api(0, reminders)).body.items, []);
+  assert.equal((await api(1, postPath, 'PUT', { ...post, recommended: true })).status, 200);
+  assert.deepEqual((await api(2, reminders)).body.items, []);
+  const projection = await api(0, reminders);
+  assert.equal(projection.cache, 'private, no-store');
+  assert.equal(projection.body.items[0].id, placeID);
+  assert.doesNotMatch(JSON.stringify(projection.body), /author|name|address|caption|stars|note|avatar|photo|email/);
   const posts = await api(0, '/v0/shared-posts');
+  assert.equal(posts.body.items[0].recommended, true);
   assert.equal(posts.cache, 'private, no-store'); assert.equal(posts.body.items[0].id, placeID);
   assert.doesNotMatch(JSON.stringify(posts.body), /PRIVATE NOTE|note|recommender|visited_at|email/);
   assert.equal((await api(1, '/v0/shared-posts/mine')).body.items[0].id, placeID);
@@ -128,19 +140,22 @@ try {
   assert.equal((await api(0, postPath + '/save', 'POST', {})).body.id, saved.body.id);
   assert.equal((await api(0, '/v0/shared-posts/saved')).body[0].recipient_place_id, saved.body.id);
   await pool.query("update place_visibility set visibility='private' where place_id=$1", [placeID]);
+  assert.deepEqual((await api(0, reminders)).body.items, []);
   assert.equal((await api(0, postPath)).status, 404);
   assert.equal((await api(0, postPath + '/save', 'POST', {})).status, 404);
   assert.deepEqual((await api(0, '/v0/shared-posts/saved')).body, []);
   assert.equal((await api(1, '/v0/shared-posts/mine')).body.items[0].visible_to_followers, false);
   assert.equal((await api(0, `/v0/passports/${users[1]}`)).body.items.length, 0);
-  await api(1, postPath, 'PUT', post);
+  await api(1, postPath, 'PUT', { ...post, recommended: true });
   assert.equal((await api(1, postPath, 'DELETE')).status, 204);
+  assert.deepEqual((await api(0, reminders)).body.items, []);
   assert.equal((await api(0, postPath)).status, 404);
   assert.deepEqual((await api(0, '/v0/shared-posts/saved')).body, []);
-  await api(1, postPath, 'PUT', post);
+  await api(1, postPath, 'PUT', { ...post, recommended: true });
   await pool.query('delete from follows where follower_id=$1', [users[0]]);
   assert.equal((await api(0, `/v0/passports/${users[1]}`)).status, 404);
   assert.equal((await api(0, postPath + '/save', 'POST', {})).status, 404);
+  assert.deepEqual((await api(0, reminders)).body.items, []);
   assert.deepEqual((await api(0, '/v0/shared-posts')).body.items, []);
   assert.deepEqual((await api(0, '/v0/shared-posts/saved')).body, []);
   assert.equal((await pool.query('select id from places where id=$1', [saved.body.id])).rowCount, 1);

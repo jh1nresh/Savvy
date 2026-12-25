@@ -1350,6 +1350,42 @@ final class MapViewModel: ObservableObject {
 
     // MARK: - Actions
 
+    /// A manual pull only reads confirmed places. The full launch path also
+    /// drains pending imports and runs referral and social work.
+    func refreshSavedPlaces() async {
+        guard !isLoadingPlaces, !Task.isCancelled else { return }
+        isLoadingPlaces = true
+        defer { isLoadingPlaces = false }
+        let owner = authService.currentUserId
+        let generation = authService.sessionGeneration
+        let snapshot = places
+        do {
+            let remote: [Place]
+            if usesRemotePersistence {
+                guard let owner, supabaseService.isConfigured else { return }
+                remote = try await supabaseService.fetchPlaces(for: owner)
+                try ensureConfirmationSession(owner, generation)
+            } else {
+                remote = []
+            }
+            // A save, edit or deletion that completed during the fetch wins.
+            guard !Task.isCancelled, places == snapshot else { return }
+            let local = try saveLocalVaultService.confirmedPlaces(belongingTo: owner)
+            if usesRemotePersistence, let owner {
+                rememberAuthoritativeSavedPlaceCount(Place.consolidated(remote).count, owner: owner)
+                savedCollectionOwner = owner
+                savedCollectionGeneration = generation
+            }
+            savedCollectionLoaded = true
+            places = usesRemotePersistence ? mergeRemotePlaces(remote, withLocalPlaces: local) : local
+            highestKnownSavedPlaceCount = max(highestKnownSavedPlaceCount, places.count)
+            syncSavedPlaceLimitCache()
+        } catch {
+            // A failed read must never clear the visible collection.
+            return
+        }
+    }
+
     func loadPlaces(force: Bool = false) async {
         guard !isLoadingPlaces else { return }
         guard force || !hasLoadedPlaces else { return }
@@ -3392,28 +3428,34 @@ final class MapViewModel: ObservableObject {
 
     /// Accept the authenticated server save result without importing any friend
     /// memory. The server owns dedupe and preserves an existing recipient row.
-    func acceptFriendRestaurantSave(_ place: Place) {
+    @discardableResult
+    func acceptFriendRestaurantSave(
+        _ place: Place,
+        startedBy owner: String? = nil,
+        generation: Int? = nil
+    ) -> Bool {
+        if let owner, authService.currentUserId != owner {
+            return false
+        }
+        if let generation, authService.sessionGeneration != generation {
+            return false
+        }
+        let currentOwner = owner ?? authService.currentUserId
+        let currentGeneration = generation ?? authService.sessionGeneration
         if let index = places.firstIndex(where: { $0.savedIDs.contains(place.id) }) {
             places[index] = place
-        } else if isOverFreeSavedPlaceLimit {
-            do {
-                try parkPlaceInUnplacedInbox(place)
-                return
-            } catch {
-                places.append(place)
-                incrementAuthoritativeSavedPlaceCountIfNeeded()
-                recordPassportFieldActionAfterSavingPlace()
-                recordFirstPlaceSavedFunnelEventIfNeeded(source: "friend_save")
-                syncSavedPlaceLimitCache()
-            }
         } else {
+            if isOverFreeSavedPlaceLimit, (try? parkPlaceInUnplacedInbox(place)) != nil {
+                return true
+            }
             places.append(place)
             incrementAuthoritativeSavedPlaceCountIfNeeded()
             recordPassportFieldActionAfterSavingPlace()
             recordFirstPlaceSavedFunnelEventIfNeeded(source: "friend_save")
             syncSavedPlaceLimitCache()
         }
-        try? mirrorToLocalVault(place, startedBy: authService.currentUserId, generation: authService.sessionGeneration)
+        try? mirrorToLocalVault(place, startedBy: currentOwner, generation: currentGeneration)
+        return true
     }
 
     @discardableResult

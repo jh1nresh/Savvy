@@ -175,9 +175,9 @@ nonisolated struct RightEdgeMorphingEarShape: Shape {
         set { progress = newValue }
     }
 
-    /// Silky organic liquid pour with subtle settle (`ζ ≈ 0.82`).
+    /// Calm critically-damped liquid pour (`ζ ≈ 0.93`).
     static var openSpring: Animation {
-        .interpolatingSpring(mass: 0.72, stiffness: 230, damping: 21)
+        .interpolatingSpring(mass: 0.72, stiffness: 250, damping: 25)
     }
 
     /// Crisp critically-damped retraction flush into the right bezel (`ζ ≈ 1.01`).
@@ -752,12 +752,12 @@ struct SavvyAIWelcome: View {
                 KeyframeTrack(\.offsetY) {
                     MoveKeyframe(swapDirection * diameter * 0.40)
                     CubicKeyframe(-swapDirection * diameter * 0.03, duration: 0.30)
-                    SpringKeyframe(0, duration: 0.18, spring: .smooth(duration: 0.18, extraBounce: 0.15))
+                    SpringKeyframe(0, duration: 0.18, spring: .smooth(duration: 0.18))
                 }
                 KeyframeTrack(\.scale) {
                     MoveKeyframe(0.42)
                     CubicKeyframe(1.03, duration: 0.30)
-                    SpringKeyframe(1.0, duration: 0.18, spring: .smooth(duration: 0.18, extraBounce: 0.15))
+                    SpringKeyframe(1.0, duration: 0.18, spring: .smooth(duration: 0.18))
                 }
                 KeyframeTrack(\.opacity) {
                     MoveKeyframe(0)
@@ -775,33 +775,29 @@ struct SavvyAIWelcome: View {
                     .offset(y: frame.offsetY)
             } keyframes: { _ in
                 KeyframeTrack(\.offsetY) {
-                    CubicKeyframe(diameter * 0.07, duration: 0.12)
-                    CubicKeyframe(-diameter * 0.16, duration: 0.19)
-                    CubicKeyframe(diameter * 0.02, duration: 0.20)
-                    SpringKeyframe(0, duration: 0.16, spring: .bouncy)
+                    CubicKeyframe(diameter * 0.04, duration: 0.10)
+                    CubicKeyframe(-diameter * 0.08, duration: 0.16)
+                    SpringKeyframe(0, duration: 0.18, spring: .smooth(duration: 0.18))
                 }
                 KeyframeTrack(\.scaleX) {
-                    CubicKeyframe(1.12, duration: 0.12)
-                    CubicKeyframe(0.93, duration: 0.19)
-                    CubicKeyframe(1.05, duration: 0.20)
-                    SpringKeyframe(1.0, duration: 0.16, spring: .bouncy)
+                    CubicKeyframe(1.05, duration: 0.10)
+                    CubicKeyframe(0.97, duration: 0.16)
+                    SpringKeyframe(1.0, duration: 0.18, spring: .smooth(duration: 0.18))
                 }
                 KeyframeTrack(\.scaleY) {
-                    CubicKeyframe(0.84, duration: 0.12)
-                    CubicKeyframe(1.09, duration: 0.19)
-                    CubicKeyframe(0.94, duration: 0.20)
-                    SpringKeyframe(1.0, duration: 0.16, spring: .bouncy)
+                    CubicKeyframe(0.94, duration: 0.10)
+                    CubicKeyframe(1.04, duration: 0.16)
+                    SpringKeyframe(1.0, duration: 0.18, spring: .smooth(duration: 0.18))
                 }
                 KeyframeTrack(\.rotation) {
-                    CubicKeyframe(0, duration: 0.12)
-                    CubicKeyframe(-7, duration: 0.19)
-                    CubicKeyframe(3, duration: 0.20)
-                    SpringKeyframe(0, duration: 0.16, spring: .bouncy)
+                    CubicKeyframe(0, duration: 0.10)
+                    CubicKeyframe(-3, duration: 0.16)
+                    SpringKeyframe(0, duration: 0.18, spring: .smooth(duration: 0.18))
                 }
             }
             .rotationEffect(.degrees(isComposerFocused && !reduceMotion ? 3.5 : 0))
             .offset(y: isComposerFocused && !reduceMotion ? 8 : 0)
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isComposerFocused)
+            .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.92), value: isComposerFocused)
         }
         .offset(y: floating ? -6 : 4)
     }
@@ -1050,7 +1046,7 @@ struct SavvyAIPhotoFan: View {
                 .zIndex(index == 1 ? 1 : 0)
                 .scaleEffect(x: 1, y: revealed || reduceMotion ? 1 : 0.04, anchor: .bottom)
                 .opacity(revealed || reduceMotion ? 1 : 0)
-                .animation(reduceMotion ? nil : .spring(duration: 0.58, bounce: 0.12).delay(Double(index) * 0.15), value: revealed)
+                .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.92).delay(Double(index) * 0.12), value: revealed)
             }
         }
         .padding(8)
@@ -1112,13 +1108,11 @@ struct SavvyAITripReview: View {
                 .keyframeAnimator(initialValue: CGFloat.zero, trigger: saved != nil && !reduceMotion) { face, lift in
                     face.offset(y: lift)
                 } keyframes: { _ in
-                    CubicKeyframe(-36, duration: 0.22)
-                    CubicKeyframe(4, duration: 0.21)
-                    CubicKeyframe(-16, duration: 0.15)
-                    SpringKeyframe(0, duration: 0.30, spring: .bouncy)
+                    CubicKeyframe(-18, duration: 0.18)
+                    SpringKeyframe(0, duration: 0.24, spring: .smooth(duration: 0.24))
                 }
-                .offset(y: saving && !reduceMotion ? 34 : 0)
-                .animation(reduceMotion ? nil : .spring(duration: 0.72, bounce: 0.28), value: saving)
+                .offset(y: saving && !reduceMotion ? 24 : 0)
+                .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.92), value: saving)
             if saving {
                 ProgressView().padding(.top, 54)
                 Spacer()

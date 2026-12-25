@@ -1331,11 +1331,11 @@ private struct SaveCaptureSavedAddPanelView: View {
     }
 
     private var pillSpring: Animation? {
-        reduceMotion ? nil : .interpolatingSpring(mass: 0.72, stiffness: 260, damping: 24)
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
     }
 
     private var modeContentSpring: Animation? {
-        reduceMotion ? nil : .interpolatingSpring(mass: 0.72, stiffness: 250, damping: 23)
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
     }
 
     private var contentTransition: AnyTransition {

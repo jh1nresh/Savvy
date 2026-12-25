@@ -791,7 +791,7 @@ enum LiveFriendsTabLogic {
 
 @MainActor
 struct LiveFriendsTabView: View {
-    static let topScrollPadding: CGFloat = 28
+    static let topScrollPadding: CGFloat = 14
     static let bottomScrollPadding: CGFloat = 120
 
     @ObservedObject var feed: LiveFriendMapFeed
@@ -1023,6 +1023,7 @@ struct LiveFriendsTabView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 2)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("friends.tab.avatarStrip")
     }

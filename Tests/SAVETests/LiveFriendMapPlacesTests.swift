@@ -619,8 +619,8 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor("author-mia", availableIDs: []))
         XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor(nil, availableIDs: ["author-leo"]))
 
-        // Friends tab scroll padding clears both top Dynamic Island mascot and floating bottom dock.
-        XCTAssertGreaterThanOrEqual(LiveFriendsTabView.topScrollPadding, 28)
+        // Friends tab scroll padding stays balanced at top (14-16pt) and clears floating bottom dock (120pt).
+        XCTAssertEqual(LiveFriendsTabView.topScrollPadding, 14)
         XCTAssertGreaterThanOrEqual(LiveFriendsTabView.bottomScrollPadding, 120)
     }
 

@@ -934,23 +934,6 @@ struct LivePlanningMapRoot: View {
                     unifiedBottomGlassOverlay
                 }
 
-                // Dynamic Island Savvy AI Mascot anchored top-center beneath the hardware island / top bezel
-                if destination != .passport && !isUnifiedAISheetPresented && !settingsEarExpanded && savedAddDock == nil {
-                    VStack(spacing: 0) {
-                        LiveDynamicIslandAIMascot(
-                            mood: dockAvatarMood,
-                            topSafeAreaInset: geometry.safeAreaInsets.top,
-                            onTap: {
-                                openUnifiedAskSavvy()
-                            }
-                        )
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .top)
-                    .ignoresSafeArea(edges: .top)
-                    .transition(.opacity)
-                }
-
                 // Ampersand-style Top-Right Black Corner Cutout flush to (top: 0, right: 0)
                 if destination != .passport && savedAddDock == nil {
                     VStack(spacing: 0) {
@@ -1018,7 +1001,7 @@ struct LivePlanningMapRoot: View {
                 }
             }
             .animation(
-                reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
+                reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92),
                 value: showsFloatingAddButton
             )
             .foregroundStyle(EditsPalette.ink)
@@ -1531,7 +1514,7 @@ struct LivePlanningMapRoot: View {
                                     referralURL: myReferralURL,
                                     onAddFriend: { friendSheet = .connections },
                                     onDismiss: {
-                                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)) {
                                             dismissedFriendEmptyCard = true
                                         }
                                     }
@@ -3083,7 +3066,7 @@ struct LivePlanningMapRoot: View {
                             .foregroundStyle(isSelected ? EditsPalette.ink : EditsPalette.ink.opacity(0.76))
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
+                    .frame(height: LiveExpandableDockMetrics.accessoryButtonSize)
                     .contentShape(Capsule())
                 }
                 .savvyPressFeedback()
@@ -3093,8 +3076,12 @@ struct LivePlanningMapRoot: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 5)
-        .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52)
+        .padding(.horizontal, LiveExpandableDockMetrics.accessoryPadding)
+        .frame(
+            maxWidth: .infinity,
+            minHeight: LiveExpandableDockMetrics.barHeight,
+            maxHeight: LiveExpandableDockMetrics.barHeight
+        )
     }
 
     private func navigate(to value: DemoDestination) {
@@ -3109,7 +3096,7 @@ struct LivePlanningMapRoot: View {
         settingsEarExpanded = false
         let switchesTabs = destination != .passport && resolved != .passport
         let pageAnimation: Animation? = switchesTabs && !reduceMotion
-            ? SavvyMoseyHomeView.liquidGlassSpring
+            ? .spring(response: 0.28, dampingFraction: 0.96)
             : nil
         withAnimation(pageAnimation) { destination = resolved }
     }
@@ -4615,13 +4602,9 @@ struct LivePlanningMapRoot: View {
             secondaryID: cfg.secondaryID,
             secondaryExpandedID: cfg.secondaryExpandedID,
             dockID: cfg.dockID,
-            showsPrimaryButton: false,
             hidesSecondaryWhenPrimaryExpanded: true,
             usesLightPrimaryExpandedSurface: true,
             onPrimaryTap: {
-                openUnifiedAskSavvy()
-            },
-            onSwipeUpToAskSavvy: {
                 openUnifiedAskSavvy()
             },
             onBeforeToggle: {
@@ -7207,7 +7190,7 @@ private struct UnifiedChatThinkingDots: View {
                     .scaleEffect(isElevated ? 1.2 : 0.92)
                     .offset(y: isElevated ? -2.0 : 0)
                     .animation(
-                        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.68),
+                        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
                         value: activeDot
                     )
             }
@@ -7301,7 +7284,7 @@ struct LiveUnifiedFullScreenAISheetContainer: View {
     }
 
     private var sheetTransitionAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86)
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
     }
 
     private var showsConversation: Bool {

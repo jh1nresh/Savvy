@@ -1174,7 +1174,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
             XCTAssertTrue(source.contains("size: SavvyAIAvatar.headerSize"))
             XCTAssertFalse(source.contains("SavvyMiniCompanionEyes("), "Extra animated face in the AI sheet")
         }
-        XCTAssertTrue(home.contains("SavvyAIAvatar(size: circleWidth, mood: primaryAvatarMood)"))
+        XCTAssertTrue(home.contains("SavvyAIAvatar(size: buttonSize, mood: mood)"))
         XCTAssertEqual(SavvyAIAvatar.headerSize, 36)
     }
 
@@ -1338,22 +1338,17 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(companionSlice.contains("if interactive {"))
         XCTAssertTrue(companionSlice.contains(".allowsHitTesting(false)"))
 
-        // Build 246 regression guard: bottom dock avatar IS the full 52pt circular button directly —
-        // zero outer glass/circle wrapper (no circle-inside-a-circle), zero clipping of radar rings,
-        // and outer modifiers key ONLY on constant `hasStandaloneAvatar` (never `isPrimary`) so
-        // SwiftUI never remounts Segment 1 / TextField / @FocusState across expand/collapse.
+        // rit3zh/expandable-bottom-tabs 2-pill paired-accessory architecture guard:
+        // Collapsed: [4-Tab Pill (239pt)] [10pt] [112pt AccessoryGlass: 46×46 Tools | 46×46 Savvy AI]
+        // Expanded (.secondary): [62×62 Active Tab] [10pt] [Wide Tools Pill] [10pt] [62×62 Savvy AI Circle]
         let dockRange = try XCTUnwrap(moseySource.range(of: "struct LiveExpandableBottomDock"))
         let dockSlice = String(moseySource[dockRange.lowerBound...])
-        XCTAssertTrue(dockSlice.contains("let hasStandaloneAvatar = (primaryAvatarMood != nil)"))
-        XCTAssertFalse(dockSlice.contains("isStandaloneAvatarButton"), "Outer modifiers must never toggle on isPrimary")
-        XCTAssertTrue(dockSlice.contains("size: circleWidth"))
-        XCTAssertFalse(dockSlice.contains("size: 26"), "Dock button must render avatar at full circleWidth, not 26pt inside an outer circle")
-        XCTAssertTrue(dockSlice.contains("MoseyLiquidGlassSurface(shape: Capsule(), enabled: !hasStandaloneAvatar)"))
-        XCTAssertTrue(dockSlice.contains("ConditionalCapsuleClip(enabled: !hasStandaloneAvatar)"))
-        XCTAssertTrue(dockSlice.contains("DockMorphID(id: \"dock.primary\", namespace: dockMorphNS, enabled: !hasStandaloneAvatar)"))
-        XCTAssertFalse(dockSlice.contains("MoseyLiquidGlassSurface(shape: Capsule(), enabled: hasStandaloneAvatar)"), "Expanded pill background must not attach .glassEffect inside opacity(0) layer")
-        XCTAssertTrue(dockSlice.contains(".frame(width: primaryWidth, height: 52)"))
-        XCTAssertTrue(dockSlice.contains(".opacity(isPrimary ? 1 : 0)"))
+        XCTAssertTrue(dockSlice.contains("let hasPairedAccessory = (primaryAvatarMood != nil)"))
+        XCTAssertTrue(dockSlice.contains("pairedAccessoryCapsule(mood: mood, barHeight: barHeight)"))
+        XCTAssertTrue(dockSlice.contains("pairedSavvyAIGlassCircle(mood: mood, barHeight: barHeight)"))
+        XCTAssertTrue(dockSlice.contains("SavvyAIAvatar(size: buttonSize, mood: mood)"))
+        XCTAssertTrue(dockSlice.contains("GlassEffectContainer(spacing: LiveExpandableDockMetrics.barGap)"))
+        XCTAssertFalse(dockSlice.contains("size: 26"), "Dock button must render avatar at full accessoryButtonSize (46pt), not 26pt")
 
         let librarySource = try String(
             contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
@@ -1925,17 +1920,17 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(mapRootSource.contains("live.searchAI.switchToSearch"))
         XCTAssertTrue(mapRootSource.contains("LiveAssistantMarkdownRenderer.attributedText(from: turn.text)"))
 
-        // Build 248: Far-right AI Avatar order `[ Tabs ]  [ Filter ]  [ 52pt Matte AI Avatar ]` in LiveExpandableBottomDock
+        // rit3zh 2-pill paired-accessory order: Tools (secondary) precedes Savvy AI (primary) inside right capsule
         let moseySource = try String(
             contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift"),
             encoding: .utf8
         )
-        let dockStart = try XCTUnwrap(moseySource.range(of: "if hasStandaloneAvatar {"))
-        let dockElse = try XCTUnwrap(moseySource.range(of: "} else {", range: dockStart.upperBound..<moseySource.endIndex))
-        let standaloneDockBranch = String(moseySource[dockStart.lowerBound..<dockElse.lowerBound])
-        let secondaryPos = try XCTUnwrap(standaloneDockBranch.range(of: "dockSecondarySegment(")?.lowerBound)
-        let primaryPos = try XCTUnwrap(standaloneDockBranch.range(of: "dockPrimarySegment(")?.lowerBound)
-        XCTAssertLessThan(secondaryPos, primaryPos, "In Build 248 bottom dock, Filter (secondary) must precede far-right AI Avatar (primary)")
+        let pairedStart = try XCTUnwrap(moseySource.range(of: "private func pairedAccessoryCapsule("))
+        let pairedEnd = try XCTUnwrap(moseySource.range(of: "private func pairedSavvyAIGlassCircle(", range: pairedStart.upperBound..<moseySource.endIndex))
+        let pairedSlice = String(moseySource[pairedStart.lowerBound..<pairedEnd.lowerBound])
+        let toolsPos = try XCTUnwrap(pairedSlice.range(of: "accessibilityIdentifier(secondaryID)")?.lowerBound)
+        let aiPos = try XCTUnwrap(pairedSlice.range(of: "pairedSavvyAIAvatarButton(")?.lowerBound)
+        XCTAssertLessThan(toolsPos, aiPos, "Tools (secondary) must precede Savvy AI (primary) inside the right paired accessory capsule")
 
         let librarySource = try String(
             contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
@@ -2851,8 +2846,8 @@ final class LivePlanningSurfaceTests: XCTestCase {
             encoding: .utf8
         )
 
-        // (a) Ask Savvy entry points (Dynamic Island mascot, dock upward swipe, and onPrimaryTap)
-        // all route through openUnifiedAskSavvy(), which collapses settingsEarExpanded before presenting AI sheet.
+        // (a) Ask Savvy entry point (dock paired-accessory Savvy AI button via onPrimaryTap)
+        // routes through openUnifiedAskSavvy(), which collapses settingsEarExpanded before presenting AI sheet.
         let openAskStart = try XCTUnwrap(mapRootSource.range(of: "private func openUnifiedAskSavvy()"))
         let openAskEnd = try XCTUnwrap(mapRootSource.range(of: "private var dock: some View", range: openAskStart.upperBound..<mapRootSource.endIndex))
         let openAskSlice = String(mapRootSource[openAskStart.lowerBound..<openAskEnd.lowerBound])
@@ -2865,7 +2860,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
         let primaryTapSlice = String(mapRootSource[primaryTapStart.lowerBound..<primaryTapEnd.lowerBound])
         XCTAssertTrue(
             primaryTapSlice.contains("openUnifiedAskSavvy()"),
-            "INV-F2: onPrimaryTap and onSwipeUpToAskSavvy must route through openUnifiedAskSavvy()"
+            "INV-F2: onPrimaryTap must route through openUnifiedAskSavvy()"
         )
 
         // (b) mapCanSelect and bottomOverlayBlocked wire both isUnifiedAISheetPresented and showProPaywall
@@ -3506,51 +3501,29 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(detailSource.contains("GooglePlacesPhotoSourceMark(style: .footer)"), "Place Detail must keep Google Maps attribution")
     }
 
-    func testDynamicIslandAIMascotLayoutDockSwipeAndFourTabWiring() throws {
-        // 1. Dynamic Island geometry on iPhone 14 Pro / 15 Pro / 16 Pro (topSafeAreaInset >= 54)
-        for inset in [CGFloat(54), 59, 62] {
-            let layout = LiveDynamicIslandLayout.resolve(topSafeAreaInset: inset)
-            XCTAssertTrue(layout.hasDynamicIsland)
-            XCTAssertGreaterThan(layout.eyeCenterYOnScreen, 48.7, "White eyes must sit strictly below the physical Dynamic Island cutout")
-            XCTAssertGreaterThanOrEqual(layout.peekingHeight, 28)
-            XCTAssertLessThanOrEqual(layout.peekingHeight, 36)
-            XCTAssertGreaterThanOrEqual(LiveDynamicIslandLayout.hitTargetMinHeight, 44)
-        }
+    func testRit3zhTwoPillDockMetricsCalmSpringsAndFourTabWiring() throws {
+        // 1. Exact rit3zh/expandable-bottom-tabs 2-pill paired-accessory geometry
+        XCTAssertEqual(LiveExpandableDockMetrics.barHeight, 62)
+        XCTAssertEqual(LiveExpandableDockMetrics.barGap, 10)
+        XCTAssertEqual(LiveExpandableDockMetrics.horizontalInset, 16)
+        XCTAssertEqual(LiveExpandableDockMetrics.pairedAccessoryWidth, 112)
+        XCTAssertEqual(LiveExpandableDockMetrics.accessoryButtonSize, 46)
+        XCTAssertEqual(LiveExpandableDockMetrics.accessoryPadding, 8)
+        XCTAssertEqual(LiveExpandableDockMetrics.accessorySpacing, 4)
+        // Right capsule math: 8 + 46 + 4 + 46 + 8 == 112pt
+        XCTAssertEqual(
+            LiveExpandableDockMetrics.accessoryPadding * 2
+                + LiveExpandableDockMetrics.accessoryButtonSize * 2
+                + LiveExpandableDockMetrics.accessorySpacing,
+            LiveExpandableDockMetrics.pairedAccessoryWidth
+        )
+        // iPhone 14 Pro rowWidth = 393 - 32 = 361pt -> 239pt left 4-tab pill, 217pt expanded Tools pill
+        XCTAssertEqual(LiveExpandableDockMetrics.collapsedTabsWidth(rowWidth: 361), 239, accuracy: 0.01)
+        XCTAssertEqual(LiveExpandableDockMetrics.expandedToolsWidth(rowWidth: 361), 217, accuracy: 0.01)
+        XCTAssertTrue(LiveExpandableDockMetrics.collapsedTabsWidth(rowWidth: .nan).isFinite)
+        XCTAssertTrue(LiveExpandableDockMetrics.expandedToolsWidth(rowWidth: .infinity).isFinite)
 
-        // 2. Non-island / Simulator / edge-case safeAreaInsets gracefully hug the top bezel (y = 0)
-        for inset in [CGFloat(0), 20, 47, -12, .nan] {
-            let layout = LiveDynamicIslandLayout.resolve(topSafeAreaInset: inset)
-            XCTAssertFalse(layout.hasDynamicIsland)
-            XCTAssertEqual(layout.topOffset, 0)
-            XCTAssertGreaterThan(layout.peekingHeight, 24)
-        }
-
-        // 3. Animatable liquid-drop shape stays finite and non-empty across normal, overshoot, and non-finite inputs
-        let islandLayout = LiveDynamicIslandLayout.resolve(topSafeAreaInset: 59)
-        let islandRect = CGRect(x: 0, y: 0, width: islandLayout.totalShapeWidth, height: islandLayout.totalShapeHeight)
-        for stretch in [CGFloat(-0.18), 0, 0.22, 1.5, .nan, .infinity] {
-            let path = DynamicIslandLiquidDropShape(
-                stretch: stretch,
-                chinWidth: islandLayout.chinWidth,
-                anchorHeight: islandLayout.anchorHeight,
-                filletRadius: islandLayout.filletRadius
-            ).path(in: islandRect)
-            XCTAssertFalse(path.isEmpty)
-            XCTAssertTrue(path.boundingRect.origin.x.isFinite && path.boundingRect.origin.y.isFinite)
-            XCTAssertTrue(path.boundingRect.width.isFinite && path.boundingRect.height.isFinite)
-        }
-        XCTAssertTrue(DynamicIslandLiquidDropShape().path(in: .zero).isEmpty)
-
-        // 4. One-handed upward dock swipe detector never collides with taps, downward drags, or horizontal page swipes
-        XCTAssertTrue(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: -28), dockIsCollapsed: true))
-        XCTAssertTrue(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 14, height: -44), dockIsCollapsed: true))
-        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: -44), dockIsCollapsed: false))
-        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: -20), dockIsCollapsed: true))
-        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: 48), dockIsCollapsed: true))
-        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: -60, height: -32), dockIsCollapsed: true))
-        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: CGFloat.nan, height: -40), dockIsCollapsed: true))
-
-        // 5. 4-tab wiring + Dynamic Island AI mascot + Friends Tab + Friends Tools upward sheet contracts
+        // 2. 4-tab wiring + Friends Tab + Friends Tools upward sheet contracts
         XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .friends, .trips])
         XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .saved), 0)
         XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .map), 1)
@@ -3567,12 +3540,27 @@ final class LivePlanningSurfaceTests: XCTestCase {
             contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(mapRootSource.contains("LiveDynamicIslandAIMascot("))
-        XCTAssertTrue(mapRootSource.contains("showsPrimaryButton: false"))
-        XCTAssertTrue(mapRootSource.contains("onSwipeUpToAskSavvy:"))
+        let moseySource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift"),
+            encoding: .utf8
+        )
+        // 3. Dynamic Island AI mascot and redundant upward-swipe detector are completely removed
+        XCTAssertFalse(mapRootSource.contains("LiveDynamicIslandAIMascot"))
+        XCTAssertFalse(moseySource.contains("LiveDynamicIslandAIMascot"))
+        XCTAssertFalse(moseySource.contains("DynamicIslandLiquidDropShape"))
+        XCTAssertFalse(moseySource.contains("LiveDynamicIslandLayout"))
+        XCTAssertFalse(moseySource.contains("LiveDockUpwardSwipeDetector"))
+        XCTAssertFalse(mapRootSource.contains("showsPrimaryButton: false"))
         XCTAssertTrue(mapRootSource.contains("LiveFriendsTabView("))
         XCTAssertTrue(mapRootSource.contains("LiveFriendsUpwardGlassSheet("))
         XCTAssertTrue(mapRootSource.contains("case .friends:"))
+
+        // 4. Calm critically-damped springs across tab switching, dock, and upward glass sheets
+        XCTAssertTrue(mapRootSource.contains(".spring(response: 0.28, dampingFraction: 0.96)"))
+        XCTAssertTrue(moseySource.contains(".interpolatingSpring(mass: 0.85, stiffness: 280, damping: 27)"))
+        XCTAssertTrue(moseySource.contains(".interpolatingSpring(mass: 0.80, stiffness: 300, damping: 29)"))
+        XCTAssertTrue(moseySource.contains(".spring(response: 0.30, dampingFraction: 0.92)"))
+        XCTAssertTrue(moseySource.contains(".spring(response: 0.24, dampingFraction: 0.96)"))
     }
 
     func testSavedGridWithLandscapePhotosAndReorderedTabBarRendersCleanly() async throws {

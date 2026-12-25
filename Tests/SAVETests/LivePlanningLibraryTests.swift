@@ -181,12 +181,13 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertTrue(home.contains("live.settingsEar.friends"))
         XCTAssertTrue(mapRoot.contains("onOpenFriends:"))
 
-        // 5. Global stiffness eliminated + original bouncy springs restored: zero full-canvas blur(radius: 3.0), no duplicate dock .animation, no opaque black secondary dock slab.
+        // 5. Calm critically-damped dock & sheet springs: zero full-canvas blur(radius: 3.0), no duplicate dock .animation, no opaque black secondary dock slab.
         XCTAssertFalse(mapRoot.contains(".blur(radius: (isCanvasBlurred"))
         XCTAssertFalse(home.contains(".animation(glassAnimation, value: mode)"))
-        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.9, stiffness: 260, damping: 20)"))
-        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.6, stiffness: 140, damping: 15)"))
-        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.6, stiffness: 150, damping: 22)"))
+        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.85, stiffness: 280, damping: 27)"))
+        XCTAssertTrue(home.contains(".interpolatingSpring(mass: 0.80, stiffness: 300, damping: 29)"))
+        XCTAssertTrue(home.contains(".spring(response: 0.30, dampingFraction: 0.92)"))
+        XCTAssertTrue(home.contains(".spring(response: 0.24, dampingFraction: 0.96)"))
         let secondaryDock = try XCTUnwrap(home.components(separatedBy: "private func dockSecondarySegment(").last?
             .components(separatedBy: "private struct DockMorphBlur:").first)
         XCTAssertFalse(
@@ -2999,14 +3000,12 @@ final class LivePlanningLibraryTests: XCTestCase {
             viewportHeight: .infinity,
             cardSize: CGSize(width: -.infinity, height: .nan),
             lip: .nan,
-            scrollOffsetY: -.infinity,
-            elasticBreath: .infinity,
-            airTiltDegrees: .nan
+            scrollOffsetY: -.infinity
         )
         XCTAssertTrue(bad.isFinite)
         XCTAssertTrue((0...1).contains(bad.opacity))
 
-        // 1) Strictly monotonic cascade Y + full focused card height reveal + foreground lift vs neighbor settle.
+        // 1) Strictly monotonic cascade Y + full focused card height reveal + constant lightweight shadow.
         var prevY: CGFloat = -.infinity
         for i in 0..<8 {
             let t = LiveSavedCardLayoutMath.transform(
@@ -3014,51 +3013,61 @@ final class LivePlanningLibraryTests: XCTestCase {
             )
             XCTAssertTrue(t.isFinite)
             XCTAssertGreaterThan(t.y, prevY)
+            XCTAssertEqual(t.shadowRadius, LiveSavedCardLayoutMath.cardShadowRadius, accuracy: 0.01)
+            XCTAssertEqual(t.shadowY, LiveSavedCardLayoutMath.cardShadowY, accuracy: 0.01)
+            XCTAssertEqual(t.shadowOpacity, LiveSavedCardLayoutMath.cardShadowOpacity, accuracy: 0.001)
             prevY = t.y
         }
-        let focusedT = LiveSavedCardLayoutMath.transform(
-            index: 2, count: 8, focusedIndex: 2, viewportHeight: container.height, cardSize: cardSize
+        XCTAssertEqual(LiveSavedCardLayoutMath.cardShadowRadius, 5, accuracy: 0.01)
+        XCTAssertEqual(LiveSavedCardLayoutMath.cardShadowY, -1, accuracy: 0.01)
+
+        // 2) LazyVStack negative bottom padding overlaps stacked cards and unfolds focused card cleanly.
+        let stackedPad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+            index: 0, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78
         )
-        let neighborT = LiveSavedCardLayoutMath.transform(
-            index: 4, count: 8, focusedIndex: 2, viewportHeight: container.height, cardSize: cardSize
+        let focusedPad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+            index: 2, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78
         )
-        XCTAssertEqual(focusedT.scale, LiveSavedCardLayoutMath.focusedScale, accuracy: 0.0001)
-        XCTAssertEqual(focusedT.shadowRadius, 14, accuracy: 0.01)
-        XCTAssertEqual(focusedT.shadowY, 6, accuracy: 0.01)
-        XCTAssertEqual(neighborT.scale, LiveSavedCardLayoutMath.neighborScale, accuracy: 0.0001)
-        XCTAssertGreaterThan(focusedT.scale, neighborT.scale)
+        let trailingPad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+            index: 7, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78
+        )
+        XCTAssertEqual(stackedPad, -(cardSize.height - 78), accuracy: 0.5)
+        XCTAssertEqual(focusedPad, LiveSavedCardLayoutMath.listSpacing, accuracy: 0.5)
+        XCTAssertEqual(trailingPad, 0, accuracy: 0.01)
+        XCTAssertEqual(
+            LiveSavedCardLayoutMath.cascadeBottomPadding(index: 0, focusedIndex: 0, count: 1, cardHeight: cardSize.height, lip: 78),
+            0, accuracy: 0.01
+        )
 
         let focusedY = LiveSavedCardLayoutMath.cascadeCardY(index: 2, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78)
         let nextY = LiveSavedCardLayoutMath.cascadeCardY(index: 3, focusedIndex: 2, count: 8, cardHeight: cardSize.height, lip: 78)
         XCTAssertGreaterThanOrEqual(nextY - focusedY, cardSize.height, "Focused card in cascade must reveal its full height")
 
-        // 2) Top-edge Wallet pocket compression: resting cards (relY >= topPadding) stay untouched;
-        //    scrolling past topPadding (12pt -> -48pt) smoothly eases scale down to 0.955.
+        // 3) Gentle GPU-only top-edge pocket tuck (0.97...1.0 over 60pt past topPadding).
         let atRest = LiveSavedCardLayoutMath.transform(
             index: 0, count: 8, focusedIndex: 0, viewportHeight: container.height, cardSize: cardSize, scrollOffsetY: 0
         )
-        XCTAssertEqual(atRest.scale, LiveSavedCardLayoutMath.focusedScale, accuracy: 0.0001)
+        XCTAssertEqual(atRest.scale, 1.0, accuracy: 0.0001)
         let untouched = LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: LiveSavedCardLayoutMath.topPadding)
         let midPocket = LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: LiveSavedCardLayoutMath.topPadding - 30)
         let deepPocket = LiveSavedCardLayoutMath.topPocketFactor(minYInViewport: LiveSavedCardLayoutMath.topPadding - 60)
         XCTAssertEqual(untouched, 1.0, accuracy: 0.0001)
         XCTAssertLessThan(midPocket, untouched)
         XCTAssertGreaterThan(midPocket, LiveSavedCardLayoutMath.topPocketMinScale)
-        XCTAssertEqual(deepPocket, LiveSavedCardLayoutMath.topPocketMinScale, accuracy: 0.0001)
+        XCTAssertEqual(deepPocket, 0.97, accuracy: 0.0001)
 
-        // 3) EMA velocity smoothing, elastic breathing, and whisper-subtle paper air-tilt (±2.5°, 0° under reduceMotion).
-        let smoothed = LiveSavedCardLayoutMath.filteredVelocity(previous: 0, raw: 1000, alpha: 0.25)
-        XCTAssertEqual(smoothed, 250, accuracy: 0.01)
-        XCTAssertEqual(LiveSavedCardLayoutMath.elasticDeltaY(index: 5, anchorIndex: 5, breath: 12), 0, accuracy: 0.001)
-        XCTAssertLessThan(LiveSavedCardLayoutMath.elasticDeltaY(index: 2, anchorIndex: 5, breath: 12), 0)
-        XCTAssertGreaterThan(LiveSavedCardLayoutMath.elasticDeltaY(index: 8, anchorIndex: 5, breath: 12), 0)
-
-        let fastDownTilt = LiveSavedCardLayoutMath.airTiltDegrees(velocityY: 2000, reduceMotion: false)
-        let fastUpTilt = LiveSavedCardLayoutMath.airTiltDegrees(velocityY: -2000, reduceMotion: false)
-        XCTAssertEqual(fastDownTilt, -2.5, accuracy: 0.001)
-        XCTAssertEqual(fastUpTilt, 2.5, accuracy: 0.001)
-        XCTAssertEqual(LiveSavedCardLayoutMath.airTiltDegrees(velocityY: 2000, reduceMotion: true), 0, accuracy: 0.0001)
-        XCTAssertEqual(LiveSavedCardLayoutMath.airTiltDegrees(velocityY: .nan, reduceMotion: false), 0, accuracy: 0.0001)
+        // 4) Zero per-frame velocity state writes or 3D perspective passes in LiveSavedPlaceCards.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let librarySource = (try? String(
+            contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
+            encoding: .utf8
+        )) ?? ""
+        XCTAssertFalse(librarySource.contains("EloScrollTracker"))
+        XCTAssertFalse(librarySource.contains("rotation3DEffect"))
+        XCTAssertFalse(librarySource.contains("airTiltDegrees"))
     }
 
     func testEloCardWindowingBoundsAndDeckBookmarkRemovalInvariants() {
@@ -3126,20 +3135,19 @@ final class LivePlanningLibraryTests: XCTestCase {
                     cardHeight: size.height, lip: 78, viewportHeight: viewport.height
                 )
                 XCTAssertTrue(targetY.isFinite && targetY >= 0 && targetY <= max(0, totalH - viewport.height) + 0.01)
-                for velocity: CGFloat in [-4000, 0, 1800, .nan, .infinity] {
-                    let breath = LiveSavedCardLayoutMath.elasticBreath(velocityY: velocity)
-                    let tilt = LiveSavedCardLayoutMath.airTiltDegrees(velocityY: velocity)
-                    XCTAssertTrue(breath.isFinite && breath >= 0 && breath <= 14)
-                    XCTAssertTrue(tilt.isFinite && (-2.5...2.5).contains(tilt))
-                    for idx in window {
-                        let t = LiveSavedCardLayoutMath.transform(
-                            index: idx, count: count, focusedIndex: focus,
-                            viewportHeight: viewport.height, cardSize: size,
-                            scrollOffsetY: targetY, elasticBreath: breath, airTiltDegrees: tilt
-                        )
-                        XCTAssertTrue(t.isFinite)
-                        XCTAssertTrue((0...1).contains(t.opacity))
-                    }
+                for idx in window {
+                    let pad = LiveSavedCardLayoutMath.cascadeBottomPadding(
+                        index: idx, focusedIndex: focus, count: count,
+                        cardHeight: size.height, lip: 78
+                    )
+                    XCTAssertTrue(pad.isFinite)
+                    let t = LiveSavedCardLayoutMath.transform(
+                        index: idx, count: count, focusedIndex: focus,
+                        viewportHeight: viewport.height, cardSize: size,
+                        scrollOffsetY: targetY
+                    )
+                    XCTAssertTrue(t.isFinite)
+                    XCTAssertTrue((0...1).contains(t.opacity))
                 }
             }
         }

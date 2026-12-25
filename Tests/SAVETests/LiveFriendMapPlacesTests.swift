@@ -612,6 +612,16 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         let referral = try XCTUnwrap(URL(string: "https://savvy.jeezlabs.io/r/SAVVY99"))
         XCTAssertTrue(LiveFriendsTabLogic.inviteShareMessage(referralURL: referral, language: .traditionalChinese).contains("SAVVY99"))
         XCTAssertTrue(LiveFriendsTabLogic.inviteShareMessage(referralURL: nil, language: .english).contains("https://savvy.jeezlabs.io"))
+
+        // Unfollowing the currently selected friend reconciles stale selectedAuthorID back to nil (All).
+        XCTAssertEqual(LiveFriendsTabLogic.reconcileSelectedAuthor("author-mia", availableIDs: ["author-mia", "author-leo"]), "author-mia")
+        XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor("author-mia", availableIDs: ["author-leo"]))
+        XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor("author-mia", availableIDs: []))
+        XCTAssertNil(LiveFriendsTabLogic.reconcileSelectedAuthor(nil, availableIDs: ["author-leo"]))
+
+        // Friends tab scroll padding clears both top Dynamic Island mascot and floating bottom dock.
+        XCTAssertGreaterThanOrEqual(LiveFriendsTabView.topScrollPadding, 28)
+        XCTAssertGreaterThanOrEqual(LiveFriendsTabView.bottomScrollPadding, 120)
     }
 
     private func post(id: UUID? = nil, author: String = "Author", authorID: String? = nil, status: PlaceStatus = .wantToGo,

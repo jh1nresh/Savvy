@@ -3124,11 +3124,7 @@ struct LivePlanningMapRoot: View {
             reminders: friendReminders,
             referralURL: myReferralURL,
             alreadySaved: { pin in
-                if isOwnedFriendVenue(pin) { return true }
-                if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place) {
-                    return savedVenueKeys.contains(key)
-                }
-                return false
+                ownedSavedPlace(matchingFriendOrDiscoveryPin: pin) != nil
             },
             savingPinID: savingPinID,
             saveError: saveError,
@@ -3141,8 +3137,7 @@ struct LivePlanningMapRoot: View {
                 }
             },
             onSavePost: { post in
-                if let key = SaveFriendReminderPoint.key(post.pin.place),
-                   let mine = mapVM.places.first(where: { SaveFriendReminderPoint.key($0) == key }) {
+                if let mine = ownedSavedPlace(matchingFriendOrDiscoveryPin: post.pin) {
                     selected = LiveMapPlace.savedDetail(mine)
                 } else {
                     saveFriendPost(post.pin, source: friendsTabFeed)
@@ -3166,6 +3161,18 @@ struct LivePlanningMapRoot: View {
         )
         .frame(width: width, height: height, alignment: .top)
         .background(EditsPalette.canvas.ignoresSafeArea())
+    }
+
+    private func ownedSavedPlace(matchingFriendOrDiscoveryPin pin: LiveMapPlace) -> Place? {
+        if let friendKey = SaveFriendReminderPoint.key(pin.place),
+           let mine = mapVM.places.first(where: { SaveFriendReminderPoint.key($0) == friendKey }) {
+            return mine
+        }
+        if let venueKey = LivePublicDiscoveryVenueKey(savedPlace: pin.place),
+           let mine = mapVM.places.first(where: { LivePublicDiscoveryVenueKey(savedPlace: $0) == venueKey }) {
+            return mine
+        }
+        return nil
     }
 
     private func refreshFriendsTabData(forceFollowed: Bool = false) async {
@@ -3214,8 +3221,7 @@ struct LivePlanningMapRoot: View {
 
     private func saveTrendingSpotlight(_ spotlight: LiveMapTrendingSpotlight) {
         guard sessionIsCurrent else { return }
-        if let key = LivePublicDiscoveryVenueKey(savedPlace: spotlight.pin.place),
-           let existing = mapVM.places.first(where: { LivePublicDiscoveryVenueKey(savedPlace: $0) == key }) {
+        if let existing = ownedSavedPlace(matchingFriendOrDiscoveryPin: spotlight.pin) {
             selected = LiveMapPlace.savedDetail(existing)
             return
         }

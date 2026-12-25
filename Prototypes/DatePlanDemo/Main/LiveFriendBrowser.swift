@@ -763,6 +763,12 @@ enum LiveFriendsTabLogic {
         }
     }
 
+    /// Clears a previously selected friend filter if that author is no longer present (e.g. after unfollowing).
+    static func reconcileSelectedAuthor(_ selectedAuthorID: String?, availableIDs: [String]) -> String? {
+        guard let selectedAuthorID else { return nil }
+        return availableIDs.contains(selectedAuthorID) ? selectedAuthorID : nil
+    }
+
     static func inviteShareMessage(referralURL: URL?, language: AppLanguage) -> String {
         if let referralURL {
             return language.localized(
@@ -785,6 +791,9 @@ enum LiveFriendsTabLogic {
 
 @MainActor
 struct LiveFriendsTabView: View {
+    static let topScrollPadding: CGFloat = 28
+    static let bottomScrollPadding: CGFloat = 120
+
     @ObservedObject var feed: LiveFriendMapFeed
     @ObservedObject var mapVM: MapViewModel
     @Binding var filter: LiveFriendsTabFilter
@@ -850,8 +859,17 @@ struct LiveFriendsTabView: View {
                 feedContent
                     .padding(.horizontal, 16)
             }
-            .padding(.top, 18)
-            .padding(.bottom, 24)
+            .padding(.top, Self.topScrollPadding)
+            .padding(.bottom, Self.bottomScrollPadding)
+        }
+        .onChange(of: avatarTiles.map(\.id)) { _, availableIDs in
+            guard !feed.isLoading else { return }
+            let reconciled = LiveFriendsTabLogic.reconcileSelectedAuthor(selectedAuthorID, availableIDs: availableIDs)
+            if reconciled != selectedAuthorID {
+                withAnimation(springAnimation) {
+                    selectedAuthorID = reconciled
+                }
+            }
         }
         .refreshable {
             await onRefresh()

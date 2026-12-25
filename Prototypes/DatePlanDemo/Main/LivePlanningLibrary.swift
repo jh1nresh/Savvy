@@ -386,6 +386,7 @@ struct LiveSavedRolodexView: View {
     let entries: [LiveLibraryCollection.Entry]
     let onOpen: (Place) -> Void
     var initialFocusedIndex: Int? = nil
+    var onRefresh: (@MainActor () async -> Void)?
 
     @State private var focusedEntryID: UUID?
     @State private var lastHapticEntryID: UUID?
@@ -474,6 +475,7 @@ struct LiveSavedRolodexView: View {
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 120)
+            .background { SavedRefreshAnchor(refresh: onRefresh) }
         }
         .scrollIndicators(.hidden)
         .accessibilityElement(children: .contain)
@@ -505,6 +507,7 @@ struct LiveSavedRolodexView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, topPad)
                         .padding(.bottom, bottomPad)
+                        .background { SavedRefreshAnchor(refresh: onRefresh) }
                     }
                     .coordinateSpace(name: "live.rolodex.scroll")
                     .scrollDismissesKeyboard(.interactively)
@@ -741,7 +744,195 @@ struct LiveSavedGalleryRemovalState: Equatable {
     }
 }
 
+// MARK: - Saved pull to refresh
+
+/// Attach to the scroll content, not the page. UIKit owns the pull threshold,
+/// cancellation, bounce and release; no extra drag recognizer competes with paging.
+private struct SavedRefreshAnchor: UIViewRepresentable {
+    let refresh: (@MainActor () async -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.control.refresh = refresh
+        view.control.reduceMotion = reduceMotion
+        view.connect()
+    }
+
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) {
+        view.disconnect()
+    }
+
+    final class Anchor: UIView {
+        let control = SavedSignatureControl()
+        private weak var scroll: UIScrollView?
+        private var previousBounce = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            connect()
+        }
+
+        func connect() {
+            guard window != nil, control.refresh != nil else {
+                disconnect()
+                return
+            }
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            guard let owner = ancestor as? UIScrollView, owner !== scroll else { return }
+            disconnect()
+            guard owner.refreshControl == nil else { return }
+            scroll = owner
+            previousBounce = owner.alwaysBounceVertical
+            owner.alwaysBounceVertical = true
+            owner.refreshControl = control
+            owner.panGestureRecognizer.addTarget(self, action: #selector(trackPull))
+        }
+
+        @objc private func trackPull() {
+            guard let scroll, !control.isRefreshing else { return }
+            control.preview(distance: -scroll.contentOffset.y - scroll.adjustedContentInset.top)
+        }
+
+        func disconnect() {
+            guard let scroll else { return }
+            scroll.panGestureRecognizer.removeTarget(self, action: #selector(trackPull))
+            control.cancel()
+            if scroll.refreshControl === control {
+                scroll.refreshControl = nil
+                scroll.alwaysBounceVertical = previousBounce
+            }
+            self.scroll = nil
+        }
+    }
+}
+
+final class SavedSignatureControl: UIRefreshControl {
+    var refresh: (@MainActor () async -> Void)?
+    var reduceMotion = false {
+        didSet {
+            tintColor = reduceMotion ? .secondaryLabel : .clear
+            mark.isHidden = reduceMotion
+        }
+    }
+    private let mark = UIImageView(image: UIImage(named: "SavvyWordmark"))
+    private let brush = CAShapeLayer()
+    private var task: Task<Void, Never>?
+
+    override init() {
+        super.init()
+        tintColor = .clear
+        mark.isAccessibilityElement = false
+        mark.isUserInteractionEnabled = false
+        addSubview(mark)
+        mark.layer.mask = brush
+        brush.fillColor = nil
+        brush.strokeColor = UIColor.black.cgColor
+        brush.lineCap = .round
+        brush.lineJoin = .round
+        brush.strokeEnd = 0
+        addTarget(self, action: #selector(released), for: .valueChanged)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = min(132, bounds.width)
+        let size = CGSize(width: width, height: width / 3)
+        mark.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        guard mark.bounds.size != size else { return }
+        mark.bounds = CGRect(origin: .zero, size: size)
+        brush.frame = mark.bounds
+        brush.lineWidth = width * 148 / 2172
+        brush.path = Self.signature(width: width)
+    }
+
+    // Source pixels of the bundled 2172 × 724 brush lettering. One path
+    // advances through all five letters without drawing across the pen lifts.
+    static func signature(width: CGFloat) -> CGPath {
+        let path = UIBezierPath()
+        func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: CGPoint(x: x, y: y)) }
+        func curve(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+            path.addCurve(to: CGPoint(x: x, y: y), controlPoint1: CGPoint(x: a, y: b), controlPoint2: CGPoint(x: c, y: d))
+        }
+        func quad(_ a: CGFloat, _ b: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+            path.addQuadCurve(to: CGPoint(x: x, y: y), controlPoint: CGPoint(x: a, y: b))
+        }
+        move(499, 142)
+        curve(555, 14, 293, 63, 276, 212)
+        curve(262, 326, 474, 326, 472, 450)
+        curve(469, 610, 203, 680, 171, 554)
+        quad(155, 493, 250, 424)
+        move(839, 207)
+        curve(755, 39, 507, 430, 625, 490)
+        quad(681, 527, 880, 179)
+        curve(790, 476, 838, 602, 976, 366)
+        move(1026, 142)
+        quad(1066, 588, 1124, 468)
+        quad(1250, 174, 1290, 90)
+        move(1378, 138)
+        quad(1400, 596, 1466, 451)
+        quad(1589, 148, 1629, 80)
+        move(1738, 124)
+        curve(1614, 558, 1773, 478, 1975, 116)
+        curve(1912, 552, 1763, 690, 1603, 686)
+        quad(1484, 683, 1486, 592)
+        path.apply(CGAffineTransform(scaleX: width / 2172, y: width / 2172))
+        return path.cgPath
+    }
+
+    func preview(distance: CGFloat) {
+        guard task == nil else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        brush.strokeEnd = min(1, max(0, distance / 100))
+        CATransaction.commit()
+    }
+
+    @objc private func released() {
+        guard task == nil else { return }
+        guard let refresh else { endRefreshing(); return }
+        let remaining = 1 - brush.strokeEnd
+        if !reduceMotion && remaining > 0 {
+            let finish = CABasicAnimation(keyPath: "strokeEnd")
+            finish.fromValue = brush.strokeEnd
+            finish.toValue = 1
+            finish.duration = 0.39 * remaining
+            brush.add(finish, forKey: "finish")
+        }
+        preview(distance: 100)
+        task = Task { [weak self] in
+            let start = ContinuousClock.now
+            guard !Task.isCancelled else { return }
+            await refresh()
+            guard !Task.isCancelled, let self else { return }
+            if !reduceMotion {
+                try? await Task.sleep(until: start + .milliseconds(500), clock: .continuous)
+            }
+            guard !Task.isCancelled else { return }
+            task = nil
+            endRefreshing()
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        brush.removeAllAnimations()
+        endRefreshing()
+        preview(distance: 0)
+    }
+}
+
 struct LivePlanningLibraryView: View {
+    let onRefresh: (@MainActor () async -> Void)?
+    private var activeRefresh: (@MainActor () async -> Void)? {
+        isActive && scenePhase == .active && !reviewOnly ? onRefresh : nil
+    }
+
     let places: [Place]
     let isLoading: Bool
     let onOpen: (Place) -> Void
@@ -802,7 +993,9 @@ struct LivePlanningLibraryView: View {
          onImportStarterPack: (() -> Void)? = nil,
          isImportingStarterPack: Bool = false,
          overrideViewMode: LiveSavedViewMode? = nil,
-         initialRolodexFocusedIndex: Int? = nil) {
+         initialRolodexFocusedIndex: Int? = nil,
+         onRefresh: (@MainActor () async -> Void)? = nil) {
+        self.onRefresh = onRefresh
         self.places = places
         self.isLoading = isLoading
         self.onOpen = onOpen
@@ -925,6 +1118,7 @@ struct LivePlanningLibraryView: View {
                 } else if collection.matches.isEmpty {
                     ScrollView {
                         emptyState.padding(.horizontal, 16)
+                            .background { SavedRefreshAnchor(refresh: activeRefresh) }
                     }
                 } else {
                     switch activeViewMode {
@@ -936,7 +1130,8 @@ struct LivePlanningLibraryView: View {
                         LiveSavedRolodexView(
                             entries: collection.matches,
                             onOpen: onOpen,
-                            initialFocusedIndex: initialRolodexFocusedIndex
+                            initialFocusedIndex: initialRolodexFocusedIndex,
+                            onRefresh: activeRefresh
                         )
                     }
                 }
@@ -1037,6 +1232,7 @@ struct LivePlanningLibraryView: View {
             .padding(.horizontal, 16)
             .padding(.top, 2)
             .padding(.bottom, 120)
+            .background { SavedRefreshAnchor(refresh: activeRefresh) }
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
@@ -1054,6 +1250,7 @@ struct LivePlanningLibraryView: View {
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .padding(.bottom, 120)
+            .background { SavedRefreshAnchor(refresh: activeRefresh) }
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
@@ -7991,8 +8188,7 @@ nonisolated enum LiveUnifiedSearchSheetRouter {
 }
 
 /// Interactive bottom composer bar embedded directly inside the unified Search / Savvy AI sheet
-/// (also compatible with legacy standalone dock usage):
-/// Left = `SavvyMiniCompanionEyes`, Center = readable `TextField` (`#6E6D6A` prompt), Right = Clear + `#111111` `✨ 問 Savvy` (or red stop).
+/// The sheet header owns the single assistant avatar, even while editing the draft.
 @MainActor
 struct LiveUnifiedBottomSearchBar: View {
     @Binding var query: String
@@ -8003,6 +8199,9 @@ struct LiveUnifiedBottomSearchBar: View {
     let onAskSavvy: () -> Void
     let onStopAI: () -> Void
     var onDismiss: (() -> Void)? = nil
+    var onTools: (() -> Void)? = nil
+    var onTrips: (() -> Void)? = nil
+    var suggestedPrompt: String? = nil
 
     @Environment(\.appLanguageSettings) private var language
 
@@ -8022,14 +8221,6 @@ struct LiveUnifiedBottomSearchBar: View {
         )
     }
 
-    private var companionMood: SavvyCompanionMood {
-        if aiState.isThinking { return .thinking }
-        if aiState.isFailed { return .confused }
-        if aiState.isAnswered { return .happy }
-        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .searching }
-        return .listening
-    }
-
     private var placeholderText: String {
         copy("Search places, notes, or ask Savvy…", "搜尋地點、筆記，或問 Savvy…", "搜索地点、笔记，或问 Savvy…", "場所やメモを検索、または Savvy に質問…", "장소, 메모 검색 또는 Savvy에게 묻기…")
     }
@@ -8039,13 +8230,15 @@ struct LiveUnifiedBottomSearchBar: View {
         let promptView = Text(placeholderText)
             .foregroundStyle(Color(hex: "6E6D6A"))
 
-        HStack(spacing: 10) {
-            SavvyMiniCompanionEyes(
-                size: 26,
-                mood: companionMood,
-                typingPulse: query.count
-            )
-
+        HStack(spacing: 4) {
+            if trimmed.isEmpty, !aiState.isThinking, let onTools {
+                Button(action: onTools) {
+                    Image(systemName: suggestedPrompt == nil ? "chevron.backward" : "plus")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(copy("Toggle prompts", "切換建議問法", "切换建议问法", "質問候補を切り替える", "추천 질문 전환"))
+                .accessibilityIdentifier("live.searchAI.prompts")
+            }
             Group {
                 if let focusBinding {
                     TextField("", text: $query, prompt: promptView)
@@ -8116,7 +8309,27 @@ struct LiveUnifiedBottomSearchBar: View {
                 }
                 .savvyPressFeedback(prominent: true)
                 .accessibilityIdentifier("live.searchAI.ask")
-            } else if !isEmbeddedInUnifiedSheet, let onDismiss {
+            } else if isEmbeddedInUnifiedSheet {
+                if let onTrips {
+                    Button(action: onTrips) {
+                        Image(systemName: "bookmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(copy("My trips", "我的行程", "我的行程", "旅行プラン", "내 일정"))
+                    .accessibilityIdentifier("live.searchAI.trips")
+                }
+                if let suggestedPrompt {
+                    Button {
+                        query = suggestedPrompt
+                        focusBinding?.wrappedValue = true
+                    } label: {
+                        Image(systemName: "arrow.up.right").foregroundStyle(.white)
+                            .frame(width: 40, height: 40).background(EditsPalette.ink, in: Circle())
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(copy("Use prompt", "填入建議問句", "填入建议问题", "質問を入力", "추천 질문 입력"))
+                    .accessibilityIdentifier("live.searchAI.fill")
+                }
+            } else if let onDismiss {
                 Button {
                     SaveHaptics.tap()
                     onDismiss()
@@ -8137,7 +8350,7 @@ struct LiveUnifiedBottomSearchBar: View {
         .padding(.leading, 14)
         .padding(.trailing, 10)
         .frame(maxWidth: .infinity, minHeight: isEmbeddedInUnifiedSheet ? 54 : 52, maxHeight: isEmbeddedInUnifiedSheet ? 56 : 52)
-        .background(isEmbeddedInUnifiedSheet ? EditsPalette.canvas : Color.clear)
+        .foregroundStyle(EditsPalette.ink)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("live.searchAI.bar")
     }
@@ -8170,6 +8383,7 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
     var onSelectHistoryThread: ((SavvyAIChatThreadRecord) -> Void)? = nil
     var onPickOpenNearby: (() -> Void)? = nil
     var onPlanMicroRoute: (() -> Void)? = nil
+    var avatarSpace: Namespace.ID?
 
     @Environment(\.appLanguageSettings) private var language
 
@@ -8189,6 +8403,14 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
         )
     }
 
+    private var companionMood: SavvyCompanionMood {
+        if aiState.isThinking { return .thinking }
+        if aiState.isFailed { return .confused }
+        if aiState.isAnswered { return .happy }
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .searching }
+        return .listening
+    }
+
     var body: some View {
         let contentBody = VStack(spacing: 0) {
             // Top header (in legacy floating mode includes grabber + drag-to-dismiss; in native full-screen .sheet uses native drag indicator)
@@ -8202,7 +8424,8 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
                 }
 
                 HStack(spacing: 9) {
-                    SavvyMiniCompanionEyes(size: isFullScreenSheet ? 32 : 28, mood: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .listening : .searching)
+                    SavvyAIAvatar(size: SavvyAIAvatar.headerSize, mood: companionMood)
+                        .modifier(SavvyAIAnchor(space: avatarSpace))
                     Text(copy("Search your map or ask Savvy", "搜尋你的收藏，或直接問 Savvy", "搜索你的收藏，或直接问 Savvy", "マップを検索、または Savvy に質問", "내 지도 검색 또는 Savvy에게 묻기"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(EditsPalette.ink)
@@ -8273,7 +8496,8 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
                         onResumeChat()
                     } label: {
                         HStack(spacing: 8) {
-                            SavvyMiniCompanionEyes(size: 22, mood: .happy)
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .accessibilityHidden(true)
                             Text(
                                 copy(
                                     "Resume AI chat (\(resumableChatTurnCount))",
@@ -8355,28 +8579,6 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
             if isFullScreenSheet {
                 contentBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .background(EditsPalette.canvas)
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if let composerQuery {
-                            VStack(spacing: 0) {
-                                Rectangle()
-                                    .fill(Color(hex: "E6E5E2"))
-                                    .frame(height: 1)
-
-                                LiveUnifiedBottomSearchBar(
-                                    query: composerQuery,
-                                    aiState: aiState,
-                                    focusBinding: composerFocusBinding,
-                                    isEmbeddedInUnifiedSheet: true,
-                                    onClear: onComposerClear ?? {},
-                                    onAskSavvy: onComposerAskSavvy ?? { onAskSavvy(composerQuery.wrappedValue) },
-                                    onStopAI: onStopAI,
-                                    onDismiss: onDismiss
-                                )
-                            }
-                            .background(EditsPalette.canvas)
-                        }
-                    }
             } else {
                 contentBody
                     .background(
@@ -8732,7 +8934,6 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
             : copy("Comparing venues & routes…", "比對地點與路線…", "比对地点与路线…", "スポットとルートを比較中…", "장소와 동선을 비교하는 중…")
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                SavvyMiniCompanionEyes(size: 42, mood: .thinking)
                 // Mosey-matched crisp black-bordered speech bubble with animated monochrome dots
                 HStack(spacing: 8) {
                     Text(bubbleText)
@@ -8802,7 +9003,6 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
 
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                SavvyMiniCompanionEyes(size: 28, mood: .happy)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(copy("Savvy AI Recommendation", "Savvy AI 推薦", "Savvy AI 推荐", "Savvy AI のおすすめ", "Savvy AI 추천"))
                         .font(.subheadline.weight(.bold))
@@ -8941,7 +9141,9 @@ struct LiveUnifiedSearchAIUpwardSheet: View {
     private func failedContent(query activeQuery: String, message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                SavvyMiniCompanionEyes(size: 28, mood: .confused)
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(EditsPalette.muted)
+                    .accessibilityHidden(true)
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(EditsPalette.muted)
@@ -9470,7 +9672,7 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onSelectCategory: (PlaceCategory?) -> Void
     let onResetFilters: () -> Void
     let onPasteLinkFromClipboard: () -> Void
-    var onCapturePastedLink: ((String) -> Void)? = nil
+    var onCapturePastedLink: (@MainActor (String) -> Void)? = nil
     let onCapturePhotoOrManual: () -> Void
     var onCapturePhoto: (() -> Void)? = nil
     let onOpenReviewInbox: () -> Void
@@ -9592,10 +9794,13 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                           systemImage: "link.badge.plus")
                         .font(.body.weight(.medium))
                     Spacer(minLength: 4)
-                    PasteButton(payloadType: String.self) { strings in
-                        if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
-                            SaveHaptics.tap()
-                            onCapturePastedLink(value)
+                    // SwiftUI may deliver the payload off-main, before any URL parsing.
+                    PasteButton(payloadType: String.self) { @Sendable strings in
+                        Task { @MainActor in
+                            if case .captureLink(let value) = LiveSavedCaptureClipboard.resolvePastedStrings(strings) {
+                                SaveHaptics.tap()
+                                onCapturePastedLink(value)
+                            }
                         }
                     }
                     .buttonBorderShape(.capsule)

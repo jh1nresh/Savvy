@@ -1200,6 +1200,7 @@ createServer(async (request, response) => {
           return response.end(data);
         }
         if (request.method === "GET" && segments.length === 1) return sendJson(response, await listSharedPosts(pool, userId, url));
+        if (request.method === "GET" && segments.length === 2 && id === "reminders") return sendJson(response, await listSharedPosts(pool, userId, url, "reminders"));
         if (request.method === "GET" && segments.length === 2 && id === "mine") return sendJson(response, await listSharedPosts(pool, userId, url, "mine"));
         if (request.method === "GET" && segments.length === 2 && id === "saved") return sendJson(response, await savedPostAttributions(pool, userId));
         if (id && segments.length === 2) {

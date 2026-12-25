@@ -42,6 +42,7 @@ struct LiveInteractiveMapSurface: View {
     @State private var spiderfiedGroupID: String?
     @State private var spiderfiedAnchorSpan: MKCoordinateSpan?
     @State private var quickScope: LiveMapQuickScope
+    private let quickScopeBinding: Binding<LiveMapQuickScope>?
     let showsQuickScopeFilter: Bool
     let quickScopeBottomInset: CGFloat?
     @StateObject private var pinImageStore = LiveMapPinImageStore()
@@ -181,6 +182,7 @@ struct LiveInteractiveMapSurface: View {
          savedVenueKeys: Set<LivePublicDiscoveryVenueKey> = [],
          ownerSubject: String, sessionGeneration: Int,
          pinImageStore: LiveMapPinImageStore? = nil,
+         quickScope: Binding<LiveMapQuickScope>? = nil,
          initialQuickScope: LiveMapQuickScope = .all,
          showsQuickScopeFilter: Bool = false,
          quickScopeBottomInset: CGFloat? = nil,
@@ -201,12 +203,13 @@ struct LiveInteractiveMapSurface: View {
         self.savedVenueKeys = savedVenueKeys
         self.ownerSubject = ownerSubject
         self.sessionGeneration = sessionGeneration
+        self.quickScopeBinding = quickScope
         self.showsQuickScopeFilter = showsQuickScopeFilter
         self.quickScopeBottomInset = quickScopeBottomInset
         self.onSelect = onSelect
         self.onSelectMapFeature = onSelectMapFeature
         self.onCameraSettled = onCameraSettled
-        _quickScope = State(initialValue: initialQuickScope)
+        _quickScope = State(initialValue: quickScope?.wrappedValue ?? initialQuickScope)
         _pinImageStore = StateObject(wrappedValue: pinImageStore ?? LiveMapPinImageStore())
         _visibleSpan = State(initialValue: position.wrappedValue.region?.span
             ?? MKCoordinateSpan(latitudeDelta: 0.07, longitudeDelta: 0.07))
@@ -390,13 +393,15 @@ struct LiveInteractiveMapSurface: View {
         let topicPins = Set(publicByPinID.compactMap { id, venue in
             venue.recentTopicAccountCount(at: now).map { _ in id }
         })
-        let activeSpotlights = quickScope == .wantToGo ? [] : trendingSpotlights
+        let showingFriends = !friends.isEmpty
+        let effectiveQuickScope = Self.effectiveQuickScope(activeQuickScope, showingFriends: showingFriends)
+        let activeSpotlights = effectiveQuickScope == .wantToGo ? [] : trendingSpotlights
         let filteredPins = Self.excludingSpotlightDuplicates(
-            from: quickScope.filter(pins: pins, heatZones: heatZones, topicPinIDs: topicPins),
+            from: effectiveQuickScope.filter(pins: pins, heatZones: heatZones, topicPinIDs: topicPins),
             spotlights: activeSpotlights
         )
         let visiblePinIDs = Set(filteredPins.map(\.id))
-        let visibleHeatZones = quickScope.filterHeatZones(heatZones, visiblePinIDs: visiblePinIDs)
+        let visibleHeatZones = effectiveQuickScope.filterHeatZones(heatZones, visiblePinIDs: visiblePinIDs)
         let showHeatOverlay = !visibleHeatZones.isEmpty && Self.shouldShowHeatZoneOverlay(visibleSpan: visibleSpan)
         let rawGroups = LiveExplorePinGroup.group(filteredPins, span: Self.clusteringSpan(for: visibleSpan))
         let visibleGroups = showHeatOverlay
@@ -441,7 +446,7 @@ struct LiveInteractiveMapSurface: View {
             now: now
         )
         let prefetchState = Self.shouldPrefetchPinImages(activePinID: activePinID) ? "ready" : "paused"
-        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(quickScope.rawValue):\(consensusRevision):\(hiddenPhotos.revision):\(photoRelevance.offTopicRevision):\(publicCoverURLByPlaceID.count):"
+        let prefetchTaskID = "\(prefetchState):\(ownerSubject):\(sessionGeneration):\(effectiveQuickScope.rawValue):\(consensusRevision):\(hiddenPhotos.revision):\(photoRelevance.offTopicRevision):\(publicCoverURLByPlaceID.count):"
             + viewportPrefetchPins.map(\.id).joined(separator: "|")
         let hotPlaceIDs: Set<String> = visibleHeatZones.reduce(into: Set<String>()) { $0.formUnion($1.hotPlaceIDs) }
         let showPinHeatBadge = !visibleHeatZones.isEmpty && !showHeatOverlay
@@ -559,7 +564,7 @@ struct LiveInteractiveMapSurface: View {
                 invalidateInteraction()
             }
         }
-        .onChange(of: quickScope) { _, _ in
+        .onChange(of: effectiveQuickScope) { _, _ in
             invalidateInteraction()
         }
         .onChange(of: isInteractive) { _, enabled in
@@ -612,7 +617,7 @@ struct LiveInteractiveMapSurface: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if showsQuickScopeFilter && (!pins.isEmpty || !heatZones.isEmpty) {
+            if showsQuickScopeFilter && !showingFriends && (!pins.isEmpty || !heatZones.isEmpty) {
                 quickScopeBar
                     .padding(.leading, 16)
                     .padding(.bottom, resolvedQuickScopeBottomInset)
@@ -717,7 +722,8 @@ struct LiveInteractiveMapSurface: View {
                             : "\(summary) · \(copy("Public", "公開分享", "公开分享", "公開", "공개"))"
                     }
                 } else if let firstFriend = friends.first {
-                    return firstFriend.statusTitle(language.language)
+                    let overflow = friends.count > 1 ? " +\(friends.count - 1)" : ""
+                    return firstFriend.statusTitle(language.language) + overflow
                 }
                 return nil
             }()
@@ -772,7 +778,7 @@ struct LiveInteractiveMapSurface: View {
                 visual: visual,
                 categoryIconName: pin.place.category.iconName,
                 categoryStickerLabel: pin.place.mapStickerLabel(language: language.language),
-                showsDetails: showsDetails,
+                showsDetails: showsDetails || !friends.isEmpty,
                 isActive: isActive,
                 isSaved: isSaved,
                 showsBookmarkBadge: isSaved && pin.origin != .saved,
@@ -1017,15 +1023,30 @@ struct LiveInteractiveMapSurface: View {
         return safeBottom > 0 ? safeBottom + 78 : 26
     }
 
+    private var activeQuickScope: LiveMapQuickScope {
+        quickScopeBinding?.wrappedValue ?? quickScope
+    }
+
+    static func effectiveQuickScope(
+        _ scope: LiveMapQuickScope,
+        showingFriends: Bool
+    ) -> LiveMapQuickScope {
+        showingFriends ? .all : scope
+    }
+
     private var quickScopeBar: some View {
         HStack(spacing: 2) {
             ForEach(LiveMapQuickScope.allCases) { scope in
-                let selected = quickScope == scope
+                let selected = activeQuickScope == scope
                 Button {
-                    guard quickScope != scope else { return }
+                    guard activeQuickScope != scope else { return }
                     SaveHaptics.select()
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                        quickScope = scope
+                        if let quickScopeBinding {
+                            quickScopeBinding.wrappedValue = scope
+                        } else {
+                            quickScope = scope
+                        }
                     }
                 } label: {
                     Text(scope.title(language: language.language))
@@ -2916,11 +2937,15 @@ private final class LiveLoupeSinglePinAnnotationView: MKAnnotationView {
         stickerLayer.contents = sticker.image.cgImage
         stickerLayer.shadowOpacity = descriptor.isActive ? 0.28 : 0.22
 
+        let friendLabel = descriptor.pin.origin == .shared ? descriptor.subtitle : nil
         let name = descriptor.pin.place.name
-        pillLabel.text = "  \(name)  "
-        let fit = pillLabel.sizeThatFits(CGSize(width: 118, height: 19))
-        let w = min(118, max(38, ceil(fit.width)))
-        pillLabel.frame = CGRect(x: (bounds.width - w) / 2, y: sprite.coreRect.maxY + 8, width: w, height: 18)
+        pillLabel.numberOfLines = friendLabel == nil ? 1 : 2
+        pillLabel.text = friendLabel.map { "\(name.prefix(15))\n\($0)" } ?? "  \(name)  "
+        let height: CGFloat = friendLabel == nil ? 18 : 32
+        let maxWidth: CGFloat = friendLabel == nil ? 118 : 156
+        let fit = pillLabel.sizeThatFits(CGSize(width: maxWidth, height: height))
+        let w = min(maxWidth, max(38, ceil(fit.width) + (friendLabel == nil ? 0 : 14)))
+        pillLabel.frame = CGRect(x: (bounds.width - w) / 2, y: sprite.coreRect.maxY + 8, width: w, height: height)
         let initialStickerAlpha: Float = showsDetailsAtRest ? 1 : 0
         let initialLabelAlpha: Float = showsDetailsAtRest ? 1 : 0
         stickerLayer.opacity = initialStickerAlpha

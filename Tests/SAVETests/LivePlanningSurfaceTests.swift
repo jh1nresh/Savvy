@@ -1947,13 +1947,13 @@ final class LivePlanningSurfaceTests: XCTestCase {
         XCTAssertTrue(librarySource.contains("live.searchAI.close"))
         XCTAssertTrue(librarySource.contains("LiveAssistantMarkdownRenderer.attributedText(from: answer)"))
 
-        // Build 249: All 3 tabs (saved, map, trips) unify filter/tools icon to `slider.horizontal.3`
+        // All 4 tabs (saved, map, friends, trips) unify filter/tools icon to `slider.horizontal.3`
         let dockConfigStart = try XCTUnwrap(mapRootSource.range(of: "private var activeDockConfiguration: DockConfiguration"))
         let dockConfigEnd = try XCTUnwrap(mapRootSource.range(of: "private var dockAvatarMood: SavvyCompanionMood", range: dockConfigStart.upperBound..<mapRootSource.endIndex))
         let dockConfigSlice = String(mapRootSource[dockConfigStart.lowerBound..<dockConfigEnd.lowerBound])
-        XCTAssertFalse(dockConfigSlice.contains("line.3.horizontal"), "All 3 dock tabs must use unified slider.horizontal.3 instead of line.3.horizontal")
+        XCTAssertFalse(dockConfigSlice.contains("line.3.horizontal"), "All 4 dock tabs must use unified slider.horizontal.3 instead of line.3.horizontal")
         let sliderMatches = dockConfigSlice.components(separatedBy: "secondaryIcon: \"slider.horizontal.3\"").count - 1
-        XCTAssertEqual(sliderMatches, 3, "Saved, Map, and Trips dock configurations must all set secondaryIcon to slider.horizontal.3")
+        XCTAssertEqual(sliderMatches, 4, "Saved, Map, Friends, and Trips dock configurations must all set secondaryIcon to slider.horizontal.3")
         XCTAssertFalse(librarySource.contains("line.3.horizontal.decrease.circle.fill"), "Saved active filter summary bar must use unified slider.horizontal.3")
         let searchContentSource = try String(
             contentsOf: rootDir.appendingPathComponent("SAV-E/Views/Drawer/SaveMapSearchContent.swift"),
@@ -2851,13 +2851,21 @@ final class LivePlanningSurfaceTests: XCTestCase {
             encoding: .utf8
         )
 
-        // (a) onPrimaryTap collapses settingsEarExpanded before presenting AI sheet
+        // (a) Ask Savvy entry points (Dynamic Island mascot, dock upward swipe, and onPrimaryTap)
+        // all route through openUnifiedAskSavvy(), which collapses settingsEarExpanded before presenting AI sheet.
+        let openAskStart = try XCTUnwrap(mapRootSource.range(of: "private func openUnifiedAskSavvy()"))
+        let openAskEnd = try XCTUnwrap(mapRootSource.range(of: "private var dock: some View", range: openAskStart.upperBound..<mapRootSource.endIndex))
+        let openAskSlice = String(mapRootSource[openAskStart.lowerBound..<openAskEnd.lowerBound])
+        XCTAssertTrue(
+            openAskSlice.contains("settingsEarExpanded = false"),
+            "INV-F2: openUnifiedAskSavvy must collapse settingsEarExpanded so canvas is never frozen after AI sheet dismissal"
+        )
         let primaryTapStart = try XCTUnwrap(mapRootSource.range(of: "onPrimaryTap: {"))
         let primaryTapEnd = try XCTUnwrap(mapRootSource.range(of: "onBeforeToggle: {", range: primaryTapStart.upperBound..<mapRootSource.endIndex))
         let primaryTapSlice = String(mapRootSource[primaryTapStart.lowerBound..<primaryTapEnd.lowerBound])
         XCTAssertTrue(
-            primaryTapSlice.contains("settingsEarExpanded = false"),
-            "INV-F2: onPrimaryTap must collapse settingsEarExpanded so canvas is never frozen after AI sheet dismissal"
+            primaryTapSlice.contains("openUnifiedAskSavvy()"),
+            "INV-F2: onPrimaryTap and onSwipeUpToAskSavvy must route through openUnifiedAskSavvy()"
         )
 
         // (b) mapCanSelect and bottomOverlayBlocked wire both isUnifiedAISheetPresented and showProPaywall
@@ -3460,7 +3468,7 @@ final class LivePlanningSurfaceTests: XCTestCase {
     }
 
     func testBottomTabOrderAndSavedCoverFullBleedGeometry() throws {
-        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .trips])
+        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .friends, .trips])
 
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -3474,9 +3482,11 @@ final class LivePlanningSurfaceTests: XCTestCase {
         let tabPillSlice = String(mapRootSource[tabPillStart.lowerBound...])
         let idxSaved = try XCTUnwrap(tabPillSlice.range(of: "\"bookmark\""))
         let idxMap = try XCTUnwrap(tabPillSlice.range(of: "\"map\""))
+        let idxFriends = try XCTUnwrap(tabPillSlice.range(of: "\"person.2\""))
         let idxTrips = try XCTUnwrap(tabPillSlice.range(of: "\"suitcase\""))
         XCTAssertLessThan(idxSaved.lowerBound, idxMap.lowerBound)
-        XCTAssertLessThan(idxMap.lowerBound, idxTrips.lowerBound)
+        XCTAssertLessThan(idxMap.lowerBound, idxFriends.lowerBound)
+        XCTAssertLessThan(idxFriends.lowerBound, idxTrips.lowerBound)
 
         let businessPhotoSource = try String(
             contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LiveBusinessPhoto.swift"),
@@ -3494,6 +3504,75 @@ final class LivePlanningSurfaceTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(detailSource.contains("GooglePlacesPhotoSourceMark(style: .footer)"), "Place Detail must keep Google Maps attribution")
+    }
+
+    func testDynamicIslandAIMascotLayoutDockSwipeAndFourTabWiring() throws {
+        // 1. Dynamic Island geometry on iPhone 14 Pro / 15 Pro / 16 Pro (topSafeAreaInset >= 54)
+        for inset in [CGFloat(54), 59, 62] {
+            let layout = LiveDynamicIslandLayout.resolve(topSafeAreaInset: inset)
+            XCTAssertTrue(layout.hasDynamicIsland)
+            XCTAssertGreaterThan(layout.eyeCenterYOnScreen, 48.7, "White eyes must sit strictly below the physical Dynamic Island cutout")
+            XCTAssertGreaterThanOrEqual(layout.peekingHeight, 28)
+            XCTAssertLessThanOrEqual(layout.peekingHeight, 36)
+            XCTAssertGreaterThanOrEqual(LiveDynamicIslandLayout.hitTargetMinHeight, 44)
+        }
+
+        // 2. Non-island / Simulator / edge-case safeAreaInsets gracefully hug the top bezel (y = 0)
+        for inset in [CGFloat(0), 20, 47, -12, .nan] {
+            let layout = LiveDynamicIslandLayout.resolve(topSafeAreaInset: inset)
+            XCTAssertFalse(layout.hasDynamicIsland)
+            XCTAssertEqual(layout.topOffset, 0)
+            XCTAssertGreaterThan(layout.peekingHeight, 24)
+        }
+
+        // 3. Animatable liquid-drop shape stays finite and non-empty across normal, overshoot, and non-finite inputs
+        let islandLayout = LiveDynamicIslandLayout.resolve(topSafeAreaInset: 59)
+        let islandRect = CGRect(x: 0, y: 0, width: islandLayout.totalShapeWidth, height: islandLayout.totalShapeHeight)
+        for stretch in [CGFloat(-0.18), 0, 0.22, 1.5, .nan, .infinity] {
+            let path = DynamicIslandLiquidDropShape(
+                stretch: stretch,
+                chinWidth: islandLayout.chinWidth,
+                anchorHeight: islandLayout.anchorHeight,
+                filletRadius: islandLayout.filletRadius
+            ).path(in: islandRect)
+            XCTAssertFalse(path.isEmpty)
+            XCTAssertTrue(path.boundingRect.origin.x.isFinite && path.boundingRect.origin.y.isFinite)
+            XCTAssertTrue(path.boundingRect.width.isFinite && path.boundingRect.height.isFinite)
+        }
+        XCTAssertTrue(DynamicIslandLiquidDropShape().path(in: .zero).isEmpty)
+
+        // 4. One-handed upward dock swipe detector never collides with taps, downward drags, or horizontal page swipes
+        XCTAssertTrue(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: -28), dockIsCollapsed: true))
+        XCTAssertTrue(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 14, height: -44), dockIsCollapsed: true))
+        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: -44), dockIsCollapsed: false))
+        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: -20), dockIsCollapsed: true))
+        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: 0, height: 48), dockIsCollapsed: true))
+        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: -60, height: -32), dockIsCollapsed: true))
+        XCTAssertFalse(LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(translation: CGSize(width: CGFloat.nan, height: -40), dockIsCollapsed: true))
+
+        // 5. 4-tab wiring + Dynamic Island AI mascot + Friends Tab + Friends Tools upward sheet contracts
+        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .friends, .trips])
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .saved), 0)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .map), 1)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .friends), 2)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .trips), 3)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .mosey), 3)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .passport), 0)
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let mapRootSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningMapRoot.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(mapRootSource.contains("LiveDynamicIslandAIMascot("))
+        XCTAssertTrue(mapRootSource.contains("showsPrimaryButton: false"))
+        XCTAssertTrue(mapRootSource.contains("onSwipeUpToAskSavvy:"))
+        XCTAssertTrue(mapRootSource.contains("LiveFriendsTabView("))
+        XCTAssertTrue(mapRootSource.contains("LiveFriendsUpwardGlassSheet("))
+        XCTAssertTrue(mapRootSource.contains("case .friends:"))
     }
 
     func testSavedGridWithLandscapePhotosAndReorderedTabBarRendersCleanly() async throws {

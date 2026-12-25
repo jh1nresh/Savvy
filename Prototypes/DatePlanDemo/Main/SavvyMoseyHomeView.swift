@@ -407,7 +407,7 @@ struct SavvyMoseyHomeView: View {
     }
 
     static var liquidGlassSpring: Animation {
-        .spring(response: 0.32, dampingFraction: 0.82)
+        .interpolatingSpring(mass: 0.9, stiffness: 260, damping: 20)
     }
 
     static var liquidGlassCloseSpring: Animation {
@@ -2855,6 +2855,7 @@ struct SavvyAIAvatar: View {
 struct SavvyAIAvatarFace: View {
     let size: CGFloat
     let expression: SavvyAIEyePose
+    var bodyFill: Color = SavvyLogoAvatarBodyShape.bodyFill
 
     private var gaze: (tilt: Double, x: CGFloat, y: CGFloat) {
         switch expression {
@@ -2867,7 +2868,7 @@ struct SavvyAIAvatarFace: View {
 
     var body: some View {
         SavvyLogoAvatarBodyShape()
-            .fill(SavvyLogoAvatarBodyShape.bodyFill)
+            .fill(bodyFill)
             .overlay {
                 // The two eyes become the outer dots. Only the middle mark fades in.
                 ZStack {
@@ -3235,6 +3236,319 @@ struct SavvyMiniCompanionEyes: View {
             }
         }
         .offset(x: offsetX, y: offsetY)
+    }
+}
+
+/// Pure geometry metrics for `LiveDynamicIslandAIMascot` across Dynamic Island iPhones
+/// (`topSafeAreaInset >= 54`) and non-island / Simulator displays.
+nonisolated struct LiveDynamicIslandLayout: Equatable, Sendable {
+    static let dynamicIslandThreshold: CGFloat = 54
+    static let hitTargetWidth: CGFloat = 96
+    static let hitTargetMinHeight: CGFloat = 44
+
+    let hasDynamicIsland: Bool
+    /// Top Y offset from screen edge (`y = 0`) where the pure `#000000` shape begins.
+    let topOffset: CGFloat
+    /// Width of the upper bridge that hugs/merges beneath the Dynamic Island or top bezel.
+    let bridgeWidth: CGFloat
+    /// Height of the hidden/merged upper anchor band before the visible peeking chin starts.
+    let anchorHeight: CGFloat
+    /// Visible peeking chin height below the Dynamic Island (or top bezel) housing the eyes.
+    let peekingHeight: CGFloat
+    /// Width of the rounded chin lobe housing `SavvyAIAvatarFace`.
+    let chinWidth: CGFloat
+    /// Side concave fillet flare width.
+    let filletRadius: CGFloat
+    /// Size of `SavvyAIAvatarFace` centered in the visible chin.
+    let avatarFaceSize: CGFloat
+
+    var totalShapeWidth: CGFloat { bridgeWidth + filletRadius * 2 }
+    var totalShapeHeight: CGFloat { anchorHeight + peekingHeight }
+    /// Optical Y center of the white eyes relative to the top of the shape, guaranteed strictly
+    /// below the physical Dynamic Island hardware cutout (`y ≈ 48.7pt`) when `hasDynamicIsland == true`.
+    var eyeCenterYInShape: CGFloat { anchorHeight + peekingHeight * 0.44 }
+    var eyeCenterYOnScreen: CGFloat { topOffset + eyeCenterYInShape }
+    var bottomEdgeOnScreen: CGFloat { topOffset + totalShapeHeight }
+
+    static func resolve(topSafeAreaInset: CGFloat) -> LiveDynamicIslandLayout {
+        let safeTop = topSafeAreaInset.isFinite ? max(0, topSafeAreaInset) : 0
+        if safeTop >= dynamicIslandThreshold {
+            // Dynamic Island physical pill spans y ≈ 11.3 .. 48.7pt (width ~126pt).
+            // Start at y = 14pt inside the black hardware pill so the concave bridge merges
+            // with zero seam, then extend a sleek 31pt peeking chin (y = 47..78pt) below it.
+            return LiveDynamicIslandLayout(
+                hasDynamicIsland: true,
+                topOffset: 14,
+                bridgeWidth: 94,
+                anchorHeight: 33,
+                peekingHeight: 31,
+                chinWidth: 62,
+                filletRadius: 15,
+                avatarFaceSize: 27
+            )
+        } else {
+            // Non-island iPhones / Simulator: hug y = 0 top bezel smoothly with a 32pt organic drop.
+            return LiveDynamicIslandLayout(
+                hasDynamicIsland: false,
+                topOffset: 0,
+                bridgeWidth: 68,
+                anchorHeight: 2,
+                peekingHeight: 32,
+                chinWidth: 60,
+                filletRadius: 15,
+                avatarFaceSize: 26
+            )
+        }
+    }
+}
+
+/// 120Hz `Animatable` pure `#000000` organic liquid-drop shape anchored at top-center,
+/// matching `TopRightMorphingEarShape`'s exact liquid-bezel aesthetic:
+/// concave left/right top fillets flowing smoothly down into a rounded chin lobe.
+nonisolated struct DynamicIslandLiquidDropShape: Shape {
+    /// Elastic squash-and-stretch factor (`0` = resting, positive = stretched downward on tap,
+    /// negative = subtle upward recoil).
+    var stretch: CGFloat = 0
+    var chinWidth: CGFloat = 62
+    var anchorHeight: CGFloat = 33
+    var filletRadius: CGFloat = 15
+
+    var animatableData: CGFloat {
+        get { stretch }
+        set { stretch = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        guard rect.width > 4, rect.height > 4,
+              rect.width.isFinite, rect.height.isFinite else { return Path() }
+
+        let safeStretch = stretch.isFinite ? min(max(stretch, -0.18), 0.28) : 0
+        let midX = rect.midX
+        let effectiveChinW = min(rect.width * 0.86, max(28, chinWidth * (1.0 - safeStretch * 0.14)))
+        let halfChin = effectiveChinW * 0.5
+        let effectiveAnchorH = min(max(0, anchorHeight), rect.height * 0.65)
+        let chinStartY = rect.minY + effectiveAnchorH
+        let chinBottomY = min(rect.maxY + safeStretch * 10.0, rect.maxY + 8.0)
+        let peekingH = max(8, chinBottomY - chinStartY)
+
+        let leftChinX = midX - halfChin
+        let rightChinX = midX + halfChin
+        let flare = min(filletRadius, max(4, (rect.width - effectiveChinW) * 0.5))
+        let topLeftX = max(rect.minX, leftChinX - flare)
+        let topRightX = min(rect.maxX, rightChinX + flare)
+        let bottomRadius = min(halfChin * 0.92, peekingH * 0.72)
+
+        var p = Path()
+        if effectiveAnchorH > 4 {
+            // Rounded top cap sitting seamlessly inside the physical Dynamic Island pill.
+            let capR = min(effectiveAnchorH * 0.48, (topRightX - topLeftX) * 0.25)
+            p.move(to: CGPoint(x: topLeftX + capR, y: rect.minY))
+            p.addLine(to: CGPoint(x: topRightX - capR, y: rect.minY))
+            p.addQuadCurve(
+                to: CGPoint(x: topRightX, y: rect.minY + capR),
+                control: CGPoint(x: topRightX, y: rect.minY)
+            )
+            p.addLine(to: CGPoint(x: topRightX, y: chinStartY - min(flare * 0.55, effectiveAnchorH * 0.4)))
+        } else {
+            // Flush against top screen bezel (y = 0) on non-island devices.
+            p.move(to: CGPoint(x: topLeftX, y: rect.minY))
+            p.addLine(to: CGPoint(x: topRightX, y: rect.minY))
+        }
+
+        // Right concave liquid-black fillet curving smoothly inward into the chin lobe
+        p.addCurve(
+            to: CGPoint(x: rightChinX, y: chinStartY + peekingH * 0.42),
+            control1: CGPoint(x: rightChinX + flare * 0.35, y: chinStartY),
+            control2: CGPoint(x: rightChinX, y: chinStartY + peekingH * 0.14)
+        )
+
+        // Smooth continuous U-curve bottom chin
+        p.addCurve(
+            to: CGPoint(x: midX, y: chinBottomY),
+            control1: CGPoint(x: rightChinX, y: chinBottomY - bottomRadius * 0.12),
+            control2: CGPoint(x: midX + halfChin * 0.54, y: chinBottomY)
+        )
+        p.addCurve(
+            to: CGPoint(x: leftChinX, y: chinStartY + peekingH * 0.42),
+            control1: CGPoint(x: midX - halfChin * 0.54, y: chinBottomY),
+            control2: CGPoint(x: leftChinX, y: chinBottomY - bottomRadius * 0.12)
+        )
+
+        // Left concave liquid-black fillet curving smoothly back into the island/bezel
+        if effectiveAnchorH > 4 {
+            let capR = min(effectiveAnchorH * 0.48, (topRightX - topLeftX) * 0.25)
+            p.addCurve(
+                to: CGPoint(x: topLeftX, y: chinStartY - min(flare * 0.55, effectiveAnchorH * 0.4)),
+                control1: CGPoint(x: leftChinX, y: chinStartY + peekingH * 0.14),
+                control2: CGPoint(x: leftChinX - flare * 0.35, y: chinStartY)
+            )
+            p.addLine(to: CGPoint(x: topLeftX, y: rect.minY + capR))
+            p.addQuadCurve(
+                to: CGPoint(x: topLeftX + capR, y: rect.minY),
+                control: CGPoint(x: topLeftX, y: rect.minY)
+            )
+        } else {
+            p.addCurve(
+                to: CGPoint(x: topLeftX, y: rect.minY),
+                control1: CGPoint(x: leftChinX, y: chinStartY + peekingH * 0.14),
+                control2: CGPoint(x: leftChinX - flare * 0.35, y: chinStartY)
+            )
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Top-center pure `#000000` Dynamic Island Savvy AI mascot ear/liquid-drop:
+/// merges invisibly beneath the hardware Dynamic Island (or top bezel on non-island devices),
+/// displays `SavvyAIAvatarFace`'s crisp white capsule eyes with subtle periodic ambient blink
+/// and tactile squash-and-stretch bounce, and opens Ask Savvy on tap (`live.ai.open`).
+@MainActor
+struct LiveDynamicIslandAIMascot: View {
+    var mood: SavvyCompanionMood = .idle
+    var topSafeAreaInset: CGFloat = 59
+    let onTap: () -> Void
+
+    @Environment(\.appLanguageSettings) private var language
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pose: SavvyAIEyePose = .rest
+    @State private var dropStretch: CGFloat = 0
+    @State private var eyeScale = CGSize(width: 1, height: 1)
+    @State private var eyeOffsetY: CGFloat = 0
+    @State private var bounceTask: Task<Void, Never>?
+
+    private var animated: Bool { !reduceMotion && scenePhase == .active }
+
+    private func copy(
+        _ english: String,
+        _ traditionalChinese: String,
+        _ simplifiedChinese: String,
+        _ japanese: String,
+        _ korean: String
+    ) -> String {
+        language.localized(
+            english: english,
+            traditionalChinese: traditionalChinese,
+            simplifiedChinese: simplifiedChinese,
+            japanese: japanese,
+            korean: korean
+        )
+    }
+
+    var body: some View {
+        let layout = LiveDynamicIslandLayout.resolve(topSafeAreaInset: topSafeAreaInset)
+
+        Button {
+            SaveHaptics.tap()
+            triggerTapBounce()
+            onTap()
+        } label: {
+            ZStack(alignment: .top) {
+                DynamicIslandLiquidDropShape(
+                    stretch: dropStretch,
+                    chinWidth: layout.chinWidth,
+                    anchorHeight: layout.anchorHeight,
+                    filletRadius: layout.filletRadius
+                )
+                .fill(Color.black)
+                .shadow(color: .black.opacity(0.14), radius: 6, x: 0, y: 3)
+                .frame(width: layout.totalShapeWidth, height: layout.totalShapeHeight)
+
+                SavvyAIAvatarFace(
+                    size: layout.avatarFaceSize,
+                    expression: animated ? pose : .rest,
+                    bodyFill: .clear
+                )
+                .scaleEffect(x: eyeScale.width, y: eyeScale.height, anchor: .center)
+                .offset(y: layout.eyeCenterYInShape - layout.avatarFaceSize * 0.5 + eyeOffsetY)
+                .animation(animated ? .easeInOut(duration: pose.transitionDuration) : nil, value: pose)
+                .allowsHitTesting(false)
+            }
+            .frame(
+                width: max(layout.totalShapeWidth, LiveDynamicIslandLayout.hitTargetWidth),
+                height: max(layout.totalShapeHeight + 10, LiveDynamicIslandLayout.hitTargetMinHeight),
+                alignment: .top
+            )
+            .contentShape(Rectangle())
+        }
+        .padding(.top, layout.topOffset)
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            copy(
+                "Ask Savvy AI",
+                "問 Savvy AI",
+                "问 Savvy AI",
+                "Savvy AI に相談",
+                "Savvy AI에게 물어보기"
+            )
+        )
+        .accessibilityIdentifier("live.ai.open")
+        .onChange(of: animated ? mood : nil, initial: true) { previous, current in
+            pose = .initial(for: mood, animated: current != nil, previous: previous ?? current)
+            if animated, previous != current, (current == .happy || current == .celebrate) {
+                triggerTapBounce()
+            }
+        }
+        .onDisappear {
+            bounceTask?.cancel()
+            bounceTask = nil
+            dropStretch = 0
+            eyeScale = CGSize(width: 1, height: 1)
+            eyeOffsetY = 0
+        }
+        .task(id: animated ? pose : nil) {
+            guard animated else { return }
+            let current = pose
+            guard current.next != current else { return }
+            do { try await Task.sleep(for: current.hold) } catch { return }
+            guard !Task.isCancelled, current == pose else { return }
+            pose = current.next
+        }
+    }
+
+    private func triggerTapBounce() {
+        guard animated else { return }
+        bounceTask?.cancel()
+        if mood != .thinking { pose = .smile }
+        withAnimation(.spring(response: 0.16, dampingFraction: 0.68)) {
+            dropStretch = 0.22
+            eyeScale = CGSize(width: 1.12, height: 0.86)
+            eyeOffsetY = 2.5
+        }
+        bounceTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.56)) {
+                dropStretch = -0.10
+                eyeScale = CGSize(width: 0.94, height: 1.08)
+                eyeOffsetY = -1.5
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) {
+                dropStretch = 0
+                eyeScale = CGSize(width: 1, height: 1)
+                eyeOffsetY = 0
+            }
+            bounceTask = nil
+        }
+    }
+}
+
+/// Pure, deterministic classifier for the one-handed upward swipe gesture on the collapsed bottom dock
+/// that summons Ask Savvy without ever colliding with horizontal page swipes or tab taps.
+nonisolated enum LiveDockUpwardSwipeDetector {
+    static let minimumDragDistance: CGFloat = 18
+    static let upwardThreshold: CGFloat = -28
+    static let verticalDominanceRatio: CGFloat = 1.45
+
+    static func shouldSummonAskSavvy(translation: CGSize, dockIsCollapsed: Bool) -> Bool {
+        guard dockIsCollapsed,
+              translation.width.isFinite,
+              translation.height.isFinite else { return false }
+        guard translation.height <= upwardThreshold else { return false }
+        return abs(translation.height) > abs(translation.width) * verticalDominanceRatio
     }
 }
 
@@ -4812,9 +5126,11 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
     let secondaryID: String
     let secondaryExpandedID: String
     var dockID: String = "live.dock.expandable"
+    var showsPrimaryButton: Bool = true
     var hidesSecondaryWhenPrimaryExpanded: Bool = false
     var usesLightPrimaryExpandedSurface: Bool = false
     var onPrimaryTap: (() -> Void)? = nil
+    var onSwipeUpToAskSavvy: (() -> Void)? = nil
     var onBeforeToggle: () -> Void = {}
     var onBeforeCollapse: () -> Void = {}
     @ViewBuilder let collapsedTabs: () -> CollapsedTabs
@@ -4844,9 +5160,11 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         secondaryID: String,
         secondaryExpandedID: String,
         dockID: String = "live.dock.expandable",
+        showsPrimaryButton: Bool = true,
         hidesSecondaryWhenPrimaryExpanded: Bool = false,
         usesLightPrimaryExpandedSurface: Bool = false,
         onPrimaryTap: (() -> Void)? = nil,
+        onSwipeUpToAskSavvy: (() -> Void)? = nil,
         onBeforeToggle: @escaping () -> Void = {},
         onBeforeCollapse: @escaping () -> Void = {},
         @ViewBuilder collapsedTabs: @escaping () -> CollapsedTabs,
@@ -4870,9 +5188,11 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         self.secondaryID = secondaryID
         self.secondaryExpandedID = secondaryExpandedID
         self.dockID = dockID
+        self.showsPrimaryButton = showsPrimaryButton
         self.hidesSecondaryWhenPrimaryExpanded = hidesSecondaryWhenPrimaryExpanded
         self.usesLightPrimaryExpandedSurface = usesLightPrimaryExpandedSurface
         self.onPrimaryTap = onPrimaryTap
+        self.onSwipeUpToAskSavvy = onSwipeUpToAskSavvy
         self.onBeforeToggle = onBeforeToggle
         self.onBeforeCollapse = onBeforeCollapse
         self.collapsedTabs = collapsedTabs
@@ -4898,7 +5218,9 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         secondaryID: String,
         secondaryExpandedID: String,
         dockID: String = "live.dock.expandable",
+        showsPrimaryButton: Bool = true,
         onPrimaryTap: (() -> Void)? = nil,
+        onSwipeUpToAskSavvy: (() -> Void)? = nil,
         onBeforeToggle: @escaping () -> Void = {},
         @ViewBuilder collapsedTabs: @escaping () -> CollapsedTabs
     ) where PrimaryExpanded == EmptyView {
@@ -4920,9 +5242,11 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         self.secondaryID = secondaryID
         self.secondaryExpandedID = secondaryExpandedID
         self.dockID = dockID
+        self.showsPrimaryButton = showsPrimaryButton
         self.hidesSecondaryWhenPrimaryExpanded = false
         self.usesLightPrimaryExpandedSurface = false
         self.onPrimaryTap = onPrimaryTap
+        self.onSwipeUpToAskSavvy = onSwipeUpToAskSavvy
         self.onBeforeToggle = onBeforeToggle
         self.collapsedTabs = collapsedTabs
         self.customPrimaryExpanded = nil
@@ -4952,6 +5276,18 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
         dockRowContent
             .frame(maxWidth: .infinity)
             .frame(height: 52)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: LiveDockUpwardSwipeDetector.minimumDragDistance)
+                    .onEnded { value in
+                        guard let onSwipeUpToAskSavvy,
+                              LiveDockUpwardSwipeDetector.shouldSummonAskSavvy(
+                                translation: value.translation,
+                                dockIsCollapsed: mode == .collapsed
+                              ) else { return }
+                        SaveHaptics.select()
+                        onSwipeUpToAskSavvy()
+                    }
+            )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(dockID)
     }
@@ -4973,17 +5309,20 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
             let totalWidth = max(240, measuredWidth)
             let circleWidth: CGFloat = 52
             let gap: CGFloat = 6
-            let standardWideWidth = max(120, totalWidth - circleWidth * 2 - gap * 2)
-            let fullWideWidth = max(160, totalWidth - circleWidth - gap)
             let isExpanded = mode != .collapsed
             let isPrimary = mode == .primary
             let isSecondary = mode == .secondary
-            let hideSecondaryNow = isPrimary && hidesSecondaryWhenPrimaryExpanded
+            let rendersPrimarySegment = showsPrimaryButton || isPrimary
+            let standardWideWidth = rendersPrimarySegment
+                ? max(120, totalWidth - circleWidth * 2 - gap * 2)
+                : max(160, totalWidth - circleWidth - gap)
+            let fullWideWidth = max(160, totalWidth - circleWidth - gap)
+            let hideSecondaryNow = isPrimary && (hidesSecondaryWhenPrimaryExpanded || !showsPrimaryButton)
 
             let leftWidth = isExpanded ? circleWidth : standardWideWidth
-            let primaryWidth = isPrimary ? (hideSecondaryNow ? fullWideWidth : standardWideWidth) : circleWidth
-            let secondaryWidth = hideSecondaryNow ? 0 : (isSecondary ? standardWideWidth : circleWidth)
-            let hasStandaloneAvatar = (primaryAvatarMood != nil)
+            let primaryWidth = isPrimary ? (hideSecondaryNow ? fullWideWidth : standardWideWidth) : (rendersPrimarySegment ? circleWidth : 0)
+            let secondaryWidth = hideSecondaryNow ? 0 : (isSecondary ? (showsPrimaryButton ? standardWideWidth : fullWideWidth) : circleWidth)
+            let hasStandaloneAvatar = (primaryAvatarMood != nil) && rendersPrimarySegment
 
             let tabsSegment = ZStack(alignment: .leading) {
                 collapsedTabs()
@@ -5014,7 +5353,23 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
             .modifier(DockMorphID(id: "dock.tabs", namespace: dockMorphNS))
 
             Group {
-                if hasStandaloneAvatar {
+                if !rendersPrimarySegment {
+                    // 4-Tab Clean Expandable Dock: `[ 收藏 | 地圖 | 朋友 | 旅程 ]  [ Tools Pill ]`
+                    // Ask Savvy AI lives in the top Dynamic Island mascot + upward swipe on this dock.
+                    glassMorphContainer {
+                        HStack(spacing: 0) {
+                            tabsSegment
+                            Spacer().frame(width: gap)
+                            dockSecondarySegment(
+                                circleWidth: circleWidth,
+                                standardWideWidth: fullWideWidth,
+                                secondaryWidth: secondaryWidth,
+                                isSecondary: isSecondary,
+                                hideSecondaryNow: hideSecondaryNow
+                            )
+                        }
+                    }
+                } else if hasStandaloneAvatar {
                     // Build 248: Far-right thumb-zone layout `[ Tabs ]  [ Filter ]  [ 52pt Matte AI Avatar ]`
                     // Keep the standalone non-glass AI avatar outside GlassEffectContainer so iOS 26+
                     // does not clamp the dock's accessibility frame to the glass pills only.

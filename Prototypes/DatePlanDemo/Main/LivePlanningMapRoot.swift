@@ -170,11 +170,15 @@ struct LivePlanningMapRoot: View {
     private let currentSession: @MainActor () -> Bool
     @StateObject private var outing: LiveOutingModel
     @StateObject private var friendFeed: LiveFriendMapFeed
+    @StateObject private var friendsTabFeed: LiveFriendMapFeed
     private let friendReminders: SaveNearbyWakeupManager?
     @State private var showingFriendAlert = false
     @State private var friendPanel: LiveFriendPanel?
     @State private var friendSheet: LiveFriendSheet?
     @State private var pendingFriendPin: LiveMapPlace?
+    @State private var pendingMapFriendPin: LiveMapPlace?
+    @State private var friendsTabFilter: LiveFriendsTabFilter = .recommended
+    @State private var friendsTabSelectedAuthorID: String? = nil
     @State private var myReferralURL: URL?
     @State private var dismissedFriendEmptyCard = false
     @State private var friendsInitialCheckComplete = false
@@ -342,6 +346,8 @@ struct LivePlanningMapRoot: View {
         let session = currentSession
         _friendFeed = StateObject(wrappedValue: LiveFriendMapFeed(service: friendService, owner: ownerSubject,
                                                                  generation: sessionGeneration, overlayDefaults: liveFriends ? .standard : dependencies?.friendOverlayDefaults, isCurrent: session))
+        _friendsTabFeed = StateObject(wrappedValue: LiveFriendMapFeed(service: friendService, owner: ownerSubject,
+                                                                      generation: sessionGeneration, overlayDefaults: nil, isCurrent: session))
     }
 
     private var saved: [LiveMapPlace] { mapVM.places.compactMap(LiveMapPlace.saved) }
@@ -442,6 +448,35 @@ struct LivePlanningMapRoot: View {
         friendFeed.overlayEnabled && friendFeed.available && canBrowseFriends
             && (exploreState.sourceFilter == .saved || exploreState.sourceFilter == .all)
             && destination == .map && isMounted && scenePhase == .active && sessionIsCurrent
+    }
+
+    private var friendsTabActive: Bool {
+        friendsTabFeed.available && destination == .friends && isMounted && scenePhase == .active && sessionIsCurrent
+    }
+
+    private var friendsTabDiscoveryKey: String {
+        guard destination == .friends, isMounted, scenePhase == .active, sessionIsCurrent,
+              usesCanonicalConsensusDiscovery, let viewport = discoveryViewport else { return "inactive" }
+        return viewport.queryValue
+    }
+
+    private var friendsTrendingSpotlights: [LiveMapTrendingSpotlight] {
+        guard usesCanonicalConsensusDiscovery, let viewport = discoveryViewport else {
+            return []
+        }
+        let consensusHits = consensusStore.discoveryPlaces(
+            in: (minLat: viewport.south, minLng: viewport.west, maxLat: viewport.north, maxLng: viewport.east),
+            limit: 48
+        )
+        return LiveMapTrendingSpotlightEngine.compute(
+            consensusHits: consensusHits,
+            publicVenues: discovery.page?.venues ?? [],
+            savedPlaces: mapVM.places,
+            visibleRegion: searchRegion,
+            categoryFilter: nil,
+            sourceFilter: .all,
+            language: language.language
+        )
     }
 
     private var hasActiveCollaborativeList: Bool {
@@ -550,7 +585,8 @@ struct LivePlanningMapRoot: View {
         switch tab {
         case .saved: 0
         case .map: 1
-        case .trips, .mosey: 2
+        case .friends: 2
+        case .trips, .mosey: 3
         case .passport: 0
         }
     }
@@ -792,7 +828,14 @@ struct LivePlanningMapRoot: View {
                         .accessibilityHidden(destination != .map)
                 }
 
-                // Tab 3: Unified Journey & Memory Hub (zero header switch — controlled cleanly from bottom List Menu)
+                // Tab 3: Independent Snapchat-style Friends Hub (stories strip, feed, local buzz)
+                friendsPage(width: canvasWidth, height: canvasHeight)
+                    .offset(x: pageOffset(for: .friends, width: canvasWidth))
+                    .opacity(destination == .passport ? 0 : 1)
+                    .allowsHitTesting(destination == .friends && isCanvasInteractive)
+                    .accessibilityHidden(destination != .friends)
+
+                // Tab 4: Unified Journey & Memory Hub (zero header switch — controlled cleanly from bottom List Menu)
                 unifiedJourneyPage(width: canvasWidth, height: canvasHeight)
                     .offset(x: pageOffset(for: .trips, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
@@ -867,6 +910,23 @@ struct LivePlanningMapRoot: View {
 
                 if supportsExpandableBottomDock && bottomDockMode != .collapsed {
                     unifiedBottomGlassOverlay
+                }
+
+                // Dynamic Island Savvy AI Mascot anchored top-center beneath the hardware island / top bezel
+                if destination != .passport && !isUnifiedAISheetPresented && !settingsEarExpanded && savedAddDock == nil {
+                    VStack(spacing: 0) {
+                        LiveDynamicIslandAIMascot(
+                            mood: dockAvatarMood,
+                            topSafeAreaInset: geometry.safeAreaInsets.top,
+                            onTap: {
+                                openUnifiedAskSavvy()
+                            }
+                        )
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .ignoresSafeArea(edges: .top)
+                    .transition(reduceMotion ? .identity : .opacity)
                 }
 
                 // Ampersand-style Top-Right Black Corner Cutout flush to (top: 0, right: 0)
@@ -955,7 +1015,13 @@ struct LivePlanningMapRoot: View {
                 if let manager = friendReminders {
                     LiveFriendReminderHost(manager: manager, owner: ownerSubject, feed: friendFeed,
                         ready: isMounted && sessionIsCurrent && !hasActiveSiblingSheet && !showProPaywall,
-                        alreadySaved: isOwnedFriendVenue, saving: savingPinID != nil, error: saveError,
+                        alreadySaved: { pin in
+                if isOwnedFriendVenue(pin) { return true }
+                if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place) {
+                    return savedVenueKeys.contains(key)
+                }
+                return false
+            }, saving: savingPinID != nil, error: saveError,
                         save: { saveFriendPost($0, source: $1) }, directions: { openWalkingDirections(to: $0) },
                         presented: $showingFriendAlert)
                 }
@@ -1048,6 +1114,24 @@ struct LivePlanningMapRoot: View {
                 if myReferralURL == nil {
                     myReferralURL = await mapVM.myReferralURL()
                 }
+                if let pendingPin = pendingMapFriendPin {
+                    pendingMapFriendPin = nil
+                    focusCamera(on: pendingPin.coordinate)
+                    if friendFeed.filtered.contains(where: { $0.pin.id == pendingPin.id }) {
+                        friendPanel = .place(pendingPin.id)
+                    }
+                }
+            }
+            .task(id: friendsTabActive) {
+                guard friendsTabActive else {
+                    friendsTabFeed.clear()
+                    return
+                }
+                await refreshFriendsTabData()
+            }
+            .task(id: friendsTabDiscoveryKey) {
+                guard friendsTabDiscoveryKey != "inactive", let viewport = discoveryViewport, sessionIsCurrent else { return }
+                await refreshCanonicalConsensusViewport(viewport)
             }
             .task(id: shouldRefreshOuting) {
                 await refreshOutingIfNeeded()
@@ -1113,7 +1197,9 @@ struct LivePlanningMapRoot: View {
     }
 
     private func handleDestinationChange(old: DemoDestination, next: DemoDestination) {
-        if next == .map { hasOpenedMap = true } else { friendPanel = nil; friendSheet = nil }
+        if next == .map { hasOpenedMap = true }
+        if next != .map { friendPanel = nil; pendingMapFriendPin = nil }
+        if next != .map && next != .friends { friendSheet = nil }
         if next == .passport, old != .passport { previousRootDestination = old }
         if next != .saved { savedSearchVisible = false }
         if next != .mosey && next != .trips {
@@ -1235,10 +1321,14 @@ struct LivePlanningMapRoot: View {
         friendPanel = nil
         friendSheet = nil
         pendingFriendPin = nil
+        pendingMapFriendPin = nil
+        friendsTabFilter = .recommended
+        friendsTabSelectedAuthorID = nil
         myReferralURL = nil
         dismissedFriendEmptyCard = false
         friendsInitialCheckComplete = false
         friendFeed.clear(resetFilters: true)
+        friendsTabFeed.clear(resetFilters: true)
         reviewInboxPresented = false
         pendingReviewCandidateID = nil
         pendingOpenCaptureFromInbox = false
@@ -2188,8 +2278,10 @@ struct LivePlanningMapRoot: View {
             switch destination {
             case .saved where horizontal < 0: next = .map
             case .map where horizontal > 0: next = .saved
-            case .map where horizontal < 0: next = .trips
-            case .trips where horizontal > 0, .mosey where horizontal > 0: next = .map
+            case .map where horizontal < 0: next = .friends
+            case .friends where horizontal > 0: next = .map
+            case .friends where horizontal < 0: next = .trips
+            case .trips where horizontal > 0, .mosey where horizontal > 0: next = .friends
             default: return
             }
             navigate(to: next)
@@ -2301,8 +2393,10 @@ struct LivePlanningMapRoot: View {
 
     private func suspendPlanning() {
         friendFeed.clear()
+        friendsTabFeed.clear()
         friendPanel = nil
         pendingFriendPin = nil
+        pendingMapFriendPin = nil
         lifecycleRevision &+= 1
         guideAccess.invalidate()
         planOperation?.cancel(); plan.suspendForNavigation(); outing.suspendForNavigation()
@@ -2502,6 +2596,7 @@ struct LivePlanningMapRoot: View {
             case .trips: copy("Trips", "旅程", "旅程", "旅行", "여행")
             case .saved: copy("Saved", "收藏", "收藏", "保存済み", "저장됨")
             case .map: copy("Explore", "探索", "探索", "探索", "탐색")
+            case .friends: copy("Friends", "朋友", "朋友", "友だち", "친구")
             case .mosey: copy("Memory", "紀錄", "记录", "記録", "기록")
             case .passport: copy("Profile", "個人", "个人", "プロフィール", "프로필")
             }
@@ -2912,16 +3007,17 @@ struct LivePlanningMapRoot: View {
         navigate(to: .saved)
     }
 
-    static let bottomTabOrder: [DemoDestination] = [.saved, .map, .trips]
+    static let bottomTabOrder: [DemoDestination] = [.saved, .map, .friends, .trips]
 
-    // Golden 3-Tab Edits capsule: Saved / Map / Unified Journey (Memory + Trips).
+    // Clean 4-Tab Expandable Liquid Glass capsule: Saved / Map / Friends / Trips.
     private var bottomTabPill: some View {
         let tabs: [(DemoDestination, String, String, String)] = [
             (.saved, copy("Saved", "收藏", "收藏", "保存済み", "저장됨"), "bookmark", "bookmark.fill"),
             (.map, copy("Map", "地圖", "地图", "マップ", "지도"), "map", "map.fill"),
+            (.friends, copy("Friends", "朋友", "朋友", "友だち", "친구"), "person.2", "person.2.fill"),
             (.trips, copy("Trips", "旅程", "旅程", "旅行", "여행"), "suitcase", "suitcase.fill"),
         ]
-        return HStack(spacing: 4) {
+        return HStack(spacing: 2) {
             ForEach(tabs, id: \.0) { tab, title, icon, selectedIcon in
                 let isSelected = (destination == tab) || (tab == .trips && destination == .mosey)
                 Button {
@@ -2935,7 +3031,7 @@ struct LivePlanningMapRoot: View {
                                 .matchedGeometryEffect(id: "activeTabCapsule", in: tabIndicatorNS)
                         }
                         Image(systemName: isSelected ? selectedIcon : icon)
-                            .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
+                            .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
                             .foregroundStyle(isSelected ? EditsPalette.ink : EditsPalette.ink.opacity(0.76))
                     }
                     .frame(maxWidth: .infinity)
@@ -2949,7 +3045,7 @@ struct LivePlanningMapRoot: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52)
     }
 
@@ -2965,9 +3061,122 @@ struct LivePlanningMapRoot: View {
         settingsEarExpanded = false
         let switchesTabs = destination != .passport && resolved != .passport
         let pageAnimation: Animation? = switchesTabs && !reduceMotion
-            ? .spring(response: 0.30, dampingFraction: 0.84)
+            ? SavvyMoseyHomeView.liquidGlassSpring
             : nil
         withAnimation(pageAnimation) { destination = resolved }
+    }
+
+    private func friendsPage(width: CGFloat, height: CGFloat) -> some View {
+        LiveFriendsTabView(
+            feed: friendsTabFeed,
+            mapVM: mapVM,
+            filter: $friendsTabFilter,
+            selectedAuthorID: $friendsTabSelectedAuthorID,
+            trendingSpotlights: friendsTrendingSpotlights,
+            reminders: friendReminders,
+            referralURL: myReferralURL,
+            alreadySaved: { pin in
+                if isOwnedFriendVenue(pin) { return true }
+                if let key = LivePublicDiscoveryVenueKey(savedPlace: pin.place) {
+                    return savedVenueKeys.contains(key)
+                }
+                return false
+            },
+            savingPinID: savingPinID,
+            saveError: saveError,
+            onOpenConnections: {
+                friendSheet = .connections
+            },
+            onOpenReminders: {
+                if friendReminders != nil {
+                    friendSheet = .reminders
+                }
+            },
+            onSavePost: { post in
+                if let key = SaveFriendReminderPoint.key(post.pin.place),
+                   let mine = mapVM.places.first(where: { SaveFriendReminderPoint.key($0) == key }) {
+                    selected = LiveMapPlace.savedDetail(mine)
+                } else {
+                    saveFriendPost(post.pin, source: friendsTabFeed)
+                }
+            },
+            onViewPostOnMap: { post in
+                viewFriendPostOnMap(post)
+            },
+            onSaveSpotlight: { spotlight in
+                saveTrendingSpotlight(spotlight)
+            },
+            onViewSpotlightOnMap: { spotlight in
+                viewTrendingSpotlightOnMap(spotlight)
+            },
+            onExploreMap: {
+                navigate(to: .map)
+            },
+            onRefresh: {
+                await refreshFriendsTabData(forceFollowed: true)
+            }
+        )
+        .frame(width: width, height: height, alignment: .top)
+        .background(EditsPalette.canvas.ignoresSafeArea())
+    }
+
+    private func refreshFriendsTabData(forceFollowed: Bool = false) async {
+        guard friendsTabActive else { return }
+        await friendsTabFeed.refresh()
+        guard !Task.isCancelled, sessionIsCurrent else { return }
+        await mapVM.refreshFollowedFriends(query: "", force: forceFollowed)
+        guard !Task.isCancelled, sessionIsCurrent else { return }
+        if myReferralURL == nil {
+            myReferralURL = await mapVM.myReferralURL()
+        }
+    }
+
+    private func viewFriendPostOnMap(_ post: LiveFriendMapPlace) {
+        guard sessionIsCurrent else { return }
+        dismissedFriendEmptyCard = false
+        guideListToOpen = nil
+        if outing.hasSelectedOrPendingListIntent {
+            outing.deactivate()
+        }
+        if exploreState.sourceFilter != .saved && exploreState.sourceFilter != .all {
+            exploreState.select(.all)
+        }
+        friendFeed.authorID = nil
+        friendFeed.filter = post.isRecommended ? .recommended : (post.hasVisited ? .visited : .all)
+        if !friendFeed.overlayEnabled {
+            friendFeed.setOverlayEnabled(true)
+        }
+        pendingMapFriendPin = post.pin
+        hasOpenedMap = true
+        navigate(to: .map)
+        focusCamera(on: post.pin.coordinate)
+        if friendFeed.filtered.contains(where: { $0.pin.id == post.pin.id }) {
+            pendingMapFriendPin = nil
+            friendPanel = .place(post.pin.id)
+        }
+    }
+
+    private func viewTrendingSpotlightOnMap(_ spotlight: LiveMapTrendingSpotlight) {
+        guard sessionIsCurrent else { return }
+        hasOpenedMap = true
+        navigate(to: .map)
+        focusCamera(on: spotlight.coordinate)
+        selected = spotlight.pin
+    }
+
+    private func saveTrendingSpotlight(_ spotlight: LiveMapTrendingSpotlight) {
+        guard sessionIsCurrent else { return }
+        if let key = LivePublicDiscoveryVenueKey(savedPlace: spotlight.pin.place),
+           let existing = mapVM.places.first(where: { LivePublicDiscoveryVenueKey(savedPlace: $0) == key }) {
+            selected = LiveMapPlace.savedDetail(existing)
+            return
+        }
+        if spotlight.pin.confirmationCandidate != nil {
+            selected = spotlight.pin
+            save(spotlight.pin)
+        } else {
+            selected = spotlight.pin
+        }
     }
 
     private func unifiedJourneyPage(width: CGFloat, height: CGFloat) -> some View {
@@ -3009,7 +3218,11 @@ struct LivePlanningMapRoot: View {
         NavigationStack {
             Group {
                 if route == .connections {
-                    LiveFriendConnections(mapVM: mapVM, feed: friendFeed, reminders: friendReminders)
+                    LiveFriendConnections(
+                        mapVM: mapVM,
+                        feed: destination == .friends ? friendsTabFeed : friendFeed,
+                        reminders: friendReminders
+                    )
                 } else if let manager = friendReminders {
                     LiveFriendReminderSettings(manager: manager, owner: ownerSubject)
                 }
@@ -3469,7 +3682,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var supportsExpandableBottomDock: Bool {
-        destination == .mosey || destination == .saved || destination == .map || destination == .trips
+        destination == .mosey || destination == .saved || destination == .map || destination == .friends || destination == .trips
     }
 
     private var activeSavedFilterCount: Int {
@@ -4156,6 +4369,26 @@ struct LivePlanningMapRoot: View {
                             activateMicroRoute()
                         }
                     )
+                } else if destination == .friends {
+                    LiveFriendsUpwardGlassSheet(
+                        filter: $friendsTabFilter,
+                        reminders: friendReminders,
+                        owner: ownerSubject,
+                        referralURL: myReferralURL,
+                        onOpenConnections: {
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                            friendSheet = .connections
+                        },
+                        onOpenReminders: {
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                            if friendReminders != nil {
+                                friendSheet = .reminders
+                            }
+                        },
+                        onDismiss: {
+                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
+                        }
+                    )
                 } else {
                     LiveJourneyMenuListSheet(
                         activeSubmode: journeySubmode,
@@ -4269,6 +4502,17 @@ struct LivePlanningMapRoot: View {
                 secondaryExpandedID: "live.map.dock.filter.expanded",
                 dockID: "live.map.dock"
             )
+        case .friends:
+            return DockConfiguration(
+                collapsedTabIcon: "person.2.fill",
+                secondaryIcon: "slider.horizontal.3",
+                secondaryLabel: copy("Friends tools", "朋友工具", "朋友工具", "友だちツール", "친구 도구"),
+                secondaryExpandedTitle: copy("Friends tools", "朋友工具", "朋友工具", "友だちツール", "친구 도구"),
+                secondaryHasIndicator: friendsTabSelectedAuthorID != nil || friendsTabFilter != .recommended,
+                secondaryID: "live.friends.dock.tools",
+                secondaryExpandedID: "live.friends.dock.tools.expanded",
+                dockID: "live.friends.dock"
+            )
         case .trips, .mosey, .passport:
             return DockConfiguration(
                 collapsedTabIcon: "suitcase.fill",
@@ -4286,6 +4530,24 @@ struct LivePlanningMapRoot: View {
     private var dockAvatarMood: SavvyCompanionMood {
         // The sheet owns the conversation. Its state must not animate the dock underneath.
         dockRecentlySavedCelebration && !isUnifiedAISheetPresented ? .happy : .idle
+    }
+
+    private func openUnifiedAskSavvy() {
+        if settingsEarExpanded {
+            withAnimation(LiveTopRightSettingsEar.transitionAnimation(expanding: false, reduceMotion: reduceMotion)) {
+                settingsEarExpanded = false
+            }
+        }
+        if bottomDockMode != .collapsed {
+            withAnimation(moseyGlassAnimation) {
+                bottomDockMode.dismiss()
+            }
+        }
+        isUnifiedAIChatExpanded = LiveUnifiedSearchSheetRouter.shouldOpenDirectlyIntoChat(
+            existingTurnCount: unifiedChatTurns.count,
+            isThinking: unifiedAIState.isThinking
+        )
+        isUnifiedAISheetPresented = true
     }
 
     private var dock: some View {
@@ -4309,24 +4571,14 @@ struct LivePlanningMapRoot: View {
             secondaryID: cfg.secondaryID,
             secondaryExpandedID: cfg.secondaryExpandedID,
             dockID: cfg.dockID,
+            showsPrimaryButton: false,
             hidesSecondaryWhenPrimaryExpanded: true,
             usesLightPrimaryExpandedSurface: true,
             onPrimaryTap: {
-                if settingsEarExpanded {
-                    withAnimation(LiveTopRightSettingsEar.transitionAnimation(expanding: false, reduceMotion: reduceMotion)) {
-                        settingsEarExpanded = false
-                    }
-                }
-                if bottomDockMode != .collapsed {
-                    withAnimation(moseyGlassAnimation) {
-                        bottomDockMode.dismiss()
-                    }
-                }
-                isUnifiedAIChatExpanded = LiveUnifiedSearchSheetRouter.shouldOpenDirectlyIntoChat(
-                    existingTurnCount: unifiedChatTurns.count,
-                    isThinking: unifiedAIState.isThinking
-                )
-                isUnifiedAISheetPresented = true
+                openUnifiedAskSavvy()
+            },
+            onSwipeUpToAskSavvy: {
+                openUnifiedAskSavvy()
             },
             onBeforeToggle: {
                 savedToolsPage = .overview
@@ -4795,14 +5047,16 @@ struct LivePlanningMapRoot: View {
     }
 
     private func saveFriendPost(_ pin: LiveMapPlace, source: LiveFriendMapFeed) {
-        guard sessionIsCurrent, scenePhase == .active, friendsMapActive || showingFriendAlert, savingPinID == nil,
-              let friend = source.filtered.first(where: { $0.pin.id == pin.id }) else { return }
+        guard sessionIsCurrent, scenePhase == .active, friendsMapActive || showingFriendAlert || friendsTabActive, savingPinID == nil,
+              let friend = source.filtered.first(where: { $0.pin.id == pin.id })
+                ?? source.entries.first(where: { $0.pin.id == pin.id }) else { return }
         savingPinID = pin.id
         saveError = nil
         saveOperation = Task {
             defer { savingPinID = nil; saveOperation = nil }
             do {
                 let place = try await source.savePost(id: friend.postID, into: mapVM)
+                SaveHaptics.stamp()
                 if friendPanel?.pinID == pin.id {
                     friendPanel = nil
                     selected = LiveMapPlace.savedDetail(place)
@@ -4818,8 +5072,8 @@ struct LivePlanningMapRoot: View {
                 } else if case SupabaseError.apiError(404, _) = error {
                     if friendPanel?.pinID == pin.id { friendPanel = nil }
                     if showingFriendAlert { source.clear() }
-                    else if friendsMapActive { await source.refresh() }
-                } else if showingFriendAlert || friendPanel?.pinID == pin.id {
+                    else if friendsMapActive || friendsTabActive { await source.refresh() }
+                } else if showingFriendAlert || friendPanel?.pinID == pin.id || friendsTabActive {
                     saveError = copy("Couldn’t save. Try again.", "無法收藏，請重試。", "无法收藏，请重试。", "保存できませんでした。再試行してください。", "저장하지 못했어요. 다시 시도해 주세요.")
                 }
             }

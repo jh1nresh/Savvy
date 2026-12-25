@@ -1853,11 +1853,12 @@ final class HistoricalBugPropertyTests: XCTestCase {
     // MARK: - Build 222 Mosey Expandable Liquid Glass, Memory Search & Tab Order Suite
 
     func testMoseyMemorySearchExpandableGlassModesAndTabSwipeOrder() {
-        // 1. LivePlanningMapRoot tabIndex matches V2 golden 3-tab order: [.saved: 0, .map: 1, .trips/.mosey: 2]
+        // 1. LivePlanningMapRoot tabIndex matches 4-tab order: [.saved: 0, .map: 1, .friends: 2, .trips/.mosey: 3]
         XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .saved), 0)
         XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .map), 1)
-        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .trips), 2)
-        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .mosey), 2)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .friends), 2)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .trips), 3)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .mosey), 3)
 
         // 2. LiveMoseyGlassBarMode state transitions
         var mode: LiveMoseyGlassBarMode = .collapsed
@@ -2812,12 +2813,13 @@ final class HistoricalBugPropertyTests: XCTestCase {
     // MARK: - Build 226: V2 Minimal Canvas (Clean Top + 3 Tabs + Settings Ear + Unified Search & Savvy AI)
 
     func testBuild226UnifiedSearchEngineThreeTabOrderAndMutualExclusion() {
-        // 1. Golden 3 main tabs & .mosey routing compatibility
-        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .trips])
+        // 1. 4 main tabs & .mosey routing compatibility
+        XCTAssertEqual(LivePlanningMapRoot.bottomTabOrder, [.saved, .map, .friends, .trips])
         XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .saved), 0)
         XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .map), 1)
-        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .trips), 2)
-        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .mosey), 2)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .friends), 2)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .trips), 3)
+        XCTAssertEqual(LivePlanningMapRoot.tabIndex(for: .mosey), 3)
 
         // 2. 0ms Local Unified Search across Saved, Memory (sanitized notes), and Trips
         let now = Date()

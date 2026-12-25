@@ -422,6 +422,7 @@ struct ContentView: View {
                         assistantCaptureLink = nil
                         openDrawer(.addLink, tripID: nil, captureMode: .emptyClipboardFeedback)
                     },
+                    tripStore: tripStore,
                     dependencies: livePlanningDependencies
                 )
                 handoffOverlays

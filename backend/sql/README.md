@@ -12,6 +12,10 @@ hygiene or docs PR.
    - `friend-ratings.sql` — creates `idx_places_id_user_id` if missing, then
      the Friends rating tables. Safe on a database that has `places` but lacks
      that composite unique index.
+   - `shared-posts.sql`, `shared-post-photos.sql`, then
+     `shared-post-recommendations.sql` — apply in that order after Friends
+     ratings and before the Friends map API. Existing posts default to no
+     recommendation. Withdrawal clears the flag, including legacy clients.
    - `share-extension-sessions.sql` — after `analysis-usage.sql`; stores only
      hashed Share Extension tokens and their bounded analysis replay records.
    - `places-memory-meta.sql` — nullable jsonb on `places` for extra clue

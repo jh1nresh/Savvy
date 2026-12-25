@@ -12,6 +12,7 @@ struct LivePlaceDetail: View {
         case edit
         case editNote
         case addToList
+        case friends
         var id: String { rawValue }
     }
 
@@ -34,6 +35,7 @@ struct LivePlaceDetail: View {
     let onCreateList: ((String) -> SaveCollaborativeList)?
     let onAddPlaceToList: ((UUID) throws -> Void)?
     let publicVenue: LivePublicDiscoveryVenue?
+    let friendFeed: LiveFriendMapFeed?
     @ObservedObject private var consensusStore = CanonicalSocialConsensusStore.shared
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -61,7 +63,7 @@ struct LivePlaceDetail: View {
     init(pin: LiveMapPlace, isSaving: Bool, saveError: String?,
          ownerSubject: String? = nil, sessionGeneration: Int? = nil,
          informationModel: LivePlaceInformationModel? = nil, websitePhotoModel: LiveBusinessWebsitePhotoModel? = nil,
-         publicVenue: LivePublicDiscoveryVenue? = nil,
+         publicVenue: LivePublicDiscoveryVenue? = nil, friendFeed: LiveFriendMapFeed? = nil,
          onSave: (() -> Void)?,
          onShowOnMap: (() -> Void)? = nil, onDirections: @escaping () -> Void, onAddToOuting: (() -> Void)?,
          canAddToOuting: Bool, onClose: @escaping () -> Void,
@@ -78,6 +80,7 @@ struct LivePlaceDetail: View {
         self.ownerSubject = ownerSubject
         self.sessionGeneration = sessionGeneration
         self.publicVenue = publicVenue
+        self.friendFeed = friendFeed
         _information = StateObject(wrappedValue: informationModel ?? LivePlaceInformationModel())
         _websitePhoto = StateObject(wrappedValue: websitePhotoModel ?? LiveBusinessWebsitePhotoModel())
         self.onSave = onSave
@@ -165,6 +168,11 @@ struct LivePlaceDetail: View {
                             }
                         )
                         .environment(\.appLanguageSettings, language)
+                    }
+                case .friends:
+                    if let friendFeed {
+                        LiveFriendShareEditor(place: pin.place, feed: friendFeed)
+                            .environment(\.appLanguageSettings, language)
                     }
                 case .addToList:
                     if let onCreateList, let onAddPlaceToList {
@@ -949,6 +957,7 @@ struct LivePlaceDetail: View {
 
     private var hasSavedMenuActions: Bool {
         onUpdatePlace != nil || canAddToSharedList || onDeletePlace != nil
+            || (pin.origin == .saved && friendFeed?.available == true)
     }
 
     @ViewBuilder
@@ -964,6 +973,12 @@ struct LivePlaceDetail: View {
                             Label(copy("Edit details", "編輯地點", "编辑地点", "詳細を編集", "정보 편집"), systemImage: "pencil")
                         }
                         .accessibilityIdentifier("live.place.savedMenu.edit")
+                    }
+                    if friendFeed?.available == true, pin.origin == .saved {
+                        Button { activeChildSheet = .friends } label: {
+                            Label(copy("Share with followers", "分享給追蹤者", "分享给关注者", "フォロワーに共有", "팔로워와 공유"), systemImage: "person.2")
+                        }
+                        .accessibilityIdentifier("live.place.savedMenu.friends")
                     }
                     if canAddToSharedList {
                         Button {

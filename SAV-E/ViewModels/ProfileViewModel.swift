@@ -12,6 +12,7 @@ final class ProfileViewModel: ObservableObject {
     @Published private(set) var hasPendingAccountDeletion = false
     @Published var errorMessage: String?
     @Published private(set) var localAvatarData: Data?
+    @Published private(set) var passportDetails = PassportDetails()
     @Published private(set) var identityOwnerID: String?
 
     private let supabaseService: SupabaseServiceProtocol
@@ -87,6 +88,7 @@ final class ProfileViewModel: ObservableObject {
         profile = .empty
         identityOwnerID = nil
         localAvatarData = nil
+        passportDetails = PassportDetails()
         errorMessage = nil
     }
 
@@ -144,6 +146,9 @@ final class ProfileViewModel: ObservableObject {
         resetForCurrentSession()
         if await finishPendingAccountDeletionIfNeeded() {
             return
+        }
+        if let owner = currentUserIDProvider(), !reviewerDemoProvider() {
+            passportDetails = avatarStore.loadPassport(for: owner)
         }
         await fetchIdentity(migratingLegacyAvatar: true)
     }
@@ -208,6 +213,31 @@ final class ProfileViewModel: ObservableObject {
                 korean: "지금은 프로필을 불러올 수 없어요. 연결을 확인한 뒤 다시 시도해 주세요."
             )
             print("Failed to load profile: \(error)")
+        }
+    }
+
+    func saveEditor(owner: String?, displayName: String, avatarData: Data?, details: PassportDetails) async -> Bool {
+        guard let owner, !owner.isEmpty, owner == currentUserIDProvider(), owner == loadedUserID,
+              !isSaving, !isDeletingAccount, !hasPendingAccountDeletion, !reviewerDemoProvider() else { return false }
+        if avatarData != nil || displayName != profile.displayName {
+            guard await updateProfile(displayName: displayName, avatarData: avatarData) else { return false }
+        }
+        guard owner == currentUserIDProvider(), owner == loadedUserID, !reviewerDemoProvider(),
+              !isDeletingAccount, !hasPendingAccountDeletion else { return false }
+        guard details != passportDetails else { return true }
+        do {
+            try avatarStore.savePassport(details, for: owner)
+            passportDetails = details
+            return true
+        } catch {
+            errorMessage = localized(
+                english: "Couldn’t save private details on this device.",
+                traditionalChinese: "無法在這台裝置儲存私人資料。",
+                simplifiedChinese: "无法在这台设备上保存私人资料。",
+                japanese: "この端末に個人情報を保存できませんでした。",
+                korean: "이 기기에 개인 정보를 저장하지 못했어요."
+            )
+            return false
         }
     }
 
@@ -638,7 +668,32 @@ final class ProfileAvatarStore {
         try data.write(to: fileURL(for: userID), options: .atomic)
     }
 
+    private func passportURL(for userID: String) -> URL {
+        fileURL(for: userID).deletingPathExtension().appendingPathExtension("passport")
+    }
+
+    func loadPassport(for userID: String) -> PassportDetails {
+        guard let data = try? Data(contentsOf: passportURL(for: userID)),
+              let details = try? JSONDecoder().decode(PassportDetails.self, from: data),
+              details.birthday == details.birthday?.clamped(to: .today) else { return PassportDetails() }
+        return details
+    }
+
+    func savePassport(_ details: PassportDetails, for userID: String) throws {
+        var url = passportURL(for: userID)
+        if details == PassportDetails() {
+            if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
+            return
+        }
+        try fileManager.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(details).write(to: url, options: [.atomic, .completeFileProtection])
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try url.setResourceValues(attributes)
+    }
+
     func remove(for userID: String) throws {
+        try savePassport(PassportDetails(), for: userID)
         let url = fileURL(for: userID)
         guard fileManager.fileExists(atPath: url.path) else { return }
         try fileManager.removeItem(at: url)

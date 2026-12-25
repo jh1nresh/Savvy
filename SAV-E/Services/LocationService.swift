@@ -18,7 +18,7 @@ enum SaveLocationFreshness {
 }
 
 /// Explicit 2-step contextual upgrade outcome (`WhenInUse` -> `Always`).
-/// Never requested on cold launch; gated on `SaveNearbyWakeupPolicy.isOptInEligible`.
+/// Never requested on cold launch. Personal and friend reminders have separate opt-ins.
 nonisolated enum SaveAlwaysAuthorizationStep: Equatable, Sendable {
     case ineligible
     case requestedWhenInUse
@@ -33,6 +33,10 @@ nonisolated enum SaveAlwaysAuthorizationStep: Equatable, Sendable {
         guard SaveNearbyWakeupPolicy.isOptInEligible(savedPlacesCount: savedPlacesCount) else {
             return .ineligible
         }
+        return afterOptIn(status: status)
+    }
+
+    static func afterOptIn(status: CLAuthorizationStatus) -> SaveAlwaysAuthorizationStep {
         switch status {
         case .notDetermined:
             return .requestedWhenInUse
@@ -173,6 +177,12 @@ final class LocationService: NSObject, ObservableObject, @preconcurrency CLLocat
             pendingAlwaysUpgradeAfterWhenInUse = false
             return .ineligible
         }
+        return requestAlwaysAfterOptIn()
+    }
+
+    /// Called only after an explicit opt-in, including the independent Friends switch.
+    @discardableResult
+    func requestAlwaysAfterOptIn() -> SaveAlwaysAuthorizationStep {
         if simulatesDeniedAuthorization {
             pendingAlwaysUpgradeAfterWhenInUse = false
             return .denied
@@ -182,10 +192,7 @@ final class LocationService: NSObject, ObservableObject, @preconcurrency CLLocat
             return .alreadyAuthorizedAlways
         }
 
-        let step = SaveAlwaysAuthorizationStep.resolve(
-            status: manager.authorizationStatus,
-            savedPlacesCount: savedPlacesCount
-        )
+        let step = SaveAlwaysAuthorizationStep.afterOptIn(status: manager.authorizationStatus)
         switch step {
         case .requestedWhenInUse:
             pendingAlwaysUpgradeAfterWhenInUse = true

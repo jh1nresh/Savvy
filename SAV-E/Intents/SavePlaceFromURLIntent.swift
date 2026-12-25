@@ -307,29 +307,80 @@ nonisolated enum ScreenshotPromptCaptureClient {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: false,
-            kCGImageSourceThumbnailMaxPixelSize: 1_024
+            kCGImageSourceThumbnailMaxPixelSize: 2_048
         ] as CFDictionary
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) else {
             return []
         }
 
-        return await withCheckedContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, _ in
-                let observations = request.results as? [VNRecognizedTextObservation] ?? []
-                let lines = observations
-                    .compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                continuation.resume(returning: Array(lines.prefix(80)))
+        // perform is synchronous. Reading results after it returns also avoids
+        // resuming a continuation twice if Vision calls back and then throws.
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.recognitionLanguages = ["zh-Hant", "zh-Hans", "ja-JP", "ko-KR", "en-US"]
+        do {
+            try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+            return (request.results ?? []).prefix(80).compactMap { $0.topCandidates(1).first?.string }
+        } catch {
+            return []
+        }
+    }
+
+    @MainActor
+    private static func boundedOCRContext(from lines: [String], maxLines: Int = 8, maxChars: Int = 1_200) -> String {
+        let cleaned = lines.prefix(80)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let trailingAddresses = cleaned.dropFirst(maxLines)
+            .filter { SocialOCRCandidateHeuristics.containsAddress($0) }
+            .prefix(4)
+            .map { String($0.prefix(200)) }
+        let reserved = trailingAddresses.reduce(0) { $0 + $1.count + 1 }
+        let headBudget = max(0, maxChars - reserved)
+        var selected: [String] = []
+        var seen = Set<String>()
+        var totalChars = 0
+        func append(_ line: String, budget: Int) {
+            let clipped = String(line.prefix(200))
+            guard seen.insert(clipped).inserted else { return }
+            let extra = selected.isEmpty ? clipped.count : clipped.count + 1
+            guard totalChars + extra <= budget else { return }
+            selected.append(clipped)
+            totalChars += extra
+        }
+        for line in cleaned.prefix(maxLines) {
+            append(line, budget: headBudget)
+        }
+        for line in trailingAddresses {
+            append(line, budget: maxChars)
+        }
+        return selected.joined(separator: "\n")
+    }
+
+    @MainActor
+    static func localCandidates(_ lines: [String], note: String, ownerSubject: String?) -> [PendingReviewCandidate] {
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ocrContext = boundedOCRContext(from: lines)
+        let sourceText = [trimmedNote, ocrContext].filter { !$0.isEmpty }.joined(separator: "\n")
+        return SocialOCRCandidateHeuristics.visualCandidates(from: lines).map { match in
+            let category: PlaceCategory = match.isLandmark ? .attraction : .inferred(from: match.categoryContext)
+            var evidence = [
+                "Input: screenshot shortcut (local OCR)",
+                "OCR-derived candidate: \(match.name)"
+            ]
+            if !trimmedNote.isEmpty {
+                evidence.append("User note: \(trimmedNote)")
             }
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["zh-Hant", "zh-Hans", "ja-JP", "ko-KR", "en-US"]
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(returning: [])
-            }
+            return PendingReviewCandidate(
+                ownerSubject: ownerSubject, candidateName: match.name,
+                address: match.address, category: category.rawValue, sourceURL: nil,
+                sourceText: sourceText.isEmpty ? nil : sourceText,
+                evidence: evidence,
+                confidence: match.confidence,
+                missingInfo: ["Confirm exact address / coordinates before saving as a Map Stamp"],
+                savedAt: Date(), reviewState: "screenshot_ocr_candidate"
+            )
         }
     }
 
@@ -415,7 +466,7 @@ nonisolated func resolvedIntentLanguage(
 
 struct SaveScreenshotIntent: AppIntent {
     static let title: LocalizedStringResource = "Save Screenshot to Savvy"
-    static let description = IntentDescription("Analyze a screenshot with Savvy and queue places or plans into Review.")
+    static let description = IntentDescription("Review places in a screenshot and confirm a matching location on your map.")
     static let openAppWhenRun = false
 
     @Parameter(title: "Screenshot", supportedTypeIdentifiers: ["public.image"])
@@ -474,6 +525,7 @@ struct SaveScreenshotIntent: AppIntent {
                     plan: emptyPlan,
                     sourceLabel: screenshotLabel,
                     language: language,
+                    showQuickControls: false,
                     showActionBar: false
                 )
             )
@@ -505,73 +557,10 @@ struct SaveScreenshotIntent: AppIntent {
             )
         }
 
-        // 2. Seamless local OCR fallback when offline / unauthenticated / fallback mode.
+        let lines = await ScreenshotPromptCaptureClient.recognizedTextLines(from: rawData)
         if candidates.isEmpty {
-            let ocrLines = await ScreenshotPromptCaptureClient.recognizedTextLines(from: jpegData)
-            if let ocrMatch = SocialOCRCandidateHeuristics.candidate(from: ocrLines) {
-                let ocrSummary = ocrLines.prefix(8).joined(separator: "\n")
-                var evidence = [
-                    "Input: screenshot shortcut (local OCR fallback)",
-                    "OCR-derived candidate: \(ocrMatch.name)"
-                ]
-                if !trimmedNote.isEmpty { evidence.append("User note: \(trimmedNote)") }
-                let fallbackCandidate = PendingReviewCandidate(
-                    ownerSubject: startedBy,
-                    candidateName: ocrMatch.name,
-                    address: "",
-                    category: "food",
-                    sourceURL: nil,
-                    sourceText: [trimmedNote, ocrSummary].filter { !$0.isEmpty }.joined(separator: "\n"),
-                    evidence: evidence,
-                    confidence: ocrMatch.confidence,
-                    missingInfo: ["Confirm exact address / coordinates before saving as a Map Stamp"],
-                    savedAt: Date(),
-                    isSourceOnly: false,
-                    reviewState: "screenshot_ocr_candidate"
-                )
-                candidates = [fallbackCandidate]
-                resolvedPlan = ScreenshotPromptPlan(
-                    intent: "save_place",
-                    headline: language.localized(
-                        english: "Save \(ocrMatch.name)",
-                        traditionalChinese: "儲存「\(ocrMatch.name)」",
-                        simplifiedChinese: "保存“\(ocrMatch.name)”",
-                        japanese: "「\(ocrMatch.name)」を保存",
-                        korean: "‘\(ocrMatch.name)’ 저장"
-                    ),
-                    suggestedSteps: [
-                        language.localized(
-                            english: "Queued via on-device OCR into Savvy Review",
-                            traditionalChinese: "已透過離線辨識加入 Savvy 待確認清單",
-                            simplifiedChinese: "已通过离线识别加入 Savvy 待确认清单",
-                            japanese: "オフライン文字認識で Savvy の確認リストに追加しました",
-                            korean: "온디바이스 OCR로 Savvy 확인 목록에 추가했어요"
-                        ),
-                        language.localized(
-                            english: "Open Savvy to confirm the address before pinning",
-                            traditionalChinese: "開啟 Savvy 確認地址後即可釘上地圖",
-                            simplifiedChinese: "打开 Savvy 确认地址后即可钉在地图上",
-                            japanese: "Savvy を開いて住所を確認してから地図にピン留めできます",
-                            korean: "Savvy를 열어 주소를 확인한 뒤 지도에 핀으로 고정하세요"
-                        )
-                    ],
-                    places: [
-                        ScreenshotPromptPlace(
-                            name: ocrMatch.name,
-                            address: nil,
-                            city: nil,
-                            category: "food",
-                            mustOrderDishes: nil,
-                            scheduledTimeText: nil,
-                            partySize: nil,
-                            note: trimmedNote.isEmpty ? nil : trimmedNote,
-                            confidence: "medium"
-                        )
-                    ],
-                    mode: "fallback",
-                    model: nil
-                )
-            }
+            candidates = ScreenshotPromptCaptureClient.localCandidates(lines, note: trimmedNote, ownerSubject: startedBy)
+            resolvedPlan = nil
         }
 
         // 3. Revalidate initiating owner before persisting anything to App Group or vault.
@@ -621,11 +610,11 @@ struct SaveScreenshotIntent: AppIntent {
                         korean: "임시 단서를 Savvy 확인 목록에 먼저 저장했어요"
                     ),
                     language.localized(
-                        english: "Retry with a clearer screenshot or add the venue name in Savvy",
-                        traditionalChinese: "建議用更清晰的截圖重試，或在 Savvy 補上店名",
-                        simplifiedChinese: "建议用更清晰的截图重试，或在 Savvy 补上店名",
-                        japanese: "より鮮明なスクリーンショットで再試行するか、Savvy で店名を追加してください",
-                        korean: "더 선명한 스크린샷으로 다시 시도하거나 Savvy에서 장소 이름을 추가해 주세요"
+                        english: "For a Reel, share the original post or capture the venue name.",
+                        traditionalChinese: "如果是 Reels，請分享原貼文，或截下店名出現的畫面。",
+                        simplifiedChinese: "短视频请分享原帖，或截下店名出现的画面。",
+                        japanese: "リールの元の投稿を共有するか、店名が映る場面を撮影してください。",
+                        korean: "릴스 원본을 공유하거나 장소 이름이 나오는 장면을 캡처하세요."
                     )
                 ],
                 places: [],
@@ -638,17 +627,19 @@ struct SaveScreenshotIntent: AppIntent {
                     traditionalChinese: "Savvy 尚未從這張截圖辨識到店名，已先記下一筆待補線索，可改用更清晰的截圖重試或在 Savvy 補上店名。",
                     simplifiedChinese: "Savvy 暂未从这张截图识别到店名，已先记下一条待补线索，可换一张更清晰的截图重试或在 Savvy 补上店名。",
                     japanese: "Savvy はこのスクリーンショットから店名を検出できませんでした。仮の手がかりを保存したので、より鮮明な画像で再試行するか Savvy で店名を追加してください。",
-                    korean: "Savvy가 이 스크린샷에서 장소 이름을 찾지 못해 임시 단서로 저장했어요. 더 선명한 스크린샷으로 다시 시도하거나 Savvy에서 장소 이름을 추가해 주세요."
+                    korean: "Savvy가 이 스크린샷에서 장소 이름을 찾지 못해 임시 단서로 저장했어요. 릴스 원본을 공유하거나 장소 이름이 나오는 장면을 캡처하세요."
                 )),
                 view: SavvyPlanToReviewCard(
                     plan: fallbackPlan,
                     sourceLabel: screenshotLabel,
                     language: language,
+                    showQuickControls: false,
                     showActionBar: false
                 )
             )
         }
 
+        var singleRecord: SaveMemoryRecord?
         var savedCount = 0
         var failedCount = 0
         var firstSaveError: Error?
@@ -658,7 +649,8 @@ struct SaveScreenshotIntent: AppIntent {
                 candidate.ownerSubject = startedBy
             }
             do {
-                _ = try SaveLocalVaultService.shared.saveReviewCandidate(candidate)
+                let record = try SaveLocalVaultService.shared.saveReviewCandidate(candidate)
+                if candidates.count == 1 { singleRecord = record }
                 savedCount += 1
                 savedCandidateNames.append(candidate.candidateName)
             } catch {
@@ -673,10 +665,25 @@ struct SaveScreenshotIntent: AppIntent {
             throw firstSaveError
         }
 
+        var confirmed: Place?
+        var reachedLimit = false
+        if #available(iOS 18, *), let singleRecord,
+           (resolvedPlan?.places.count ?? 1) == 1, (resolvedPlan?.intent ?? "save_place") == "save_place",
+           ScreenshotMapConfirmation.supportsConfirmation(singleRecord, lines: lines) {
+            do {
+                confirmed = try await ScreenshotMapConfirmation.run(record: singleRecord, snapshot: snapshot) { pin in
+                    try await askToSave(pin, language: language)
+                }
+                try auth.revalidateActiveOwner(snapshot)
+            } catch SavePlaceLimitError.parkedInUnplacedInbox {
+                reachedLimit = true
+            }
+        }
+
         let displayPlan = resolvedPlan ?? ScreenshotPromptPlan(
             intent: candidates.count > 1 ? "save_list" : "save_place",
             headline: language.localized(
-                english: "Queued \(savedCount) places for review",
+                english: savedCount == 1 ? "Queued 1 place for review" : "Queued \(savedCount) places for review",
                 traditionalChinese: "已加入 \(savedCount) 個待確認地點",
                 simplifiedChinese: "已加入 \(savedCount) 个待确认地点",
                 japanese: "\(savedCount) 件の場所を確認リストに追加しました",
@@ -707,7 +714,23 @@ struct SaveScreenshotIntent: AppIntent {
         )
 
         let dialogText: String
-        if failedCount > 0 {
+        if let confirmed {
+            dialogText = language.localized(
+                english: "Saved \(confirmed.name) to your map.",
+                traditionalChinese: "已將「\(confirmed.name)」收藏到地圖。",
+                simplifiedChinese: "已将“\(confirmed.name)”收藏到地图。",
+                japanese: "「\(confirmed.name)」を地図に保存しました。",
+                korean: "‘\(confirmed.name)’을(를) 지도에 저장했어요."
+            )
+        } else if reachedLimit {
+            dialogText = language.localized(
+                english: "Map limit reached. Kept in Review.",
+                traditionalChinese: "地圖收藏已達上限，已保留在待確認清單。",
+                simplifiedChinese: "地图收藏已达上限，已保留在待确认列表。",
+                japanese: "保存上限に達したため、確認リストに残しました。",
+                korean: "저장 한도에 도달해 확인 목록에 남겨두었어요."
+            )
+        } else if failedCount > 0 {
             dialogText = language.localized(
                 english: "Added \(savedCount) places to Savvy Review. \(failedCount) could not be saved.",
                 traditionalChinese: "已將 \(savedCount) 個地點加入 Savvy 待確認清單，另有 \(failedCount) 個無法儲存。",
@@ -733,16 +756,15 @@ struct SaveScreenshotIntent: AppIntent {
             )
         }
 
-        return .result(
-            dialog: IntentDialog(stringLiteral: dialogText),
-            view: SavvyPlanToReviewCard(
-                plan: displayPlan,
-                thumbnailImage: UIImage(data: jpegData),
-                sourceLabel: screenshotLabel,
-                language: language,
-                showActionBar: false
-            )
+        var card = SavvyPlanToReviewCard(
+            plan: displayPlan,
+            sourceLabel: screenshotLabel,
+            language: language,
+            showQuickControls: false,
+            showActionBar: false
         )
+        card.confirmedPlace = confirmed
+        return .result(dialog: IntentDialog(stringLiteral: dialogText), view: card)
     }
 }
 
@@ -816,7 +838,17 @@ struct SavvyPlanToReviewCard: View {
         selectedIndices ?? Set(0..<plan.places.count)
     }
 
+    var confirmedPlace: Place?
+
     var body: some View {
+        if let confirmedPlace {
+            ScreenshotPinLabel(name: confirmedPlace.name, address: confirmedPlace.address, saved: true)
+        } else {
+            reviewPlan
+        }
+    }
+
+    private var reviewPlan: some View {
         VStack(alignment: .leading, spacing: 12) {
             // Header: Savvy Grokbot Eyes + Top eyebrow/source row + Full-width Inferred Headline
             HStack(alignment: .top, spacing: 10) {

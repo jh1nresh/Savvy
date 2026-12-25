@@ -32,6 +32,25 @@ PLACE_DETAIL_VIEW = ROOT / "Prototypes/DatePlanDemo/Main/LivePlaceDetail.swift"
 class CapturePaywallShareUXContractTests(unittest.TestCase):
     longMessage = False
 
+    def test_native_paste_callbacks_hop_to_main_before_processing(self) -> None:
+        # SwiftUI can call onPaste off-main. A Task alone is too late when
+        # Swift 6 checks isolation on entry to an implicitly MainActor closure.
+        total_callbacks = 0
+        for view in (CAPTURE_VIEW, LIBRARY_VIEW):
+            with self.subTest(view=view.name):
+                source = view.read_text(encoding="utf-8")
+                callbacks = re.split(r"\bPasteButton\(payloadType: String\.self\)\s*\{", source)[1:]
+                total_callbacks += len(callbacks)
+                if view == CAPTURE_VIEW:
+                    self.assertTrue(callbacks, "Expected a native paste action in SaveCaptureFlowView")
+                for callback in callbacks:
+                    self.assertRegex(
+                        callback[:160],
+                        r"^\s*@Sendable\s+(?:\[[^\]]+\]\s+)?\w+\s+in\s+Task\s*\{\s*@MainActor\s+in\b",
+                        "Accept background delivery and hop to MainActor before touching UI",
+                    )
+        self.assertGreaterEqual(total_callbacks, 1, "Expected at least one native paste action")
+
     def test_01_screenshot_shortcut_distinct_from_manual_and_single_fire(self) -> None:
         library = LIBRARY_VIEW.read_text(encoding="utf-8")
         map_root = MAP_ROOT_VIEW.read_text(encoding="utf-8")

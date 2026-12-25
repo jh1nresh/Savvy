@@ -37,6 +37,35 @@ URLSESSION_FUNC_RX = re.compile(
     re.MULTILINE,
 )
 
+# SwiftUI's `PasteButton(payloadType:onPaste:)` takes a non-`@Sendable` closure that
+# iOS may invoke off-main. Under `SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor`, the
+# closure implicitly inherits `@MainActor` and traps with `SIGTRAP` on entry unless
+# it is explicitly `@Sendable` and hops onto `Task { @MainActor in ... }` first.
+PASTE_BUTTON_CLOSURE_RX = re.compile(
+    r"\bPasteButton\s*\([^)]*\)\s*\{",
+)
+PASTE_BUTTON_SAFE_PREFIX_RX = re.compile(
+    r"^\s*@Sendable\s+(?:\[[^\]]+\]\s+)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s+in\s+Task\s*\{\s*@MainActor\s+in\b",
+)
+
+
+def find_mainactor_paste_button_violations(source: str) -> list[tuple[int, str]]:
+    """Return `(1-based line, detail)` for `PasteButton` callbacks missing `@Sendable` + MainActor hop."""
+    cleaned = strip_swift_comments(source, blank_string_contents=True)
+    violations: list[tuple[int, str]] = []
+    for match in PASTE_BUTTON_CLOSURE_RX.finditer(cleaned):
+        body_prefix = cleaned[match.end() : match.end() + 200]
+        if not PASTE_BUTTON_SAFE_PREFIX_RX.match(body_prefix):
+            lineno = cleaned.count("\n", 0, match.start()) + 1
+            violations.append(
+                (
+                    lineno,
+                    "PasteButton closure under SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor must start with "
+                    "`@Sendable ... in Task { @MainActor in`",
+                )
+            )
+    return violations
+
 
 def _extract_brace_body(source: str, open_brace_index: int) -> str:
     depth = 0
@@ -105,6 +134,68 @@ class ConcurrencyIsolationContractTests(unittest.TestCase):
             "URLSession*Delegate callbacks under SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor must be nonisolated:\n"
             + "\n".join(violations),
         )
+
+    def test_all_shipping_paste_button_callbacks_are_sendable_and_hop_to_main(self) -> None:
+        violations: list[str] = []
+        scanned_paste_buttons = 0
+        for swift_file in self.swift_files:
+            src = swift_file.read_text(encoding="utf-8", errors="replace")
+            cleaned = strip_swift_comments(src, blank_string_contents=True)
+            scanned_paste_buttons += len(PASTE_BUTTON_CLOSURE_RX.findall(cleaned))
+            rel = swift_file.relative_to(ROOT)
+            for lineno, detail in find_mainactor_paste_button_violations(src):
+                violations.append(f"{rel}:{lineno} {detail}")
+        self.assertGreaterEqual(
+            scanned_paste_buttons,
+            2,
+            "Expected to inspect at least 2 shipping PasteButton callbacks",
+        )
+        self.assertEqual(
+            violations,
+            [],
+            "PasteButton callbacks under SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor must be @Sendable and hop to MainActor:\n"
+            + "\n".join(violations),
+        )
+
+    def test_paste_button_isolation_contract_probes(self) -> None:
+        bad_bare = """
+        PasteButton(payloadType: String.self) { strings in
+            handleZeroPromptPaste(strings)
+        }
+        """
+        bad_task_only = """
+        PasteButton(payloadType: String.self) { strings in
+            Task { @MainActor in handleZeroPromptPaste(strings) }
+        }
+        """
+        bad_sendable_no_hop = """
+        PasteButton(payloadType: String.self) { @Sendable strings in
+            handleZeroPromptPaste(strings)
+        }
+        """
+        good_basic = """
+        PasteButton(payloadType: String.self) { @Sendable strings in
+            Task { @MainActor in
+                handleZeroPromptPaste(strings)
+            }
+        }
+        """
+        good_capture_list = """
+        PasteButton(payloadType: String.self) { @Sendable [requested = source] strings in
+            Task { @MainActor in
+                guard source == requested else { return }
+            }
+        }
+        """
+        good_comment = """
+        // PasteButton(payloadType: String.self) { strings in }
+        """
+        self.assertTrue(find_mainactor_paste_button_violations(bad_bare))
+        self.assertTrue(find_mainactor_paste_button_violations(bad_task_only))
+        self.assertTrue(find_mainactor_paste_button_violations(bad_sendable_no_hop))
+        self.assertEqual(find_mainactor_paste_button_violations(good_basic), [])
+        self.assertEqual(find_mainactor_paste_button_violations(good_capture_list), [])
+        self.assertEqual(find_mainactor_paste_button_violations(good_comment), [])
 
     def test_urlsession_delegate_contract_probes(self) -> None:
         bad_class = """

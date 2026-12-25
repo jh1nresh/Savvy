@@ -8,8 +8,12 @@ Prevents callers in shipping Swift targets from bypassing `CanonicalSocialConsen
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_swiftui_api_contracts import strip_swift_comments
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,48 +48,7 @@ BYPASS_PATTERNS = (
 
 
 def _strip_swift_comments(text: str) -> str:
-    out: list[str] = []
-    i, n = 0, len(text)
-    block_depth = 0
-    in_str = False
-    escaped = False
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if block_depth > 0:
-            if ch == "/" and nxt == "*":
-                block_depth += 1
-                i += 2
-            elif ch == "*" and nxt == "/":
-                block_depth -= 1
-                i += 2
-            else:
-                if ch == "\n":
-                    out.append("\n")
-                i += 1
-        elif in_str:
-            out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_str = False
-            i += 1
-        elif ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-        elif ch == "/" and nxt == "/":
-            while i < n and text[i] != "\n":
-                i += 1
-        elif ch == "/" and nxt == "*":
-            block_depth = 1
-            i += 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+    return strip_swift_comments(text, blank_string_contents=False)
 
 
 def find_english_consensus_bypass_violations(sources: dict[str, str]) -> list[str]:

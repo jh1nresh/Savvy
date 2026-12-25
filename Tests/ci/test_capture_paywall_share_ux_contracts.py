@@ -49,6 +49,11 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
                         r"^\s*@Sendable\s+(?:\[[^\]]+\]\s+)?\w+\s+in\s+Task\s*\{\s*@MainActor\s+in\b",
                         "Accept background delivery and hop to MainActor before touching UI",
                     )
+                    self.assertNotIn(
+                        "submitPanelDraft()",
+                        callback[:320],
+                        "Native PasteButton must populate the editable draft rather than auto-submitting AI analysis",
+                    )
         self.assertGreaterEqual(total_callbacks, 1, "Expected at least one native paste action")
 
     def test_01_screenshot_shortcut_distinct_from_manual_and_single_fire(self) -> None:

@@ -12,7 +12,7 @@ python3 scripts/verify_evidence.py --contracts
 python3 scripts/verify_evidence.py --contracts --sim-screenshot map-home
 
 # Contracts + targeted xcodebuild UI test + extracted screenshot attachments
-python3 scripts/verify_evidence.py --contracts --ui-test SAV-EUITests/<Class>/<method>
+python3 scripts/verify_evidence.py --contracts --ui-test SAVEUITests/<Class>/<method>
 ```
 
 ## Core Screens & Code Entry Points

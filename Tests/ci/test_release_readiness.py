@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import importlib.util
 from itertools import permutations
 from pathlib import Path

@@ -7,6 +7,8 @@ Includes permanent negative fixture tests proving every checker catches real
 drift/violations without mutating live source files.
 """
 
+from __future__ import annotations
+
 import json
 import re
 import unittest

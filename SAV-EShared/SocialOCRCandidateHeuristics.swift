@@ -75,8 +75,19 @@ enum SocialOCRCandidateHeuristics {
         }
     }
 
+    private nonisolated static let invisibleFormatters: Set<UnicodeScalar> = [
+        "\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}", "\u{2060}", "\u{00AD}",
+    ]
+
+    nonisolated static func strippingInvisibleFormatters(_ value: String) -> String {
+        guard value.unicodeScalars.contains(where: { invisibleFormatters.contains($0) }) else {
+            return value
+        }
+        return String(String.UnicodeScalarView(value.unicodeScalars.filter { !invisibleFormatters.contains($0) }))
+    }
+
     private static func cleanLine(_ value: String) -> String {
-        value
+        strippingInvisibleFormatters(value)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”.,:;! "))
     }

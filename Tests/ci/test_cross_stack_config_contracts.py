@@ -12,6 +12,8 @@ backend-only PRs:
    actually exist on disk under SAV-E/Resources/.
 """
 
+from __future__ import annotations
+
 import json
 import plistlib
 import re

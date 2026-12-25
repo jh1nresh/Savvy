@@ -302,7 +302,6 @@ struct SaveCaptureFlowView: View {
                     Task { @MainActor in
                         guard isAddInput, source == requested, !isBusy, trimmedText.isEmpty else { return }
                         handleZeroPromptPaste(strings)
-                        if !trimmedText.isEmpty { submitPanelDraft() }
                     }
                 }
                 .buttonBorderShape(.capsule)
@@ -311,7 +310,6 @@ struct SaveCaptureFlowView: View {
             } else {
                 Button {
                     pasteFromClipboard()
-                    if !trimmedText.isEmpty { submitPanelDraft() }
                 } label: {
                     Text(localized("Paste", "貼上", "粘贴", "ペースト", "붙여넣기")).modifier(AddActionStyle())
                 }

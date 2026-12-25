@@ -134,7 +134,8 @@ nonisolated enum SocialMovieAnalysis {
     @MainActor
     static func candidates(in frames: [Frame]) -> [Detection] {
         func key(_ text: String) -> String {
-            text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
+            SocialOCRCandidateHeuristics.strippingInvisibleFormatters(text)
+                .precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
         }
         func merged(_ target: SocialOCRCandidateResult, with source: SocialOCRCandidateResult) -> SocialOCRCandidateResult {
             var combined = target

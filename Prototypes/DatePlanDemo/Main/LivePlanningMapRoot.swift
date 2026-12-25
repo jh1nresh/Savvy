@@ -12,6 +12,7 @@ struct LivePlanningDependencies {
     let discovery: LivePublicDiscoveryModel
     let sessionIsCurrent: @MainActor () -> Bool
     var friendPosts: (any LiveFriendPostsAPI)? = nil
+    var friendReminders: SaveNearbyWakeupManager? = nil
     var mapSearch: LiveMapSearchModel? = nil
     var consensusStore: CanonicalSocialConsensusStore? = nil
 }
@@ -164,6 +165,8 @@ struct LivePlanningMapRoot: View {
     private let currentSession: @MainActor () -> Bool
     @StateObject private var outing: LiveOutingModel
     @StateObject private var friendFeed: LiveFriendMapFeed
+    private let friendReminders: SaveNearbyWakeupManager?
+    @State private var showingFriendAlert = false
     @State private var showingFriends = false
     @State private var browsingFriends = false
     @State private var pendingFriendPin: LiveMapPlace?
@@ -319,6 +322,7 @@ struct LivePlanningMapRoot: View {
             }
         }
         let liveFriends = dependencies == nil && !PrivyAuthService.shared.isReviewerDemo && SupabaseService.shared.isConfigured
+        friendReminders = liveFriends ? .shared : dependencies?.friendReminders
         let friendService: (any LiveFriendPostsAPI)? = liveFriends ? SupabaseService.shared : dependencies?.friendPosts
         let session = currentSession
         _friendFeed = StateObject(wrappedValue: LiveFriendMapFeed(service: friendService, owner: ownerSubject,
@@ -585,7 +589,7 @@ struct LivePlanningMapRoot: View {
                 }
             }
             .sheet(isPresented: $browsingFriends, onDismiss: finishFriendBrowser) {
-                LiveFriendBrowser(feed: friendFeed, mapVM: mapVM) { pin in
+                LiveFriendBrowser(feed: friendFeed, mapVM: mapVM, reminders: friendReminders) { pin in
                     pendingFriendPin = pin
                     browsingFriends = false
                 }
@@ -919,6 +923,19 @@ struct LivePlanningMapRoot: View {
 
     private var rootNavigationLifecycleView: some View {
         rootCanvasView
+            .background {
+                if let manager = friendReminders {
+                    LiveFriendReminderHost(manager: manager, owner: ownerSubject, feed: friendFeed,
+                        ready: isMounted && sessionIsCurrent && !hasActiveSiblingSheet && !showProPaywall,
+                        alreadySaved: isOwnedFriendVenue, saving: savingPinID != nil, error: saveError,
+                        save: { saveFriendPost($0, source: $1) }, directions: { openWalkingDirections(to: $0) },
+                        presented: $showingFriendAlert)
+                }
+            }
+            .onChange(of: showingFriendAlert) { _, visible in
+                saveError = nil
+                if !visible { finishSiblingSheetDismissal() }
+            }
             .onChange(of: bottomDockMode) { _, mode in
                 handleBottomDockModeChange(mode)
             }
@@ -2145,7 +2162,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private var mapCanSelect: Bool {
-        !browsingFriends && LivePlanningModalStateGate.canSelectMapPin(
+        !browsingFriends && !showingFriendAlert && LivePlanningModalStateGate.canSelectMapPin(
             isMounted: isMounted,
             scenePhaseActive: scenePhase == .active,
             isMapDestination: destination == .map,
@@ -2168,7 +2185,7 @@ struct LivePlanningMapRoot: View {
             unifiedAISheetPresented: isUnifiedAISheetPresented,
             assistantPresented: assistantPresented,
             hasTripsLaunchPlan: tripsLaunchPlan != nil
-        ) || starterBundlePresented || browsingFriends
+        ) || starterBundlePresented || browsingFriends || showingFriendAlert
     }
 
     private func presentProPaywall(trigger: SavvyPaywallTrigger) {
@@ -2191,6 +2208,7 @@ struct LivePlanningMapRoot: View {
             pendingProPaywallTrigger = trigger
             selected = nil
             browsingFriends = false
+            showingFriendAlert = false
             searchPresented = false
             teamPresented = false
             reviewInboxPresented = false
@@ -4316,11 +4334,9 @@ struct LivePlanningMapRoot: View {
         let detailPin = resolvedDetailPin(for: pin, owned: owned, isCanonicalDiscovery: isCanonicalDiscovery)
         if pin.id.hasPrefix("post:") {
             if friendsMapActive {
-                LiveFriendVenueSheet(feed: friendFeed, pinID: pin.id, alreadySaved: { current in
-                    ownedSavedPlace(for: current, key: LivePublicDiscoveryVenueKey(savedPlace: current.place),
-                                    isCanonicalDiscovery: false) != nil
-                }, isSaving: savingPinID != nil, saveError: saveError,
-                   onSave: saveFriendPost, onDirections: { openWalkingDirections(to: $0) })
+                LiveFriendVenueSheet(feed: friendFeed, pinID: pin.id, alreadySaved: isOwnedFriendVenue,
+                    isSaving: savingPinID != nil, saveError: saveError,
+                    onSave: { saveFriendPost($0, source: friendFeed) }, onDirections: { openWalkingDirections(to: $0) })
             }
         } else if pin.origin == .publicPost,
            let venue = discovery.page?.venues.first(where: { "public:\($0.id)" == pin.id }) {
@@ -4700,15 +4716,20 @@ struct LivePlanningMapRoot: View {
         }
     }
 
-    private func saveFriendPost(_ pin: LiveMapPlace) {
-        guard friendsMapActive, savingPinID == nil,
-              let friend = friendFeed.filtered.first(where: { $0.pin.id == pin.id }) else { return }
+    private func isOwnedFriendVenue(_ pin: LiveMapPlace) -> Bool {
+        guard let key = SaveFriendReminderPoint.key(pin.place) else { return false }
+        return mapVM.places.contains { SaveFriendReminderPoint.key($0) == key }
+    }
+
+    private func saveFriendPost(_ pin: LiveMapPlace, source: LiveFriendMapFeed) {
+        guard sessionIsCurrent, scenePhase == .active, friendsMapActive || showingFriendAlert, savingPinID == nil,
+              let friend = source.filtered.first(where: { $0.pin.id == pin.id }) else { return }
         savingPinID = pin.id
         saveError = nil
         saveOperation = Task {
             defer { savingPinID = nil; saveOperation = nil }
             do {
-                let place = try await friendFeed.savePost(id: friend.postID, into: mapVM)
+                let place = try await source.savePost(id: friend.postID, into: mapVM)
                 if selected?.id == pin.id { selected = LiveMapPlace.savedDetail(place) }
                 await mapVM.loadPlaces(force: true)
             } catch {
@@ -4718,8 +4739,9 @@ struct LivePlanningMapRoot: View {
                     if selected?.id == pin.id { selected = nil }
                 } else if case SupabaseError.apiError(404, _) = error {
                     if selected?.id == pin.id { selected = nil }
-                    if friendsMapActive { await friendFeed.refresh() }
-                } else if selected?.id == pin.id {
+                    if showingFriendAlert { source.clear() }
+                    else if friendsMapActive { await source.refresh() }
+                } else if showingFriendAlert || selected?.id == pin.id {
                     saveError = copy("Couldn’t save. Try again.", "無法收藏，請重試。", "无法收藏，请重试。", "保存できませんでした。再試行してください。", "저장하지 못했어요. 다시 시도해 주세요.")
                 }
             }

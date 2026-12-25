@@ -26,7 +26,7 @@ final class LiveFriendMapFeed: ObservableObject {
     private var revision = 0
     private var updatingFollowing = false
     private let service: (any LiveFriendPostsAPI)?
-    private let owner: String
+    let owner: String
     private let generation: Int
     private let isCurrent: @MainActor () -> Bool
 
@@ -36,6 +36,19 @@ final class LiveFriendMapFeed: ObservableObject {
         self.owner = owner
         self.generation = generation
         self.isCurrent = isCurrent
+    }
+
+    func reminderReader() -> LiveFriendMapFeed {
+        let reader = LiveFriendMapFeed(service: service, owner: owner, generation: generation, isCurrent: isCurrent)
+        reader.filter = .recommended
+        return reader
+    }
+
+    func matchingReminder(_ token: UUID) -> LiveMapPlace? {
+        filtered.first { entry in
+            guard entry.isRecommended, let key = SaveFriendReminderPoint.key(entry.pin.place) else { return false }
+            return token == SaveFriendReminderPoint.token(owner: owner, key: key, coordinate: entry.pin.wgs84Coordinate)
+        }?.pin
     }
 
     var available: Bool { service != nil && isCurrent() }
@@ -109,14 +122,18 @@ final class LiveFriendMapFeed: ObservableObject {
         }
     }
 
-    func updateFollowing(_ action: @MainActor () async throws -> Void) async throws {
+    func updateFollowing(reminders: SaveNearbyWakeupManager? = nil, _ action: @MainActor () async throws -> Void) async throws {
         guard !updatingFollowing else { throw CancellationError() }
         clear()
         updatingFollowing = true
         isLoading = true
         let result: Result<Void, Error>
-        do { result = .success(try await request { _ in try await action() }) }
-        catch { result = .failure(error) }
+        do {
+            result = .success(try await request { _ in
+                if let reminders { try await reminders.updateFriendAudience(owner: owner, action) }
+                else { try await action() }
+            })
+        } catch { result = .failure(error) }
         updatingFollowing = false
         if isLoading && available && !Task.isCancelled { await refresh() }
         else { clear() }

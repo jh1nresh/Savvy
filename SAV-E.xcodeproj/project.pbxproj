@@ -88,6 +88,7 @@
 		4BA3ABE34DD36248725F3003 /* SavePlaceShareButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = E122FBBAACCE5011D59A9897 /* SavePlaceShareButton.swift */; };
 		4BB8B65E9B27398CB3B1478B /* SAVEGooglePhotoAttributionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3135221D36FECA7C8473668 /* SAVEGooglePhotoAttributionTests.swift */; };
 		4CE41B3403F44BBD79AEB880 /* SaveDayRhythmScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB059ACA1B83F96F5A91A172 /* SaveDayRhythmScheduler.swift */; };
+		4DE12C3CEC68029929665DF9 /* LiveFriendReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FA5F0B8A22B333FAE3AA752 /* LiveFriendReminder.swift */; };
 		4E00E405101D246BD4DEB907 /* PendingShareStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2944C860D352EFB7C3B3793 /* PendingShareStore.swift */; };
 		4E0E17A42FE83F382BEA166C /* TripHoursAnnotatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B40BE7E1473151BFB17AFC74 /* TripHoursAnnotatorTests.swift */; };
 		4EE59CD5694D7A744A504306 /* SavvyBrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DC49BD0044291C90741C97C /* SavvyBrandMark.swift */; };
@@ -416,6 +417,7 @@
 		0AC4469B9D694ED480F9EAE1 /* SavePlaceCorrectionEventTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavePlaceCorrectionEventTests.swift; sourceTree = "<group>"; };
 		0B1F7AA648D0752919A33C09 /* DebugLegacyMigrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugLegacyMigrator.swift; sourceTree = "<group>"; };
 		0E057CF50DAE89AFAA095D5F /* PassportEditorFields.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassportEditorFields.swift; sourceTree = "<group>"; };
+		0FA5F0B8A22B333FAE3AA752 /* LiveFriendReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveFriendReminder.swift; sourceTree = "<group>"; };
 		0FB47B8129BC15F98CF460C2 /* BundledVenuePhotos */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BundledVenuePhotos; path = "SAV-E/Resources/BundledVenuePhotos"; sourceTree = SOURCE_ROOT; };
 		1014215B3244165B22D05FC6 /* QuickSaveActionQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickSaveActionQueueTests.swift; sourceTree = "<group>"; };
 		10320E4FA8FFBD73F0C7287F /* Bridges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridges.swift; sourceTree = "<group>"; };
@@ -862,6 +864,7 @@
 				69426B90533620015D17B290 /* LiveFriendBrowser.swift */,
 				D2F4B8194900DFE494D2EBCB /* LiveFriendMapFeed.swift */,
 				EA47D5C49273E1E98DFC1CD6 /* LiveFriendMapPlaces.swift */,
+				0FA5F0B8A22B333FAE3AA752 /* LiveFriendReminder.swift */,
 				03F3D5BA3629C7195BA48804 /* LiveFriendShareEditor.swift */,
 				CAA4AED66312D81917CDAF1E /* LiveInteractiveMapSurface.swift */,
 				1C453D20DA5926E347A1DC3B /* LiveMapConfirmation.swift */,
@@ -1949,6 +1952,7 @@
 				0AF6A8FF16900F65CD90307F /* LiveFriendBrowser.swift in Sources */,
 				7A543FE871B4F9275207AC80 /* LiveFriendMapFeed.swift in Sources */,
 				DAD27B28A6E076BBD9F6B3D4 /* LiveFriendMapPlaces.swift in Sources */,
+				4DE12C3CEC68029929665DF9 /* LiveFriendReminder.swift in Sources */,
 				C1482A05BDC14DDF945D5F27 /* LiveFriendShareEditor.swift in Sources */,
 				4F36DC5F55D1DA34B245A30F /* LiveInteractiveMapSurface.swift in Sources */,
 				1C472C55DF60ED1356D75101 /* LiveMapConfirmation.swift in Sources */,

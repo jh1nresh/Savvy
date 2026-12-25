@@ -1239,6 +1239,11 @@ final class SupabaseService: SupabaseServiceProtocol, RelatedPlaceSourcesProvidi
         return try JSONDecoder().decode(SharedPlacePostsPage.self, from: await request(path: path))
     }
 
+    func fetchFriendReminderPage(cursor: String?) async throws -> SaveFriendReminderPage {
+        let path = Self.sharedPostsPath(base: "/v0/shared-posts/reminders", filter: .all, cursor: cursor)
+        return try JSONDecoder().decode(SaveFriendReminderPage.self, from: await request(path: path))
+    }
+
     func fetchSharedPost(id: UUID) async throws -> SharedPlacePost {
         try JSONDecoder().decode(SharedPlacePost.self, from: await request(path: "/v0/shared-posts/\(id)"))
     }

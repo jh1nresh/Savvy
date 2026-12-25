@@ -144,6 +144,7 @@
 		80D97179FF0FD6D5B51F9B61 /* TripPackStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA40E8E2D89DC469AF709827 /* TripPackStoreTests.swift */; };
 		8111929D20C39DD9E9E4F1A3 /* TripPlanSaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 551D153380E6AEFA2C6BF632 /* TripPlanSaveTests.swift */; };
 		81D9AAD06ECE3F2C6198FD93 /* SavvyAIChatHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEDE44EC439F804889EE7368 /* SavvyAIChatHistoryStore.swift */; };
+		8200B3D0B72FB807F546767A /* SaveFriendReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CFFF73AB767A94D2A6147C6 /* SaveFriendReminder.swift */; };
 		82B81EF68AE9F7C892CC0BDC /* SaveSmokeHarnessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E85A66D5F0A1827A64467BAF /* SaveSmokeHarnessView.swift */; };
 		844C5DFFA7360163B84BA62A /* OnboardingInkCollectionWall.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29506E81077EAD4BEC16A904 /* OnboardingInkCollectionWall.swift */; };
 		85F5FF787FF1A5A8CC783B32 /* LivePlanningSurfaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 748039CC84BB9BBD8D13F021 /* LivePlanningSurfaceTests.swift */; };
@@ -589,6 +590,7 @@
 		96FCC6D5BABE5E3327DC8833 /* ClipSignInCarryOverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipSignInCarryOverTests.swift; sourceTree = "<group>"; };
 		98AFE6F9668FA6D64BD227DE /* SavePlanAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavePlanAgent.swift; sourceTree = "<group>"; };
 		9CF2588584A15CD60F0629BB /* LivePlanningMapRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePlanningMapRoot.swift; sourceTree = "<group>"; };
+		9CFFF73AB767A94D2A6147C6 /* SaveFriendReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveFriendReminder.swift; sourceTree = "<group>"; };
 		9DC49BD0044291C90741C97C /* SavvyBrandMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavvyBrandMark.swift; sourceTree = "<group>"; };
 		9EA4DC73269662C5AAE6EEB4 /* SAVE.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SAVE.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9EC0381352FF23295F3BE120 /* GoogleTakeoutImportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleTakeoutImportService.swift; sourceTree = "<group>"; };
@@ -983,6 +985,7 @@
 				BB059ACA1B83F96F5A91A172 /* SaveDayRhythmScheduler.swift */,
 				6BFC17A59739B006535A4794 /* SavedPlaceTripRecommender.swift */,
 				A7FAC1D2AB36A47D8EFAC61A /* SaveEntitlementStore.swift */,
+				9CFFF73AB767A94D2A6147C6 /* SaveFriendReminder.swift */,
 				34CC67228223394844376268 /* SaveFunnelAnalytics.swift */,
 				846AC5DD5727099018919319 /* SaveHomeSearch.swift */,
 				A3BC97FBD160B5D7A128ADB3 /* SaveInkLegacyStorage.swift */,
@@ -2002,6 +2005,7 @@
 				4CE41B3403F44BBD79AEB880 /* SaveDayRhythmScheduler.swift in Sources */,
 				1837486BF51CD18409C76A78 /* SaveDisplayTitle.swift in Sources */,
 				4B3A5A9E6B264207FA98A5D9 /* SaveEntitlementStore.swift in Sources */,
+				8200B3D0B72FB807F546767A /* SaveFriendReminder.swift in Sources */,
 				57A3DFDA5F8B302117DD7816 /* SaveFunnelAnalytics.swift in Sources */,
 				E3D819C012DD625873A9DAFB /* SaveHomeSearch.swift in Sources */,
 				5B518C5E297755F671619B7A /* SaveInkLegacyStorage.swift in Sources */,

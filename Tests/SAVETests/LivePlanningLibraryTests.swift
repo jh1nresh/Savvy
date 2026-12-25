@@ -134,6 +134,80 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertEqual(state.pullDistance, 0)
     }
 
+    func testSavedPullToRefreshDetentPreparesOnceFiresOnceUnderJitterAndRearms() async {
+        var prepareCount = 0
+        var detentCount = 0
+        var releaseHapticCount = 0
+        let model = SavedPullToRefreshModel(
+            onPrepareDetent: { prepareCount += 1 },
+            onFireDetent: { detentCount += 1 },
+            onRefreshTriggeredHaptic: { releaseHapticCount += 1 }
+        )
+        let onRefresh: @MainActor () async -> Void = {}
+
+        // 1. Pulling below 35% progress does NOT prepare or fire detent.
+        model.setDragging(true)
+        model.handleOverscroll(20, reduceMotion: false, onRefresh: onRefresh) // progress ~ 0.17
+        XCTAssertEqual(prepareCount, 0)
+        XCTAssertEqual(detentCount, 0)
+        XCTAssertEqual(model.detentToken, 0)
+
+        // 2. Pulling past 35% progress prepares the Taptic Engine ONCE (no repeated spam).
+        model.handleOverscroll(40, reduceMotion: false, onRefresh: onRefresh) // progress ~ 0.41
+        model.handleOverscroll(60, reduceMotion: false, onRefresh: onRefresh) // progress ~ 0.66
+        model.handleOverscroll(82, reduceMotion: false, onRefresh: onRefresh) // progress ~ 0.93
+        XCTAssertEqual(prepareCount, 1, "Taptic Engine prepare should fire once past 35% progress")
+        XCTAssertEqual(detentCount, 0, "Detent must not fire before crossing threshold")
+
+        // 3. Crossing threshold fires detent EXACTLY ONCE and bumps detentToken for the wordmark pop.
+        model.handleOverscroll(SavedPullToRefreshState.threshold, reduceMotion: false, onRefresh: onRefresh)
+        XCTAssertEqual(detentCount, 1)
+        XCTAssertEqual(model.detentToken, 1)
+        XCTAssertEqual(model.state.phase, .armed)
+        XCTAssertEqual(model.state.progress, 1, accuracy: 0.001)
+
+        // 4. Micro-jitter right around the threshold (above 0.72 * threshold = 63.36pt) NEVER double-buzzes or disarms.
+        for jitter: CGFloat in [87.5, 89, 84, 88.2, 72, 95, 64, 88] {
+            model.handleOverscroll(jitter, reduceMotion: false, onRefresh: onRefresh)
+            XCTAssertEqual(model.state.phase, .armed, "Jitter at \(jitter)pt must stay armed within hysteresis band")
+            XCTAssertEqual(model.state.progress, 1, accuracy: 0.001)
+            XCTAssertEqual(detentCount, 1, "Jitter at \(jitter)pt must never double-fire detent")
+            XCTAssertEqual(model.detentToken, 1)
+        }
+
+        // 5. Dropping clearly below hysteresis (< 0.72 * threshold) disarms cleanly; crossing again fires detent once more.
+        model.handleOverscroll(SavedPullToRefreshState.disarmThreshold - 5, reduceMotion: false, onRefresh: onRefresh)
+        XCTAssertEqual(model.state.phase, .pulling)
+        XCTAssertEqual(detentCount, 1)
+
+        model.handleOverscroll(SavedPullToRefreshState.threshold, reduceMotion: false, onRefresh: onRefresh)
+        XCTAssertEqual(model.state.phase, .armed)
+        XCTAssertEqual(detentCount, 2, "Re-crossing threshold after disarming below hysteresis must fire detent cleanly")
+        XCTAssertEqual(model.detentToken, 2)
+
+        // 6. Releasing while armed triggers refresh; after completion, next pull prepares and fires cleanly again.
+        model.setDragging(false)
+        model.handleDragEnded(reduceMotion: true, onRefresh: onRefresh)
+        XCTAssertEqual(releaseHapticCount, 1)
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(model.state.phase, .idle)
+
+        model.setDragging(true)
+        model.handleOverscroll(45, reduceMotion: true, onRefresh: onRefresh)
+        XCTAssertEqual(prepareCount, 2, "Next pull after completed refresh must re-prepare Taptic Engine")
+        model.handleOverscroll(SavedPullToRefreshState.threshold + 4, reduceMotion: true, onRefresh: onRefresh)
+        XCTAssertEqual(detentCount, 3, "Next pull after completed refresh must fire detent once")
+        XCTAssertEqual(model.detentToken, 3)
+
+        // 7. Fast single-frame yank from idle straight past threshold prepares before firing detent once.
+        model.cancel()
+        model.setDragging(true)
+        model.handleOverscroll(110, reduceMotion: true, onRefresh: onRefresh)
+        XCTAssertEqual(prepareCount, 3)
+        XCTAssertEqual(detentCount, 4)
+        model.cancel()
+    }
+
     func testUxShellOverhaulInvariantsAcrossAllDeliverables() throws {
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -2178,7 +2252,7 @@ final class LivePlanningLibraryTests: XCTestCase {
         let allPlaces = [wantPlace, visitedPlace]
         let allCandidates = [pendingShanghai, pendingTaipei, sourceOnlyWithLocation, terminal, superseded]
 
-        // 1. Default "All" shows pending items first (newest first), then confirmed places, with distinct badge symbols.
+        // 1. Default "All" shows ONLY confirmed saved places (never prepends pending clues).
         let allFeed = LiveSavedLibraryFeed(
             places: allPlaces,
             reviewCandidates: allCandidates,
@@ -2188,12 +2262,25 @@ final class LivePlanningLibraryTests: XCTestCase {
             savedStatus: nil
         )
         XCTAssertTrue(allFeed.hasAnyUnfilteredContent)
-        XCTAssertEqual(allFeed.pendingMatches.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
-        XCTAssertEqual(allFeed.items.prefix(3).map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
-        XCTAssertEqual(allFeed.items.count, 5, "Terminal and superseded clues must never appear in Saved")
+        XCTAssertTrue(allFeed.pendingMatches.isEmpty, "Default Saved view must not prepend or mix pending clues")
+        XCTAssertEqual(allFeed.items.count, 2, "Default Saved view must show only confirmed saved places")
+        XCTAssertFalse(allFeed.items.contains(where: \.isPending))
 
-        let sourceClueItem = allFeed.items.first { $0.id == sourceOnlyWithLocation.id }
-        let locatedReviewItem = allFeed.items.first { $0.id == pendingTaipei.id }
+        // 2. Status filter = .pending includes ONLY eligible pending items (newest first), with distinct icons.
+        let pendingOnly = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: .pending
+        )
+        XCTAssertEqual(pendingOnly.pendingMatches.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
+        XCTAssertEqual(pendingOnly.items.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
+        XCTAssertTrue(pendingOnly.items.allSatisfy(\.isPending), "Terminal and superseded clues must never appear in Pending")
+
+        let sourceClueItem = pendingOnly.items.first { $0.id == sourceOnlyWithLocation.id }
+        let locatedReviewItem = pendingOnly.items.first { $0.id == pendingTaipei.id }
         let wantItem = allFeed.items.first { $0.id == wantPlace.id }
         let visitedItem = allFeed.items.first { $0.id == visitedPlace.id }
         XCTAssertEqual(sourceClueItem?.statusBadgeSymbol, "link", "Source clue with address/city/category must keep source-clue icon")
@@ -2212,18 +2299,6 @@ final class LivePlanningLibraryTests: XCTestCase {
         ].compactMap { $0 })
         XCTAssertEqual(allDistinctSymbols.count, 4, "Source Clue, Review Candidate, Want to go, and Visited must use 4 disjoint icons")
 
-        // 2. Status filter = .pending includes only pending items; .wantToGo / .visited exclude pending items.
-        let pendingOnly = LiveSavedLibraryFeed(
-            places: allPlaces,
-            reviewCandidates: allCandidates,
-            query: "",
-            category: nil,
-            city: .all,
-            savedStatus: .pending
-        )
-        XCTAssertEqual(pendingOnly.items.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
-        XCTAssertTrue(pendingOnly.items.allSatisfy(\.isPending))
-
         for confirmedFilter in [LiveSavedStatusFilter.wantToGo, .visited] {
             let confirmedFeed = LiveSavedLibraryFeed(
                 places: allPlaces,
@@ -2238,7 +2313,7 @@ final class LivePlanningLibraryTests: XCTestCase {
             XCTAssertEqual(confirmedFeed.items.count, 1)
         }
 
-        // 3. City & category filters apply consistently to pending items as well as confirmed saves.
+        // 3. City & category filters apply consistently to confirmed saves in default All AND to pending items in .pending.
         let taipeiCafes = LiveSavedLibraryFeed(
             places: allPlaces,
             reviewCandidates: allCandidates,
@@ -2247,10 +2322,21 @@ final class LivePlanningLibraryTests: XCTestCase {
             city: .taipei,
             savedStatus: nil
         )
-        XCTAssertEqual(taipeiCafes.items.map(\.id), [pendingTaipei.id, sourceOnlyWithLocation.id, wantPlace.id])
+        XCTAssertEqual(taipeiCafes.items.map(\.id), [wantPlace.id])
 
-        // 4. Accounts with only pending items (0 confirmed places) still have unfiltered content (no starter empty state).
-        let pendingOnlyAccount = LiveSavedLibraryFeed(
+        let taipeiPendingCafes = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: .cafe,
+            city: .taipei,
+            savedStatus: .pending
+        )
+        XCTAssertEqual(taipeiPendingCafes.items.map(\.id), [pendingTaipei.id, sourceOnlyWithLocation.id])
+
+        // 4. Accounts with only pending items (0 confirmed places) keep default All free of pending cards,
+        // track eligiblePendingCount for the review CTA, and show all pending cards under .pending.
+        let pendingOnlyAccountDefault = LiveSavedLibraryFeed(
             places: [],
             reviewCandidates: [pendingTaipei],
             query: "",
@@ -2258,10 +2344,39 @@ final class LivePlanningLibraryTests: XCTestCase {
             city: .all,
             savedStatus: nil
         )
-        XCTAssertTrue(pendingOnlyAccount.hasAnyUnfilteredContent)
-        XCTAssertEqual(pendingOnlyAccount.items.map(\.id), [pendingTaipei.id])
+        XCTAssertTrue(pendingOnlyAccountDefault.hasAnyUnfilteredContent)
+        XCTAssertEqual(pendingOnlyAccountDefault.eligiblePendingCount, 1)
+        XCTAssertTrue(pendingOnlyAccountDefault.items.isEmpty)
 
-        // 5. Map status projection drops .pending so selecting "待確認" in Saved never blanks out the Map.
+        let pendingOnlyAccountFiltered = LiveSavedLibraryFeed(
+            places: [],
+            reviewCandidates: [pendingTaipei],
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: .pending
+        )
+        XCTAssertEqual(pendingOnlyAccountFiltered.items.map(\.id), [pendingTaipei.id])
+
+        // 5. Saved Tools pending chip displays pending count whenever pendingReviewCount > 0.
+        XCTAssertEqual(
+            LiveSavedV2ToolsUpwardSheet.statusChipTitle(for: .pending, pendingReviewCount: 87, language: .traditionalChinese),
+            "待確認 87"
+        )
+        XCTAssertEqual(
+            LiveSavedV2ToolsUpwardSheet.statusChipTitle(for: .pending, pendingReviewCount: 0, language: .traditionalChinese),
+            "待確認"
+        )
+        XCTAssertEqual(
+            LiveSavedV2ToolsUpwardSheet.statusChipTitle(for: .pending, pendingReviewCount: 12, language: .english),
+            "To review 12"
+        )
+        XCTAssertEqual(
+            LiveSavedV2ToolsUpwardSheet.statusChipTitle(for: .wantToGo, pendingReviewCount: 87, language: .traditionalChinese),
+            "想去"
+        )
+
+        // 6. Map status projection drops .pending so selecting "待確認" in Saved never blanks out the Map.
         XCTAssertNil(LiveSavedStatusFilter.pending.placeStatus)
         XCTAssertEqual(LiveSavedStatusFilter.wantToGo.placeStatus, .wantToGo)
         XCTAssertEqual(LiveSavedStatusFilter.visited.placeStatus, .visited)
@@ -2435,12 +2550,12 @@ final class LivePlanningLibraryTests: XCTestCase {
                 XCTAssertFalse(confirmedIDs.contains(item.id), "Step \(step): stale pending candidate shadowed confirmed Place")
             }
 
-            // Invariant C: pending items strictly precede saved items, and filters are honored.
+            // Invariant C: pending items appear ONLY under .pending filter; confirmed places appear ONLY outside .pending.
             var seenSaved = false
             for item in feed.items {
                 if item.isPending {
                     XCTAssertFalse(seenSaved, "Step \(step): pending item appeared after saved item")
-                    XCTAssertTrue(filter == nil || filter == .pending, "Step \(step): pending leaked into \(String(describing: filter))")
+                    XCTAssertEqual(filter, .pending, "Step \(step): pending leaked into \(String(describing: filter))")
                     if case .pending(let c, _) = item {
                         XCTAssertTrue(LiveLibraryReviewProjection.isPending(c), "Step \(step): terminal/superseded candidate leaked")
                         let state = LiveLibraryReviewState(c)

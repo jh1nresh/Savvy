@@ -110,8 +110,21 @@ enum SaveHaptics {
 
     static func prepare() {
         lightImpactGenerator.prepare()
+        mediumImpactGenerator.prepare()
         selectionGenerator.prepare()
         notificationGenerator.prepare()
+    }
+
+    /// Pre-warms the Taptic Engine ahead of a tactile threshold crossing (0ms detent latency).
+    static func prepareDetent() {
+        mediumImpactGenerator.prepare()
+    }
+
+    /// Crisp tactile detent ("頓點") for pull-to-refresh release thresholds.
+    static func detent() {
+        mediumImpactGenerator.prepare()
+        mediumImpactGenerator.impactOccurred()
+        mediumImpactGenerator.prepare()
     }
 
     static func stamp() {

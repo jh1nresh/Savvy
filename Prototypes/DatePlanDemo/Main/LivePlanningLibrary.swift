@@ -614,8 +614,10 @@ struct LiveSavedPendingCardPresentation: Equatable {
     }
 }
 
-/// Deterministic projection combining pending review candidates (first, newest first)
-/// and confirmed saved places (newest first) for the unified Saved (`收藏`) surface.
+/// Deterministic projection for the Saved (`收藏`) surface:
+/// - Default (`savedStatus == nil`), `.wantToGo`, and `.visited` show ONLY confirmed saved places
+///   so pending review queues never bury a user's confirmed photo gallery/cards.
+/// - `.pending` (`待確認`) shows ONLY eligible pending review candidates (newest first).
 /// Invariant: confirmed `Place` IDs always take precedence over stale review candidates.
 @MainActor
 struct LiveSavedLibraryFeed {
@@ -624,6 +626,7 @@ struct LiveSavedLibraryFeed {
     let pendingMatches: [PlaceReviewCandidate]
     let savedMatches: [LiveLibraryCollection.Entry]
     let items: [LiveSavedLibraryItem]
+    let eligiblePendingCount: Int
     let hasAnyUnfilteredContent: Bool
 
     /// Mathematically identical to `lhs.uuidString < rhs.uuidString` (uppercase hex is
@@ -652,31 +655,37 @@ struct LiveSavedLibraryFeed {
         savedStatus: LiveSavedStatusFilter?
     ) {
         let text = query.isEmpty ? "" : query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let includesPending = savedStatus == nil || savedStatus == .pending
+        let includesPending = savedStatus == .pending
         let includesSaved = savedStatus != .pending
 
-        var hasEligiblePending = false
+        var pendingCount = 0
         var filteredPending: [PlaceReviewCandidate] = []
         if !reviewCandidates.isEmpty {
-            let confirmedPlaceIDs = Set(places.map(\.id))
-            for candidate in reviewCandidates where LiveLibraryReviewProjection.isPending(candidate) && !confirmedPlaceIDs.contains(candidate.id) {
-                hasEligiblePending = true
-                guard includesPending else { continue }
-                if let category, candidate.category != category { continue }
-                if city != .all && !city.matchesCached(reviewCandidate: candidate) { continue }
-                if !text.isEmpty && !candidate.name.localizedStandardContains(text) && !candidate.address.localizedStandardContains(text) {
-                    continue
+            if includesPending {
+                let confirmedPlaceIDs = Set(places.map(\.id))
+                for candidate in reviewCandidates where LiveLibraryReviewProjection.isPending(candidate) && !confirmedPlaceIDs.contains(candidate.id) {
+                    pendingCount += 1
+                    if let category, candidate.category != category { continue }
+                    if city != .all && !city.matchesCached(reviewCandidate: candidate) { continue }
+                    if !text.isEmpty && !candidate.name.localizedStandardContains(text) && !candidate.address.localizedStandardContains(text) {
+                        continue
+                    }
+                    filteredPending.append(candidate)
                 }
-                filteredPending.append(candidate)
-            }
-            if filteredPending.count > 1 {
-                filteredPending.sort {
-                    if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
-                    return Self.uuidLessThan($0.id, $1.id)
+                if filteredPending.count > 1 {
+                    filteredPending.sort {
+                        if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+                        return Self.uuidLessThan($0.id, $1.id)
+                    }
+                }
+            } else if places.isEmpty {
+                for candidate in reviewCandidates where LiveLibraryReviewProjection.isPending(candidate) {
+                    pendingCount += 1
                 }
             }
         }
         pendingMatches = filteredPending
+        eligiblePendingCount = pendingCount
 
         if includesSaved {
             let targetPlaceStatus = savedStatus?.placeStatus
@@ -717,7 +726,7 @@ struct LiveSavedLibraryFeed {
             combined.append(.saved(entry))
         }
         items = combined
-        hasAnyUnfilteredContent = !places.isEmpty || hasEligiblePending
+        hasAnyUnfilteredContent = !places.isEmpty || pendingCount > 0
     }
 
     static func pendingLocation(for candidate: PlaceReviewCandidate) -> String {
@@ -1815,6 +1824,11 @@ struct SavedPullToRefreshState: Equatable, Sendable {
 
     static let startDistance: CGFloat = 6
     static let threshold: CGFloat = 88
+    /// Hysteresis disarm floor (`0.72 * threshold`) so micro-jitter around the release threshold
+    /// never disarms or double-fires the tactile detent.
+    static let disarmThreshold: CGFloat = threshold * 0.72
+    /// Progress threshold at which the Taptic Engine prepares for a 0ms detent impact.
+    static let detentPrepareProgress: CGFloat = 0.35
 
     private(set) var phase: Phase = .idle
     private(set) var pullDistance: CGFloat = 0
@@ -1862,10 +1876,21 @@ struct SavedPullToRefreshState: Equatable, Sendable {
         if isDragging {
             let wasArmed = phase == .armed
             pullDistance = clamped
+            if wasArmed {
+                if clamped >= Self.disarmThreshold {
+                    progress = 1
+                    phase = .armed
+                    return .none
+                } else {
+                    progress = nextProgress
+                    phase = .pulling
+                    return .none
+                }
+            }
             progress = nextProgress
             if clamped >= Self.threshold {
                 phase = .armed
-                return wasArmed ? .none : .crossedThreshold
+                return .crossedThreshold
             } else {
                 phase = .pulling
                 return .none
@@ -1971,10 +1996,25 @@ nonisolated struct SavedSignatureMaskShape: Shape {
 final class SavedPullToRefreshModel: ObservableObject {
     @Published private(set) var state = SavedPullToRefreshState()
     @Published private(set) var isFadingOut = false
+    @Published private(set) var detentToken: Int = 0
 
     private var isDragging = false
+    private var didPrepareDetent = false
     private var refreshTask: Task<Void, Never>?
     var onRefreshingPinnedChanged: ((Bool) -> Void)?
+    var onPrepareDetent: () -> Void
+    var onFireDetent: () -> Void
+    var onRefreshTriggeredHaptic: () -> Void
+
+    init(
+        onPrepareDetent: @escaping () -> Void = { SaveHaptics.prepareDetent() },
+        onFireDetent: @escaping () -> Void = { SaveHaptics.detent() },
+        onRefreshTriggeredHaptic: @escaping () -> Void = { SaveHaptics.tap() }
+    ) {
+        self.onPrepareDetent = onPrepareDetent
+        self.onFireDetent = onFireDetent
+        self.onRefreshTriggeredHaptic = onRefreshTriggeredHaptic
+    }
 
     func setDragging(_ dragging: Bool) {
         isDragging = dragging
@@ -1988,6 +2028,7 @@ final class SavedPullToRefreshModel: ObservableObject {
         guard !isFadingOut else { return }
         // Fast path: ignore non-finite or zero overscroll when already completely idle so zero objectWillChange fires.
         if (!distance.isFinite || distance <= 0) && state.phase == .idle && state.pullDistance == 0 && state.progress == 0 {
+            didPrepareDetent = false
             return
         }
         var next = state
@@ -1996,11 +2037,24 @@ final class SavedPullToRefreshModel: ObservableObject {
             state = next
         }
         switch event {
-        case .none, .reset:
-            break
+        case .none:
+            if isDragging && state.phase == .pulling && state.progress >= SavedPullToRefreshState.detentPrepareProgress && !didPrepareDetent {
+                didPrepareDetent = true
+                onPrepareDetent()
+            } else if state.phase == .idle || state.progress < SavedPullToRefreshState.detentPrepareProgress {
+                didPrepareDetent = false
+            }
+        case .reset:
+            didPrepareDetent = false
         case .crossedThreshold:
-            SaveHaptics.select()
+            if !didPrepareDetent {
+                didPrepareDetent = true
+                onPrepareDetent()
+            }
+            onFireDetent()
+            detentToken &+= 1
         case .triggerRefresh:
+            didPrepareDetent = false
             startRefresh(reduceMotion: reduceMotion, onRefresh: onRefresh)
         }
     }
@@ -2016,7 +2070,10 @@ final class SavedPullToRefreshModel: ObservableObject {
             state = next
         }
         if event == .triggerRefresh {
+            didPrepareDetent = false
             startRefresh(reduceMotion: reduceMotion, onRefresh: onRefresh)
+        } else if state.phase != .armed {
+            didPrepareDetent = false
         }
     }
 
@@ -2026,10 +2083,11 @@ final class SavedPullToRefreshModel: ObservableObject {
     ) {
         guard refreshTask == nil, let onRefresh else {
             state.finishRefresh()
+            didPrepareDetent = false
             onRefreshingPinnedChanged?(false)
             return
         }
-        SaveHaptics.tap()
+        onRefreshTriggeredHaptic()
         isFadingOut = false
         onRefreshingPinnedChanged?(true)
         refreshTask = Task { @MainActor [weak self] in
@@ -2043,6 +2101,7 @@ final class SavedPullToRefreshModel: ObservableObject {
             self.onRefreshingPinnedChanged?(false)
             if reduceMotion {
                 self.state.finishRefresh()
+                self.didPrepareDetent = false
                 self.isFadingOut = false
             } else {
                 // Fade opacity smoothly to 0 BEFORE resetting progress so the wordmark never flashes.
@@ -2052,6 +2111,7 @@ final class SavedPullToRefreshModel: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(230))
                 guard !Task.isCancelled else { return }
                 self.state.finishRefresh()
+                self.didPrepareDetent = false
                 self.isFadingOut = false
             }
             self.refreshTask = nil
@@ -2062,6 +2122,7 @@ final class SavedPullToRefreshModel: ObservableObject {
         refreshTask?.cancel()
         refreshTask = nil
         isDragging = false
+        didPrepareDetent = false
         isFadingOut = false
         if state.phase != .idle || state.pullDistance != 0 || state.progress != 0 {
             state.cancel()
@@ -2077,6 +2138,8 @@ private struct SavedPullToRefreshStageOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appLanguageSettings) private var language
     @State private var isBreathingDim = false
+    @State private var detentPopScale: CGFloat = 1.0
+    @State private var detentPopTask: Task<Void, Never>?
 
     private let wordmarkWidth: CGFloat = SavedSignatureMaskShape.cachedWordmarkWidth
 
@@ -2128,11 +2191,28 @@ private struct SavedPullToRefreshStageOverlay: View {
                             )
                             .frame(width: wordmarkWidth, height: wordmarkHeight)
                     }
-                    .scaleEffect(state.stageScale)
+                    .scaleEffect(state.stageScale * detentPopScale)
                     .opacity(resolvedOpacity)
                     .offset(y: state.stageOffsetY)
                     .frame(height: 56)
                     .accessibilityIdentifier("live.saved.refresh.stage")
+            }
+        }
+        .onChange(of: model.detentToken) { _, _ in
+            guard !reduceMotion else {
+                detentPopScale = 1.0
+                return
+            }
+            detentPopTask?.cancel()
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
+                detentPopScale = 1.06
+            }
+            detentPopTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(110))
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
+                    detentPopScale = 1.0
+                }
             }
         }
         .onChange(of: state.isRefreshing) { _, refreshing in
@@ -2149,6 +2229,11 @@ private struct SavedPullToRefreshStageOverlay: View {
                     isBreathingDim = false
                 }
             }
+        }
+        .onDisappear {
+            detentPopTask?.cancel()
+            detentPopTask = nil
+            detentPopScale = 1.0
         }
     }
 }
@@ -2589,7 +2674,10 @@ struct LivePlanningLibraryView: View {
                 } else if feed.items.isEmpty {
                     SavedPullToRefreshHost(onRefresh: activeRefresh) {
                         ScrollView {
-                            emptyState(hasAnyUnfilteredContent: feed.hasAnyUnfilteredContent)
+                            emptyState(
+                                hasAnyUnfilteredContent: feed.hasAnyUnfilteredContent,
+                                eligiblePendingCount: feed.eligiblePendingCount
+                            )
                                 .padding(.horizontal, 16)
                                 .background { SavedLegacyOverscrollContentAnchor() }
                         }
@@ -3454,7 +3542,7 @@ struct LivePlanningLibraryView: View {
     }
 
     @ViewBuilder
-    private func emptyState(hasAnyUnfilteredContent: Bool) -> some View {
+    private func emptyState(hasAnyUnfilteredContent: Bool, eligiblePendingCount: Int) -> some View {
         if !hasAnyUnfilteredContent && searchText.isEmpty && !hasActiveFilters {
             LiveStarterEmptyStateCard(
                 title: copy("Save your first place", "存下你的第一個地方", "存下你的第一个地方", "最初の場所を保存", "첫 장소 저장하기"),
@@ -3501,6 +3589,72 @@ struct LivePlanningLibraryView: View {
                 )
                 starterPreviewLanguage = appLanguage
             }
+        } else if effectiveSavedStatus == nil && searchText.isEmpty && !hasActiveFilters && eligiblePendingCount > 0 {
+            VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(EditsPalette.pendingInk)
+                            .frame(width: 28, height: 28)
+                            .background(EditsPalette.pendingTint, in: Circle())
+                            .accessibilityHidden(true)
+                        Text(
+                            eligiblePendingCount == 1
+                                ? copy("1 clue waiting to review", "有 1 則待確認線索", "有 1 条待确认线索", "確認待ちの手がかりが1件あります", "확인 대기 중인 단서 1개")
+                                : copy("\(eligiblePendingCount) clues waiting to review", "有 \(eligiblePendingCount) 則待確認線索", "有 \(eligiblePendingCount) 条待确认线索", "確認待ちの手がかりが\(eligiblePendingCount)件あります", "확인 대기 중인 단서 \(eligiblePendingCount)개")
+                        )
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(EditsPalette.ink)
+                    }
+                    Text(copy(
+                        "Confirmed places appear here. Review your pending clues to add them to Saved.",
+                        "已確認收藏的地點會顯示在這裡。先確認待確認線索，即可加入收藏。",
+                        "已确认收藏的地点会显示在这里。先确认待确认线索，即可加入收藏。",
+                        "確認済みの場所がここに表示されます。確認待ちの手がかりを確認して保存しましょう。",
+                        "확인된 저장 장소가 여기에 표시돼요. 확인 대기 단서를 검토해 저장해 보세요."
+                    ))
+                    .font(.subheadline)
+                    .foregroundStyle(EditsPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    if let onSelectSavedStatus {
+                        Button {
+                            SaveHaptics.tap()
+                            onSelectSavedStatus(.pending)
+                        } label: {
+                            Label(
+                                copy("Review pending (\(eligiblePendingCount))", "查看待確認 (\(eligiblePendingCount))", "查看待确认 (\(eligiblePendingCount))", "確認待ちを見る (\(eligiblePendingCount))", "확인 대기 보기 (\(eligiblePendingCount))"),
+                                systemImage: "clock.fill"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                            .background(EditsPalette.ink, in: Capsule())
+                        }
+                        .savvyPressFeedback(prominent: true)
+                        .accessibilityIdentifier("live.library.empty.openPending")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+                .modifier(LiveLibraryCard())
+            }
+        } else if effectiveSavedStatus == .pending && searchText.isEmpty && city == .all && category == nil {
+            VStack(alignment: .leading, spacing: 12) {
+                Image(systemName: "checkmark.circle")
+                    .font(.title2).foregroundStyle(EditsPalette.muted)
+                    .accessibilityHidden(true)
+                Text(copy("No clues waiting for review.", "目前沒有待確認的線索。", "目前没有待确认的线索。", "確認待ちの手がかりはありません。", "확인 대기 중인 단서가 없어요."))
+                    .font(.headline.weight(.bold)).foregroundStyle(EditsPalette.ink)
+                if let onClearFilters {
+                    Button(copy("Back to Saved", "回到全部收藏", "回到全部收藏", "保存済みに戻る", "전체 저장으로 돌아가기"), action: onClearFilters)
+                        .font(.body.weight(.semibold))
+                        .frame(minHeight: 44).foregroundStyle(EditsPalette.ink)
+                        .accessibilityIdentifier("live.library.clearFilters")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(20).modifier(LiveLibraryCard())
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: "magnifyingglass")
@@ -11464,8 +11618,8 @@ struct LiveUnifiedChatHistoryView: View {
 }
 
 /// Saved calm Liquid Glass tools: Tier 1 view-mode capsule + compact 1-row status strip
-/// (including pending clues) & filter toggle, Tier 2 progressive-disclosure accordion for
-/// City & Category chips. Pending items live directly in Saved alongside confirmed saves.
+/// (including pending clues with live count) & filter toggle, Tier 2 progressive-disclosure
+/// accordion for City & Category chips. Default Saved shows confirmed places; `待確認` switches to pending clues.
 @MainActor
 struct LiveSavedV2ToolsUpwardSheet: View {
     let selectedCity: LiveCityFilter
@@ -11477,8 +11631,21 @@ struct LiveSavedV2ToolsUpwardSheet: View {
     let onResetFilters: () -> Void
     enum Page { case overview, filters, display }
     @Binding var page: Page
+    var pendingReviewCount: Int = 0
     var onFinishDisplaySelection: (() -> Void)? = nil
     var overrideViewMode: LiveSavedViewMode? = nil
+
+    static func statusChipTitle(
+        for option: LiveSavedStatusFilter,
+        pendingReviewCount: Int,
+        language: AppLanguage
+    ) -> String {
+        let base = LiveToolPlaceFilters.statusTitle(option, in: language)
+        if option == .pending && pendingReviewCount > 0 {
+            return "\(base) \(pendingReviewCount)"
+        }
+        return base
+    }
 
     @AppStorage(LiveSavedViewMode.storageKey) private var savedViewModeRaw: String = LiveSavedViewMode.gallery.rawValue
     @Namespace private var viewModeNS
@@ -11645,7 +11812,11 @@ struct LiveSavedV2ToolsUpwardSheet: View {
                     ) { onSelectStatus(nil) }
                     ForEach(LiveToolPlaceFilters.statusOptions(includePending: true)) { option in
                         LiveToolChip(
-                            title: LiveToolPlaceFilters.statusTitle(option, in: language.language),
+                            title: Self.statusChipTitle(
+                                for: option,
+                                pendingReviewCount: pendingReviewCount,
+                                language: language.language
+                            ),
                             selected: selectedStatus == option,
                             id: "live.saved.glass.status.\(option.filterChipID)"
                         ) { onSelectStatus(selectedStatus == option ? nil : option) }

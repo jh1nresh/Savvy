@@ -40,8 +40,16 @@ Savvy ships with a zero-dependency, fail-open 5-step funnel telemetry loop acros
      - `NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com` (optional, defaults to US Cloud)
 5. **Create the 1-page PostHog Funnel Insight:**
    - Steps: `app_first_open` → `onboarding_completed` → `first_place_saved` → `paywall_viewed` → `trial_or_purchase_started` → `purchase_completed`
-   - Breakdown by `locale` or `trigger` to see first-save onboarding paywall vs. 15-place cap conversion.
-   - **Launch & Billing Cohort Alignment (`2026-12-22T08:00:00Z` / Dec 22 16:00 UTC+8):** Launch-day annual 7-day free trials (`savvy.pro.annual`) started on **Dec 22** convert to paid billing on **Dec 29**; monthly (`savvy.pro.monthly`) subscriptions bill immediately on **Dec 22**.
+   - Breakdown by `locale` or `trigger` to see first-save onboarding paywall vs. 50-place cap conversion.
+   - Treat the tap as intent and purchase completion as access. Neither proves a first charge.
+
+### Verified trial reporting
+
+Apply `backend/sql/subscription-trial-funnel.sql` only with separate production approval after the entitlement ordering migration. Fresh databases include these columns. Until applied, eligible writes log a warning and entitlement processing continues.
+
+Run the read-only `backend/scripts/trial-funnel.sql` against the authorized backend database. It groups registered Production subscriptions by UTC start date. `trial_started` requires a signed initial, zero-price introductory free trial. `conversions_observed` counts the first positive-price automatic renewal at or after expiry and before day 30 from trial start. For a stable comparison divide `trial_converted_to_paid` by `mature_trials` only when the latter is positive. Both include only subscriptions observed for a full 30 days since trial start.
+
+These are gross subscription counts. Later refunds do not reverse historical milestones. Deleted accounts disappear. Apple notifications received before account binding are counted only after binding. Missing signed fields, missed deliveries and subscriptions with no observed trial transaction can undercount. No historical backfill is inferred. These counts cannot establish net revenue or conversion per unique paywall viewer.
 
 ---
 
@@ -87,7 +95,7 @@ savvy_funnel_event
 ```
 Every client event emits a single structured JSON line:
 ```json
-{"kind":"savvy_funnel_event","received_at":"2026-12-22T08:00:00.000Z","event":"paywall_viewed","distinct_id":"acct_...","timestamp":"2026-12-22T08:00:00.000Z","properties":{"trigger":"onboarding_offer","free_limit":15,"platform":"ios","app_version":"1.0.1","locale":"zh-Hant"}}
+{"kind":"savvy_funnel_event","received_at":"2026-12-22T08:00:00.000Z","event":"paywall_viewed","distinct_id":"acct_...","timestamp":"2026-12-22T08:00:00.000Z","properties":{"trigger":"onboarding_offer","free_limit":50,"platform":"ios","app_version":"1.0.1","locale":"zh-Hant"}}
 ```
 
 ---

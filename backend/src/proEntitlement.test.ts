@@ -337,3 +337,41 @@ test("changing a receipt's account token invalidates Apple's signature", async (
     }), null);
   } finally { rmSync(pki.dir, { recursive: true, force: true }); }
 });
+
+test("only signed production introductory trials and paid renewals qualify for trial reporting", async () => {
+  const pki = buildTestPKI();
+  const trial = {
+    environment: "Production", transactionId: "2000000900000001",
+    inAppOwnershipType: "PURCHASED", transactionReason: "PURCHASE",
+    offerType: 1, offerDiscountType: "FREE_TRIAL", price: 0,
+  };
+  const paid = {
+    environment: "Production", inAppOwnershipType: "PURCHASED",
+    transactionReason: "RENEWAL", price: 39990,
+  };
+  try {
+    for (const [claims, expected] of [
+      [trial, "trial"], [paid, "paid_renewal"],
+      ...[
+        { environment: "Sandbox" }, { environment: "Xcode" }, { offerType: 2 },
+        { offerDiscountType: "PAY_AS_YOU_GO" }, { price: 100 }, { price: undefined },
+        { transactionId: "restored" }, { transactionReason: "RENEWAL" },
+        { inAppOwnershipType: "FAMILY_SHARED" }, { revocationDate: 1_755_000_000_001 },
+      ].map(change => [{ ...trial, ...change }, undefined] as const),
+      ...[
+        { environment: "Sandbox" }, { price: "39990" }, { price: 0 }, { price: 0.5 },
+        { price: undefined }, { offerDiscountType: "FREE_TRIAL" }, { transactionReason: "PURCHASE" },
+        { transactionId: "2000000900000001" }, { inAppOwnershipType: "FAMILY_SHARED" },
+        { revocationDate: 1_755_000_000_001 },
+      ].map(change => [{ ...paid, ...change }, undefined] as const),
+    ] as const) {
+      const token = await signTransaction(pki, validClaims(claims));
+      const result = await verifyAppleSignedTransaction(token, { trustedRootFingerprints: [pki.rootFingerprint] });
+      assert.ok(result, "optional analytics fields must never reject a valid entitlement");
+      assert.equal(result.trialEvidence, expected, JSON.stringify(claims));
+      assert.equal(await verifyAppleSignedTransaction(token), null);
+    }
+  } finally {
+    rmSync(pki.dir, { recursive: true, force: true });
+  }
+});

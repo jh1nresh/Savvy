@@ -77,7 +77,9 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         tools = library.split("struct LiveSavedV2ToolsUpwardSheet: View {")[1].split("struct LiveJourneyV2ToolsUpwardSheet")[0]
         self.assertNotIn("live.saved.glass.capture", tools)
         self.assertNotIn("onCapture", tools)
-        for token in ("savedViewModePicker", "onSelectCity", "onSelectStatus", "onSelectCategory", "onOpenReviewInbox"):
+        self.assertNotIn("live.saved.glass.tools.review", tools, "Pending clues belong directly in Saved, never tucked inside Organize saves")
+        self.assertNotIn("onOpenReviewInbox", tools)
+        for token in ("savedViewModePicker", "onSelectCity", "onSelectStatus", "onSelectCategory", "includePending: true"):
             self.assertIn(token, tools)
         self.assertIn("captureMode: .savedAdd", content)
         self.assertIn("onSavedAdd()", map_root)
@@ -208,6 +210,38 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
             "Both URL and plain-text ShareLink branches must preserve live.place.share",
         )
         self.assertIn("payload.lat != 0 || payload.lng != 0", detail)
+
+    def test_05_unified_saved_pending_boundaries_and_bulk_mutual_exclusion(self) -> None:
+        library = LIBRARY_VIEW.read_text(encoding="utf-8")
+        map_root = MAP_ROOT_VIEW.read_text(encoding="utf-8")
+
+        # 1. No separate review inbox modal or Organize Saves review row regression,
+        # and batch-import notifications land directly in Saved pending view with bulk actions.
+        self.assertNotIn("private var reviewInboxSheet", map_root)
+        self.assertNotIn("private var savedUtilityMenu", map_root)
+        self.assertIn("openPendingInSaved(", map_root)
+        did_receive = map_root.split("SaveReviewJobNotification.didReceiveCandidates")[1][:240]
+        self.assertIn("openPendingInSaved(filterPendingOnly: true)", did_receive)
+
+        # 2. Confirmed Map Stamps always take precedence over stale pending candidates with the same UUID.
+        feed = library.split("struct LiveSavedLibraryFeed {")[1].split("private struct LiveSavedPlaceCards")[0]
+        self.assertIn("let confirmedPlaceIDs = Set(places.map(\\.id))", feed)
+        self.assertIn("!confirmedPlaceIDs.contains(candidate.id)", feed)
+
+        # 3. Source Clues remain visually and semantically distinct from located Review Candidates.
+        state_enum = library.split("enum LiveLibraryReviewState: Equatable {")[1].split("private struct LiveLibraryReviewRow")[0]
+        self.assertIn('case .sourceClue: "link"', state_enum)
+        self.assertIn('case .unplaced: "tray.full.fill"', state_enum)
+        self.assertIn('case .analysisPending, .possiblePlace: "clock.fill"', state_enum)
+        self.assertIn("func shortLabel(in language: AppLanguage)", state_enum)
+        self.assertIn("func coverSymbol(category: PlaceCategory?)", state_enum)
+
+        # 4. Bulk review operations and single-card removal are mutually exclusive across Gallery and Cards,
+        # with immediate Task + defer cleanup so view unmount can never leak deletingReviewIDs.
+        self.assertIn("LiveSavedReviewActionGate.isBulkBusy(", library)
+        self.assertIn("LiveSavedReviewActionGate.isIndividualPendingDisabled(", library)
+        self.assertGreaterEqual(library.count("defer { deletingReviewIDs.remove(candidate.id) }"), 2)
+        self.assertIn("guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, removal.removingID == nil,", library)
 
 
 if __name__ == "__main__":

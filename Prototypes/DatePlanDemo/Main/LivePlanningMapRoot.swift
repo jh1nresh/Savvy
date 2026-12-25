@@ -190,7 +190,8 @@ struct LivePlanningMapRoot: View {
     @State private var previousRootDestination = DemoDestination.saved
     @State private var savedCategory: PlaceCategory? = nil
     @State private var cityFilter: LiveCityFilter = .all
-    @State private var statusFilter: PlaceStatus? = nil
+    @State private var statusFilter: LiveSavedStatusFilter? = nil
+    private var mapStatusFilter: PlaceStatus? { statusFilter?.placeStatus }
     @State private var exploreState = LiveExploreSourceState()
     @State private var mapQuickScope: LiveMapQuickScope = .all
     @State private var savedQuery = ""
@@ -238,10 +239,7 @@ struct LivePlanningMapRoot: View {
     @State private var hasOpenedMap = false
     @State private var appliedWeatherArea: PocketCityForecast.Area?
     @State private var mapForecast: PocketCityForecast.Result?
-    @State private var reviewInboxPresented = false
     @State private var starterBundlePresented = false
-    @State private var pendingReviewCandidateID: UUID?
-    @State private var pendingOpenCaptureFromInbox = false
     @State private var assistantPresented = false
     @State private var pendingAssistantPlaceID: UUID?
     @State private var pendingOpenCaptureFromAssistant = false
@@ -507,7 +505,7 @@ struct LivePlanningMapRoot: View {
             broadenActiveList: activeList ? exploreState.broadenActiveList : false,
             city: cityFilter,
             category: savedCategory,
-            status: statusFilter,
+            status: mapStatusFilter,
             sourceFilter: exploreState.sourceFilter
         )
         let filtered = LiveMapFieldFilterEngine.filter(
@@ -687,12 +685,6 @@ struct LivePlanningMapRoot: View {
                 SavvyPaywallView(trigger: paywallTrigger)
                     .environment(\.appLanguageSettings, language)
             }
-            .sheet(isPresented: $reviewInboxPresented, onDismiss: finishReviewInboxDismissal) {
-                reviewInboxSheet
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                    .modifier(LivePlaceSheetMaterial())
-            }
             .sheet(isPresented: $isUnifiedAISheetPresented, onDismiss: finishUnifiedAISheetDismissal) {
                 LiveUnifiedFullScreenAISheetContainer(
                     query: $unifiedSearchQuery,
@@ -834,7 +826,7 @@ struct LivePlanningMapRoot: View {
                     .offset(x: pageOffset(for: .saved, width: canvasWidth))
                     .opacity(destination == .passport ? 0 : 1)
                     .allowsHitTesting(destination == .saved && isCanvasInteractive)
-                    .accessibilityHidden(destination != .saved)
+                    .accessibilityHidden(destination != .saved || !isCanvasInteractive)
 
                 // Tab 2: Map (full-bleed 2D canvas, zero top-left clutter)
                 if hasOpenedMap || destination == .map {
@@ -948,7 +940,7 @@ struct LivePlanningMapRoot: View {
                                 onOpenPaywall: {
                                     presentProPaywall(trigger: .passport)
                                 },
-                                onOpenReviewInbox: { reviewInboxPresented = true },
+                                onOpenReviewInbox: { openPendingInSaved(filterPendingOnly: true) },
                                 onSignOut: onSignOut != nil ? { showSignOutConfirmation = true } : nil,
                                 onBeforeExpand: {
                                     showSignOutConfirmation = false
@@ -1173,7 +1165,7 @@ struct LivePlanningMapRoot: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: SaveReviewJobNotification.didReceiveCandidates)) { _ in
                 guard sessionIsCurrent else { return }
-                reviewInboxPresented = true
+                openPendingInSaved(filterPendingOnly: true)
             }
             .preferredColorScheme(.light)
             .tint(EditsPalette.ink)
@@ -1286,9 +1278,6 @@ struct LivePlanningMapRoot: View {
     private func handleRootDisappear() {
         unifiedAIConsentGate.clear()
         clearMapSearch()
-        reviewInboxPresented = false
-        pendingReviewCandidateID = nil
-        pendingOpenCaptureFromInbox = false
         starterPackTask?.cancel()
         starterPackTask = nil
         isImportingStarterPack = false
@@ -1364,9 +1353,6 @@ struct LivePlanningMapRoot: View {
         friendsInitialCheckComplete = false
         friendFeed.clear(resetFilters: true)
         friendsTabFeed.clear(resetFilters: true)
-        reviewInboxPresented = false
-        pendingReviewCandidateID = nil
-        pendingOpenCaptureFromInbox = false
         assistantPresented = false
         pendingAssistantPlaceID = nil
         pendingOpenCaptureFromAssistant = false
@@ -1406,55 +1392,40 @@ struct LivePlanningMapRoot: View {
         searchRegion = region
     }
 
-    private func finishReviewInboxDismissal() {
-        if flushPendingProPaywallIfReady() { return }
-        if pendingOpenCaptureFromInbox {
-            pendingOpenCaptureFromInbox = false
-            pendingReviewCandidateID = nil
-            guard sessionIsCurrent, scenePhase == .active else { return }
-            onCapture()
-            return
+    private func openPendingInSaved(filterPendingOnly: Bool) {
+        if bottomDockMode != .collapsed {
+            withAnimation(moseyGlassAnimation) {
+                bottomDockMode.dismiss()
+            }
         }
-        guard let id = pendingReviewCandidateID else { return }
-        pendingReviewCandidateID = nil
+        if settingsEarExpanded {
+            withAnimation(LiveTopRightSettingsEar.transitionAnimation(expanding: false, reduceMotion: reduceMotion)) {
+                settingsEarExpanded = false
+            }
+        }
+        friendPanel = nil
+        selected = nil
+        savedSearchVisible = false
+        savedQuery = ""
+        cityFilter = .all
+        savedCategory = nil
+        statusFilter = filterPendingOnly ? .pending : nil
+        if destination != .saved {
+            navigate(to: .saved)
+        }
+    }
+
+    private func openReviewCandidate(id: UUID) {
         guard sessionIsCurrent, scenePhase == .active,
               let candidate = pendingReviewCandidates.first(where: { $0.id == id }) else { return }
         mapVM.selectReviewCandidate(candidate)
     }
 
-    private var reviewInboxSheet: some View {
-        NavigationStack {
-            LivePlanningLibraryView(
-                places: mapVM.places,
-                isLoading: mapVM.isLoading,
-                onOpen: { _ in },
-                onCapture: {
-                    pendingOpenCaptureFromInbox = true
-                    reviewInboxPresented = false
-                },
-                reviewCandidates: mapVM.reviewCandidates,
-                onOpenReview: { id in
-                    pendingReviewCandidateID = id
-                    reviewInboxPresented = false
-                },
-                reviewOnly: true
-            )
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .navigationTitle(copy("To review (\(pendingReviewCount))", "待確認 (\(pendingReviewCount))", "待确认 (\(pendingReviewCount))", "確認待ち (\(pendingReviewCount))", "확인 대기 (\(pendingReviewCount))"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(copy("Done", "完成", "完成", "完了", "완료")) { reviewInboxPresented = false }
-                        .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityIdentifier("live.review.inbox.close")
-                }
-            }
+    private func deletePendingReviewCandidate(_ candidate: PlaceReviewCandidate) async throws {
+        guard sessionIsCurrent, scenePhase == .active else {
+            throw ReviewCandidateError.signInRequired
         }
-        .preferredColorScheme(.light)
-        .tint(EditsPalette.ink)
-        .foregroundStyle(EditsPalette.ink)
+        try await mapVM.rejectReviewCandidate(candidate)
     }
 
     private func clearMapSearch() {
@@ -1472,7 +1443,7 @@ struct LivePlanningMapRoot: View {
     }
 
     private func mapPage(height: CGFloat) -> some View {
-        let hasActiveTopChips = savedCategory != nil || statusFilter != nil || !activeMapFieldFilters.isEmpty
+        let hasActiveTopChips = savedCategory != nil || mapStatusFilter != nil || !activeMapFieldFilters.isEmpty
         return ZStack {
             realMap
             VStack(spacing: 10) {
@@ -1601,7 +1572,7 @@ struct LivePlanningMapRoot: View {
                     .accessibilityIdentifier("live.map.filter.category.clear")
                 }
 
-                if let status = statusFilter {
+                if let status = mapStatusFilter {
                     Button {
                         SaveHaptics.tap()
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
@@ -2331,7 +2302,7 @@ struct LivePlanningMapRoot: View {
             isMapDestination: destination == .map,
             searchPresented: searchPresented,
             teamPresented: teamPresented,
-            reviewInboxPresented: reviewInboxPresented,
+            reviewInboxPresented: false,
             assistantPresented: assistantPresented,
             hasSelectedPlace: selected != nil,
             unifiedAISheetPresented: isUnifiedAISheetPresented,
@@ -2344,7 +2315,7 @@ struct LivePlanningMapRoot: View {
             hasSelectedPlace: selected != nil,
             searchPresented: searchPresented,
             teamPresented: teamPresented,
-            reviewInboxPresented: reviewInboxPresented,
+            reviewInboxPresented: false,
             unifiedAISheetPresented: isUnifiedAISheetPresented,
             assistantPresented: assistantPresented,
             hasTripsLaunchPlan: tripsLaunchPlan != nil
@@ -2374,7 +2345,6 @@ struct LivePlanningMapRoot: View {
             showingFriendAlert = false
             searchPresented = false
             teamPresented = false
-            reviewInboxPresented = false
             isUnifiedAISheetPresented = false
             assistantPresented = false
             tripsLaunchPlan = nil
@@ -2444,7 +2414,6 @@ struct LivePlanningMapRoot: View {
         selected = nil
         pendingGuideDestination = nil; guideListToOpen = nil
         pendingProPaywallTrigger = nil
-        reviewInboxPresented = false; pendingReviewCandidateID = nil; pendingOpenCaptureFromInbox = false
         starterPackTask?.cancel(); starterPackTask = nil; isImportingStarterPack = false
         starterBundlePresented = false
         assistantPresented = false; pendingAssistantPlaceID = nil; pendingOpenCaptureFromAssistant = false
@@ -2493,7 +2462,6 @@ struct LivePlanningMapRoot: View {
               let previewPin = LiveMapPlace.reviewPreview(candidate) else { return }
         destination = .map
         bottomDockMode = .collapsed
-        reviewInboxPresented = false
         selected = nil
         searchPin = previewPin
         let region = MKCoordinateRegion(
@@ -2560,7 +2528,7 @@ struct LivePlanningMapRoot: View {
         // collaborative list isolation, and specific social platform source filters).
         guard usesCanonicalConsensusDiscovery,
               !isActiveListIsolated,
-              statusFilter == nil,
+              mapStatusFilter == nil,
               cityFilter == nil,
               activeMapFieldFilters.isEmpty,
               exploreState.sourceFilter != .friends,
@@ -2782,58 +2750,6 @@ struct LivePlanningMapRoot: View {
         .accessibilityIdentifier("live.library.search.toggle")
     }
 
-    private var savedUtilityMenu: some View {
-        let profileSummary = LiveProfileShareSummary.text(places: mapVM.places, language: language.language)
-        return Menu {
-            if pendingReviewCount > 0 {
-                Button { reviewInboxPresented = true } label: {
-                    Label(copy("To review (\(pendingReviewCount))", "待確認 (\(pendingReviewCount))", "待确认 (\(pendingReviewCount))", "確認待ち (\(pendingReviewCount))", "확인 대기 (\(pendingReviewCount))"), systemImage: "tray.full")
-                }
-            }
-            Section(copy("City", "城市", "城市", "都市", "도시")) {
-                ForEach(LiveCityFilter.allCases) { option in
-                    Button { selectCityFilter(option) } label: {
-                        if cityFilter == option {
-                            Label(option.displayName(language: language.language), systemImage: "checkmark")
-                        } else {
-                            Text(option.displayName(language: language.language))
-                        }
-                    }
-                }
-            }
-            Section(copy("Share", "分享", "分享", "共有", "공유")) {
-                ShareLink(item: profileSummary, subject: Text(copy("My Savvy Map", "我的 Savvy 地圖", "我的 Savvy 地图", "マイ Savvy マップ", "내 Savvy 지도"))) {
-                    Label(copy("Share profile", "分享個人檔案", "分享个人资料", "プロフィールを共有", "프로필 공유"), systemImage: "person.crop.circle")
-                }
-            }
-            if hasActiveScopeFilters {
-                Button(role: .destructive) { clearFilters() } label: {
-                    Label(copy("Clear filters", "清除全部篩選", "清除全部筛选", "フィルターをすべて解除", "필터 모두 지우기"), systemImage: "xmark.circle")
-                }
-            }
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(EditsPalette.ink)
-                    .frame(width: 44, height: 44)
-                if pendingReviewCount > 0 {
-                    Circle()
-                        .fill(EditsPalette.ink)
-                        .frame(width: 7, height: 7)
-                        .offset(x: -9, y: 10)
-                }
-            }
-            .contentShape(Circle())
-        }
-        .accessibilityLabel(
-            pendingReviewCount > 0
-                ? copy("Sort, city and review", "篩選、城市與待確認", "筛选、城市与待确认", "絞り込み・都市・確認待ち", "필터, 도시 및 확인 대기")
-                : copy("City and share", "城市與分享", "城市与分享", "都市と共有", "도시 및 공유")
-        )
-        .accessibilityIdentifier("live.review.inbox.open")
-    }
-
     private var sectionTitleMenu: some View {
         Menu {
             Section(copy("City", "城市", "城市", "都市", "도시")) {
@@ -2856,12 +2772,12 @@ struct LivePlanningMapRoot: View {
                 }
 
                 Menu {
-                    LiveStatusMenuOptions(selected: statusFilter) { statusFilter = $0 }
+                    LiveStatusMenuOptions(selected: mapStatusFilter) { statusFilter = LiveSavedStatusFilter(placeStatus: $0) }
                 } label: {
-                    Label(statusFilter == .visited
+                    Label(mapStatusFilter == .visited
                           ? copy("Visited", "去過", "去过", "訪問済み", "방문함")
-                          : (statusFilter == .wantToGo ? copy("Want to go", "想去", "想去", "行きたい", "가고 싶음") : copy("Visit status", "想去・去過", "想去·去过", "行きたい・訪問済み", "가고 싶음·방문함")),
-                          systemImage: statusFilter == .visited ? "checkmark.circle.fill" : "bookmark")
+                          : (mapStatusFilter == .wantToGo ? copy("Want to go", "想去", "想去", "行きたい", "가고 싶음") : copy("Visit status", "想去・去過", "想去·去过", "行きたい・訪問済み", "가고 싶음·방문함")),
+                          systemImage: mapStatusFilter == .visited ? "checkmark.circle.fill" : "bookmark")
                 }
             }
             if destination == .map {
@@ -2946,7 +2862,7 @@ struct LivePlanningMapRoot: View {
     private func reviewInboxBadgeButton(floating: Bool) -> some View {
         Button {
             SaveHaptics.tap()
-            reviewInboxPresented = true
+            openPendingInSaved(filterPendingOnly: true)
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "tray.full")
@@ -3326,7 +3242,7 @@ struct LivePlanningMapRoot: View {
             onOpenCityOnMap: openCityOnMap,
             onOpenCityInSaved: openCityInSaved,
             onManageTrips: { teamPresented = true },
-            onOpenReviewInbox: { reviewInboxPresented = true },
+            onOpenReviewInbox: { openPendingInSaved(filterPendingOnly: true) },
             onCapture: onCapture,
             onOpenPlace: { place in
                 selected = LiveMapPlace.savedDetail(place)
@@ -3348,15 +3264,20 @@ struct LivePlanningMapRoot: View {
             onCapture: onCapture,
             onCapturePhoto: onCapturePhoto,
             onDeletePlace: deleteSavedPlace,
+            onDeleteReview: deletePendingReviewCandidate,
+            reviewCandidates: mapVM.reviewCandidates,
+            onOpenReview: { id in
+                openReviewCandidate(id: id)
+            },
             sharedQuery: $savedQuery,
-            isActive: destination == .saved && !reviewInboxPresented && !starterBundlePresented && !assistantPresented && !teamPresented && selected == nil && !isUnifiedAISheetPresented && !showProPaywall,
+            isActive: destination == .saved && !starterBundlePresented && !assistantPresented && !teamPresented && selected == nil && !isUnifiedAISheetPresented && !showProPaywall,
             isSearchBarVisible: savedSearchVisible,
             onDismissSearch: { savedSearchVisible = false },
             category: savedCategory,
             city: cityFilter,
-            status: statusFilter,
+            savedStatus: statusFilter,
             onSelectCategory: { savedCategory = $0 },
-            onSelectStatus: { statusFilter = $0 },
+            onSelectSavedStatus: { statusFilter = $0 },
             onClearCity: { cityFilter = .all },
             onClearFilters: clearFilters,
             onImportStarterPack: importStarterPack,
@@ -3417,7 +3338,7 @@ struct LivePlanningMapRoot: View {
             pendingReviewCount: pendingReviewCount,
             activeTripTitle: outing.selectedListID != nil ? outing.selectedTitle : nil,
             activeTripShareURL: outing.shareURL,
-            onOpenReviewInbox: { reviewInboxPresented = true },
+            onOpenReviewInbox: { openPendingInSaved(filterPendingOnly: true) },
             onManageTrips: { teamPresented = true },
             onOpenLibrary: { navigate(to: .saved) },
             onOpenAccount: onOpenAccount,
@@ -3706,7 +3627,7 @@ struct LivePlanningMapRoot: View {
 
     private var activeMapFilterCount: Int {
         (exploreState.savedOnly ? 1 : 0) + (friendsMapActive ? 1 : 0)
-            + (statusFilter != nil ? 1 : 0)
+            + (mapStatusFilter != nil ? 1 : 0)
             + (savedCategory != nil ? 1 : 0)
             + (showsHeatZones != LiveMapHeatZoneEngine.defaultEnabled ? 1 : 0)
             + activeMapFieldFilters.count
@@ -3717,7 +3638,7 @@ struct LivePlanningMapRoot: View {
             assistantPresented: assistantPresented,
             moseyShowCheckInSheet: moseyShowCheckInSheet,
             hasSelectedPlace: selected != nil,
-            reviewInboxPresented: reviewInboxPresented,
+            reviewInboxPresented: false,
             teamPresented: teamPresented,
             hasTripsLaunchPlan: tripsLaunchPlan != nil,
             unifiedAISheetPresented: isUnifiedAISheetPresented,
@@ -4324,15 +4245,10 @@ struct LivePlanningMapRoot: View {
                         selectedCity: cityFilter,
                         selectedStatus: statusFilter,
                         selectedCategory: savedCategory,
-                        pendingReviewCount: pendingReviewCount,
                         onSelectCity: { selectCityFilter($0) },
                         onSelectStatus: { statusFilter = $0 },
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: { clearFilters() },
-                        onOpenReviewInbox: {
-                            withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
-                            reviewInboxPresented = true
-                        },
                         page: $savedToolsPage,
                         onFinishDisplaySelection: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
@@ -4342,15 +4258,17 @@ struct LivePlanningMapRoot: View {
                     LiveMapUpwardGlassSheet(
                         mode: .primary,
                         savedOnly: exploreState.savedOnly,
-                        selectedStatus: statusFilter,
+                        selectedStatus: mapStatusFilter,
                         selectedCategory: savedCategory,
                         showsHeatZones: $showsHeatZones,
                         onSelectSavedOnly: { exploreState.setSavedOnly($0) },
-                        onSelectStatus: { statusFilter = $0 },
+                        onSelectStatus: { statusFilter = LiveSavedStatusFilter(placeStatus: $0) },
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: {
                             exploreState.setSavedOnly(false)
-                            statusFilter = nil
+                            if statusFilter != .pending {
+                                statusFilter = nil
+                            }
                             savedCategory = nil
                             activeMapFieldFilters = []
                             mapQuickScope = .all
@@ -4515,7 +4433,7 @@ struct LivePlanningMapRoot: View {
                 secondaryIcon: "slider.horizontal.3",
                 secondaryLabel: organize,
                 secondaryExpandedTitle: organize,
-                secondaryHasIndicator: activeSavedFilterCount > 0 || pendingReviewCount > 0,
+                secondaryHasIndicator: activeSavedFilterCount > 0,
                 secondaryID: "live.library.add",
                 secondaryExpandedID: "live.saved.dock.tools.expanded",
                 dockID: "live.saved.dock"

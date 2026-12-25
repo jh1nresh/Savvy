@@ -2113,40 +2113,30 @@ final class LivePlanningLibraryTests: XCTestCase {
 
         for mode in LiveSavedViewMode.allCases {
             for (dynamicType, maxExpectedSheetHeight) in dynamicTypes {
-                func panel(pending count: Int) -> UIHostingController<some View> {
-                    let sheet = LiveSavedV2ToolsUpwardSheet(
-                        selectedCity: .all,
-                        selectedStatus: nil,
-                        selectedCategory: nil,
-                        pendingReviewCount: count,
-                        onSelectCity: { _ in },
-                        onSelectStatus: { _ in },
-                        onSelectCategory: { _ in },
-                        onResetFilters: {},
-                        onOpenReviewInbox: {},
-                        page: .constant(.overview),
-                        overrideViewMode: mode
-                    )
-                    .environment(\.appLanguageSettings, language)
-                    .environment(\.dynamicTypeSize, dynamicType)
+                let sheet = LiveSavedV2ToolsUpwardSheet(
+                    selectedCity: .all,
+                    selectedStatus: nil,
+                    selectedCategory: nil,
+                    onSelectCity: { _ in },
+                    onSelectStatus: { _ in },
+                    onSelectCategory: { _ in },
+                    onResetFilters: {},
+                    page: .constant(.overview),
+                    overrideViewMode: mode
+                )
+                .environment(\.appLanguageSettings, language)
+                .environment(\.dynamicTypeSize, dynamicType)
 
-                    return UIHostingController(rootView: sheet)
-                }
-
-                let host = panel(pending: 84)
+                let host = UIHostingController(rootView: sheet)
                 let compactProposal = host.sizeThatFits(in: CGSize(width: 365, height: 700))
                 let tallProposal = host.sizeThatFits(in: CGSize(width: 365, height: 1400))
                 for width: CGFloat in [320, 365, 430] {
-                    let limit = CGSize(width: width, height: 1400)
-                    let empty = panel(pending: 0).sizeThatFits(in: limit)
-                    let one = panel(pending: 1).sizeThatFits(in: limit)
-                    let many = host.sizeThatFits(in: limit)
-                    let context = "\(mode), \(dynamicType), \(width)pt"
-                    XCTAssertGreaterThanOrEqual(one.height - empty.height, 44, "Hide the review row at zero: \(context)")
-                    XCTAssertEqual(one.height, many.height, accuracy: 1, "Use one review row for any count: \(context)")
+                    let measured = host.sizeThatFits(in: CGSize(width: width, height: 1400))
+                    XCTAssertGreaterThan(measured.height, 100, "Sheet should render Filters & View as rows (\(mode), \(dynamicType), \(width)pt)")
+                    XCTAssertLessThanOrEqual(measured.height, maxExpectedSheetHeight, "Sheet overflowed (\(mode), \(dynamicType), \(width)pt)")
                 }
 
-                XCTAssertGreaterThan(compactProposal.height, 200, "Sheet should render all tool rows (\(mode), \(dynamicType))")
+                XCTAssertGreaterThan(compactProposal.height, 100, "Sheet should render tool rows (\(mode), \(dynamicType))")
                 XCTAssertEqual(
                     compactProposal.height,
                     tallProposal.height,
@@ -2160,6 +2150,520 @@ final class LivePlanningLibraryTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testSavedLibraryFeedShowsPendingAlongsideConfirmedWithDistinctIconsAndStatusFiltering() {
+        let wantPlace = savedPlace(name: "Fika Cafe", address: "台北市中山區伊通街", lat: 25.052, lon: 121.533,
+                                   category: .cafe, status: .wantToGo)
+        let visitedPlace = savedPlace(name: "Din Tai Fung", address: "台北市大安區信義路", lat: 25.033, lon: 121.529,
+                                      category: .food, status: .visited)
+        var pendingTaipei = candidate(name: "Simple Kaffa", address: "台北市中正區忠孝東路", age: 1)
+        pendingTaipei.category = .cafe
+        pendingTaipei.city = "Taipei"
+        pendingTaipei.latitude = 25.044
+        pendingTaipei.longitude = 121.529
+        var pendingShanghai = candidate(name: "Manner Coffee", address: "上海市靜安區南京西路", age: 2)
+        pendingShanghai.category = .cafe
+        pendingShanghai.city = "Shanghai"
+        pendingShanghai.latitude = 31.228
+        pendingShanghai.longitude = 121.454
+        var sourceOnlyWithLocation = candidate(name: "IG Post Clue", address: "台北市信義區松仁路", status: "source_only", age: 3)
+        sourceOnlyWithLocation.category = .cafe
+        sourceOnlyWithLocation.city = "Taipei"
+        sourceOnlyWithLocation.sourceHandle = "@taipei_eats"
+        let terminal = candidate(name: "Already Confirmed", status: "confirmed", age: 0)
+        var superseded = candidate(name: "Replaced Clue", status: "review", age: 0)
+        superseded.supersededByCandidateID = pendingTaipei.id
+
+        let allPlaces = [wantPlace, visitedPlace]
+        let allCandidates = [pendingShanghai, pendingTaipei, sourceOnlyWithLocation, terminal, superseded]
+
+        // 1. Default "All" shows pending items first (newest first), then confirmed places, with distinct badge symbols.
+        let allFeed = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: nil
+        )
+        XCTAssertTrue(allFeed.hasAnyUnfilteredContent)
+        XCTAssertEqual(allFeed.pendingMatches.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
+        XCTAssertEqual(allFeed.items.prefix(3).map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
+        XCTAssertEqual(allFeed.items.count, 5, "Terminal and superseded clues must never appear in Saved")
+
+        let sourceClueItem = allFeed.items.first { $0.id == sourceOnlyWithLocation.id }
+        let locatedReviewItem = allFeed.items.first { $0.id == pendingTaipei.id }
+        let wantItem = allFeed.items.first { $0.id == wantPlace.id }
+        let visitedItem = allFeed.items.first { $0.id == visitedPlace.id }
+        XCTAssertEqual(sourceClueItem?.statusBadgeSymbol, "link", "Source clue with address/city/category must keep source-clue icon")
+        XCTAssertEqual(sourceClueItem?.pendingStateLabel(in: .traditionalChinese), "來源線索")
+        XCTAssertEqual(sourceClueItem?.pendingStateLabel(in: .english), "Source clue")
+        XCTAssertEqual(LiveLibraryReviewState(sourceOnlyWithLocation).coverSymbol(category: .cafe), "link")
+        XCTAssertEqual(locatedReviewItem?.statusBadgeSymbol, "clock.fill")
+        XCTAssertEqual(locatedReviewItem?.pendingStateLabel(in: .traditionalChinese), "待確認")
+        XCTAssertEqual(wantItem?.statusBadgeSymbol, "bookmark.fill")
+        XCTAssertEqual(visitedItem?.statusBadgeSymbol, "checkmark.circle.fill")
+        let allDistinctSymbols = Set([
+            sourceClueItem?.statusBadgeSymbol,
+            locatedReviewItem?.statusBadgeSymbol,
+            wantItem?.statusBadgeSymbol,
+            visitedItem?.statusBadgeSymbol,
+        ].compactMap { $0 })
+        XCTAssertEqual(allDistinctSymbols.count, 4, "Source Clue, Review Candidate, Want to go, and Visited must use 4 disjoint icons")
+
+        // 2. Status filter = .pending includes only pending items; .wantToGo / .visited exclude pending items.
+        let pendingOnly = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: .pending
+        )
+        XCTAssertEqual(pendingOnly.items.map(\.id), [pendingTaipei.id, pendingShanghai.id, sourceOnlyWithLocation.id])
+        XCTAssertTrue(pendingOnly.items.allSatisfy(\.isPending))
+
+        for confirmedFilter in [LiveSavedStatusFilter.wantToGo, .visited] {
+            let confirmedFeed = LiveSavedLibraryFeed(
+                places: allPlaces,
+                reviewCandidates: allCandidates,
+                query: "",
+                category: nil,
+                city: .all,
+                savedStatus: confirmedFilter
+            )
+            XCTAssertTrue(confirmedFeed.pendingMatches.isEmpty, "\(confirmedFilter) must exclude pending clues")
+            XCTAssertFalse(confirmedFeed.items.contains(where: \.isPending))
+            XCTAssertEqual(confirmedFeed.items.count, 1)
+        }
+
+        // 3. City & category filters apply consistently to pending items as well as confirmed saves.
+        let taipeiCafes = LiveSavedLibraryFeed(
+            places: allPlaces,
+            reviewCandidates: allCandidates,
+            query: "",
+            category: .cafe,
+            city: .taipei,
+            savedStatus: nil
+        )
+        XCTAssertEqual(taipeiCafes.items.map(\.id), [pendingTaipei.id, sourceOnlyWithLocation.id, wantPlace.id])
+
+        // 4. Accounts with only pending items (0 confirmed places) still have unfiltered content (no starter empty state).
+        let pendingOnlyAccount = LiveSavedLibraryFeed(
+            places: [],
+            reviewCandidates: [pendingTaipei],
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: nil
+        )
+        XCTAssertTrue(pendingOnlyAccount.hasAnyUnfilteredContent)
+        XCTAssertEqual(pendingOnlyAccount.items.map(\.id), [pendingTaipei.id])
+
+        // 5. Map status projection drops .pending so selecting "待確認" in Saved never blanks out the Map.
+        XCTAssertNil(LiveSavedStatusFilter.pending.placeStatus)
+        XCTAssertEqual(LiveSavedStatusFilter.wantToGo.placeStatus, .wantToGo)
+        XCTAssertEqual(LiveSavedStatusFilter.visited.placeStatus, .visited)
+    }
+
+    /// Overlord Gate 2: Deterministic replay-seed grief & degenerate state-machine fuzzer
+    /// covering hostile candidate fields, stale UUID collisions with confirmed Places,
+    /// rapid filter transitions, and removal/deck invariants across 250 seeded steps.
+    func testOverlordSavedUnifiedFeedAndRemovalStateMachineFuzzSeeds() {
+        struct SplitMix64 {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                return z ^ (z >> 31)
+            }
+            mutating func int(in range: Range<Int>) -> Int {
+                range.lowerBound + Int(next() % UInt64(range.count))
+            }
+        }
+
+        // Frozen Replay Seed #1: stale review candidate sharing UUID with an already-confirmed Place
+        // must NEVER shadow the confirmed Map Stamp or leak into pending-only views.
+        let sharedID = UUID(uuidString: "A1111111-2222-4333-8444-555555555555")!
+        let confirmed = Place(
+            id: sharedID,
+            name: "Confirmed Ramen",
+            address: "台北市大安區永康街10號",
+            latitude: 25.033,
+            longitude: 121.529,
+            googlePlaceId: nil,
+            category: .food,
+            status: .wantToGo,
+            rating: nil,
+            note: nil,
+            sourceUrl: nil,
+            sourcePlatform: .threads,
+            sourceImageUrl: nil,
+            extractedDishes: nil,
+            priceRange: nil,
+            recommender: nil,
+            googleRating: nil,
+            googlePriceLevel: nil,
+            openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 500)
+        )
+        var staleCandidate = candidate(name: "Stale Pending Ramen", address: "台北市大安區永康街10號", status: "review", age: 1)
+        staleCandidate.id = sharedID
+        staleCandidate.latitude = 25.033
+        staleCandidate.longitude = 121.529
+        staleCandidate.category = .food
+
+        let collisionAll = LiveSavedLibraryFeed(
+            places: [confirmed],
+            reviewCandidates: [staleCandidate],
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: nil
+        )
+        XCTAssertEqual(collisionAll.items.count, 1, "Seed #1: duplicate UUID must collapse to 1 item")
+        XCTAssertFalse(collisionAll.items[0].isPending, "Seed #1: confirmed Place must always win over stale pending candidate with same UUID")
+        XCTAssertEqual(collisionAll.items[0].statusBadgeSymbol, "bookmark.fill")
+        let collisionPendingOnly = LiveSavedLibraryFeed(
+            places: [confirmed],
+            reviewCandidates: [staleCandidate],
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: .pending
+        )
+        XCTAssertTrue(collisionPendingOnly.items.isEmpty, "Seed #1: already-confirmed UUID must never reappear under pending filter")
+
+        // Tie-break ordering invariant: identical createdAt sorts identically to uuidString ascending.
+        let tiedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let tiedUUIDs = [
+            UUID(uuidString: "FFFFFFFF-0000-4000-8000-000000000001")!,
+            UUID(uuidString: "00000001-FFFF-4000-8000-000000000000")!,
+            UUID(uuidString: "80000000-0000-4000-8000-FFFFFFFFFFFF")!,
+            UUID(uuidString: "80000000-0000-4000-8000-000000000001")!,
+            UUID(uuidString: "00000001-0000-4000-8000-FFFFFFFFFFFF")!,
+        ]
+        let tiedPlaces = tiedUUIDs.enumerated().map { idx, id in
+            Place(
+                id: id, name: "Tie \(idx)", address: "台北市大安區永康街10號",
+                latitude: 25.033, longitude: 121.529, googlePlaceId: nil,
+                category: .food, status: .wantToGo, rating: nil, note: nil,
+                sourceUrl: nil, sourcePlatform: .threads, sourceImageUrl: nil,
+                extractedDishes: nil, priceRange: nil, recommender: nil,
+                googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+                createdAt: tiedDate
+            )
+        }
+        let tiedFeed = LiveSavedLibraryFeed(
+            places: tiedPlaces, reviewCandidates: [], query: "", category: nil, city: .all, savedStatus: nil
+        )
+        XCTAssertEqual(
+            tiedFeed.savedMatches.map(\.id.uuidString),
+            tiedUUIDs.map(\.uuidString).sorted(),
+            "Zero-allocation UUID tie-break must match uuidString ascending order exactly"
+        )
+
+        // Frozen Replay Seed #2: 250-step deterministic grief fuzz over hostile candidates, filters, deck & removal state.
+        var rng = SplitMix64(state: 0x5A77_7000_0756_0002)
+        let hostileNames = ["", "   \n\t ", "🍜 Café — 台北(1)", "اختبار مطعم", String(repeating: "店", count: 140), "Zero\u{200B}Width"]
+        let hostileAddresses = ["", "台北市大安區仁愛路四段100號", "上海市靜安區南京西路", "北京市朝陽區三里屯", "Unknown Alley #0", "臺北車站"]
+        let hostileStatuses = ["review", "needs_more_evidence", "source_only", "confirmed", "saved", "rejected", "superseded", "garbage_state"]
+        let coords: [(Double?, Double?)] = [(nil, nil), (0, 0), (.nan, .nan), (.infinity, -121), (999, -999), (25.04, 121.54), (31.23, 121.47), (39.90, 116.40)]
+        let categories: [PlaceCategory?] = [nil, .food, .cafe, .bar, .attraction, .shopping]
+        let cities = LiveCityFilter.allCases
+        let filters: [LiveSavedStatusFilter?] = [nil, .pending, .wantToGo, .visited]
+        let queries = ["", "   ", "台北", "Cafe", "🍜", "nonexistent_xyz"]
+
+        var places: [Place] = (0..<12).map { idx in
+            savedPlace(
+                name: hostileNames[idx % hostileNames.count],
+                address: hostileAddresses[idx % hostileAddresses.count],
+                lat: 25.03 + Double(idx) * 0.005,
+                lon: 121.52 + Double(idx) * 0.003,
+                category: PlaceCategory.allCases[idx % PlaceCategory.allCases.count],
+                status: idx.isMultiple(of: 2) ? .visited : .wantToGo
+            )
+        }
+        var candidates: [PlaceReviewCandidate] = (0..<18).map { idx in
+            let status = hostileStatuses[idx % hostileStatuses.count]
+            var item = candidate(
+                name: hostileNames[(idx + 1) % hostileNames.count],
+                address: hostileAddresses[(idx + 2) % hostileAddresses.count],
+                status: status,
+                age: Double(idx + 1)
+            )
+            let pair = coords[idx % coords.count]
+            item.latitude = pair.0
+            item.longitude = pair.1
+            item.category = categories[idx % categories.count]
+            item.city = idx.isMultiple(of: 3) ? "Taipei" : (idx.isMultiple(of: 5) ? "Shanghai" : nil)
+            if idx == 4 { item.missingInfo.append(PlaceReviewCandidate.unplacedInboxMarker) }
+            if idx == 7 { item.status = "source_only"; item.missingInfo.append("Analysis pending") }
+            if idx == 11 { item.supersededByCandidateID = UUID() }
+            if idx == 15 { item.id = places[0].id } // Deliberate stale collision with confirmed Place
+            return item
+        }
+
+        var deck = LiveSavedCardDeckState()
+        var removal = LiveSavedGalleryRemovalState()
+
+        for step in 0..<250 {
+            let filter = filters[rng.int(in: 0..<filters.count)]
+            let city = cities[rng.int(in: 0..<cities.count)]
+            let category = categories[rng.int(in: 0..<categories.count)]
+            let query = queries[rng.int(in: 0..<queries.count)]
+
+            let feed = LiveSavedLibraryFeed(
+                places: places,
+                reviewCandidates: candidates,
+                query: query,
+                category: category,
+                city: city,
+                savedStatus: filter
+            )
+
+            // Invariant A: zero duplicate IDs across combined items.
+            let ids = feed.items.map(\.id)
+            XCTAssertEqual(Set(ids).count, ids.count, "Step \(step): duplicate item ID in feed")
+
+            // Invariant B: confirmed Place IDs never appear as pending.
+            let confirmedIDs = Set(places.map(\.id))
+            for item in feed.items where item.isPending {
+                XCTAssertFalse(confirmedIDs.contains(item.id), "Step \(step): stale pending candidate shadowed confirmed Place")
+            }
+
+            // Invariant C: pending items strictly precede saved items, and filters are honored.
+            var seenSaved = false
+            for item in feed.items {
+                if item.isPending {
+                    XCTAssertFalse(seenSaved, "Step \(step): pending item appeared after saved item")
+                    XCTAssertTrue(filter == nil || filter == .pending, "Step \(step): pending leaked into \(String(describing: filter))")
+                    if case .pending(let c, _) = item {
+                        XCTAssertTrue(LiveLibraryReviewProjection.isPending(c), "Step \(step): terminal/superseded candidate leaked")
+                        let state = LiveLibraryReviewState(c)
+                        if state == .sourceClue {
+                            XCTAssertEqual(item.statusBadgeSymbol, "link", "Step \(step): source clue must keep link badge")
+                            XCTAssertEqual(item.pendingStateLabel(in: .english), "Source clue")
+                        } else if state == .unplaced {
+                            XCTAssertEqual(item.statusBadgeSymbol, "tray.full.fill")
+                        } else {
+                            XCTAssertEqual(item.statusBadgeSymbol, "clock.fill")
+                        }
+                    }
+                } else {
+                    seenSaved = true
+                    XCTAssertNotEqual(filter, .pending, "Step \(step): confirmed Place leaked into .pending filter")
+                    XCTAssertTrue(["bookmark.fill", "checkmark.circle.fill"].contains(item.statusBadgeSymbol))
+                }
+            }
+
+            // Invariant D: Deck state reconciles cleanly to valid ID or nil.
+            deck.reconcile(ids)
+            if let focused = deck.focused {
+                XCTAssertTrue(ids.contains(focused), "Step \(step): deck focused stale ID")
+            } else {
+                XCTAssertTrue(ids.isEmpty, "Step \(step): deck focused nil on non-empty feed")
+            }
+
+            // Invariant E: Removal two-tap state machine never arms visited items and cleans up cleanly.
+            if let target = feed.items.first {
+                let outcome = removal.tapBadge(for: target.id, isVisited: target.isVisited)
+                if target.isVisited {
+                    XCTAssertEqual(outcome, .ignore, "Step \(step): visited item must never arm for deletion")
+                } else if case .beginRemoval(let removingID) = outcome {
+                    removal.beginDeletionRequest()
+                    let failed = (step % 7 == 0)
+                    removal.finishDeletion(failed: failed, isCancelled: false)
+                    XCTAssertNil(removal.removingID)
+                    if !failed {
+                        if target.isPending {
+                            candidates.removeAll { $0.id == removingID }
+                        } else {
+                            places.removeAll { $0.id == removingID }
+                        }
+                    }
+                }
+            } else {
+                removal.disarm()
+            }
+        }
+    }
+
+    /// 100x Gate 4 + Overlord Gate 4: Hot-path latency benchmark for LiveSavedLibraryFeed at N=2,000 items.
+    func testSavedLibraryFeedHotPathBenchmark2000Items() {
+        let addresses = [
+            "台北市大安區忠孝東路四段181巷",
+            "台北市中山區民生東路二段115巷",
+            "台北市信義區松壽路11號",
+            "上海市靜安區南京西路1601號",
+            "北京市朝陽區三里屯路19號",
+            "新北市板橋區文化路一段",
+        ]
+        let places: [Place] = (0..<1_500).map { idx in
+            savedPlace(
+                name: "Benchmark Saved Place \(idx)",
+                address: addresses[idx % addresses.count],
+                lat: 25.03 + Double(idx % 50) * 0.001,
+                lon: 121.52 + Double(idx % 50) * 0.001,
+                category: PlaceCategory.allCases[idx % PlaceCategory.allCases.count],
+                status: idx.isMultiple(of: 3) ? .visited : .wantToGo
+            )
+        }
+        let pending: [PlaceReviewCandidate] = (0..<500).map { idx in
+            var c = candidate(
+                name: "Benchmark Pending Clue \(idx)",
+                address: addresses[idx % addresses.count],
+                status: idx.isMultiple(of: 4) ? "source_only" : "review",
+                age: Double(idx + 1)
+            )
+            c.latitude = 25.03 + Double(idx % 40) * 0.001
+            c.longitude = 121.52 + Double(idx % 40) * 0.001
+            c.category = PlaceCategory.allCases[idx % PlaceCategory.allCases.count]
+            return c
+        }
+
+        // Warm once, then measure 20 iterations across city/status/query combinations.
+        _ = LiveSavedLibraryFeed(places: places, reviewCandidates: pending, query: "", category: nil, city: .taipei, savedStatus: nil)
+        let clock = ContinuousClock()
+        var samplesMs: [Double] = []
+        for i in 0..<20 {
+            let city: LiveCityFilter = i.isMultiple(of: 2) ? .taipei : .all
+            let status: LiveSavedStatusFilter? = i.isMultiple(of: 3) ? .pending : nil
+            let elapsed = clock.measure {
+                let feed = LiveSavedLibraryFeed(places: places, reviewCandidates: pending, query: "", category: nil, city: city, savedStatus: status)
+                XCTAssertFalse(feed.items.isEmpty)
+            }
+            let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+            samplesMs.append(ms)
+        }
+        samplesMs.sort()
+        let p50 = samplesMs[samplesMs.count / 2]
+        let p95 = samplesMs[Int(Double(samplesMs.count - 1) * 0.95)]
+        print(String(format: "[100x-BENCH] LiveSavedLibraryFeed N=2000 p50=%.2fms p95=%.2fms", p50, p95))
+        XCTAssertLessThan(p95, 50.0, "Hot-path feed build at N=2,000 must stay under 50ms p95 (got \(p95)ms)")
+    }
+
+    /// Verifies all 3 Codex PR #756 review findings across BOTH Saved modes (Gallery + Wallet Cascade Cards):
+    /// 1) Source-clue candidates with nonempty address/city/handle keep distinct visible & accessible
+    ///    "Source clue · exact place needed" presentation instead of collapsing into located review candidates.
+    /// 2) Bulk review actions ("Save ready" & "Clear all") remain reachable in production non-`reviewOnly`
+    ///    Saved pending view across both `.gallery` and `.cards`.
+    /// 3) Individual pending card actions (tap & removal badge) are mutually excluded with bulk operations
+    ///    across both Gallery and Wallet Cascade Cards.
+    func testPendingCardPresentationSourceClueBulkActionsAndCardsMutualExclusion() throws {
+        let suiteName = "LivePlanningLibraryTests.codex756.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let english = AppLanguageSettings(userDefaults: defaults, preferredLanguages: { ["en"] })
+        let zhHant = AppLanguageSettings(userDefaults: defaults, preferredLanguages: { ["zh-Hant"] })
+
+        var sourceOnly = candidate(name: "Hidden Ramen Reel", address: "台北市信義區松仁路88號", status: "source_only", age: 2)
+        sourceOnly.category = .food
+        sourceOnly.city = "Taipei"
+        sourceOnly.sourceHandle = "@taipei_ramen"
+
+        var located = candidate(name: "Simple Kaffa", address: "台北市中正區忠孝東路二段27號", status: "review", age: 1)
+        located.category = .cafe
+        located.city = "Taipei"
+        located.latitude = 25.044
+        located.longitude = 121.529
+
+        let sourceLocation = LiveSavedLibraryFeed.pendingLocation(for: sourceOnly)
+        XCTAssertFalse(sourceLocation.isEmpty, "Regression setup requires a nonempty location for source_only candidate")
+
+        let sourceEN = LiveSavedPendingCardPresentation.make(candidate: sourceOnly, location: sourceLocation, language: english)
+        let sourceTW = LiveSavedPendingCardPresentation.make(candidate: sourceOnly, location: sourceLocation, language: zhHant)
+        let locatedEN = LiveSavedPendingCardPresentation.make(candidate: located, location: LiveSavedLibraryFeed.pendingLocation(for: located), language: english)
+
+        // Thread 1: Source-clue distinction preserved independently of nonempty location.
+        XCTAssertEqual(sourceEN.state, .sourceClue)
+        XCTAssertEqual(sourceEN.statusPillText, "Source clue")
+        XCTAssertEqual(sourceTW.statusPillText, "來源線索")
+        XCTAssertTrue(sourceEN.subtitle.contains("Source clue · exact place needed"), "English subtitle must keep source-clue label even with nonempty location: \(sourceEN.subtitle)")
+        XCTAssertTrue(sourceTW.subtitle.contains("來源線索 · 尚待找出地點"), "zh-Hant subtitle must keep source-clue label even with nonempty location: \(sourceTW.subtitle)")
+        XCTAssertTrue(sourceEN.accessibilityLabel.contains("Source clue · exact place needed"))
+        XCTAssertEqual(sourceEN.coverSymbol, "link")
+        XCTAssertEqual(sourceEN.badgeSymbol, "link")
+        XCTAssertNotEqual(sourceEN.statusPillText, locatedEN.statusPillText)
+        XCTAssertNotEqual(sourceEN.badgeSymbol, locatedEN.badgeSymbol)
+        XCTAssertNotEqual(sourceEN.coverSymbol, locatedEN.coverSymbol)
+
+        // Thread 2: Production Saved pending view (reviewOnly: false, savedStatus: .pending) renders bulk actions
+        // and both Gallery and Cards modes size cleanly with pending + confirmed items.
+        let sampleSaved = savedPlace(name: "Fika Cafe", address: "台北市中山區伊通街", lat: 25.052, lon: 121.533, category: .cafe, status: .wantToGo)
+        let bulkActions = LiveReviewBulkActions(
+            saveCandidate: { _ in sampleSaved },
+            rejectCandidate: { _ in },
+            sessionIsCurrent: { true }
+        )
+        for mode in LiveSavedViewMode.allCases {
+            let pendingView = LivePlanningLibraryView(
+                places: [sampleSaved],
+                isLoading: false,
+                onOpen: { _ in },
+                onCapture: {},
+                reviewCandidates: [located, sourceOnly],
+                reviewOnly: false,
+                isActive: true,
+                isSearchBarVisible: false,
+                savedStatus: .pending,
+                overrideViewMode: mode
+            )
+            .environment(\.appLanguageSettings, english)
+            .environment(\.liveReviewBulkActions, bulkActions)
+
+            let host = UIHostingController(rootView: pendingView)
+            let size = host.sizeThatFits(in: CGSize(width: 393, height: 852))
+            XCTAssertGreaterThan(size.height, 100, "Saved pending view must render in \(mode)")
+        }
+
+        // Thread 3: Behavioral mutual-exclusion matrix across bulk ops, deletingReviewIDs, and gallery removal.
+        let idA = UUID()
+        let idB = UUID()
+        XCTAssertFalse(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: [], removingID: nil))
+        XCTAssertFalse(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: [], removingID: nil))
+
+        for bulkOp in [LiveReviewBulkOperationKind.saveReady, .clearAll] {
+            XCTAssertTrue(
+                LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: bulkOp, deletingReviewIDs: [], removingID: nil),
+                "Individual pending open/remove actions must be disabled while \(bulkOp) is active"
+            )
+            XCTAssertTrue(
+                LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: bulkOp, deletingReviewIDs: [], removingID: nil),
+                "Concurrent bulk action must be blocked while \(bulkOp) is active"
+            )
+        }
+
+        // Individual pending deletion (from either Gallery or Cards) blocks bulk actions AND other pending card actions.
+        XCTAssertTrue(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: [idA], removingID: nil))
+        XCTAssertTrue(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: [idA], removingID: nil))
+        XCTAssertTrue(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: [], removingID: idB))
+        XCTAssertTrue(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: [], removingID: idB))
+
+        // Once single deletion releases deletingReviewIDs & removingID, both bulk and individual actions re-enable.
+        var inFlight: Set<UUID> = [idA]
+        XCTAssertTrue(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: inFlight, removingID: idA))
+        inFlight.remove(idA)
+        XCTAssertFalse(LiveSavedReviewActionGate.isBulkBusy(activeBulkOperation: nil, deletingReviewIDs: inFlight, removingID: nil))
+        XCTAssertFalse(LiveSavedReviewActionGate.isIndividualPendingDisabled(activeBulkOperation: nil, deletingReviewIDs: inFlight, removingID: nil))
+
+        // Thread 2 + Thread 3 wiring contracts across Gallery, Cards, and Bulk Bar.
+        let rootDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let library = try String(
+            contentsOf: rootDir.appendingPathComponent("Prototypes/DatePlanDemo/Main/LivePlanningLibrary.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(library.contains("if !reviewOnly, effectiveSavedStatus == .pending"), "Production Saved pending view must expose bulk actions")
+        XCTAssertTrue(library.contains("reviewBulkActionBar(matches: feed.pendingMatches)"))
+        XCTAssertTrue(library.contains("deletingReviewIDs: $deletingReviewIDs"), "Wallet Cascade Cards must share deletingReviewIDs with bulk mutual exclusion")
+        XCTAssertTrue(library.contains("activeBulkOperation: activeBulkOperation"), "Wallet Cascade Cards must disable individual pending actions during bulk operations")
+        XCTAssertTrue(library.contains("LiveSavedPendingCardPresentation.make("), "Both Gallery and Cards must share source-clue presentation")
     }
 
     // Render the actual row. A fixed-size container alone cannot stop a Dynamic Type glyph

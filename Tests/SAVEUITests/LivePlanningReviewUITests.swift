@@ -13,6 +13,10 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let add = app.buttons["live.saved.capture"]
         XCTAssertTrue(add.waitForExistence(timeout: launchTimeout))
         XCTAssertFalse(app.buttons["live.saved.pick"].exists, "Redundant top 'Where to now?' pill must be removed")
+        let pendingCard = reviewRows(app).firstMatch
+        let confirmedCard = savedRows(app).firstMatch
+        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout), "Pending clues must appear directly in Saved")
+        XCTAssertTrue(confirmedCard.waitForExistence(timeout: stepTimeout), "Confirmed places must appear alongside pending clues in Saved")
         attach(app, name: "saved-home")
         tap(tools, in: app)
         let galleryMode = app.buttons["live.saved.viewMode.gallery"]
@@ -20,27 +24,29 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].isHittable)
         XCTAssertFalse(app.buttons["live.saved.viewMode.bytes"].exists)
         XCTAssertFalse(app.buttons["live.saved.viewMode.rolodex"].exists)
+        XCTAssertFalse(app.buttons["live.saved.glass.tools.review"].exists, "Pending clues must not be tucked inside Organize saves")
         let filtersToggle = app.buttons["live.saved.glass.tools.filtersToggle"]
         XCTAssertTrue(filtersToggle.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(filtersToggle.isHittable)
-        tap(filtersToggle, in: app)
-        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
-        let review = app.buttons["live.saved.glass.tools.review"]
-        XCTAssertTrue(review.isHittable)
+        let pendingChip = app.buttons["live.saved.glass.status.pending"]
+        XCTAssertTrue(pendingChip.waitForExistence(timeout: stepTimeout))
         XCTAssertFalse(app.buttons["live.saved.glass.capture.manual"].exists)
         XCTAssertFalse(app.buttons["live.saved.glass.tools.starterBundle"].exists)
         attach(app, name: "after-saved")
-        tap(review, in: app)
-        let done = app.buttons["live.review.inbox.close"]
-        XCTAssertTrue(done.waitForExistence(timeout: stepTimeout))
-        attach(app, name: "saved-review")
-        tap(done, in: app)
-        tap(tools, in: app)
-        XCTAssertTrue(filtersToggle.waitForExistence(timeout: stepTimeout))
         tap(filtersToggle, in: app)
         XCTAssertTrue(app.buttons["live.saved.glass.city.all"].waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(app.buttons["live.saved.glass.city.all"].isSelected)
         attach(app, name: "saved-filters")
+        tap(pendingChip, in: app)
+        XCTAssertTrue(pendingChip.isSelected)
+        tap(close, in: app)
+        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(confirmedCard.exists, "Pending filter must show only pending clues")
+        attach(app, name: "saved-pending-only")
+        tap(tools, in: app)
+        if !app.buttons["live.saved.glass.city.taipei"].exists {
+            tap(filtersToggle, in: app)
+        }
         tap(app.buttons["live.saved.glass.city.taipei"], in: app)
         tap(app.buttons["live.saved.glass.status.want"], in: app)
         XCTAssertTrue(app.buttons["live.saved.glass.status.want"].isSelected)
@@ -50,7 +56,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(app.buttons["live.saved.glass.status.all"].isSelected)
         tap(app.buttons["live.saved.viewMode.cards"], in: app)
         let firstCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.saved.cards.")).firstMatch
-        XCTAssertTrue(firstCard.waitForExistence(timeout: stepTimeout))
+        let firstPendingCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.library.review.card.")).firstMatch
+        XCTAssertTrue(firstPendingCard.waitForExistence(timeout: stepTimeout) || firstCard.waitForExistence(timeout: stepTimeout))
         attach(app, name: "saved-cards")
         tap(tools, in: app)
         XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].isSelected)
@@ -1144,6 +1151,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let app = launchGallery()
         let tools = app.buttons["live.library.add"]
         let close = app.buttons["live.saved.dock.tools.expanded"]
+        let pendingCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.library.review.card.")).firstMatch
         let first = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000001"]
         let second = app.buttons["live.saved.cards.00000000-0000-4000-8000-000000000002"]
         let layout = app.buttons["live.saved.cards.layout"]
@@ -1152,6 +1160,9 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "cards-tools")
         tap(app.buttons["live.saved.viewMode.cards"], in: app)
         if close.exists { tap(close, in: app) }
+        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(pendingCard.label.contains("來源線索"), "Pending source clue must preserve source-clue label in Wallet Cascade Cards")
+        XCTAssertEqual(pendingCard.value as? String, "確認線索")
         XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(second.isHittable)
         XCTAssertFalse(layout.exists, "Single-view Wallet Cascade must not show sub-mode layout switcher")
@@ -1159,7 +1170,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(second.label.contains("阜杭豆漿"))
         XCTAssertTrue(first.label.contains("去過"))
         XCTAssertTrue(second.label.contains("想去"))
-        XCTAssertEqual(first.value as? String, "查看地點")
+        XCTAssertEqual(first.value as? String, "展開卡片")
         XCTAssertEqual(second.value as? String, "展開卡片")
         attach(app, name: "cards-stack")
         tap(second, in: app)
@@ -1240,6 +1251,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--map-mode-personal", "--uitest-force-light", "--preview-tab-saved", "-save.appLanguage", "zh-Hant"],
             launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString,
+                                "SAVE_UI_TEST_INITIAL_VIEW_MODE": "gallery",
                                 "SAVE_UI_TEST_GALLERY_NOTE": "司機推薦，下次帶爸媽來\nSource URL: https://example.com",
                                 "SAVE_UI_TEST_LANGUAGE": "zh-Hant", "SAVE_UI_TEST_GALLERY_COLLECTION": "1"])
         launch(app)

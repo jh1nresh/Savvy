@@ -1382,8 +1382,11 @@ final class CanonicalSocialConsensusTests: XCTestCase {
         XCTAssertFalse((yuyuanGarden.nearestTransit ?? "").contains("西藏南路"), "Yuyuan Garden must not carry stale South Xizang Rd transit")
         XCTAssertFalse((yuyuanBazaar.aliases ?? []).contains("Yuyuan Garden"), "Outer Yuyuan Bazaar must not hijack exact lookup for Yuyuan Garden")
 
-        // Brand-only no-address multi-branch card must remain un-collapsed (never forced onto Sichuan Middle Rd branch)
+        // Brand-only no-address multi-branch or closed/relocated-branch cards must remain un-collapsed (never moved 12km to a different campus/branch)
         XCTAssertNil(byID["svp_shanghai_cat_d47a070fb7"]?.externalRefs.amapId)
+        let nanshanBookstore = try XCTUnwrap(byID["svp_hangzhou_poi_f5f67503"]) // 南山書屋 (南山路214號)
+        XCTAssertNotEqual(nanshanBookstore.externalRefs.amapId, "B0HR35BQ7Z", "Nanshan Road bookstore must not jump 12.5 km to Xiangshan campus")
+        XCTAssertGreaterThan(nanshanBookstore.canonicalWgs84.lat, 30.23, "Nanshan Road bookstore must remain by West Lake")
     }
 }
 

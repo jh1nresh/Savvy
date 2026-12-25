@@ -494,6 +494,32 @@ final class ScreenshotPlaceExtractionTests: XCTestCase {
         XCTAssertTrue(Set(analyze(list).map(\.candidateName)).isSuperset(of: [list[1], list[3]]))
     }
 
+    func testPreservesCJKLodgingAndPairedBrandDescriptorPatterns() {
+        let cases: [(lines: [String], expected: [String], expectedCategory: String?)] = [
+            (["高雄洲際酒店", "早餐吃到下午 2:30", "高空無邊際泳池", "亞灣海景"], ["高雄洲際酒店"], "stay"),
+            (["箱根ゲストハウス", "温泉まで徒歩5分", "Hakone travel notes"], ["箱根ゲストハウス"], nil),
+            (["부산 호텔 라온", "해운대 근처", "rooftop view"], ["부산 호텔 라온"], nil),
+            (["호텔 신라", "rooftop lounge"], ["호텔 신라"], nil),
+            (["ホテル日航大阪", "心斎橋駅直結"], ["ホテル日航大阪"], nil),
+            (["台北君悅飯店", "信義區"], ["台北君悅飯店"], "stay"),
+            (["台北 W Hotel", "信義區"], ["台北 W Hotel"], "stay"),
+            (["FUGLEN", "SPECIALTY COFFEE"], ["FUGLEN"], "cafe"),
+            (["SPECIALTY COFFEE", "FUGLEN"], ["FUGLEN"], "cafe"),
+            (["台南爆漿巴斯克", "TULA COFFEE", "Tula Basque", "不要說你吃過巴斯克蛋糕"], ["TULA COFFEE"], "cafe"),
+            (["TULA", "Tula Basque"], ["TULA"], nil),
+            (["ONIBUS", "Cafe & Roastery"], ["ONIBUS"], "cafe"),
+            (["KITSUNÉ", "SPECIALTY COFFEE"], ["KITSUNÉ"], "cafe"),
+            (["DAY 1", "Blue Bottle Coffee"], ["Blue Bottle Coffee"], "cafe")
+        ]
+        for entry in cases {
+            let found = analyze(entry.lines)
+            XCTAssertEqual(found.map(\.candidateName), entry.expected, "Unexpected extraction for \(entry.lines)")
+            if let expectedCategory = entry.expectedCategory {
+                XCTAssertEqual(found.first?.category, expectedCategory, "Unexpected category for \(entry.lines)")
+            }
+        }
+    }
+
     func testNoVenueFramesNeverPromoteUIOrMenuText() {
         for lines in [
             ["MUST VISIT", "REELS", "原始音訊", "NT$ 350", "查看個人檔案"],
@@ -504,10 +530,41 @@ final class ScreenshotPlaceExtractionTests: XCTestCase {
             ["View Profile", "Restaurant"], ["See More", "Coffee"], ["Watch More", "Restaurant"],
             ["IG", "FOOD", "Michelin Star Restaurant", "分享", "收藏", "登入"],
             ["@foodie.cafe", "coffeeeee.sharing_• 追蹤", "必吃美食推薦", "追蹤更多咖啡店"],
-            ["午間套餐 NT$2,880 / 套", "喝咖啡", "冰拿鐵 $120", "Café Latte"]
+            ["午間套餐 NT$2,880 / 套", "喝咖啡", "冰拿鐵 $120", "Café Latte"],
+            ["REELS", "SPECIALTY COFFEE"],
+            ["MICHELIN GUIDE", "Michelin Star Restaurant"],
+            ["BEST", "SPECIALTY COFFEE"],
+            ["BIG SALE", "Coffee $5"],
+            ["호텔"], ["ホテル"], ["飯店"], ["民宿"], ["ゲストハウス"],
+            ["부산 호텔 추천"], ["호텔 근처 맛집"], ["ホテルおすすめ"], ["ホテルの朝食"],
+            ["住在半島酒店超級棒"]
         ] {
             XCTAssertTrue(analyze(lines).isEmpty, "\(lines)")
         }
+    }
+
+    func testLocalCandidatesRetainBoundedOCRContextAlongsideUserNote() {
+        let address = "地址：台北市信義區市府路45號"
+        let lines = ["詹記麻辣火鍋 敦南店", "營業時間 10:00-21:00", address]
+        let withNote = ScreenshotPromptCaptureClient.localCandidates(lines, note: "  Weekend dinner  ", ownerSubject: "test-owner")
+        XCTAssertEqual(withNote.map(\.candidateName), ["詹記麻辣火鍋 敦南店"])
+        XCTAssertEqual(withNote.first?.address, "")
+        let sourceText = withNote.first?.sourceText ?? ""
+        XCTAssertTrue(sourceText.contains("Weekend dinner"))
+        XCTAssertTrue(sourceText.contains("營業時間 10:00-21:00"))
+        XCTAssertTrue(sourceText.contains(address))
+        XCTAssertTrue(withNote.first?.evidence.contains("User note: Weekend dinner") == true)
+
+        let trailingAddress = "台北市大安區和平東路三段60號1樓"
+        var longLines = (0..<10).map { "Caption line \($0) " + String(repeating: "a", count: 220) }
+        longLines[0] = "詹記麻辣火鍋 敦南店"
+        longLines.append(trailingAddress)
+        let bounded = ScreenshotPromptCaptureClient.localCandidates(longLines, note: "", ownerSubject: nil)
+        XCTAssertEqual(bounded.map(\.candidateName), ["詹記麻辣火鍋 敦南店"])
+        let boundedText = bounded.first?.sourceText ?? ""
+        XCTAssertTrue(boundedText.contains(trailingAddress), "Address past line 8 must survive truncation")
+        XCTAssertLessThanOrEqual(boundedText.count, 1_200)
+        XCTAssertFalse(bounded.first?.evidence.contains(where: { $0.hasPrefix("User note:") }) ?? true)
     }
 }
 
@@ -640,6 +697,17 @@ final class ScreenshotMapConfirmationTests: XCTestCase {
             let candidate = try XCTUnwrap(ScreenshotPromptCaptureClient.localCandidates(tagged, note: "", ownerSubject: nil).first)
             XCTAssertEqual(candidate.address, "")
             var record = try vault.saveReviewCandidate(candidate)
+            let delayedAddressLines = [name, "營業時間 10:00-21:00", different]
+            let delayedCandidate = try XCTUnwrap(
+                ScreenshotPromptCaptureClient.localCandidates(delayedAddressLines, note: "Check branch", ownerSubject: nil).first
+            )
+            let delayedRecord = try vault.saveReviewCandidate(delayedCandidate)
+            XCTAssertFalse(ScreenshotMapConfirmation.supportsConfirmation(delayedRecord, lines: delayedAddressLines))
+            let persistedReview = try XCTUnwrap(vault.reviewCandidates().first { $0.id == delayedRecord.id })
+            XCTAssertTrue(
+                persistedReview.evidence.contains { $0.contains(different) },
+                "Review candidate must retain non-adjacent address when confirmation is withheld"
+            )
             XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name]))
             XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: tagged))
             XCTAssertTrue(ScreenshotMapConfirmation.supportsConfirmation(record, lines: [name, "V美國牛五花$420点店定", "一店面裝潢走復古風"]))

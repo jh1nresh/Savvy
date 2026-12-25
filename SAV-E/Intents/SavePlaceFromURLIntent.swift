@@ -328,14 +328,55 @@ nonisolated enum ScreenshotPromptCaptureClient {
     }
 
     @MainActor
+    private static func boundedOCRContext(from lines: [String], maxLines: Int = 8, maxChars: Int = 1_200) -> String {
+        let cleaned = lines.prefix(80)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let trailingAddresses = cleaned.dropFirst(maxLines)
+            .filter { SocialOCRCandidateHeuristics.containsAddress($0) }
+            .prefix(4)
+            .map { String($0.prefix(200)) }
+        let reserved = trailingAddresses.reduce(0) { $0 + $1.count + 1 }
+        let headBudget = max(0, maxChars - reserved)
+        var selected: [String] = []
+        var seen = Set<String>()
+        var totalChars = 0
+        func append(_ line: String, budget: Int) {
+            let clipped = String(line.prefix(200))
+            guard seen.insert(clipped).inserted else { return }
+            let extra = selected.isEmpty ? clipped.count : clipped.count + 1
+            guard totalChars + extra <= budget else { return }
+            selected.append(clipped)
+            totalChars += extra
+        }
+        for line in cleaned.prefix(maxLines) {
+            append(line, budget: headBudget)
+        }
+        for line in trailingAddresses {
+            append(line, budget: maxChars)
+        }
+        return selected.joined(separator: "\n")
+    }
+
+    @MainActor
     static func localCandidates(_ lines: [String], note: String, ownerSubject: String?) -> [PendingReviewCandidate] {
-        SocialOCRCandidateHeuristics.visualCandidates(from: lines).map { match in
-            let category: PlaceCategory = match.isLandmark ? .attraction : .inferred(from: match.name)
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ocrContext = boundedOCRContext(from: lines)
+        let sourceText = [trimmedNote, ocrContext].filter { !$0.isEmpty }.joined(separator: "\n")
+        return SocialOCRCandidateHeuristics.visualCandidates(from: lines).map { match in
+            let category: PlaceCategory = match.isLandmark ? .attraction : .inferred(from: match.supportingLines.joined(separator: " "))
+            var evidence = [
+                "Input: screenshot shortcut (local OCR)",
+                "OCR-derived candidate: \(match.name)"
+            ]
+            if !trimmedNote.isEmpty {
+                evidence.append("User note: \(trimmedNote)")
+            }
             return PendingReviewCandidate(
                 ownerSubject: ownerSubject, candidateName: match.name,
                 address: match.address, category: category.rawValue, sourceURL: nil,
-                sourceText: note.isEmpty ? nil : note,
-                evidence: ["Input: screenshot shortcut (local OCR)", "OCR-derived candidate: \(match.name)"],
+                sourceText: sourceText.isEmpty ? nil : sourceText,
+                evidence: evidence,
                 confidence: match.confidence,
                 missingInfo: ["Confirm exact address / coordinates before saving as a Map Stamp"],
                 savedAt: Date(), reviewState: "screenshot_ocr_candidate"

@@ -4,7 +4,7 @@ import UIKit
 import UserNotifications
 
 #if SAVVY_MAIN_APP
-private enum ProfileEditsPalette {
+enum ProfileEditsPalette {
     static let canvas = Color.white
     static let card = Color(hex: "F2F2F5")
     static let surface = Color.white
@@ -544,6 +544,8 @@ struct ProfileView: View {
     @State private var showSwitchAccountConfirmation = false
     @State private var showDeleteAccountConfirmation = false
     @State private var draftDisplayName = ""
+    @State private var draftOwner: String?
+    @State private var draftPassport = PassportDetails()
     @State private var draftAvatarData: Data?
     @State private var localSavedPlaces: [Place] = []
     @State private var offlineVaultState: OfflineVaultLoadState = .loaded([])
@@ -716,6 +718,10 @@ struct ProfileView: View {
                 .savvyPressFeedback()
                 .disabled(PrivyAuthService.shared.isReviewerDemo)
                 .accessibilityIdentifier("profile.edit")
+            }
+
+            if let city = PassportCity.lookup(viewModel.passportDetails.cityID) {
+                PassportCover(city: city)
             }
 
             HStack(spacing: 8) {
@@ -1496,6 +1502,8 @@ struct ProfileView: View {
     }
 
     private func editIdentity() {
+        draftOwner = currentUserID
+        draftPassport = viewModel.passportDetails
         draftDisplayName = viewModel.profile.displayName
         draftAvatarData = nil
         showEditProfile = true
@@ -1520,6 +1528,8 @@ struct ProfileView: View {
         .task(id: currentUserID) {
             viewModel.resetForCurrentSession()
             draftAvatarData = nil
+            draftOwner = nil
+            draftPassport = PassportDetails()
             showEditProfile = false
             showReferralSheet = false
             showSwitchAccountConfirmation = false
@@ -1539,15 +1549,18 @@ struct ProfileView: View {
         .sheet(isPresented: $showEditProfile) {
             EditProfileSheet(
                 displayName: $draftDisplayName,
+                passport: $draftPassport,
                 avatarURLString: viewModel.profile.avatarUrl,
                 selectedAvatarData: $draftAvatarData,
                 localAvatarData: viewModel.localAvatarData,
                 isSaving: viewModel.isSaving,
                 errorMessage: viewModel.errorMessage,
                 onCancel: { showEditProfile = false },
-                onSave: {
-                    let saved = await viewModel.updateProfile(displayName: draftDisplayName, avatarData: draftAvatarData)
-                    if saved { showEditProfile = false }
+                onSave: { [owner = draftOwner] in
+                    let saved = await viewModel.saveEditor(
+                        owner: owner, displayName: draftDisplayName, avatarData: draftAvatarData, details: draftPassport
+                    )
+                    if saved, owner == draftOwner { showEditProfile = false }
                 }
             )
         }
@@ -1647,6 +1660,7 @@ struct ProfileView: View {
 private struct EditProfileSheet: View {
     @Environment(\.appLanguageSettings) private var languageSettings
     @Binding var displayName: String
+    @Binding var passport: PassportDetails
     let avatarURLString: String?
     @Binding var selectedAvatarData: Data?
     let localAvatarData: Data?
@@ -1713,8 +1727,13 @@ private struct EditProfileSheet: View {
                                 .font(.caption).foregroundStyle(ProfileEditsPalette.muted)
                         }
                     }.compactProfileCard()
+
+                    PassportEditorFields(details: $passport)
+                        .compactProfileCard()
+                        .disabled(isSaving)
                 }.padding(20)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(ProfileEditsPalette.canvas.ignoresSafeArea()).tint(ProfileEditsPalette.ink)
             .navigationTitle(languageSettings.localized(
                 english: "Edit profile",
@@ -1749,9 +1768,6 @@ private struct EditProfileSheet: View {
                         .accessibilityIdentifier("profile.editSave")
                 }
             }
-        }
-        .onAppear {
-            isNameFocused = true
         }
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }

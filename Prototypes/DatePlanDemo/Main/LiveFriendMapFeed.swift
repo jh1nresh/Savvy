@@ -23,19 +23,58 @@ final class LiveFriendMapFeed: ObservableObject {
     @Published private(set) var failed = false
     @Published var filter = Filter.all
     @Published var authorID: String?
+    @Published private(set) var overlayEnabled = false
+    private let overlayDefaults: UserDefaults?
+    private var overlayKey: String {
+        "savvy.friendOverlay." + SaveRecipientPlaceIdentity.id(source: "map", ownerSubject: owner).uuidString
+    }
     private var revision = 0
     private var updatingFollowing = false
     private let service: (any LiveFriendPostsAPI)?
-    private let owner: String
+    let owner: String
     private let generation: Int
     private let isCurrent: @MainActor () -> Bool
 
-    init(service: (any LiveFriendPostsAPI)?, owner: String, generation: Int,
+    init(service: (any LiveFriendPostsAPI)?, owner: String, generation: Int, overlayDefaults: UserDefaults? = nil,
          isCurrent: @escaping @MainActor () -> Bool) {
+        self.overlayDefaults = overlayDefaults
         self.service = service
         self.owner = owner
         self.generation = generation
         self.isCurrent = isCurrent
+        if let overlayDefaults {
+            filter = .recommended
+            overlayEnabled = overlayDefaults.bool(forKey: overlayKey)
+        }
+    }
+
+    func setOverlayEnabled(_ enabled: Bool) {
+        guard available, let overlayDefaults else { return }
+        overlayDefaults.set(enabled, forKey: overlayKey)
+        overlayEnabled = enabled
+        if !enabled { clear(resetFilters: true) }
+    }
+
+    /// Other voices are opt-in on the card. Never expand a person filter or an alert.
+    func cardPosts(for pinID: String) -> [LiveFriendMapPlace] {
+        let visible = filtered
+        guard let lead = visible.first(where: { $0.pin.id == pinID }) else { return [] }
+        let candidates = filter == .recommended && authorID == nil && overlayEnabled ? entries : visible
+        let venue = lead.venueKey
+        return [lead] + candidates.filter { $0.id != lead.id && $0.venueKey == venue }
+    }
+
+    func reminderReader() -> LiveFriendMapFeed {
+        let reader = LiveFriendMapFeed(service: service, owner: owner, generation: generation, isCurrent: isCurrent)
+        reader.filter = .recommended
+        return reader
+    }
+
+    func matchingReminder(_ token: UUID) -> LiveMapPlace? {
+        filtered.first { entry in
+            guard entry.isRecommended, let key = SaveFriendReminderPoint.key(entry.pin.place) else { return false }
+            return token == SaveFriendReminderPoint.token(owner: owner, key: key, coordinate: entry.pin.wgs84Coordinate)
+        }?.pin
     }
 
     var available: Bool { service != nil && isCurrent() }
@@ -65,7 +104,7 @@ final class LiveFriendMapFeed: ObservableObject {
         entries = []
         isLoading = false
         failed = false
-        if resetFilters { authorID = nil; filter = .all }
+        if resetFilters { authorID = nil; filter = overlayDefaults == nil ? .all : .recommended }
     }
 
     /// Re-check the full audience without telling the server which pin was tapped.
@@ -83,6 +122,7 @@ final class LiveFriendMapFeed: ObservableObject {
 
     func refresh() async {
         clear()
+        guard overlayDefaults == nil || overlayEnabled else { return }
         let ticket = revision
         isLoading = true
         // A resume can race the server's unfollow. Keep the feed empty until
@@ -109,14 +149,18 @@ final class LiveFriendMapFeed: ObservableObject {
         }
     }
 
-    func updateFollowing(_ action: @MainActor () async throws -> Void) async throws {
+    func updateFollowing(reminders: SaveNearbyWakeupManager? = nil, _ action: @MainActor () async throws -> Void) async throws {
         guard !updatingFollowing else { throw CancellationError() }
         clear()
         updatingFollowing = true
         isLoading = true
         let result: Result<Void, Error>
-        do { result = .success(try await request { _ in try await action() }) }
-        catch { result = .failure(error) }
+        do {
+            result = .success(try await request { _ in
+                if let reminders { try await reminders.updateFriendAudience(owner: owner, action) }
+                else { try await action() }
+            })
+        } catch { result = .failure(error) }
         updatingFollowing = false
         if isLoading && available && !Task.isCancelled { await refresh() }
         else { clear() }

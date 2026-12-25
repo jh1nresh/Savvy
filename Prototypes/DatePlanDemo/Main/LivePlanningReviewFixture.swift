@@ -1,6 +1,7 @@
 #if DEBUG && SAVVY_MAIN_APP && targetEnvironment(simulator)
 import Foundation
 import MapKit
+import UserNotifications
 import SwiftUI
 
 /// Simulator-only, isolated synthetic data. This never establishes an authenticated account.
@@ -153,6 +154,21 @@ final class LivePlanningReviewFixture {
         }
         if ProcessInfo.processInfo.environment["SAVE_UI_TEST_FRIENDS"] == "1" {
             dependencies.friendPosts = OfflineFriendPosts()
+            dependencies.friendOverlayDefaults = defaults
+            let stub = OfflineFriendAlerts()
+            let alerts = SaveNearbyWakeupManager(userDefaults: defaults, stateStore: InMemorySaveNearbyWakeupStateStore(),
+                monitor: stub, notificationScheduler: stub, friendOwner: { owner }, friendSource: { _ in [stub.point] },
+                requestFriendLocation: {}, locationAuthorizationStatusProvider: { .authorizedAlways })
+            dependencies.friendReminders = alerts
+            if ProcessInfo.processInfo.environment["SAVE_UI_TEST_FRIEND_ALERT"] == "1" {
+                Task {
+                    await alerts.setFriendReminders(true, owner: owner)
+                    if let id = stub.point.geoPoint(owner: owner)?.placeID {
+                        _ = await alerts.processRegionEntry(regionIdentifier: SaveNearbyWakeupPolicy.friendPrefix + id.uuidString)
+                        if let alert = stub.content { alerts.handleNotificationTap(userInfo: alert.payload.userInfo) }
+                    }
+                }
+            }
         }
         self.dependencies = dependencies
     }
@@ -371,6 +387,22 @@ private struct LiveReviewMapResults: MapCandidateSearchServiceProtocol {
             subtitle: "1 Fixture Road, Los Angeles", latitude: 33.741, longitude: -118.281,
             category: .food, evidence: ["Synthetic map-search result"])]
     }
+}
+
+@MainActor
+private final class OfflineFriendAlerts: SaveGeofenceRegionMonitoring, SaveWakeupNotificationScheduling {
+    let point = SaveFriendReminderPoint(latitude: 25.039, longitude: 121.54, google_place_id: "ChIJCoffee")
+    var content: SaveNearbyWakeupNotificationContent?
+    var monitoredRegions: Set<CLRegion> = []
+    let isCircularRegionMonitoringAvailable = true
+    let lastKnownLocation: CLLocation? = CLLocation(latitude: 25.039, longitude: 121.54)
+    func startMonitoring(for region: CLRegion) { monitoredRegions.insert(region) }
+    func stopMonitoring(for region: CLRegion) { monitoredRegions.remove(region) }
+    func startMonitoringSignificantLocationChanges() {}
+    func stopMonitoringSignificantLocationChanges() {}
+    func authorizationStatus() async -> UNAuthorizationStatus { .authorized }
+    func requestAuthorization() async -> Bool { true }
+    func schedule(_ content: SaveNearbyWakeupNotificationContent) async throws { self.content = content }
 }
 
 /// Synthetic follower posts exist only inside the isolated review fixture.

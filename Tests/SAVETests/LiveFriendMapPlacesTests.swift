@@ -1,5 +1,6 @@
 #if DEBUG && SAVVY_MAIN_APP && SAVVY_DATE_PLAN_PHONE_PREVIEW
 import Foundation
+import MapKit
 import XCTest
 @testable import SAVE
 
@@ -219,6 +220,45 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertEqual(backend.reads.count, 2)
     }
 
+    func testNearbyTapRechecksTheHttpProjectionWithoutChangingMapFilters() async throws {
+        // Synthetic responses from the authenticated friends-local-fixture HTTP run.
+        let locations = Data(#"""
+        {"items":[{"id":"33333333-3333-4333-8333-333333333333","latitude":25.033,"longitude":121.565,
+          "coordinate_system":"WGS84","location_provider":null,"google_place_id":"local-test-bistro",
+          "provider_place_id":null}],"nextCursor":null}
+        """#.utf8)
+        let posts = Data(#"""
+        {"items":[{"id":"33333333-3333-4333-8333-333333333333","name":"Local Test Bistro","address":"1 Fixture Street",
+          "latitude":25.033,"longitude":121.565,"category":"museum","google_place_id":"local-test-bistro",
+          "coordinate_system":"WGS84","location_provider":null,"provider_place_id":null,"provider_map_url":null,
+          "status":"wantToGo","recommended":true,"stars":null,"caption":"A public caption","shared_at":"2026-12-24T13:52:55.504Z",
+          "photo_count":0,"photo_version":"2026-12-24T13:52:55.511Z","author_id":"friends-http-B","author_name":"Local Friend B",
+          "author_handle":"local-friend-b","author_avatar_url":null,"visible_to_followers":true}],"nextCursor":null}
+        """#.utf8)
+        let point = try XCTUnwrap(JSONDecoder().decode(SaveFriendReminderPage.self, from: locations).items.first)
+        let token = try XCTUnwrap(point.geoPoint(owner: "viewer")?.placeID)
+        let backend = TestFriendPosts()
+        let page = try JSONDecoder().decode(SharedPlacePostsPage.self, from: posts)
+        backend.pages[""] = page
+        let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
+        feed.filter = .visited
+        feed.authorID = "another-friend"
+        let reader = feed.reminderReader()
+        XCTAssertNil(reader.matchingReminder(token))
+        await reader.refresh()
+        XCTAssertEqual(reader.matchingReminder(token)?.place.name, "Local Test Bistro")
+        XCTAssertFalse(try XCTUnwrap(reader.filtered.first).hasVisited)
+        XCTAssertNil(reader.matchingReminder(try XCTUnwrap(point.geoPoint(owner: "other")?.placeID)))
+        var withdrawn = try XCTUnwrap(page.items.first)
+        withdrawn.recommended = false
+        backend.pages[""] = .init(items: [withdrawn], nextCursor: nil)
+        await reader.refresh()
+        XCTAssertNil(reader.matchingReminder(token))
+        XCTAssertEqual(feed.filter, .visited)
+        XCTAssertEqual(feed.authorID, "another-friend")
+        XCTAssertTrue(feed.entries.isEmpty)
+    }
+
     func testUnfollowDefersResumedFeedUntilWriteSettles() async throws {
         let backend = TestFriendPosts()
         let feed = LiveFriendMapFeed(service: backend, owner: "viewer", generation: 7, isCurrent: { true })
@@ -235,6 +275,86 @@ final class LiveFriendMapPlacesTests: XCTestCase {
         XCTAssertEqual(backend.reads.count, 2)
         XCTAssertTrue(feed.entries.isEmpty)
         XCTAssertFalse(feed.isLoading)
+    }
+
+    func testOverlayKeepsPersonalSearchAndSourceScopeAndNeverEntersAList() throws {
+        var share = post()
+        share.google_place_id = "first"
+        share.recommended = true
+        let entry = try XCTUnwrap(LiveFriendMapPlace.projections(posts: [share]).first)
+        var neighbor = post(id: secondID)
+        neighbor.google_place_id = "other-branch"
+        XCTAssertEqual(LiveFriendMapPlace.groupedByVenue(LiveFriendMapPlace.projections(posts: [share, neighbor])).count, 2)
+        var mine = entry.pin.place
+        mine.googlePlaceId = "other-branch"
+        mine.note = "private"
+        let saved = try XCTUnwrap(LiveMapPlace.saved(mine))
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: 25.04, longitude: 121.54)))
+        item.name = "Search"
+        let search = try XCTUnwrap(LiveMapPlace.search(item))
+        func resolve(_ source: LiveExploreSourceFilter, overlay: Bool, list: Bool = false,
+                     category: PlaceCategory? = nil) -> [LiveMapPlace] {
+            LiveMapPinScope.resolve(saved: [saved], discovery: [], friendEntries: [entry], groupPlaces: [],
+                                    savedPlaces: [mine], searchPin: search, savedOnly: source == .saved,
+                                    showsFriends: overlay, hasActiveCollaborativeList: list,
+                                    category: category, sourceFilter: source)
+        }
+        for source in [LiveExploreSourceFilter.saved, .all] {
+            XCTAssertEqual(resolve(source, overlay: false).map(\.id), [saved.id, search.id])
+            XCTAssertEqual(resolve(source, overlay: true).map(\.id), [saved.id, entry.pin.id, search.id])
+            XCTAssertEqual(resolve(source, overlay: true, category: .food).map(\.id), [search.id])
+            XCTAssertFalse(resolve(source, overlay: true, list: true).contains { $0.id == entry.pin.id })
+        }
+        mine.googlePlaceId = "first"
+        let matching = try XCTUnwrap(LiveMapPlace.saved(mine))
+        let pins = LiveMapPinScope.resolve(saved: [matching], discovery: [], friendEntries: [entry], groupPlaces: [],
+                                           savedPlaces: [mine], showsFriends: true, sourceFilter: .saved)
+        XCTAssertEqual(pins.map(\.id), [matching.id])
+        XCTAssertEqual(pins.first?.friendPostID, entry.pin.id)
+        var sameName = try XCTUnwrap(pins.first)
+        let original = LiveLoupeSinglePinDescriptor.makeForSavedPin(sameName)
+        sameName.friendPostID = "post:\(secondID.uuidString)"
+        XCTAssertNotEqual(original.visualSignature, LiveLoupeSinglePinDescriptor.makeForSavedPin(sameName).visualSignature,
+                          "Switching between two friends named Mia must rebind the saved marker")
+        XCTAssertEqual(pins.first?.place.note, "private")
+        XCTAssertNil(entry.pin.place.note)
+    }
+
+    func testOverlayVisibilityIsOptInScopedAndKeepsOtherSharesSeparate() async throws {
+        let backend = TestFriendPosts()
+        var recommendation = post(id: secondID, author: "Mia", status: .visited)
+        recommendation.recommended = true
+        backend.pages[""] = .init(items: [post(), recommendation], nextCursor: nil)
+        let key = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        func make(_ owner: String) -> LiveFriendMapFeed {
+            LiveFriendMapFeed(service: backend, owner: owner, generation: 7, overlayDefaults: defaults, isCurrent: { true })
+        }
+        let feed = make("viewer")
+        XCTAssertFalse(feed.overlayEnabled)
+        await feed.refresh()
+        XCTAssertTrue(backend.reads.isEmpty)
+        feed.setOverlayEnabled(true)
+        XCTAssertTrue(make("viewer").overlayEnabled)
+        XCTAssertFalse(make("other").overlayEnabled)
+        await feed.refresh()
+        XCTAssertEqual(feed.filtered.map(\.id), [secondID])
+        let pin = try XCTUnwrap(feed.filtered.first?.pin)
+        XCTAssertEqual(feed.cardPosts(for: pin.id).map(\.id), [secondID, firstID])
+        feed.authorID = recommendation.author_id
+        XCTAssertEqual(feed.cardPosts(for: pin.id).map(\.id), [secondID])
+        feed.authorID = nil
+        backend.beforeReturn = { feed.setOverlayEnabled(false) }
+        await feed.refresh()
+        backend.beforeReturn = nil
+        XCTAssertFalse(feed.isLoading)
+        XCTAssertTrue(feed.entries.isEmpty)
+        try await feed.updateFollowing {}
+        await feed.refresh()
+        XCTAssertEqual(backend.reads, ["", ""])
+        XCTAssertTrue(feed.cardPosts(for: pin.id).isEmpty)
+        XCTAssertFalse(make("viewer").overlayEnabled)
     }
 
     func testFriendsModeOverridesQuickScopeSoFriendPinsRemainVisible() {

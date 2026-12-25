@@ -1,10 +1,257 @@
 #if SAVVY_MAIN_APP
+import MapKit
 import SwiftUI
+
+enum LiveFriendSheet: String, Identifiable {
+    case list, connections, reminders
+    var id: String { rawValue }
+}
+
+enum LiveFriendPanel: Equatable {
+    case filters
+    case place(String)
+    var pinID: String? {
+        if case .place(let id) = self { return id }
+        return nil
+    }
+}
+
+@MainActor
+private struct LiveFriendFilters: View {
+    @ObservedObject var feed: LiveFriendMapFeed
+    @Environment(\.appLanguageSettings) private var language
+
+    var body: some View {
+        let copy = language.localized
+        Picker(LiveExploreSourceFilter.friends.title(language: language.language), selection: $feed.filter) {
+            Text(SharedPostFilter.all.title(language.language)).tag(LiveFriendMapFeed.Filter.all)
+            Text(SharedPostFilter.visited.title(language.language)).tag(LiveFriendMapFeed.Filter.visited)
+            Text(copy("Recommended", "推薦", "推荐", "おすすめ", "추천")).tag(LiveFriendMapFeed.Filter.recommended)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("friends.filter")
+        if !feed.authors.isEmpty || feed.authorID != nil {
+            Picker(copy("From", "來自", "来自", "共有した人", "공유한 친구"), selection: $feed.authorID) {
+                Text(copy("All friends", "所有朋友", "所有朋友", "友だち全員", "모든 친구")).tag(String?.none)
+                if let selected = feed.authorID, !feed.authors.contains(where: { $0.authorID == selected }) {
+                    Text(copy("Selected friend", "已選的朋友", "已选的朋友", "選んだ友だち", "선택한 친구")).tag(Optional(selected))
+                }
+                ForEach(feed.authors, id: \.authorID) { author in
+                    let name = author.localizedAuthorName(language.language)
+                    Text(author.handle.map { name + ($0.hasPrefix("@") ? " " : " @") + $0 } ?? name)
+                        .tag(Optional(author.authorID))
+                }
+            }
+            .accessibilityIdentifier("friends.author")
+        }
+    }
+}
+
+/// Floats above the same dock as the saved-place picker. The map stays interactive.
+@MainActor
+struct LiveFriendMapCard: View {
+    let panel: LiveFriendPanel
+    @ObservedObject var feed: LiveFriendMapFeed
+    let reminders: SaveNearbyWakeupManager?
+    let alreadySaved: (LiveMapPlace) -> Bool
+    let isSaving: Bool
+    let saveError: String?
+    let open: (LiveFriendSheet) -> Void
+    let close: () -> Void
+    let onSave: (LiveMapPlace) -> Void
+    let onDirections: (LiveMapPlace) -> Void
+    @Environment(\.appLanguageSettings) private var language
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var expanded = false
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollView { content }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(EditsPalette.canvas.opacity(0.98), in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(EditsPalette.hairline, lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("friends.map.card")
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if case .place(let id) = panel {
+                let posts = feed.cardPosts(for: id)
+                if let lead = posts.first {
+                    venue(lead, posts: posts)
+                } else {
+                    HStack {
+                        if feed.isLoading { ProgressView() }
+                        else if feed.failed { retry }
+                        else { Text(copy("Share unavailable", "目前無法查看這則分享", "目前无法查看这条分享", "共有は利用できません", "공유를 볼 수 없어요")) }
+                        Spacer()
+                        closeButton
+                    }
+                }
+            } else {
+                filters
+            }
+        }
+        .foregroundStyle(EditsPalette.ink)
+    }
+
+    private var closeButton: some View {
+        Button(action: close) {
+            Image(systemName: "xmark").font(.caption.bold())
+                .frame(width: 30, height: 30).background(EditsPalette.card, in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(copy("Close", "關閉", "关闭", "閉じる", "닫기"))
+        .accessibilityIdentifier(panel == .filters ? "friends.filters.close" : "friends.detail.close")
+    }
+
+    private var retry: some View {
+        Button { Task { await feed.refresh() } } label: {
+            Label(copy("Retry", "重試", "重试", "再試行", "다시 시도"), systemImage: "arrow.clockwise").frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private var filters: some View {
+        HStack {
+            Toggle(isOn: Binding(get: { feed.overlayEnabled }, set: { feed.setOverlayEnabled($0) })) {
+                Text(copy("Show friends’ places", "顯示朋友分享", "显示朋友分享", "友だちのスポットを表示", "친구의 장소 표시"))
+                    .font(.headline)
+            }
+            .accessibilityIdentifier("friends.overlay")
+            closeButton
+        }
+        if feed.overlayEnabled {
+            if feed.isLoading { ProgressView() }
+            else if feed.failed { retry }
+            else {
+                LiveFriendFilters(feed: feed).pickerStyle(.menu)
+                if feed.filtered.isEmpty {
+                    Text(feed.entries.isEmpty
+                         ? copy("Follow friends to see shared places.", "追蹤朋友，看看他們分享的地點。", "关注朋友，看看他们分享的地点。", "友だちをフォローしてみましょう。", "친구를 팔로우해 보세요.")
+                         : copy("Try a different filter.", "沒有符合的分享，試試其他條件。", "没有符合的分享，试试其他条件。", "条件を変更してみてください。", "다른 필터를 사용해 보세요."))
+                        .font(.subheadline).foregroundStyle(EditsPalette.muted)
+                }
+            }
+        }
+        Divider()
+        HStack(spacing: 12) {
+            Button { open(.connections) } label: {
+                Label(copy("Following", "管理追蹤", "管理关注", "フォロー中", "팔로잉"), systemImage: "person.badge.plus")
+                    .frame(minHeight: 44)
+            }.accessibilityIdentifier("friends.manage")
+            Spacer()
+            if feed.overlayEnabled {
+                Button { open(.list) } label: {
+                    Label(copy("List", "看清單", "看清单", "リスト", "목록"), systemImage: "list.bullet")
+                        .frame(minHeight: 44)
+                }.accessibilityIdentifier("friends.list")
+            }
+            if reminders != nil {
+                Button { open(.reminders) } label: { Image(systemName: "bell").frame(width: 44, height: 44) }
+                    .accessibilityLabel(copy("Nearby reminders", "路過提醒", "路过提醒", "周辺の通知", "주변 알림"))
+                    .accessibilityIdentifier("friends.reminders.open")
+            }
+        }.font(.subheadline.weight(.medium))
+    }
+
+    @ViewBuilder private func venue(_ lead: LiveFriendMapPlace, posts: [LiveFriendMapPlace]) -> some View {
+        let pin = lead.pin
+        HStack(spacing: 12) {
+            Group {
+                if LiveBusinessPhotoSource.resolve(pin.place).hasPhoto {
+                    LiveBusinessPhoto(place: pin.place)
+                } else {
+                    Image(systemName: pin.place.category.iconName).font(.title2).foregroundStyle(EditsPalette.canvas)
+                }
+            }
+            .frame(width: 52, height: 52).background(EditsPalette.ink)
+            .clipShape(RoundedRectangle(cornerRadius: 14)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: pin.place.name).font(.title3.bold())
+                Text(verbatim: pin.place.address).font(.footnote).foregroundStyle(EditsPalette.muted)
+            }
+            Spacer(minLength: 0)
+            closeButton
+        }
+        ForEach(expanded ? posts : [lead]) { post in
+            HStack {
+                Text(String(post.localizedAuthorName(language.language).prefix(1)))
+                    .font(.caption.bold()).frame(width: 28, height: 28)
+                    .background(EditsPalette.card, in: Circle()).accessibilityHidden(true)
+                Text(verbatim: expanded ? post.statusTitle(language.language) : post.mapByline(language.language, visits: feed.filter == .visited))
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 4)
+                if post.id == lead.id, posts.count > 1 {
+                    let count = posts.count - 1
+                    Button { expanded.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Text(expanded ? copy("Less", "收起", "收起", "閉じる", "접기")
+                                 : copy("+\(count) more", "另 \(count) 則分享", "另 \(count) 条分享", "ほか\(count)件", "외 \(count)개"))
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        }.font(.footnote.weight(.medium)).frame(minHeight: 44)
+                    }.accessibilityIdentifier("friends.more")
+                }
+            }
+            if let caption = post.caption, !caption.isEmpty { Text(verbatim: caption).font(.body) }
+        }
+        if lead.isRecommended, let reminders {
+            Divider()
+            LiveFriendReminderRow(manager: reminders, owner: feed.owner) { open(.reminders) }
+        }
+        if let saveError { Text(saveError).foregroundStyle(Color.saveError) }
+        let saved = alreadySaved(pin)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Button { onDirections(pin) } label: {
+                Label(copy("Directions", "導航", "导航", "経路", "길찾기"), systemImage: "arrow.triangle.turn.up.right.diamond")
+                    .foregroundStyle(EditsPalette.canvas).frame(maxWidth: .infinity, minHeight: 46)
+                    .background(EditsPalette.ink, in: Capsule())
+            }.accessibilityIdentifier("friends.place.directions")
+            Button { onSave(pin) } label: {
+                Label(saved ? copy("View saved", "查看收藏", "查看收藏", "保存先を見る", "저장한 장소 보기")
+                      : copy("Save", "收藏", "收藏", "保存", "저장"), systemImage: saved ? "bookmark.fill" : "bookmark")
+                    .frame(maxWidth: .infinity, minHeight: 46).background(EditsPalette.card, in: Capsule())
+            }.disabled(isSaving).accessibilityIdentifier("friends.place.save")
+        }.font(.subheadline.bold())
+    }
+
+    private func copy(_ en: String, _ tw: String, _ cn: String, _ ja: String, _ ko: String) -> String {
+        language.localized(english: en, traditionalChinese: tw, simplifiedChinese: cn, japanese: ja, korean: ko)
+    }
+}
+
+@MainActor
+private struct LiveFriendReminderRow: View {
+    @ObservedObject var manager: SaveNearbyWakeupManager
+    let owner: String
+    let open: () -> Void
+    @Environment(\.appLanguageSettings) private var language
+    var body: some View {
+        let enabled = manager.friendRemindersEnabled(for: owner)
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Image(systemName: enabled ? "bell.fill" : "bell")
+                Text(language.localized(english: "Nearby reminders", traditionalChinese: "路過提醒", simplifiedChinese: "路过提醒", japanese: "周辺の通知", korean: "주변 알림"))
+                Spacer()
+                Text(language.localized(english: "All friends’ picks", traditionalChinese: "所有朋友推薦", simplifiedChinese: "所有朋友推荐", japanese: "全員のおすすめ", korean: "모든 친구의 추천"))
+                Text(enabled ? language.localized(english: "On", traditionalChinese: "開啟", simplifiedChinese: "开启", japanese: "オン", korean: "켜짐")
+                    : language.localized(english: "Off", traditionalChinese: "關閉", simplifiedChinese: "关闭", japanese: "オフ", korean: "꺼짐"))
+                Image(systemName: "chevron.right")
+            }.font(.footnote).frame(minHeight: 44).contentShape(Rectangle())
+        }.accessibilityIdentifier("friends.reminders.open")
+    }
+}
 
 @MainActor
 struct LiveFriendBrowser: View {
     @ObservedObject var feed: LiveFriendMapFeed
     @ObservedObject var mapVM: MapViewModel
+    let reminders: SaveNearbyWakeupManager?
     let onSelect: (LiveMapPlace) -> Void
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dismiss) private var dismiss
@@ -13,27 +260,7 @@ struct LiveFriendBrowser: View {
         NavigationStack {
             List {
                 Section {
-                    Picker(title, selection: $feed.filter) {
-                        Text(SharedPostFilter.all.title(language.language)).tag(LiveFriendMapFeed.Filter.all)
-                        Text(SharedPostFilter.visited.title(language.language)).tag(LiveFriendMapFeed.Filter.visited)
-                        Text(copy("Recommended", "推薦", "推荐", "おすすめ", "추천")).tag(LiveFriendMapFeed.Filter.recommended)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("friends.filter")
-                    if !feed.authors.isEmpty || feed.authorID != nil {
-                        Picker(copy("From", "來自", "来自", "共有した人", "공유한 친구"), selection: $feed.authorID) {
-                            Text(copy("All friends", "所有朋友", "所有朋友", "友だち全員", "모든 친구")).tag(String?.none)
-                            if let selected = feed.authorID, !feed.authors.contains(where: { $0.authorID == selected }) {
-                                Text(copy("Selected friend", "已選的朋友", "已选的朋友", "選んだ友だち", "선택한 친구")).tag(Optional(selected))
-                            }
-                            ForEach(feed.authors, id: \.authorID) { author in
-                                let name = author.localizedAuthorName(language.language)
-                                Text(author.handle.map { name + ($0.hasPrefix("@") ? " " : " @") + $0 } ?? name)
-                                    .tag(Optional(author.authorID))
-                            }
-                        }
-                        .accessibilityIdentifier("friends.author")
-                    }
+                    LiveFriendFilters(feed: feed)
                 }
                 if feed.isLoading { ProgressView() }
                 else if feed.failed {
@@ -78,10 +305,15 @@ struct LiveFriendBrowser: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     NavigationLink {
-                        LiveFriendConnections(mapVM: mapVM, feed: feed)
+                        LiveFriendConnections(mapVM: mapVM, feed: feed, reminders: reminders)
                     } label: { Image(systemName: "person.badge.plus") }
                     .accessibilityLabel(copy("Manage following", "管理追蹤", "管理关注", "フォローを管理", "팔로우 관리"))
                     .accessibilityIdentifier("friends.following")
+                }
+                if let reminders {
+                    ToolbarItem(placement: .topBarLeading) {
+                        LiveFriendReminderLink(manager: reminders, owner: feed.owner)
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(copy("Map", "看地圖", "看地图", "地図", "지도")) { dismiss() }
@@ -99,9 +331,10 @@ struct LiveFriendBrowser: View {
 }
 
 @MainActor
-private struct LiveFriendConnections: View {
+struct LiveFriendConnections: View {
     @ObservedObject var mapVM: MapViewModel
     let feed: LiveFriendMapFeed
+    let reminders: SaveNearbyWakeupManager?
     @Environment(\.appLanguageSettings) private var language
     @State private var invite = ""
     @State private var busy = false
@@ -153,7 +386,7 @@ private struct LiveFriendConnections: View {
             defer { busy = false }
             guard feed.available else { return }
             do {
-                try await feed.updateFollowing {
+                try await feed.updateFollowing(reminders: reminders) {
                     if let friend { try await mapVM.unfollowFriend(friend) }
                     else { try await mapVM.followReferral(invite); invite = "" }
                 }
@@ -175,6 +408,7 @@ struct LiveFriendVenueSheet: View {
     let saveError: String?
     let onSave: (LiveMapPlace) -> Void
     let onDirections: (LiveMapPlace) -> Void
+    var showMap = false
     @Environment(\.appLanguageSettings) private var language
     @Environment(\.dismiss) private var dismiss
 
@@ -185,6 +419,13 @@ struct LiveFriendVenueSheet: View {
                     if let group = feed.venues.first(where: { $0.contains { $0.pin.id == pinID } }),
                        let pin = group.first(where: { $0.pin.id == pinID })?.pin {
                         let saved = alreadySaved(pin)
+                        if showMap {
+                            Map(initialPosition: .region(MKCoordinateRegion(center: pin.coordinate,
+                                span: .init(latitudeDelta: 0.006, longitudeDelta: 0.006)))) {
+                                Marker(pin.place.name, coordinate: pin.coordinate)
+                            }
+                            .frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 16))
+                        }
                         Text(pin.place.name).font(.title2.bold())
                         Text(pin.place.address).foregroundStyle(EditsPalette.muted)
                         ForEach(group) { friend in

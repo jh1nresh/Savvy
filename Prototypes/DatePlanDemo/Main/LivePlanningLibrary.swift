@@ -7661,6 +7661,8 @@ struct LiveMapUpwardGlassSheet: View {
     var onCapturePhoto: (() -> Void)? = nil
     var activeFieldFilters: Set<LiveMapFieldFilter> = []
     var onToggleFieldFilter: ((LiveMapFieldFilter) -> Void)? = nil
+    var friendLayerEnabled: Bool = false
+    var onOpenFriends: (() -> Void)? = nil
     @State private var showsMore = false
 
     @Environment(\.appLanguageSettings) private var language
@@ -7703,7 +7705,9 @@ struct LiveMapUpwardGlassSheet: View {
     @ViewBuilder
     private var quickFilters: some View {
         LiveToolChip(
-            title: copy("Saved only", "只看收藏", "只看收藏", "保存済み", "내 저장만"),
+            title: friendLayerEnabled
+                ? copy("Saves + friends", "收藏與朋友", "收藏与朋友", "保存済みと友だち", "저장 및 친구")
+                : copy("Saved only", "只看收藏", "只看收藏", "保存済み", "내 저장만"),
             selected: savedOnly, id: "live.map.glass.scope.saved", fillsWidth: true
         ) { onSelectSavedOnly(!savedOnly) }
         if let onToggleFieldFilter {
@@ -7794,6 +7798,16 @@ struct LiveMapUpwardGlassSheet: View {
                     Divider().padding(.vertical, 4)
                     LiveToolRow(icon: "slider.horizontal.3", title: moreTitle, value: detailsSummary,
                                 id: "live.map.glass.more") { setMore(true) }
+                    if let onOpenFriends {
+                        Divider().padding(.leading, 40)
+                        LiveToolRow(
+                            icon: "person.2",
+                            title: copy("Friends’ places", "朋友分享", "朋友分享", "友だちのスポット", "친구의 장소"),
+                            value: friendLayerEnabled ? copy("On", "已開啟", "已开启", "オン", "켜짐") : copy("Off", "已關閉", "已关闭", "オフ", "꺼짐"),
+                            id: "friends.map.open",
+                            action: onOpenFriends
+                        )
+                    }
                 }
             }
 

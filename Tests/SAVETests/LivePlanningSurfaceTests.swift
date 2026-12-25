@@ -5248,6 +5248,225 @@ final class LivePlanningSurfaceTests: XCTestCase {
                                     hasPendingSingleCandidate: false, hasInitialText: false), .none)
     }
 
+    func testSavedAddDraftStatePreservesNonLinkDraftsAcrossDismissalAndIsolatesSources() {
+        var state = SaveCaptureDraftState()
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+
+        // Link draft stays isolated from list and photo drafts.
+        state.update("Taipei", for: .link)
+        XCTAssertEqual(state.text(for: .link), "Taipei")
+        XCTAssertEqual(state.text(for: .list), "")
+        XCTAssertEqual(state.text(for: .photo), "")
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+
+        // Switching to Import list and entering a Google Maps list URL preserves both drafts
+        // and reopens directly on Import list after dismissal.
+        let listURL = "https://maps.app.goo.gl/abc123"
+        state.selectSource(.list)
+        state.update(listURL, for: .list)
+        XCTAssertEqual(state.text(for: .link), "Taipei")
+        XCTAssertEqual(state.text(for: .list), listURL)
+        XCTAssertEqual(state.initialSavedAddSource, .list)
+
+        // Photo OCR draft is also preserved independently without clobbering link or list.
+        state.selectSource(.photo)
+        state.update("Simple Kaffa Taipei", for: .photo)
+        XCTAssertEqual(state.text(for: .link), "Taipei")
+        XCTAssertEqual(state.text(for: .list), listURL)
+        XCTAssertEqual(state.text(for: .photo), "Simple Kaffa Taipei")
+        XCTAssertEqual(state.initialSavedAddSource, .photo)
+
+        // Clearing a submitted photo draft does not clobber link or list drafts, and resets reopen tab to .link.
+        state.clear(.photo)
+        XCTAssertEqual(state.text(for: .photo), "")
+        XCTAssertEqual(state.text(for: .link), "Taipei")
+        XCTAssertEqual(state.text(for: .list), listURL)
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+
+        // Switching to an empty source (or whitespace-only draft) falls back to .link on reopen
+        // while keeping the unfinished list draft intact when the user switches back.
+        state.selectSource(.photo)
+        state.update("   ", for: .photo)
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+        XCTAssertEqual(state.text(for: .list), listURL)
+
+        // Submitting Import list clears only .list, preserving the unsubmitted .link draft.
+        state.selectSource(.list)
+        XCTAssertEqual(state.initialSavedAddSource, .list)
+        state.clear(.list)
+        XCTAssertEqual(state.text(for: .list), "")
+        XCTAssertEqual(state.text(for: .link), "Taipei")
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+
+        // Hydrating an updated external link draft does not overwrite non-link drafts or active source.
+        state.update(listURL, for: .list)
+        let hydrated = state.withLinkDraft("Tokyo Ramen")
+        XCTAssertEqual(hydrated.text(for: .link), "Tokyo Ramen")
+        XCTAssertEqual(hydrated.text(for: .list), listURL)
+        XCTAssertEqual(hydrated.initialSavedAddSource, .list)
+
+        // Account switch / sign-out clears all sources cleanly.
+        state.clearAll()
+        XCTAssertEqual(state.text(for: .link), "")
+        XCTAssertEqual(state.text(for: .list), "")
+        XCTAssertEqual(state.text(for: .photo), "")
+        XCTAssertEqual(state.initialSavedAddSource, .link)
+    }
+
+    func testSavedAddExternalLinkSyncDoesNotClobberLinkCluesOnNonLinkEdits() {
+        var assistantLink: String? = "https://www.instagram.com/p/demo"
+        var onboardingClue = "Taipei Cafe"
+
+        // Unchanged link text (e.g. .list or .photo edits/clears) must not touch external link state.
+        SaveCaptureDraftState.syncExternalLinkDraft(
+            previousLink: assistantLink ?? onboardingClue,
+            nextLink: assistantLink ?? onboardingClue,
+            assistantCaptureLink: &assistantLink,
+            pendingOnboardingClue: &onboardingClue
+        )
+        XCTAssertEqual(assistantLink, "https://www.instagram.com/p/demo")
+        XCTAssertEqual(onboardingClue, "Taipei Cafe")
+
+        // Clearing an assistant capture link clears only assistantCaptureLink, leaving onboardingClue intact.
+        SaveCaptureDraftState.syncExternalLinkDraft(
+            previousLink: assistantLink ?? onboardingClue,
+            nextLink: "",
+            assistantCaptureLink: &assistantLink,
+            pendingOnboardingClue: &onboardingClue
+        )
+        XCTAssertNil(assistantLink)
+        XCTAssertEqual(onboardingClue, "Taipei Cafe")
+
+        // Once assistantCaptureLink is nil, link edits update pendingOnboardingClue.
+        SaveCaptureDraftState.syncExternalLinkDraft(
+            previousLink: onboardingClue,
+            nextLink: "Osaka Ramen",
+            assistantCaptureLink: &assistantLink,
+            pendingOnboardingClue: &onboardingClue
+        )
+        XCTAssertNil(assistantLink)
+        XCTAssertEqual(onboardingClue, "Osaka Ramen")
+    }
+
+    func testSavedAddDraftStatePropertyIsolationAndReopenInvariants() {
+        let allSources = SaveCaptureAddSource.allCases
+        let corpus = [
+            "",
+            " ",
+            "\n\t  ",
+            "Taipei ",
+            "簡單咖啡 ☕️",
+            "https://maps.app.goo.gl/abc123",
+            "https://www.google.com/maps/placelists/list/abcdefghijkl",
+            "https://www.instagram.com/p/demo123/",
+            "1. Harbor Oven Pizza\n2. Fixture Tea House"
+        ]
+
+        for seed: UInt64 in [0x5A77_0743, 0xDEAD_BEEF_1225, 0xCAFE_BABE_0001] {
+            var rng = seed
+            func nextInt(_ upper: Int) -> Int {
+                rng = rng &* 6364136223846793005 &+ 1442695040888963407
+                return Int((rng >> 33) % UInt64(upper))
+            }
+
+            var state = SaveCaptureDraftState()
+            var assistantLink: String? = nil
+            var onboardingClue = ""
+            var refDrafts: [SaveCaptureAddSource: String] = [.link: "", .photo: "", .list: ""]
+            var refSelected: SaveCaptureAddSource = .link
+
+            for step in 0..<300 {
+                let source = allSources[nextInt(allSources.count)]
+                let text = corpus[nextInt(corpus.count)]
+                let op = nextInt(6)
+
+                switch op {
+                case 0: // Edit a source's draft
+                    let previousLink = assistantLink ?? onboardingClue
+                    let snapshot = state.withLinkDraft(previousLink)
+                    var updated = snapshot
+                    updated.update(text, for: source)
+                    SaveCaptureDraftState.syncExternalLinkDraft(
+                        previousLink: previousLink,
+                        nextLink: updated.text(for: .link),
+                        assistantCaptureLink: &assistantLink,
+                        pendingOnboardingClue: &onboardingClue
+                    )
+                    state = updated
+                    if source == .link {
+                        refDrafts[.link] = assistantLink ?? onboardingClue
+                    } else {
+                        refDrafts[source] = text
+                    }
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        refSelected = source
+                    } else if refSelected == source {
+                        refSelected = .link
+                    }
+                    // Editing a non-link source must never mutate external link storage.
+                    if source != .link {
+                        XCTAssertEqual(assistantLink ?? onboardingClue, previousLink, "seed=\(seed) step=\(step)")
+                    }
+
+                case 1: // Switch active source tab
+                    state.selectSource(source)
+                    refSelected = source
+
+                case 2: // Submit and clear only the submitted source
+                    let previousLink = assistantLink ?? onboardingClue
+                    var updated = state.withLinkDraft(previousLink)
+                    updated.clear(source)
+                    SaveCaptureDraftState.syncExternalLinkDraft(
+                        previousLink: previousLink,
+                        nextLink: updated.text(for: .link),
+                        assistantCaptureLink: &assistantLink,
+                        pendingOnboardingClue: &onboardingClue
+                    )
+                    state = updated
+                    refDrafts[source] = ""
+                    if refSelected == source { refSelected = .link }
+                    if source == .link && assistantLink == nil {
+                        refDrafts[.link] = onboardingClue
+                    } else if source != .link {
+                        XCTAssertEqual(assistantLink ?? onboardingClue, previousLink, "seed=\(seed) step=\(step)")
+                    }
+
+                case 3: // Dismiss and reopen Saved Add from external link storage
+                    let reopened = state.withLinkDraft(assistantLink ?? onboardingClue)
+                    let expectedReopenSource: SaveCaptureAddSource =
+                        (refDrafts[refSelected] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? .link : refSelected
+                    XCTAssertEqual(reopened.initialSavedAddSource, expectedReopenSource, "seed=\(seed) step=\(step)")
+                    for checkSource in allSources {
+                        XCTAssertEqual(reopened.text(for: checkSource), refDrafts[checkSource], "seed=\(seed) step=\(step) source=\(checkSource)")
+                    }
+
+                case 4: // External assistantCaptureLink injection (e.g. Map paste shortcut)
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    assistantLink = trimmed.isEmpty ? nil : trimmed
+                    refDrafts[.link] = assistantLink ?? onboardingClue
+
+                default: // Account switch / sign-out reset
+                    state.clearAll()
+                    assistantLink = nil
+                    onboardingClue = ""
+                    refDrafts = [.link: "", .photo: "", .list: ""]
+                    refSelected = .link
+                }
+
+                // Core invariants checked after every single transition
+                let current = state.withLinkDraft(assistantLink ?? onboardingClue)
+                for checkSource in allSources {
+                    XCTAssertEqual(current.text(for: checkSource), refDrafts[checkSource], "seed=\(seed) step=\(step) source=\(checkSource)")
+                }
+                let expectedInitial: SaveCaptureAddSource =
+                    (refDrafts[refSelected] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? .link : refSelected
+                XCTAssertEqual(current.initialSavedAddSource, expectedInitial, "seed=\(seed) step=\(step)")
+            }
+        }
+    }
+
     func testModernCaptureSheetContractNoPasteButtonArtifactAndPreservedIDs() throws {
         let rootDir = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

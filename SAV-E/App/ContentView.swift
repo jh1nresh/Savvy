@@ -280,6 +280,7 @@ struct ContentView: View {
 #endif
     @State private var presentsClipListConfirmation = false
     @State private var assistantCaptureLink: String? = nil
+    @State private var savedAddDrafts = SaveCaptureDraftState()
 
     init(
         incomingPlaceReceipt: Binding<SharedPlaceReceiptDestination?> = .constant(nil),
@@ -444,10 +445,12 @@ struct ContentView: View {
             .onChange(of: rootOwner) { _, _ in
                 liveCaptureSession = nil
                 assistantCaptureLink = nil
+                savedAddDrafts.clearAll()
             }
             .onChange(of: rootAuthGeneration) { _, _ in
                 liveCaptureSession = nil
                 assistantCaptureLink = nil
+                savedAddDrafts.clearAll()
             }
             .onChange(of: savedDockRoute != nil) { wasOpen, isOpen in
                 guard wasOpen && !isOpen else { return }
@@ -978,12 +981,24 @@ struct ContentView: View {
     }
 #endif
 
+    private var savedAddDraftBinding: Binding<SaveCaptureDraftState> {
+        Binding(
+            get: {
+                savedAddDrafts.withLinkDraft(assistantCaptureLink ?? pendingOnboardingClue)
+            },
+            set: { updated in
+                SaveCaptureDraftState.syncExternalLinkDraft(
+                    previousLink: assistantCaptureLink ?? pendingOnboardingClue,
+                    nextLink: updated.text(for: .link),
+                    assistantCaptureLink: &assistantCaptureLink,
+                    pendingOnboardingClue: &pendingOnboardingClue
+                )
+                savedAddDrafts = updated
+            }
+        )
+    }
+
     private func finishCaptureDraftDismissal() {
-        if assistantCaptureLink != nil {
-            assistantCaptureLink = nil
-        } else {
-            pendingOnboardingClue = ""
-        }
         suppressPendingOnboardingCaptureResume = true
 #if SAVVY_MAIN_APP
         liveCaptureSession = nil
@@ -1000,11 +1015,12 @@ struct ContentView: View {
                 initialText: assistantCaptureLink ?? pendingOnboardingClue,
                 existingPlaces: mapVM.places,
                 onDraftChange: { draft in
-                    if assistantCaptureLink != nil {
-                        assistantCaptureLink = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft
-                    } else {
-                        pendingOnboardingClue = draft
-                    }
+                    SaveCaptureDraftState.syncExternalLinkDraft(
+                        previousLink: assistantCaptureLink ?? pendingOnboardingClue,
+                        nextLink: draft,
+                        assistantCaptureLink: &assistantCaptureLink,
+                        pendingOnboardingClue: &pendingOnboardingClue
+                    )
                 },
                 onImport: { sharedText in
                     try await mapVM.importSharedTextAsReviewCandidates(sharedText)
@@ -1013,11 +1029,7 @@ struct ContentView: View {
                     try await mapVM.saveImportedPlaces(drafts)
                 },
                 onComplete: { candidateIDs in
-                    if assistantCaptureLink != nil {
-                        assistantCaptureLink = nil
-                    } else {
-                        pendingOnboardingClue = ""
-                    }
+                    suppressPendingOnboardingCaptureResume = true
                     selectedRootTab = .home
                     showCaptureResults(candidateIDs)
 #if SAVVY_MAIN_APP
@@ -1062,7 +1074,8 @@ struct ContentView: View {
                 onSavedBatchPlaces: { _ in finishCaptureDraftDismissal() },
                 onDeferSingleCandidate: { _ in finishCaptureDraftDismissal() },
                 onDeferBatchCandidates: { _ in finishCaptureDraftDismissal() },
-                initialMode: initialMode
+                initialMode: initialMode,
+                savedAddDrafts: initialMode == .savedAdd ? savedAddDraftBinding : nil
             )
             .environment(\.appLanguageSettings, languageSettings)
 #if SAVVY_MAIN_APP

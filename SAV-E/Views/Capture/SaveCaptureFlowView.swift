@@ -35,6 +35,7 @@ struct SaveCaptureFlowView: View {
     var onDeferSingleCandidate: (([UUID]) -> Void)? = nil
     var onDeferBatchCandidates: (([UUID]) -> Void)? = nil
     var initialMode: SaveCaptureInitialMode = .standard
+    var savedAddDrafts: Binding<SaveCaptureDraftState>? = nil
     var photoLoadTimeoutNanoseconds: UInt64 = SaveCaptureFlowView.defaultPhotoLoadTimeoutNanoseconds
     @State private var sharedText = ""
     @State private var isAnalyzing = false
@@ -96,11 +97,10 @@ struct SaveCaptureFlowView: View {
         .height((UIScreen.main.bounds.height * 0.5) + 40)
     }
 
-    private enum AddSource: String, CaseIterable { case link, photo, list }
-
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var source: AddSource = .link
-    @State private var drafts: [AddSource: String] = [:]
+    @State private var source: SaveCaptureAddSource = .link
+    @State private var draftState = SaveCaptureDraftState()
+    @State private var hasHydratedInitialDraft = false
 
     private var isAddInput: Bool {
         initialMode == .savedAdd && pendingSingleCandidate == nil && pendingBatchPlan == nil &&
@@ -128,7 +128,7 @@ struct SaveCaptureFlowView: View {
         return localized("Save a place", "存一個地方", "存一个地方", "場所を保存", "장소 저장하기")
     }
 
-    private func sourceTitle(_ value: AddSource) -> String {
+    private func sourceTitle(_ value: SaveCaptureAddSource) -> String {
         switch value {
         case .link: localized("Link or name", "連結或店名", "链接或店名", "リンク・店名", "링크 또는 이름")
         case .photo: localized("Screenshot", "截圖", "截图", "スクショ", "스크린샷")
@@ -136,20 +136,58 @@ struct SaveCaptureFlowView: View {
         }
     }
 
+    private func mutateDraftState(
+        _ mutate: (inout SaveCaptureDraftState) -> Void,
+        linkFallback: (() -> Void)? = nil
+    ) {
+        mutate(&draftState)
+        if let savedAddDrafts {
+            var updated = savedAddDrafts.wrappedValue
+            mutate(&updated)
+            savedAddDrafts.wrappedValue = updated
+        } else {
+            linkFallback?()
+        }
+    }
+
+    private func persistDraft(_ draft: String, for targetSource: SaveCaptureAddSource) {
+        mutateDraftState(
+            { $0.update(draft, for: targetSource) },
+            linkFallback: targetSource == .link ? { onDraftChange(draft) } : nil
+        )
+    }
+
+    private func selectAddSource(_ tab: SaveCaptureAddSource) {
+        guard tab != source, !isBusy else { return }
+        isInputFocused = false
+        if sharedText != draftState.text(for: source) {
+            persistDraft(sharedText, for: source)
+        }
+        mutateDraftState { $0.selectSource(tab) }
+        source = tab
+        sharedText = draftState.text(for: tab)
+        errorMessage = nil
+        SaveHaptics.select()
+    }
+
+    private func clearSubmittedDraft(for submittedSource: SaveCaptureAddSource) {
+        if source == submittedSource {
+            sharedText = ""
+        }
+        mutateDraftState(
+            { $0.clear(submittedSource) },
+            linkFallback: submittedSource == .link ? { onDraftChange("") } : nil
+        )
+    }
+
     private var addPanel: some View {
         VStack(spacing: 12) {
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 1))
             layout {
-                ForEach(AddSource.allCases, id: \.self) { tab in
+                ForEach(SaveCaptureAddSource.allCases, id: \.self) { tab in
                     Button {
-                        guard tab != source, !isBusy else { return }
-                        isInputFocused = false
-                        drafts[source] = sharedText
-                        sharedText = drafts[tab] ?? ""
-                        source = tab
-                        errorMessage = nil
-                        SaveHaptics.select()
+                        selectAddSource(tab)
                     } label: {
                         Text(sourceTitle(tab))
                             .font(.subheadline.weight(.semibold))
@@ -337,11 +375,29 @@ struct SaveCaptureFlowView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("capture.flow")
         .onAppear {
-            if source == .link && sharedText.isEmpty {
-                sharedText = initialText
+            guard !hasHydratedInitialDraft else { return }
+            hasHydratedInitialDraft = true
+            if initialMode == .savedAdd, let savedAddDrafts {
+                let hydrated = savedAddDrafts.wrappedValue
+                let restoredSource = hydrated.initialSavedAddSource
+                draftState = hydrated
+                source = restoredSource
+                sharedText = hydrated.text(for: restoredSource)
+            } else {
+                draftState = SaveCaptureDraftState(link: initialText)
+                source = .link
+                if sharedText.isEmpty {
+                    sharedText = initialText
+                }
             }
         }
         .onDisappear {
+            if hasHydratedInitialDraft,
+               pendingSingleCandidate == nil,
+               pendingBatchPlan == nil,
+               sharedText != draftState.text(for: source) {
+                persistDraft(sharedText, for: source)
+            }
             cancelAnalysis()
             cancelPhotoRead()
         }
@@ -391,7 +447,8 @@ struct SaveCaptureFlowView: View {
                errorMessage == SaveCaptureClipboardAction.emptyClipboardMessage(language: languageSettings.language) {
                 errorMessage = nil
             }
-            if source == .link { onDraftChange(draft) }
+            guard hasHydratedInitialDraft, draft != draftState.text(for: source) else { return }
+            persistDraft(draft, for: source)
         }
     }
 
@@ -1076,6 +1133,7 @@ struct SaveCaptureFlowView: View {
         }
         SaveHaptics.tap()
         sharedText = pasted
+        if hasHydratedInitialDraft { persistDraft(pasted, for: source) }
         errorMessage = nil
         hasProbableClipboardURL = false
     }
@@ -1085,6 +1143,7 @@ struct SaveCaptureFlowView: View {
         case .pasted(let value):
             SaveHaptics.tap()
             sharedText = value
+            if hasHydratedInitialDraft { persistDraft(value, for: source) }
             errorMessage = nil
         case .emptyClipboard:
             SaveHaptics.warning()
@@ -1346,6 +1405,7 @@ struct SaveCaptureFlowView: View {
                 guard activePhotoReadToken == token, !Task.isCancelled else { return }
                 if initialMode == .savedAdd {
                     sharedText = text
+                    persistDraft(text, for: source)
                     isReadingPhoto = false
                     submitPanelDraft()
                 } else {
@@ -1409,6 +1469,7 @@ struct SaveCaptureFlowView: View {
         }
         analyzeTask?.cancel()
         let draft = trimmedText
+        let submittedSource = source
         let token = UUID()
         activeAnalyzeToken = token
         isAnalyzing = true
@@ -1435,6 +1496,7 @@ struct SaveCaptureFlowView: View {
                     )
                     return
                 }
+                clearSubmittedDraft(for: submittedSource)
                 if let resolveSingleCandidate,
                    onConfirmSingleCandidate != nil,
                    let exactCandidate = resolveSingleCandidate(candidateIDs) {
@@ -2099,6 +2161,101 @@ enum SaveCaptureInitialMode: Equatable {
     case savedAdd
     case photoPicker
     case emptyClipboardFeedback
+}
+
+/// Source tabs inside Saved Add (`SaveCaptureInitialMode.savedAdd`).
+enum SaveCaptureAddSource: String, CaseIterable, Hashable {
+    case link, photo, list
+}
+
+/// Source-isolated capture drafts persisted outside `SaveCaptureFlowView` so dismissing
+/// and reopening Saved Add preserves unfinished link, screenshot, and list drafts without
+/// clobbering or leaking across sources.
+struct SaveCaptureDraftState: Equatable {
+    private(set) var drafts: [SaveCaptureAddSource: String]
+    private(set) var selectedSource: SaveCaptureAddSource
+
+    init(
+        link: String = "",
+        photo: String = "",
+        list: String = "",
+        selectedSource: SaveCaptureAddSource = .link
+    ) {
+        var initial: [SaveCaptureAddSource: String] = [:]
+        if !link.isEmpty { initial[.link] = link }
+        if !photo.isEmpty { initial[.photo] = photo }
+        if !list.isEmpty { initial[.list] = list }
+        self.drafts = initial
+        self.selectedSource = selectedSource
+    }
+
+    func text(for source: SaveCaptureAddSource) -> String {
+        drafts[source] ?? ""
+    }
+
+    /// Reopen Saved Add on the last source that still holds an unfinished draft;
+    /// otherwise default to `.link`.
+    var initialSavedAddSource: SaveCaptureAddSource {
+        text(for: selectedSource).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? .link
+            : selectedSource
+    }
+
+    func withLinkDraft(_ linkDraft: String) -> SaveCaptureDraftState {
+        var copy = self
+        if linkDraft.isEmpty {
+            copy.drafts.removeValue(forKey: .link)
+        } else {
+            copy.drafts[.link] = linkDraft
+        }
+        return copy
+    }
+
+    mutating func update(_ text: String, for source: SaveCaptureAddSource) {
+        if text.isEmpty {
+            drafts.removeValue(forKey: source)
+        } else {
+            drafts[source] = text
+        }
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            selectedSource = source
+        } else if selectedSource == source {
+            selectedSource = .link
+        }
+    }
+
+    mutating func selectSource(_ source: SaveCaptureAddSource) {
+        selectedSource = source
+    }
+
+    mutating func clear(_ source: SaveCaptureAddSource) {
+        drafts.removeValue(forKey: source)
+        if selectedSource == source {
+            selectedSource = .link
+        }
+    }
+
+    mutating func clearAll() {
+        drafts.removeAll()
+        selectedSource = .link
+    }
+
+    /// Syncs external link-draft storage (`assistantCaptureLink` / `pendingOnboardingClue`)
+    /// only when the `.link` draft itself changed, preventing `.list` or `.photo` edits from
+    /// clobbering link clues.
+    static func syncExternalLinkDraft(
+        previousLink: String,
+        nextLink: String,
+        assistantCaptureLink: inout String?,
+        pendingOnboardingClue: inout String
+    ) {
+        guard nextLink != previousLink else { return }
+        if assistantCaptureLink != nil {
+            assistantCaptureLink = nextLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : nextLink
+        } else {
+            pendingOnboardingClue = nextLink
+        }
+    }
 }
 
 /// Pure single-fire gate for `SaveCaptureInitialMode` side effects on sheet mount.

@@ -309,6 +309,7 @@ private struct LivePlanningReviewFixtureContent: View {
         var id: Self { self }
     }
     @State private var permission = ProcessInfo.processInfo.environment["SAVE_UI_TEST_PERMISSION"].flatMap(Permission.init(rawValue:))
+    @State private var captureDraft = ""
 
     let fixture: LivePlanningReviewFixture
     private let language: AppLanguageSettings
@@ -326,7 +327,7 @@ private struct LivePlanningReviewFixtureContent: View {
     }
 
     var body: some View {
-        ContentView(storageScope: .livePlanningReviewFixture)
+        ContentView(pendingOnboardingClue: $captureDraft, storageScope: .livePlanningReviewFixture)
             .environmentObject(PrivyAuthService.shared)
             .environment(\.appLanguageSettings, language).environment(\.locale, Locale(identifier: language.language.rawValue))
             .preferredColorScheme(colorScheme)

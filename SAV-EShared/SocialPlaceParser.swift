@@ -170,17 +170,44 @@ struct SocialShareSourceBundle: Hashable {
 /// The raw paste is always preserved; caption clues are never required to be a
 /// bare URL, matching the china-social source adapter contract.
 enum SocialShareTextNormalizer {
-    static func normalize(_ rawShareText: String) -> SocialShareSourceBundle {
-        let urls = embeddedURLStrings(in: rawShareText)
-        let primary = primaryURLString(in: urls)
-        let creatorName = creatorName(in: rawShareText)
+    private static let zeroWidthScalars: Set<UInt32> = [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF]
 
-        var working = rawShareText
+    /// Strips invisible zero-width format characters, inserting a space only when an invisible scalar
+    /// separates an ASCII URL token from adjacent non-ASCII caption text.
+    private static func stripZeroWidthCharacters(_ raw: String) -> String {
+        guard raw.unicodeScalars.contains(where: { zeroWidthScalars.contains($0.value) }) else { return raw }
+        let scalars = Array(raw.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        for i in scalars.indices {
+            let s = scalars[i]
+            if zeroWidthScalars.contains(s.value) {
+                if i > 0, scalars[i - 1].value < 0x80, !CharacterSet.whitespacesAndNewlines.contains(scalars[i - 1]),
+                   (i + 1) < scalars.count, scalars[i + 1].value >= 0x80 {
+                    out.append(" ")
+                }
+            } else {
+                out.append(s)
+            }
+        }
+        return String(out)
+    }
+
+    static func normalize(_ rawShareText: String) -> SocialShareSourceBundle {
+        let sanitizedText = stripZeroWidthCharacters(rawShareText)
+        let urls = embeddedURLStrings(in: sanitizedText)
+        let primary = primaryURLString(in: urls)
+        let creatorName = creatorName(in: sanitizedText)
+
+        var working = sanitizedText
+        // Remove extracted URLs literally first so glued CJK captions after ASCII shortlinks survive intact.
+        for extractedURL in urls.sorted(by: { $0.count > $1.count }) {
+            working = working.replacingOccurrences(of: extractedURL, with: " ")
+        }
         for pattern in boilerplatePatterns {
             working = working.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
         working = working
-            .replacingOccurrences(of: urlPattern, with: " ", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: trailingShareTokenPattern, with: " ", options: .regularExpression)
 
         let captionLines = working
@@ -201,12 +228,33 @@ enum SocialShareTextNormalizer {
     }
 
     static func embeddedURLStrings(in text: String) -> [String] {
+        let sanitized = stripZeroWidthCharacters(text)
         guard let regex = try? NSRegularExpression(pattern: urlPattern, options: [.caseInsensitive]) else { return [] }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.matches(in: text, range: range).compactMap { match in
-            guard let matchRange = Range(match.range, in: text) else { return nil }
-            return String(text[matchRange]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;。；，)）]】」』\"'"))
+        let range = NSRange(sanitized.startIndex..<sanitized.endIndex, in: sanitized)
+        return regex.matches(in: sanitized, range: range).compactMap { match in
+            guard let matchRange = Range(match.range, in: sanitized) else { return nil }
+            let trimmed = String(sanitized[matchRange])
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".,;。；，)）]】」』\"'"))
+            return splitGluedCJKFromURLPathIfNeeded(trimmed)
         }
+    }
+
+    /// Truncates glued non-ASCII caption suffixes from ASCII social/shortlink paths while preserving
+    /// query-string CJK (e.g. `uri.amap.com/marker?...&name=人和馆`) and `/wiki/` paths.
+    private static func splitGluedCJKFromURLPathIfNeeded(_ candidate: String) -> String? {
+        guard !candidate.isEmpty else { return nil }
+        guard candidate.unicodeScalars.contains(where: { $0.value >= 0x80 }) else { return candidate }
+        if let qIdx = candidate.firstIndex(where: { $0 == "?" || $0 == "#" }),
+           candidate[..<qIdx].unicodeScalars.allSatisfy({ $0.value < 0x80 }) {
+            return candidate
+        }
+        if candidate.lowercased().contains("/wiki/") { return candidate }
+        guard let schemeEnd = candidate.range(of: "://")?.upperBound,
+              let nonASCII = candidate.unicodeScalars[schemeEnd...].firstIndex(where: { $0.value >= 0x80 }) else {
+            return candidate
+        }
+        let prefix = String(candidate.unicodeScalars[..<nonASCII]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;"))
+        return URL(string: prefix)?.host != nil ? prefix : candidate
     }
 
     static func platform(forURLString urlString: String) -> SocialSharePlatform {
@@ -382,14 +430,29 @@ enum SocialShareURLCanonicalizer {
         return resolvedURL
     }
 
+    private static let reservedInstagramRootSegments: Set<String> = [
+        "accounts", "explore", "stories", "direct", "about", "developer", "legal",
+    ]
+
     private static func instagramPostID(_ url: URL) -> String? {
         guard let host = url.host?.lowercased(), isHost(host, domain: "instagram.com"),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
         let parts = url.path.split(separator: "/")
-        guard parts.count == 2,
-              ["p", "reel", "reels", "tv"].contains(String(parts[0]).lowercased()),
-              parts[1].range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return nil }
-        return String(parts[1])
+        let (kind, shortcode): (String, Substring)
+        switch parts.count {
+        case 2:
+            (kind, shortcode) = (parts[0].lowercased(), parts[1])
+        case 3:
+            let handle = parts[0].lowercased()
+            guard !reservedInstagramRootSegments.contains(handle),
+                  handle.range(of: #"^[a-z0-9._]{1,30}$"#, options: .regularExpression) != nil else { return nil }
+            (kind, shortcode) = (parts[1].lowercased(), parts[2])
+        default:
+            return nil
+        }
+        guard ["p", "reel", "reels", "tv"].contains(kind),
+              shortcode.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else { return nil }
+        return String(shortcode)
     }
 
     private static func trustedDianpingRedirectTarget(in url: URL) -> URL? {

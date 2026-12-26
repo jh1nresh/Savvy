@@ -38,10 +38,18 @@ def run_step(name: str, cmd: list[str], cwd: Path = ROOT) -> dict[str, Any]:
     }
 
 
-def discover_contract_tests() -> list[Path]:
-    if not CI_TESTS_DIR.is_dir():
-        return []
-    return sorted(CI_TESTS_DIR.glob("test_*_contracts.py"))
+def discover_contract_steps() -> list[tuple[str, list[str]]]:
+    steps: list[tuple[str, list[str]]] = []
+    for name, suite_dir in [("ci_contracts_suite", CI_TESTS_DIR), ("scripts_tests_suite", ROOT / "scripts" / "tests")]:
+        if suite_dir.is_dir():
+            steps.append((name, [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(suite_dir), "-p", "test_*.py"]))
+    bridge_script = ROOT / "backend" / "scripts" / "check-ios-backend-contracts.mjs"
+    if bridge_script.is_file() and shutil.which("node"):
+        steps.append(("ios_backend_bridge_contracts", ["node", str(bridge_script)]))
+    ios_core_script = ROOT / "scripts" / "check-ios-core-invariants.sh"
+    if sys.platform == "darwin" and ios_core_script.is_file() and shutil.which("xcrun"):
+        steps.append(("ios_core_swift_invariants", ["bash", str(ios_core_script)]))
+    return steps
 
 
 def capture_sim_screenshot(out_dir: Path, label: str) -> tuple[dict[str, Any], str | None]:
@@ -202,17 +210,12 @@ def main() -> int:
     screenshots: list[str] = []
 
     if run_contracts:
-        contract_files = discover_contract_tests()
-        if not contract_files:
-            print(f"ERROR: no contract tests found in {CI_TESTS_DIR}", file=sys.stderr)
+        contract_steps = discover_contract_steps()
+        if not contract_steps:
+            print(f"ERROR: no contract steps found in {CI_TESTS_DIR}", file=sys.stderr)
             return 2
-        for tf in contract_files:
-            steps.append(
-                run_step(
-                    tf.stem,
-                    [sys.executable, "-m", "unittest", str(tf)],
-                )
-            )
+        for step_name, cmd in contract_steps:
+            steps.append(run_step(step_name, cmd))
 
     for label in args.sim_screenshot:
         step, shot = capture_sim_screenshot(out_dir, label)

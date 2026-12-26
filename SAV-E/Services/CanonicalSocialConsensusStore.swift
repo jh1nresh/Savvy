@@ -451,9 +451,9 @@ final class CanonicalSocialConsensusStore: ObservableObject {
         let targetNameKey = Self.normalizedMatchKey(name)
         guard !targetNameKey.isEmpty else { return nil }
 
-        // 2. Exact normalized name match (disambiguated by coordinate distance when multiple)
+        // 2. Exact normalized name match (disambiguated by coordinate distance, branch qualifier, or address)
         if let exactCandidates = index.placesByNormalizedName[targetNameKey],
-           let best = bestCandidate(exactCandidates, latitude: latitude, longitude: longitude, address: address) {
+           let best = bestCandidate(exactCandidates, queryName: name, latitude: latitude, longitude: longitude, address: address) {
             return best
         }
 
@@ -474,14 +474,17 @@ final class CanonicalSocialConsensusStore: ObservableObject {
                         let record = index.rankedResolved[idx].place
                         let threshold: Double = (record.coordPrecision == "station_anchor" || record.coordPrecision == "city_centroid") ? 1800 : 450
                         guard dist <= threshold else { continue }
-                        let recordKeys = index.normalizedKeysByPlaceID[record.savvyPlaceId] ?? Self.extractNormalizedKeys(for: record)
+                        let recordKeys = index.normalizedKeysByPlaceID[record.savvyPlaceId] ?? {
+                            var localMemo: [String: String] = [:]
+                            return Self.extractNormalizedKeys(for: record, memo: &localMemo)
+                        }()
                         if recordKeys.contains(where: { $0.count >= 2 && (targetNameKey.contains($0) || $0.contains(targetNameKey)) }) {
                             nearby.append(record)
                         }
                     }
                 }
             }
-            if let best = bestCandidate(nearby, latitude: lat, longitude: lng, address: address) {
+            if let best = bestCandidate(nearby, queryName: name, latitude: lat, longitude: lng, address: address) {
                 return best
             }
         }
@@ -491,6 +494,7 @@ final class CanonicalSocialConsensusStore: ObservableObject {
 
     private func bestCandidate(
         _ candidates: [CanonicalPlaceRecord],
+        queryName: String,
         latitude: Double?,
         longitude: Double?,
         address: String?
@@ -500,38 +504,46 @@ final class CanonicalSocialConsensusStore: ObservableObject {
             guard let lat = latitude, let lng = longitude, CanonicalCoordinate(lat: lat, lng: lng).isValid else { return nil }
             return (lat, lng)
         }()
-
-        if candidates.count == 1 {
-            let candidate = candidates[0]
-            guard let coord = validCoord else { return candidate }
-            let dist = Self.metersDistance(lat1: coord.lat, lng1: coord.lng, lat2: candidate.canonicalWgs84.lat, lng2: candidate.canonicalWgs84.lng)
-            let maxMeters: Double = (candidate.coordPrecision == "station_anchor" || candidate.coordPrecision == "city_centroid") ? 15_000 : 3_000
-            return dist <= maxMeters ? candidate : nil
+        let queryBranch = Self.extractExplicitBranchQualifier(from: queryName)
+        let compatible: [(place: CanonicalPlaceRecord, dist: Double?)] = candidates.compactMap { cand in
+            let dist = validCoord.map {
+                Self.metersDistance(lat1: $0.lat, lng1: $0.lng, lat2: cand.canonicalWgs84.lat, lng2: cand.canonicalWgs84.lng)
+            }
+            guard Self.isBranchQualifierCompatible(queryBranch: queryBranch, candidate: cand, distanceMeters: dist) else { return nil }
+            return (cand, dist)
         }
+        guard !compatible.isEmpty else { return nil }
 
-        if let coord = validCoord {
+        if validCoord != nil {
             var best: CanonicalPlaceRecord?
             var bestDist = Double.infinity
-            for cand in candidates {
-                let d = Self.metersDistance(lat1: coord.lat, lng1: coord.lng, lat2: cand.canonicalWgs84.lat, lng2: cand.canonicalWgs84.lng)
-                if d < bestDist {
+            for (cand, dist) in compatible {
+                guard let d = dist else { continue }
+                let maxMeters: Double = (cand.coordPrecision == "station_anchor" || cand.coordPrecision == "city_centroid") ? 15_000 : 3_000
+                if d <= maxMeters && d < bestDist {
                     bestDist = d
                     best = cand
                 }
             }
-            return bestDist <= 3_000 ? best : nil
+            return best
         }
 
+        // Without coordinates, return a unique candidate or unique branch qualifier match,
+        // or a single corroborating address match — never break a multi-branch tie arbitrarily via `.first`.
+        if candidates.count == 1 || (queryBranch != nil && compatible.count == 1) {
+            return compatible[0].place
+        }
         if let address, !address.isEmpty {
             let addrKey = Self.normalizedMatchKey(address)
-            if let match = candidates.first(where: {
-                let candAddr = Self.normalizedMatchKey($0.address ?? $0.district ?? "")
-                return !candAddr.isEmpty && (addrKey.contains(candAddr) || candAddr.contains(addrKey))
-            }) {
-                return match
+            if !addrKey.isEmpty {
+                let addrMatches = compatible.map(\.place).filter {
+                    let candAddr = Self.normalizedMatchKey($0.address ?? $0.district ?? "")
+                    return !candAddr.isEmpty && (addrKey.contains(candAddr) || candAddr.contains(addrKey))
+                }
+                if addrMatches.count == 1 { return addrMatches[0] }
             }
         }
-        return candidates.first
+        return nil
     }
 
     private func endpointComponents(percentEncodedSuffix suffix: String) -> URLComponents? {
@@ -574,13 +586,24 @@ final class CanonicalSocialConsensusStore: ObservableObject {
         return trimmed
     }
 
-    nonisolated fileprivate static func extractNormalizedKeys(for place: CanonicalPlaceRecord) -> [String] {
+    nonisolated fileprivate static func extractNormalizedKeys(
+        for place: CanonicalPlaceRecord,
+        memo: inout [String: String]
+    ) -> [String] {
         var keys: [String] = []
-        var seen = Set<String>()
+        var seenRaw = Set<String>()
+        var seenKeys = Set<String>()
         func add(_ raw: String?) {
-            guard let raw else { return }
-            let key = normalizedMatchKey(raw)
-            if !key.isEmpty && seen.insert(key).inserted { keys.append(key) }
+            guard let raw, !raw.isEmpty, seenRaw.insert(raw).inserted else { return }
+            let key: String
+            if let cached = memo[raw] {
+                key = cached
+            } else {
+                let computed = normalizedMatchKey(raw)
+                memo[raw] = computed
+                key = computed
+            }
+            if !key.isEmpty && seenKeys.insert(key).inserted { keys.append(key) }
         }
         add(place.canonicalName)
         add(place.localizedNames?.zhHant)
@@ -615,17 +638,21 @@ final class CanonicalSocialConsensusStore: ObservableObject {
         let utf8 = raw.utf8
         // Zero-bridge UTF-8 fast path for pure ASCII (US/AU names & English localized names).
         if utf8.allSatisfy({ $0 < 0x80 }) {
-            return normalizeASCII(utf8)
+            let strippedASCII = normalizeASCII(utf8, stripParens: true)
+            return strippedASCII.isEmpty ? normalizeASCII(utf8, stripParens: false) : strippedASCII
         }
 
-        let stripped = stripParentheticals(raw)
+        let strippedCandidate = stripParentheticals(raw)
+        let stripped = strippedCandidate.unicodeScalars.contains(where: isAlphanumericScalar) ? strippedCandidate : raw
         var hasCJK = false
         var hasLatinExtended = false
+        var needsFold = false
         for s in stripped.unicodeScalars {
             let v = s.value
             if !hasCJK && isCJKScalar(v) { hasCJK = true }
-            if !hasLatinExtended && ((0x00C0...0x036F).contains(v) || (0x1E00...0x1EFF).contains(v)) {
-                hasLatinExtended = true
+            if !hasLatinExtended && ((0x00C0...0x036F).contains(v) || (0x1E00...0x1EFF).contains(v)) { hasLatinExtended = true }
+            if !needsFold && ((0x41...0x5A).contains(v) || (v >= 0x80 && !(0x4E00...0x9FFF).contains(v) && !(0x3400...0x4DBF).contains(v))) {
+                needsFold = true
             }
         }
 
@@ -646,10 +673,9 @@ final class CanonicalSocialConsensusStore: ObservableObject {
         }
 
         // NFKC -> NFC ensures half-width Katakana (ﾊﾟﾝｹｰｷ) and NFD Korean Hangul/JP Dakuten unify to canonical NFC.
-        let folded = diacriticFolded
-            .precomposedStringWithCompatibilityMapping
-            .precomposedStringWithCanonicalMapping
-            .lowercased()
+        let folded = needsFold
+            ? diacriticFolded.precomposedStringWithCompatibilityMapping.precomposedStringWithCanonicalMapping.lowercased()
+            : diacriticFolded
 
         var scalars = String.UnicodeScalarView()
         scalars.reserveCapacity(folded.unicodeScalars.count)
@@ -664,20 +690,38 @@ final class CanonicalSocialConsensusStore: ObservableObject {
             case 0x00F8: scalars.append("o") // ø -> o
             case 0x0142: scalars.append("l") // ł -> l
             default:
-                if CharacterSet.alphanumerics.contains(s) { scalars.append(s) }
+                if isAlphanumericScalar(s) { scalars.append(s) }
             }
         }
         return String(scalars)
     }
 
-    nonisolated private static func normalizeASCII(_ utf8: String.UTF8View) -> String {
+    @inline(__always)
+    nonisolated private static func isAlphanumericScalar(_ s: Unicode.Scalar) -> Bool {
+        let v = s.value
+        if v < 0x80 {
+            return (v >= 0x30 && v <= 0x39) || (v >= 0x61 && v <= 0x7A) || (v >= 0x41 && v <= 0x5A)
+        }
+        if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) || (0xAC00...0xD7A3).contains(v) {
+            return true
+        }
+        switch s.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .decimalNumber, .letterNumber, .otherNumber:
+            return true
+        default:
+            return false
+        }
+    }
+
+    nonisolated private static func normalizeASCII(_ utf8: String.UTF8View, stripParens: Bool) -> String {
         var out: [UInt8] = []
         out.reserveCapacity(utf8.count)
         var openCheckpoints: [Int] = []
         for b in utf8 {
-            if b == 0x28 { // '('
+            if stripParens && b == 0x28 { // '('
                 openCheckpoints.append(out.count)
-            } else if b == 0x29 { // ')'
+            } else if stripParens && b == 0x29 { // ')'
                 if let start = openCheckpoints.popLast() {
                     out.removeSubrange(start..<out.count)
                 }
@@ -688,6 +732,87 @@ final class CanonicalSocialConsensusStore: ObservableObject {
             }
         }
         return String(decoding: out, as: UTF8.self)
+    }
+
+    nonisolated private static let editorialNonBranchDescriptors: Set<String> = [
+        "老店", "百年老店", "老字號名店", "老字号名店", "名店", "網紅店", "网红店",
+        "人氣店", "人气店", "必吃店", "寶藏店", "宝藏店", "排隊店", "排队店", "探店", "好店", "新店",
+    ]
+
+    nonisolated private static let cjkBranchSuffixes: [String] = [
+        "旗艦店", "旗舰店", "概念店", "形象店", "直營店", "直营店",
+        "專賣店", "专卖店", "體驗店", "体验店", "總店", "总店",
+        "分店", "門市", "门市", "專櫃", "专柜", "店",
+    ]
+
+    nonisolated private static let latinBranchSuffixes: [String] = [
+        " flagship store", " flagship", " branch", " store", " location", " outlet",
+    ]
+
+    /// Extracts a normalized geographic/store branch token from explicit parentheticals like
+    /// `（寶慶路店）` -> `"寶慶路"`, `（廣東路總店）` -> `"廣東路"`, or `(Shibuya Branch)` -> `"shibuya"`,
+    /// ignoring editorial descriptors like `（百年老店）` or `(2F)`.
+    nonisolated static func extractExplicitBranchQualifier(from raw: String) -> String? {
+        guard raw.contains("(") || raw.contains("（") else { return nil }
+        var groups: [String] = []
+        var stack: [Int] = []
+        let chars = Array(raw)
+        for i in chars.indices {
+            let ch = chars[i]
+            if ch == "(" || ch == "（" {
+                stack.append(i + 1)
+            } else if ch == ")" || ch == "）", let start = stack.popLast(), stack.isEmpty, start < i {
+                groups.append(String(chars[start..<i]))
+            }
+        }
+        for group in groups.reversed() {
+            let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !editorialNonBranchDescriptors.contains(trimmed) else { continue }
+            for suffix in cjkBranchSuffixes where trimmed.hasSuffix(suffix) {
+                let stem = String(trimmed.dropLast(suffix.count))
+                let key = normalizedMatchKey(stem)
+                if key.count >= 2 { return key }
+            }
+            let lower = trimmed.lowercased()
+            for suffix in latinBranchSuffixes where lower.hasSuffix(suffix) {
+                let stem = String(lower.dropLast(suffix.count))
+                let key = normalizedMatchKey(stem)
+                if key.count >= 3 { return key }
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func isBranchQualifierCompatible(
+        queryBranch: String?,
+        candidate: CanonicalPlaceRecord,
+        distanceMeters: Double?
+    ) -> Bool {
+        guard let queryBranch, !queryBranch.isEmpty else { return true }
+        if let distanceMeters, distanceMeters <= 120 { return true }
+
+        let names = ([
+            candidate.canonicalName,
+            candidate.localizedNames?.zhHant,
+            candidate.localizedNames?.zhHans,
+            candidate.localizedNames?.en,
+        ] + (candidate.aliases ?? []).map(Optional.some)).compactMap { $0 }
+
+        var candBranches: [String] = []
+        for src in names {
+            if let b = extractExplicitBranchQualifier(from: src), !candBranches.contains(b) {
+                candBranches.append(b)
+            }
+        }
+        if !candBranches.isEmpty {
+            return candBranches.contains { $0.contains(queryBranch) || queryBranch.contains($0) }
+        }
+
+        if let distanceMeters, distanceMeters <= 250 { return true }
+        let fields = [candidate.address, candidate.district, candidate.city].compactMap { $0 } + names
+        return fields.contains { field in
+            !field.isEmpty && normalizedMatchKey(field).contains(queryBranch)
+        }
     }
 
     /// Strips nested balanced parentheticals (`(...)` and `（...）`), preserving text after any unclosed opener.
@@ -905,11 +1030,13 @@ nonisolated private struct ConsensusIndex: Sendable {
         }
 
         let isFreshBulkLoad = resolvedBySavvyID.isEmpty
+        var normalizationMemo: [String: String] = [:]
+        normalizationMemo.reserveCapacity(min(acceptedPlacesByID.count * 3, 16_384))
         for (id, place) in acceptedPlacesByID {
             if !isFreshBulkLoad, let previous = resolvedBySavvyID[id]?.place {
                 removeIndexEntries(for: previous)
             }
-            insertIndexEntries(for: place)
+            insertIndexEntries(for: place, memo: &normalizationMemo)
         }
 
         let allTouchedIDs = Set(acceptedPlacesByID.keys).union(linkTouchedIDs)
@@ -935,9 +1062,12 @@ nonisolated private struct ConsensusIndex: Sendable {
                 insertSortedPlace(updated)
             }
         } else if !acceptedPlacesByID.isEmpty {
-            places = resolvedBySavvyID.values.map(\.place).sorted {
-                $0.canonicalName.utf8.lexicographicallyPrecedes($1.canonicalName.utf8)
+            let rawPlaces = resolvedBySavvyID.values.map(\.place)
+            var order = Array(rawPlaces.indices)
+            order.sort {
+                rawPlaces[$0].canonicalName.utf8.lexicographicallyPrecedes(rawPlaces[$1].canonicalName.utf8)
             }
+            places = order.map { rawPlaces[$0] }
         }
 
         if allTouchedIDs.count == 1, let singleID = allTouchedIDs.first,
@@ -1062,7 +1192,7 @@ nonisolated private struct ConsensusIndex: Sendable {
         places.insert(place, at: lo)
     }
 
-    private mutating func insertIndexEntries(for place: CanonicalPlaceRecord) {
+    private mutating func insertIndexEntries(for place: CanonicalPlaceRecord, memo: inout [String: String]) {
         placesByStableSavedID[CanonicalSocialConsensusStore.stableSavedPlaceID(for: place.savvyPlaceId)] = place
         if let gid = CanonicalSocialConsensusStore.cleanedID(place.externalRefs.googlePlaceId) {
             placesByGoogleID[gid] = place
@@ -1073,7 +1203,7 @@ nonisolated private struct ConsensusIndex: Sendable {
         if let muid = CanonicalSocialConsensusStore.cleanedID(place.externalRefs.appleMuid) {
             placesByAppleMUID[muid] = place
         }
-        let keys = CanonicalSocialConsensusStore.extractNormalizedKeys(for: place)
+        let keys = CanonicalSocialConsensusStore.extractNormalizedKeys(for: place, memo: &memo)
         normalizedKeysByPlaceID[place.savvyPlaceId] = keys
         for key in keys {
             placesByNormalizedName[key, default: []].append(place)

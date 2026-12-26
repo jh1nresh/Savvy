@@ -4979,6 +4979,33 @@ final class SocialPlacePipelineTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(bundle.privacyScopedAnalysisInput).contains("Q9@"))
     }
 
+    @MainActor
+    func testGluedCJKZeroWidthShortlinksAndUsernameScopedInstagramCanonicalizationProperty() throws {
+        let gluedCases: [(raw: String, expectedURL: String, expectedVenue: String)] = [
+            ("https://xhslink.com/a/AbCdEf12上海人和館肇嘉浜路店必點蟹粉撈飯", "https://xhslink.com/a/AbCdEf12", "上海人和館肇嘉浜路店必點蟹粉撈飯"),
+            ("https://xhslink.com/a/AbCdEf12\u{200B}南京金陵覆興園", "https://xhslink.com/a/AbCdEf12", "南京金陵覆興園"),
+            ("7.41 https://v.douyin.com/iY8aBcD/\u{FEFF}武漢糧道街趙師傅油餅包燒麥", "https://v.douyin.com/iY8aBcD/", "武漢糧道街趙師傅油餅包燒麥"),
+            ("http://dpurl.cn/m/9xYz12長沙笨蘿蔔瀏陽菜館", "http://dpurl.cn/m/9xYz12", "長沙笨蘿蔔瀏陽菜館"),
+        ]
+        for tc in gluedCases {
+            let bundle = SocialShareTextNormalizer.normalize(tc.raw)
+            XCTAssertEqual(bundle.primaryURLString, tc.expectedURL, "Glued URL mismatch for \(tc.raw)")
+            XCTAssertTrue(bundle.hasResolvableURL)
+            XCTAssertTrue(bundle.captionEvidence.contains(tc.expectedVenue), "Missing '\(tc.expectedVenue)' in '\(bundle.captionEvidence)'")
+        }
+
+        let amap = SocialShareTextNormalizer.normalize("https://uri.amap.com/marker?position=121.456,31.199&name=人和馆")
+        XCTAssertEqual(amap.primaryURLString, "https://uri.amap.com/marker?position=121.456,31.199&name=人和馆")
+
+        for kind in ["p", "reel", "reels", "tv"] {
+            let original = try XCTUnwrap(URL(string: "https://www.instagram.com/savvysave_/\(kind)/C9xYz123/"))
+            let loginWall = try XCTUnwrap(URL(string: "https://www.instagram.com/accounts/login/?next=%2Fsavvysave_%2F\(kind)%2FC9xYz123%2F"))
+            let canonical = try XCTUnwrap(URL(string: "https://www.instagram.com/\(kind)/C9xYz123/"))
+            XCTAssertEqual(SocialShareURLCanonicalizer.analysisURL(originalURL: original, resolvedURL: loginWall), original)
+            XCTAssertEqual(SocialShareURLCanonicalizer.analysisURL(originalURL: original, resolvedURL: canonical), canonical)
+        }
+    }
+
     private final class SemanticAnalyzerStub: SocialSemanticAnalyzing {
         var calls: [(String, String?)] = []
         var response: (String, String?) -> SocialSemanticResult

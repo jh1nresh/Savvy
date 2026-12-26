@@ -71,6 +71,7 @@ Thumbs.db
 # Deterministic verify workspace (./verify seed)
 .verify/
 .verify-evidence/
+.tmp/
 
 # Local product drafts
 SAV-E_PRD_v1.0.docx

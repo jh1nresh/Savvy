@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-output="$repo_root/.tmp/account-export"
-mkdir -p "$output"
+output="$(mktemp -d "${TMPDIR:-/tmp}/save-account-export-check.XXXXXX")"
+trap 'find "$output" -maxdepth 1 -type f -delete; rmdir "$output"' EXIT
 xcrun swiftc -swift-version 6 -D DEBUG -parse-as-library \
   "$repo_root/SAV-E/Services/DebugVaultExporter.swift" \
   "$repo_root/SAV-E/Services/AccountSessionGateLogic.swift" \

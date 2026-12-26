@@ -385,11 +385,14 @@ struct LivePlanningMapRoot: View {
         guard !canonicalHits.isEmpty else { return combined }
 
         var seenGoogleIDs = Set<String>()
+        var seenVenueKeys = Set<LivePublicDiscoveryVenueKey>()
         var seenCoordsByNameKey: [String: [(lat: Double, lng: Double)]] = [:]
         seenGoogleIDs.reserveCapacity(combined.count)
+        seenVenueKeys.reserveCapacity(combined.count)
         seenCoordsByNameKey.reserveCapacity(combined.count)
         for pin in combined {
             if let gid = pin.place.googlePlaceId, !gid.isEmpty { seenGoogleIDs.insert(gid) }
+            if let vKey = LivePublicDiscoveryVenueKey(savedPlace: pin.place) { seenVenueKeys.insert(vKey) }
             let key = CanonicalSocialConsensusStore.normalizedMatchKey(pin.place.name)
             if !key.isEmpty {
                 seenCoordsByNameKey[key, default: []].append((pin.coordinate.latitude, pin.coordinate.longitude))
@@ -397,9 +400,10 @@ struct LivePlanningMapRoot: View {
         }
 
         for resolved in canonicalHits {
-            if let gid = resolved.place.externalRefs.googlePlaceId, !gid.isEmpty, seenGoogleIDs.contains(gid) {
-                continue
-            }
+            let refs = resolved.place.externalRefs
+            if let gid = refs.googlePlaceId, !gid.isEmpty, seenGoogleIDs.contains(gid) { continue }
+            if let aid = refs.amapId, let k = LivePublicDiscoveryVenueKey(provider: "amap", id: aid), seenVenueKeys.contains(k) { continue }
+            if let muid = refs.appleMuid, let k = LivePublicDiscoveryVenueKey(provider: "apple_maps", id: muid), seenVenueKeys.contains(k) { continue }
             let key = CanonicalSocialConsensusStore.normalizedMatchKey(resolved.place.canonicalName)
             let lat = resolved.place.canonicalWgs84.lat
             let lng = resolved.place.canonicalWgs84.lng
@@ -410,6 +414,7 @@ struct LivePlanningMapRoot: View {
             if let pin = LiveMapPlace.canonicalDiscovery(resolved, language: activeLanguage) {
                 combined.append(pin)
                 if let gid = pin.place.googlePlaceId, !gid.isEmpty { seenGoogleIDs.insert(gid) }
+                if let vKey = LivePublicDiscoveryVenueKey(savedPlace: pin.place) { seenVenueKeys.insert(vKey) }
                 if !key.isEmpty {
                     seenCoordsByNameKey[key, default: []].append((lat, lng))
                 }
@@ -3018,7 +3023,15 @@ struct LivePlanningMapRoot: View {
     }
 
     private func friendsPage(width: CGFloat, height: CGFloat) -> some View {
-        LiveFriendsTabView(
+        var savedFriendKeys = Set<String>()
+        var savedVenueKeysLocal = Set<LivePublicDiscoveryVenueKey>()
+        savedFriendKeys.reserveCapacity(mapVM.places.count)
+        savedVenueKeysLocal.reserveCapacity(mapVM.places.count)
+        for savedPlace in mapVM.places {
+            if let fk = SaveFriendReminderPoint.key(savedPlace) { savedFriendKeys.insert(fk) }
+            if let vk = LivePublicDiscoveryVenueKey(savedPlace: savedPlace) { savedVenueKeysLocal.insert(vk) }
+        }
+        return LiveFriendsTabView(
             feed: friendsTabFeed,
             mapVM: mapVM,
             filter: $friendsTabFilter,
@@ -3027,7 +3040,8 @@ struct LivePlanningMapRoot: View {
             reminders: friendReminders,
             referralURL: myReferralURL,
             alreadySaved: { pin in
-                ownedSavedPlace(matchingFriendOrDiscoveryPin: pin) != nil
+                (SaveFriendReminderPoint.key(pin.place).map(savedFriendKeys.contains) ?? false)
+                    || (LivePublicDiscoveryVenueKey(savedPlace: pin.place).map(savedVenueKeysLocal.contains) ?? false)
             },
             savingPinID: savingPinID,
             saveError: saveError,

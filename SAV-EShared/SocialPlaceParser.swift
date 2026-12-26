@@ -239,22 +239,28 @@ enum SocialShareTextNormalizer {
         }
     }
 
-    /// Truncates glued non-ASCII caption suffixes from ASCII social/shortlink paths while preserving
-    /// query-string CJK (e.g. `uri.amap.com/marker?...&name=人和馆`) and `/wiki/` paths.
+    private static let asciiShortlinkDomains: [String] = [
+        "xhslink.com", "v.douyin.com", "dpurl.cn", "maps.app.goo.gl", "vm.tiktok.com", "vt.tiktok.com", "tb.cn",
+    ]
+
+    /// Truncates glued non-ASCII caption suffixes only on dedicated ASCII shortlink hosts (or fixed ASCII post-ID
+    /// routes), preserving legitimate Unicode paths on Google Maps (`/maps/place/台北101/...`), search, and web URLs.
     private static func splitGluedCJKFromURLPathIfNeeded(_ candidate: String) -> String? {
         guard !candidate.isEmpty else { return nil }
-        guard candidate.unicodeScalars.contains(where: { $0.value >= 0x80 }) else { return candidate }
-        if let qIdx = candidate.firstIndex(where: { $0 == "?" || $0 == "#" }),
-           candidate[..<qIdx].unicodeScalars.allSatisfy({ $0.value < 0x80 }) {
-            return candidate
-        }
-        if candidate.lowercased().contains("/wiki/") { return candidate }
         guard let schemeEnd = candidate.range(of: "://")?.upperBound,
-              let nonASCII = candidate.unicodeScalars[schemeEnd...].firstIndex(where: { $0.value >= 0x80 }) else {
+              let nonASCII = candidate.unicodeScalars[schemeEnd...].firstIndex(where: { $0.value >= 0x80 }),
+              !candidate[..<nonASCII].contains("?"), !candidate[..<nonASCII].contains("#") else {
             return candidate
         }
         let prefix = String(candidate.unicodeScalars[..<nonASCII]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;"))
-        return URL(string: prefix)?.host != nil ? prefix : candidate
+        guard let url = URL(string: prefix), let host = url.host?.lowercased() else { return candidate }
+        let cleanPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !cleanPath.isEmpty else { return candidate }
+        let isASCIIShortlink = asciiShortlinkDomains.contains { isHost(host, domain: $0) }
+        let isASCIIPostRoute = (isHost(host, domain: "xiaohongshu.com") && url.path.range(of: #"^/(?:explore|discovery/item)/[0-9a-fA-F]{16,32}/?$"#, options: .regularExpression) != nil)
+            || ((isHost(host, domain: "douyin.com") || isHost(host, domain: "iesdouyin.com")) && url.path.range(of: #"^/(?:share/)?video/[0-9]{10,24}/?$"#, options: .regularExpression) != nil)
+            || (isHost(host, domain: "instagram.com") && url.path.range(of: #"^(?:/[A-Za-z0-9._]{1,30})?/(?:p|reel|reels|tv)/[A-Za-z0-9_-]+/?$"#, options: .regularExpression) != nil)
+        return (isASCIIShortlink || isASCIIPostRoute) ? prefix : candidate
     }
 
     static func platform(forURLString urlString: String) -> SocialSharePlatform {

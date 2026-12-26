@@ -1427,6 +1427,9 @@ final class CanonicalSocialConsensusTests: XCTestCase {
         XCTAssertEqual(CanonicalSocialConsensusStore.normalizedMatchKey("(Secret Bar)"), "secretbar")
         XCTAssertEqual(CanonicalSocialConsensusStore.normalizedMatchKey("（秘密酒吧）"), "秘密酒吧")
         XCTAssertEqual(CanonicalSocialConsensusStore.normalizedMatchKey("喫茶・鳩谷"), "喫茶鳩谷")
+        XCTAssertNotEqual(CanonicalSocialConsensusStore.normalizedMatchKey("कि"), CanonicalSocialConsensusStore.normalizedMatchKey("की"))
+        XCTAssertNotEqual(CanonicalSocialConsensusStore.normalizedMatchKey("कि"), CanonicalSocialConsensusStore.normalizedMatchKey("क"))
+        XCTAssertNotEqual(CanonicalSocialConsensusStore.normalizedMatchKey("กุ้ง"), CanonicalSocialConsensusStore.normalizedMatchKey("กุง"))
 
         let expansionCities: [(slug: String, zhHant: String, zhHans: String, province: String)] = [
             ("nanjing", "南京", "南京", "Jiangsu"), ("wuhan", "武漢", "武汉", "Hubei"),

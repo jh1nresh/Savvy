@@ -77,6 +77,7 @@ struct IOSCoreInvariantsCheck {
         require(CanonicalSocialConsensusStore.normalizedMatchKey("（秘密酒吧）") == "秘密酒吧", "Expected '秘密酒吧'")
         require(CanonicalSocialConsensusStore.normalizedMatchKey("()") == "", "Empty parens must stay empty")
         require(CanonicalSocialConsensusStore.normalizedMatchKey("喫茶・鳩谷") == "喫茶鳩谷", "Katakana middle dot must strip cleanly")
+        require(CanonicalSocialConsensusStore.normalizedMatchKey("कि") != CanonicalSocialConsensusStore.normalizedMatchKey("की") && CanonicalSocialConsensusStore.normalizedMatchKey("कि") != CanonicalSocialConsensusStore.normalizedMatchKey("क"), "Indic vowel signs must stay distinct")
 
         // Seed G4: All 18 Mainland China cities (including 8 expansion cities) must search in CJK and pass geo-qualifiers.
         let covered = StarterBundleCityPreset.defaults
@@ -97,6 +98,7 @@ struct IOSCoreInvariantsCheck {
         let zwspXHS = SocialShareTextNormalizer.normalize("https://xhslink.com/a/AbCdEf12\u{200B}上海人和館")
         require(zwspXHS.primaryURLString == "https://xhslink.com/a/AbCdEf12" && zwspXHS.hasResolvableURL && zwspXHS.captionEvidence.contains("上海人和館"), "ZWSP XHS normalization failed")
         require(SocialShareTextNormalizer.normalize("https://uri.amap.com/marker?position=121.45,31.19&name=人和馆").primaryURLString?.contains("name=人和馆") == true, "Query-string CJK on Amap URL must stay intact")
+        require(SocialShareTextNormalizer.normalize("https://www.google.com/maps/place/台北101/@25.0339,121.5645,17z").primaryURLString == "https://www.google.com/maps/place/台北101/@25.0339,121.5645,17z", "Unicode Google Maps place path must stay intact")
 
         // Seed G6: Username-scoped Instagram reel/post URLs must resist login-wall redirect clobbering.
         let igOrig = URL(string: "https://www.instagram.com/savvysave_/reel/C9xYz123/")!

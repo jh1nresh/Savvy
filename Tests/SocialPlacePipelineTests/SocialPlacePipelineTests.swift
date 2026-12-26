@@ -4996,6 +4996,10 @@ final class SocialPlacePipelineTests: XCTestCase {
 
         let amap = SocialShareTextNormalizer.normalize("https://uri.amap.com/marker?position=121.456,31.199&name=人和馆")
         XCTAssertEqual(amap.primaryURLString, "https://uri.amap.com/marker?position=121.456,31.199&name=人和馆")
+        let gmapsPlace = "https://www.google.com/maps/place/台北101/@25.0339,121.5645,17z"
+        XCTAssertEqual(SocialShareTextNormalizer.normalize(gmapsPlace).primaryURLString, gmapsPlace)
+        let douyinSearch = "https://www.douyin.com/search/武漢熱乾麵"
+        XCTAssertEqual(SocialShareTextNormalizer.normalize(douyinSearch).primaryURLString, douyinSearch)
 
         for kind in ["p", "reel", "reels", "tv"] {
             let original = try XCTUnwrap(URL(string: "https://www.instagram.com/savvysave_/\(kind)/C9xYz123/"))

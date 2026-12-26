@@ -4250,6 +4250,7 @@ struct LivePlanningMapRoot: View {
                         onSelectCategory: { savedCategory = $0 },
                         onResetFilters: { clearFilters() },
                         page: $savedToolsPage,
+                        pendingReviewCount: pendingReviewCount,
                         onFinishDisplaySelection: {
                             withAnimation(moseyGlassAnimation) { bottomDockMode.dismiss() }
                         }

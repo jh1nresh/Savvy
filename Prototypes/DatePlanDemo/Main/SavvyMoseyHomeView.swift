@@ -5012,23 +5012,25 @@ struct LiveExpandableBottomDock<CollapsedTabs: View, PrimaryExpanded: View>: Vie
                     .frame(width: collapsedTabsWidth, height: barHeight)
                     .modifier(DockMorphBlur(isVisible: !isExpanded, reduceMotion: reduceMotion))
 
-                Button {
-                    SaveHaptics.tap()
-                    onBeforeCollapse()
-                    withAnimation(glassAnimation(expanding: false)) {
-                        mode.dismiss()
+                if isExpanded {
+                    Button {
+                        SaveHaptics.tap()
+                        onBeforeCollapse()
+                        withAnimation(glassAnimation(expanding: false)) {
+                            mode.dismiss()
+                        }
+                    } label: {
+                        Image(systemName: collapsedTabIcon)
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(EditsPalette.ink)
+                            .frame(width: barHeight, height: barHeight)
+                            .contentShape(Circle())
                     }
-                } label: {
-                    Image(systemName: collapsedTabIcon)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(EditsPalette.ink)
-                        .frame(width: barHeight, height: barHeight)
-                        .contentShape(Circle())
+                    .savvyPressFeedback()
+                    .accessibilityLabel(copy("Show navigation tabs", "返回主導覽列", "返回主导航栏", "ナビゲーションタブを表示", "내비게이션 탭 보기"))
+                    .accessibilityIdentifier("\(dockID).collapse")
+                    .modifier(DockMorphBlur(isVisible: isExpanded, reduceMotion: reduceMotion))
                 }
-                .savvyPressFeedback()
-                .accessibilityLabel(copy("Show navigation tabs", "返回主導覽列", "返回主导航栏", "ナビゲーションタブを表示", "내비게이션 탭 보기"))
-                .accessibilityIdentifier("\(dockID).collapse")
-                .modifier(DockMorphBlur(isVisible: isExpanded, reduceMotion: reduceMotion))
             }
             .frame(width: leftWidth, height: barHeight, alignment: .leading)
             .clipShape(Capsule())

@@ -15,8 +15,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertFalse(app.buttons["live.saved.pick"].exists, "Redundant top 'Where to now?' pill must be removed")
         let pendingCard = reviewRows(app).firstMatch
         let confirmedCard = savedRows(app).firstMatch
-        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout), "Pending clues must appear directly in Saved")
-        XCTAssertTrue(confirmedCard.waitForExistence(timeout: stepTimeout), "Confirmed places must appear alongside pending clues in Saved")
+        XCTAssertTrue(confirmedCard.waitForExistence(timeout: stepTimeout), "Default Saved view must show confirmed places")
+        XCTAssertFalse(pendingCard.exists, "Default Saved view must not prepend pending clues ahead of confirmed places")
         attach(app, name: "saved-home")
         tap(tools, in: app)
         let galleryMode = app.buttons["live.saved.viewMode.gallery"]
@@ -30,6 +30,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(filtersToggle.isHittable)
         let pendingChip = app.buttons["live.saved.glass.status.pending"]
         XCTAssertTrue(pendingChip.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(pendingChip.label.contains("1"), "Pending chip must display pending count when clues are waiting")
         XCTAssertFalse(app.buttons["live.saved.glass.capture.manual"].exists)
         XCTAssertFalse(app.buttons["live.saved.glass.tools.starterBundle"].exists)
         attach(app, name: "after-saved")
@@ -57,7 +58,8 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         tap(app.buttons["live.saved.viewMode.cards"], in: app)
         let firstCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.saved.cards.")).firstMatch
         let firstPendingCard = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "live.library.review.card.")).firstMatch
-        XCTAssertTrue(firstPendingCard.waitForExistence(timeout: stepTimeout) || firstCard.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(firstCard.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(firstPendingCard.exists, "Default Cards view must show confirmed places only")
         attach(app, name: "saved-cards")
         tap(tools, in: app)
         XCTAssertTrue(app.buttons["live.saved.viewMode.cards"].isSelected)
@@ -255,6 +257,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "business-cover-map-no-google-id")
         tap(app.buttons["live.map.dock.filter.expanded"], in: app)
         tap(app.buttons["live.ai.open"], in: app)
+        tap(app.buttons["live.searchAI.prompts"], in: app)
         XCTAssertTrue(app.buttons["live.searchAI.quick.openNearby"].waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(app.buttons["live.searchAI.quick.microRoute"].exists)
     }
@@ -1081,10 +1084,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertFalse(app.buttons["live.saved.pick"].exists, "Redundant top 'Where to now?' pill must be removed")
         XCTAssertTrue(app.buttons["live.saved.capture"].waitForExistence(timeout: launchTimeout))
         tap(app.buttons["live.ai.open"], in: app)
-        let toolsToggle = app.buttons["live.searchAI.tools"]
-        if toolsToggle.waitForExistence(timeout: stepTimeout) {
-            tap(toolsToggle, in: app)
-        }
+        tap(app.buttons["live.searchAI.prompts"], in: app)
         let openNearby = app.buttons["live.searchAI.quick.openNearby"]
         guard openNearby.waitForExistence(timeout: stepTimeout) else {
             return XCTFail("Expected open-nearby quick action in Savvy AI tools")
@@ -1160,17 +1160,15 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "cards-tools")
         tap(app.buttons["live.saved.viewMode.cards"], in: app)
         if close.exists { tap(close, in: app) }
-        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout))
-        XCTAssertTrue(pendingCard.label.contains("來源線索"), "Pending source clue must preserve source-clue label in Wallet Cascade Cards")
-        XCTAssertEqual(pendingCard.value as? String, "確認線索")
         XCTAssertTrue(first.waitForExistence(timeout: stepTimeout))
+        XCTAssertFalse(pendingCard.exists, "Default Cards view must show confirmed places only without prepending pending clues")
         XCTAssertTrue(second.isHittable)
         XCTAssertFalse(layout.exists, "Single-view Wallet Cascade must not show sub-mode layout switcher")
         XCTAssertTrue(first.label.contains("福州世祖胡椒餅"))
         XCTAssertTrue(second.label.contains("阜杭豆漿"))
         XCTAssertTrue(first.label.contains("去過"))
         XCTAssertTrue(second.label.contains("想去"))
-        XCTAssertEqual(first.value as? String, "展開卡片")
+        XCTAssertEqual(first.value as? String, "查看地點")
         XCTAssertEqual(second.value as? String, "展開卡片")
         attach(app, name: "cards-stack")
         tap(second, in: app)
@@ -1186,6 +1184,13 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertTrue(second.isHittable)
         attach(app, name: "cards-return")
         tap(tools, in: app)
+        tap(app.buttons["live.saved.glass.status.pending"], in: app)
+        if close.exists { tap(close, in: app) }
+        XCTAssertTrue(pendingCard.waitForExistence(timeout: stepTimeout))
+        XCTAssertTrue(pendingCard.label.contains("來源線索"), "Pending source clue must preserve source-clue label in Wallet Cascade Cards")
+        XCTAssertEqual(pendingCard.value as? String, "確認線索")
+        tap(tools, in: app)
+        tap(app.buttons["live.saved.glass.status.all"], in: app)
         tap(app.buttons["live.saved.viewMode.gallery"], in: app)
         if close.exists { tap(close, in: app) }
         XCTAssertTrue(app.buttons["live.library.place.00000000-0000-4000-8000-000000000002"].waitForExistence(timeout: stepTimeout))

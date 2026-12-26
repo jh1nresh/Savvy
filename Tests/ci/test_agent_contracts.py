@@ -634,6 +634,9 @@ class AgentContractLintTests(unittest.TestCase):
         )
         self.assertGreaterEqual(max_allowance, 300)
         self.assertLessEqual(default_allowance, max_allowance)
+        self.assertIn("-retry-tests-on-failure", ci_text, "UI test step must retry single-test simulator quiescence flakes once")
+        self.assertIn("-test-iterations 2", ci_text, "UI test retry must stay bounded to 2 total iterations")
+        self.assertIn("-test-repetition-relaunch-enabled YES", ci_text)
 
         violations = []
         for swift_file in sorted((ROOT / "Tests/SAVEUITests").rglob("*.swift")):

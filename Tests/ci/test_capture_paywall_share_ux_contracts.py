@@ -261,6 +261,47 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         self.assertGreaterEqual(library.count("defer { deletingReviewIDs.remove(candidate.id) }"), 2)
         self.assertIn("guard activeBulkOperation == nil, deletingReviewIDs.isEmpty, removal.removingID == nil,", library)
 
+    def test_06_live_search_ai_ui_test_identifiers_and_prompts_drawer_gate(self) -> None:
+        ui_test_path = ROOT / "Tests/SAVEUITests/LivePlanningReviewUITests.swift"
+        ui_source = ui_test_path.read_text(encoding="utf-8")
+        main_dir = ROOT / "Prototypes/DatePlanDemo/Main"
+        app_sources = "\n".join(p.read_text(encoding="utf-8") for p in sorted(main_dir.glob("*.swift")))
+
+        # 1. Every concrete "live.searchAI.<id>" literal in LivePlanningReviewUITests must exist in app source
+        # (prevents phantom IDs like "live.searchAI.tools" from burning 40m UI test retries).
+        referenced_ids = {
+            m.group(1)
+            for m in re.finditer(r'"(live\.searchAI\.[A-Za-z0-9_.]+)"', ui_source)
+            if not m.group(1).endswith(".")
+        }
+        self.assertTrue(referenced_ids)
+        for ident in sorted(referenced_ids):
+            self.assertIn(
+                f'"{ident}"',
+                app_sources,
+                f"UI test references phantom accessibilityIdentifier {ident!r} absent from Prototypes/DatePlanDemo/Main",
+            )
+
+        # 2. Because SavvyAIWelcome opens with welcome == true, any UI test inspecting
+        # live.searchAI.quick.openNearby or live.searchAI.quick.microRoute must toggle live.searchAI.prompts first.
+        fn_blocks = re.split(r"\n\s*(?:@MainActor\s+)?func\s+(test\w+)\s*\(", ui_source)
+        for idx in range(1, len(fn_blocks), 2):
+            fn_name, fn_body = fn_blocks[idx], fn_blocks[idx + 1]
+            for quick_id in ("live.searchAI.quick.openNearby", "live.searchAI.quick.microRoute"):
+                if quick_id in fn_body:
+                    prompts_pos = fn_body.find('"live.searchAI.prompts"')
+                    quick_pos = fn_body.find(f'"{quick_id}"')
+                    self.assertNotEqual(
+                        prompts_pos,
+                        -1,
+                        f"{fn_name} checks {quick_id} without opening live.searchAI.prompts drawer first",
+                    )
+                    self.assertLess(
+                        prompts_pos,
+                        quick_pos,
+                        f"{fn_name} must tap live.searchAI.prompts before asserting {quick_id}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -257,6 +257,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         attach(app, name: "business-cover-map-no-google-id")
         tap(app.buttons["live.map.dock.filter.expanded"], in: app)
         tap(app.buttons["live.ai.open"], in: app)
+        tap(app.buttons["live.searchAI.prompts"], in: app)
         XCTAssertTrue(app.buttons["live.searchAI.quick.openNearby"].waitForExistence(timeout: stepTimeout))
         XCTAssertTrue(app.buttons["live.searchAI.quick.microRoute"].exists)
     }
@@ -1083,10 +1084,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
         XCTAssertFalse(app.buttons["live.saved.pick"].exists, "Redundant top 'Where to now?' pill must be removed")
         XCTAssertTrue(app.buttons["live.saved.capture"].waitForExistence(timeout: launchTimeout))
         tap(app.buttons["live.ai.open"], in: app)
-        let toolsToggle = app.buttons["live.searchAI.tools"]
-        if toolsToggle.waitForExistence(timeout: stepTimeout) {
-            tap(toolsToggle, in: app)
-        }
+        tap(app.buttons["live.searchAI.prompts"], in: app)
         let openNearby = app.buttons["live.searchAI.quick.openNearby"]
         guard openNearby.waitForExistence(timeout: stepTimeout) else {
             return XCTFail("Expected open-nearby quick action in Savvy AI tools")

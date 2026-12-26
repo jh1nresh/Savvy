@@ -302,6 +302,29 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
                         f"{fn_name} must tap live.searchAI.prompts before asserting {quick_id}",
                     )
 
+    def test_07_collapsed_dock_saved_tab_hit_target_and_ci_ios_timeout_gate(self) -> None:
+        mosey_source = (ROOT / "Prototypes/DatePlanDemo/Main/SavvyMoseyHomeView.swift").read_text(encoding="utf-8")
+        tabs_segment = mosey_source.split("let tabsSegment = ZStack(alignment: .leading) {")[1].split(
+            '.modifier(DockMorphID(id: "dock.tabs", namespace: dockMorphNS))'
+        )[0]
+        # Inside iOS 26 GlassEffectContainer, an unguarded 62x62 "\(dockID).collapse" Button aligned .leading
+        # sits directly over demo.tab.saved (x = 8..64pt) and swallows tab-switch taps after Map navigation.
+        self.assertRegex(
+            tabs_segment,
+            r"if\s+isExpanded\s*\{\s*Button\s*\{[\s\S]*?\\\(dockID\)\.collapse",
+            "tabsSegment must guard \\(dockID).collapse behind `if isExpanded` so collapsed demo.tab.saved stays tappable",
+        )
+
+        ci_yaml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        ios_job_block = ci_yaml.split("\n  ios:\n")[1].split("\n    steps:\n")[0]
+        timeout_match = re.search(r"timeout-minutes:\s*(\d+)", ios_job_block)
+        self.assertIsNotNone(timeout_match, "CI ios job must declare an explicit timeout-minutes budget")
+        self.assertGreaterEqual(
+            int(timeout_match.group(1)),  # type: ignore[union-attr]
+            60,
+            "CI ios job timeout-minutes must be >= 60 to cover Build + SAVETests + FULL Build 253 UI suite",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

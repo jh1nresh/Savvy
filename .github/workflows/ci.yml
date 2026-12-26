@@ -57,6 +57,9 @@ jobs:
 
       - name: Run Python CI, script & cross-stack contract tests
         run: |
+          python3 -m venv "$RUNNER_TEMP/contracts-venv"
+          export PATH="$RUNNER_TEMP/contracts-venv/bin:$PATH"
+          pip install --quiet "Pillow>=10,<12"
           python3 -B -m unittest discover -s Tests/ci -p 'test_*.py' -v
           python3 -B -m unittest discover -s scripts/tests -p 'test_*.py' -v
           node backend/scripts/check-ios-backend-contracts.mjs

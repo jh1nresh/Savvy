@@ -1202,6 +1202,192 @@ final class CanonicalSocialConsensusTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(taipeiHits[i - 1].effectiveSourceCount, taipeiHits[i].effectiveSourceCount)
         }
     }
+
+    func testBundledSnapshotMainlandChinaBilingualAndBranchSafetyInvariants() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let snapshotURL = repoRoot.appendingPathComponent("SAV-E/Resources/CanonicalSocialPackSnapshot.json")
+        let data = try Data(contentsOf: snapshotURL, options: .mappedIfSafe)
+        XCTAssertLessThanOrEqual(data.count, CanonicalSocialConsensusStore.maxBundledSnapshotBytes)
+
+        struct RawLinkRef: Decodable {
+            let linkId: String
+            let savvyPlaceId: String
+            enum CodingKeys: String, CodingKey {
+                case linkId = "link_id"
+                case savvyPlaceId = "savvy_place_id"
+            }
+        }
+        struct SnapshotEnvelope: Decodable {
+            let places: [CanonicalPlaceRecord]
+            let socialLinks: [RawLinkRef]
+            enum CodingKeys: String, CodingKey {
+                case places
+                case socialLinks = "social_links"
+            }
+        }
+
+        let snapshot = try JSONDecoder().decode(SnapshotEnvelope.self, from: data)
+        let allPlaceIDs = Set(snapshot.places.map(\.savvyPlaceId))
+        XCTAssertEqual(allPlaceIDs.count, snapshot.places.count, "Every savvy_place_id must be unique")
+        for link in snapshot.socialLinks {
+            XCTAssertTrue(allPlaceIDs.contains(link.savvyPlaceId), "Orphaned social_link \(link.linkId) -> \(link.savvyPlaceId)")
+        }
+
+        let cnPlaces = snapshot.places.filter { $0.regionJurisdiction == .cnMainland }
+        XCTAssertGreaterThanOrEqual(cnPlaces.count, 2500)
+
+        var seenAmapIDs = Set<String>()
+        for place in cnPlaces {
+            let en = place.localizedNames?.en?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hant = place.localizedNames?.zhHant?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hans = place.localizedNames?.zhHans?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            XCTAssertFalse(en.isEmpty, "CN_MAINLAND place \(place.savvyPlaceId) missing English name")
+            XCTAssertFalse(hant.isEmpty, "CN_MAINLAND place \(place.savvyPlaceId) missing Traditional Chinese name")
+            XCTAssertFalse(hans.isEmpty, "CN_MAINLAND place \(place.savvyPlaceId) missing Simplified Chinese name")
+            XCTAssertTrue(place.unbiasedConsensus.hasEnglishConsensus, "CN_MAINLAND place \(place.savvyPlaceId) missing English consensus")
+            XCTAssertNotNil(place.displayGcj02, "CN_MAINLAND place \(place.savvyPlaceId) missing display_gcj02")
+
+            if place.coordPrecision == "rooftop" || place.coordPrecision == "street" {
+                XCTAssertNotNil(
+                    place.inboundChinaKit?.validAmapURL,
+                    "Rooftop/street CN_MAINLAND place \(place.savvyPlaceId) must expose a valid Amap marker URL"
+                )
+            }
+            if let gcj = place.displayGcj02,
+               let amapURL = place.inboundChinaKit?.validAmapURL,
+               let comps = URLComponents(url: amapURL, resolvingAgainstBaseURL: false),
+               let pos = comps.queryItems?.first(where: { $0.name == "position" })?.value {
+                let parts = pos.split(separator: ",")
+                XCTAssertEqual(parts.count, 2, "Malformed Amap position query on \(place.savvyPlaceId): \(pos)")
+                if parts.count == 2, let urlLng = Double(parts[0]), let urlLat = Double(parts[1]) {
+                    XCTAssertEqual(urlLat, gcj.lat, accuracy: 0.0001, "Stale Amap URL latitude on \(place.savvyPlaceId)")
+                    XCTAssertEqual(urlLng, gcj.lng, accuracy: 0.0001, "Stale Amap URL longitude on \(place.savvyPlaceId)")
+                }
+            }
+
+            if place.savvyPlaceId.contains("_amap_") || place.savvyPlaceId.contains("_branch_") {
+                let splitAmap = place.externalRefs.amapId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                XCTAssertFalse(
+                    splitAmap.isEmpty,
+                    "Split branch place \(place.savvyPlaceId) must carry its own verified Amap POI ID rather than ungrounded parent coordinates"
+                )
+                XCTAssertEqual(place.coordPrecision, "rooftop")
+            }
+
+            if let amapID = place.externalRefs.amapId?.trimmingCharacters(in: .whitespacesAndNewlines), !amapID.isEmpty {
+                XCTAssertTrue(
+                    seenAmapIDs.insert(amapID).inserted,
+                    "Duplicate amap_id \(amapID) across CN_MAINLAND records would collide in placesByAmapID"
+                )
+            }
+
+            let badge = place.unbiasedConsensus.antiAdBadge
+            XCTAssertEqual(
+                badge.verifiedSourceCount,
+                place.unbiasedConsensus.sourceCount,
+                "CN_MAINLAND place \(place.savvyPlaceId) verified_source_count disagrees with source_count"
+            )
+            if badge.labelEn.contains("Creator"),
+               let match = badge.labelEn.range(of: #"\d+"#, options: .regularExpression),
+               let badgeCount = Int(badge.labelEn[match]) {
+                XCTAssertEqual(
+                    badgeCount,
+                    place.unbiasedConsensus.creatorCount,
+                    "CN_MAINLAND place \(place.savvyPlaceId) anti_ad_badge.label_en (\(badge.labelEn)) disagrees with creator_count (\(place.unbiasedConsensus.creatorCount))"
+                )
+            }
+            if badge.labelZh.contains("創作者"),
+               let matchZh = badge.labelZh.range(of: #"\d+"#, options: .regularExpression),
+               let badgeCountZh = Int(badge.labelZh[matchZh]) {
+                XCTAssertEqual(
+                    badgeCountZh,
+                    place.unbiasedConsensus.creatorCount,
+                    "CN_MAINLAND place \(place.savvyPlaceId) anti_ad_badge.label_zh (\(badge.labelZh)) disagrees with creator_count (\(place.unbiasedConsensus.creatorCount))"
+                )
+            }
+        }
+
+        let byID = Dictionary(uniqueKeysWithValues: cnPlaces.map { ($0.savvyPlaceId, $0) })
+        let byAmapID = Dictionary(
+            uniqueKeysWithValues: cnPlaces.compactMap { place -> (String, CanonicalPlaceRecord)? in
+                guard let aid = place.externalRefs.amapId?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty else {
+                    return nil
+                }
+                return (aid, place)
+            }
+        )
+
+        // Verified 12/22 Shanghai cross-language benchmark venues must carry exact rooftop Amap POI IDs & categories
+        XCTAssertEqual(byID["svp_shanghai_poi_eb946637"]?.externalRefs.amapId, "B00154YR8Z") // 味香齋（雁蕩路店）
+        XCTAssertEqual(byID["svp_shanghai_poi_eb946637"]?.coordPrecision, "rooftop")
+        XCTAssertEqual(byID["svp_shanghai_poi_8a3b7755"]?.externalRefs.amapId, "B0FFGJN697") // 大壺春（四川中路）
+        XCTAssertEqual(byID["svp_shanghai_poi_8a3b7755"]?.category, "restaurant")
+        XCTAssertEqual(byID["svp_shanghai_poi_7c9aa93e"]?.externalRefs.amapId, "B001557EGG") // 萊萊小籠·喬艾
+        XCTAssertEqual(byID["svp_shanghai_poi_e2989b95"]?.externalRefs.amapId, "B00154YTJR") // 蘭心餐廳（進賢路店）
+        XCTAssertEqual(byID["svp_shanghai_poi_ea7696c2"]?.externalRefs.amapId, "B00154YOWW") // 春餐廳
+
+        // Split mixed-branch & repaired misplanted-address records resolve to distinct Amap branch POIs with clean branch-specific transit & highlights
+        XCTAssertEqual(byID["svp_shanghai_poi_544381ae"]?.externalRefs.amapId, "B00156E61G") // 小楊生煎（黃河路店） 黄河路97号
+        XCTAssertNotNil(byAmapID["B0FFHWFO0U"])                                              // 小楊生煎（宏伊廣場店）
+        XCTAssertEqual(byID["svp_shanghai_poi_2682c87a"]?.externalRefs.amapId, "B0GRUR6E73") // 佳家湯包（黃河路店） 黄河路127号
+        XCTAssertFalse(
+            (byID["svp_shanghai_poi_2682c87a"]?.unbiasedConsensus.highlights ?? []).joined().contains("晶品"),
+            "Huanghe Rd parent must not advertise Crystal Galleria branch"
+        )
+        let jiajiaCrystal = try XCTUnwrap(byAmapID["B0FFHOCSCB"])                            // 佳家湯包（晶品店）
+        XCTAssertFalse((jiajiaCrystal.nearestTransit ?? "").contains("人民廣場"), "Crystal Galleria branch must not inherit People's Square transit")
+        XCTAssertTrue((jiajiaCrystal.inboundChinaKit?.nearestMetroExit ?? "").contains("静安寺"))
+        XCTAssertEqual(byID["svp_shanghai_poi_eb2ed5f8"]?.externalRefs.amapId, "B0FFKXLHMM") // 滬西老弄堂麵館（廣東路店）
+        let huxiJingan = try XCTUnwrap(byAmapID["B0I3KZ95RQ"])                               // 滬西老弄堂麵館（靜安寺店）
+        XCTAssertTrue((huxiJingan.inboundChinaKit?.nearestMetroExit ?? "").contains("静安寺"))
+        let renheJingan = try XCTUnwrap(byAmapID["B0J6CSLTZZ"])                              // 人和館（靜安寺店）
+        XCTAssertFalse(
+            (renheJingan.aliases ?? []).joined(separator: " ").localizedCaseInsensitiveContains("Zhaojiabang"),
+            "Split Jing'an branch must not carry Zhaojiabang sibling branch alias"
+        )
+        XCTAssertFalse(
+            (renheJingan.aliases ?? []).joined(separator: " ").contains("肇嘉浜"),
+            "Split Jing'an branch must not carry Zhaojiabang Chinese branch alias"
+        )
+        XCTAssertFalse(
+            (byID["svp_shanghai_poi_3ab20668"]?.aliases ?? []).joined(separator: " ").localizedCaseInsensitiveContains("Yu Garden"),
+            "Guangdong Rd Dexingguan parent must not retain Yu Garden sibling branch alias"
+        )
+        XCTAssertFalse(
+            (byID["svp_guangzhou_poi_3dd3c4b6"]?.aliases ?? []).joined(separator: " ").contains("惠福"),
+            "Shangjiu Rd Yinji parent must not retain Huifu East sibling branch alias"
+        )
+        XCTAssertFalse(
+            (byID["svp_shenzhen_poi_734acba6"]?.aliases ?? []).joined(separator: " ").contains("OCT"),
+            "Luohu Laurel parent must not retain OCT Portofino sibling branch alias"
+        )
+        XCTAssertNil(byID["svp_beijing_branch_quanjude_jiayi"], "Closed ungrounded Jiayi Quanjude branch must not emit a spatial card with borrowed Wangfujing coordinates")
+        XCTAssertEqual(byID["svp_beijing_poi_ce7fca84"]?.externalRefs.amapId, "B0FFG9V1R9")  // 四季民福烤鴨店（故宮店） 南池子大街11号
+        XCTAssertNotNil(byAmapID["B000A8WB65"])                                              // 四季民福烤鴨店（東四十條店）
+        XCTAssertNotNil(byAmapID["B0FFK2MS0Z"])                                              // 四季民福烤鴨店（前門店）
+
+        // Scenic destinations & distinct museums/sub-destinations must preserve identity & category (never merge outer bazaar with ticketed garden or distinct museums)
+        XCTAssertEqual(byID["svp_xiamen_poi_40db6d2c"]?.category, "attraction")   // 鼓浪嶼
+        XCTAssertEqual(byID["svp_chengdu_poi_acc1e510"]?.category, "street_walk") // 寬窄巷子
+        XCTAssertEqual(byID["svp_hangzhou_poi_2c9ac5c5"]?.category, "attraction") // 曲院風荷
+        XCTAssertEqual(byID["svp_xian_poi_7a9150b5"]?.externalRefs.amapId, "B0FFF9WLTM") // 西安曲江藝術博物院 != 西安博物院 (B001D06AOS)
+        XCTAssertEqual(byID["svp_xian_poi_c2f317c3"]?.externalRefs.amapId, "B001D06AOS") // 西安博物院（小雁塔）
+        let yuyuanGarden = try XCTUnwrap(byID["svp_shanghai_poi_c374c501"], "Ticketed Yuyuan Garden must remain distinct from outer Yuyuan Bazaar")
+        let yuyuanBazaar = try XCTUnwrap(byID["svp_shanghai_poi_5800adef"], "Outer Yuyuan Bazaar must remain distinct from ticketed Yuyuan Garden")
+        XCTAssertEqual(yuyuanGarden.externalRefs.amapId, "B00155MF55")
+        XCTAssertNotEqual(yuyuanBazaar.externalRefs.amapId, "B00155MF55")
+        XCTAssertFalse((yuyuanGarden.nearestTransit ?? "").contains("西藏南路"), "Yuyuan Garden must not carry stale South Xizang Rd transit")
+        XCTAssertFalse((yuyuanBazaar.aliases ?? []).contains("Yuyuan Garden"), "Outer Yuyuan Bazaar must not hijack exact lookup for Yuyuan Garden")
+
+        // Brand-only no-address multi-branch or closed/relocated-branch cards must remain un-collapsed (never moved 12km to a different campus/branch)
+        XCTAssertNil(byID["svp_shanghai_cat_d47a070fb7"]?.externalRefs.amapId)
+        let nanshanBookstore = try XCTUnwrap(byID["svp_hangzhou_poi_f5f67503"]) // 南山書屋 (南山路214號)
+        XCTAssertNotEqual(nanshanBookstore.externalRefs.amapId, "B0HR35BQ7Z", "Nanshan Road bookstore must not jump 12.5 km to Xiangshan campus")
+        XCTAssertGreaterThan(nanshanBookstore.canonicalWgs84.lat, 30.23, "Nanshan Road bookstore must remain by West Lake")
+    }
 }
 
 // MARK: - Isolated Mock URLProtocol & Thread-Safe Counter

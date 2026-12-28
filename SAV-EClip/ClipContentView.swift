@@ -509,90 +509,108 @@ struct ClipContentView: View {
         sender: String?,
         photoURL: URL?,
         debugAssetName: String?,
-        isSelected: Bool
+        isSelected: Bool,
+        allowTitleWrap: Bool = false
     ) -> some View {
-        Button {
-            selectListStop(index)
-        } label: {
-            HStack(alignment: .center, spacing: 12) {
-                // 46x46 rounded thumbnail + numbered stop badge
-                ZStack(alignment: .topTrailing) {
-                    stopThumbnail(
-                        photoURL: photoURL,
-                        debugAssetName: debugAssetName,
-                        category: draft.category,
-                        size: 46,
-                        emitPhotoID: true
-                    )
-
-                    Text("\(index + 1)")
-                        .font(ClipJournalType.system(10, weight: .bold, relativeTo: .caption2))
-                        .monospacedDigit()
-                        .foregroundStyle(isSelected ? ClipEditsPalette.canvas : ClipEditsPalette.ink)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            isSelected ? ClipEditsPalette.ink : ClipEditsPalette.canvas,
-                            in: Circle()
+        let hasSelectedNote = isSelected && !(draft.note?.isEmpty ?? true)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                selectListStop(index)
+            } label: {
+                HStack(alignment: .center, spacing: 12) {
+                    // 46x46 rounded thumbnail + numbered stop badge
+                    ZStack(alignment: .topTrailing) {
+                        stopThumbnail(
+                            photoURL: photoURL,
+                            debugAssetName: debugAssetName,
+                            category: draft.category,
+                            size: 46,
+                            emitPhotoID: true
                         )
-                        .overlay {
-                            Circle()
-                                .stroke(
-                                    isSelected ? ClipEditsPalette.canvas : ClipEditsPalette.hairline,
-                                    lineWidth: 1.5
-                                )
+
+                        Text("\(index + 1)")
+                            .font(ClipJournalType.system(10, weight: .bold, relativeTo: .caption2))
+                            .monospacedDigit()
+                            .foregroundStyle(isSelected ? ClipEditsPalette.canvas : ClipEditsPalette.ink)
+                            .frame(width: 18, height: 18)
+                            .background(
+                                isSelected ? ClipEditsPalette.ink : ClipEditsPalette.canvas,
+                                in: Circle()
+                            )
+                            .overlay {
+                                Circle()
+                                    .stroke(
+                                        isSelected ? ClipEditsPalette.canvas : ClipEditsPalette.hairline,
+                                        lineWidth: 1.5
+                                    )
+                            }
+                            .offset(x: 4, y: -4)
+                            .accessibilityHidden(true)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let meta = areaCategoryLine(draft) {
+                            Text(meta)
+                                .font(ClipJournalType.system(12, weight: .medium, relativeTo: .caption))
+                                .foregroundStyle(ClipEditsPalette.muted)
+                                .lineLimit(allowTitleWrap ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: allowTitleWrap)
                         }
-                        .offset(x: 4, y: -4)
-                        .accessibilityHidden(true)
-                }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    if let meta = areaCategoryLine(draft) {
-                        Text(meta)
-                            .font(ClipJournalType.system(12, weight: .medium, relativeTo: .caption))
-                            .foregroundStyle(ClipEditsPalette.muted)
-                            .lineLimit(1)
+                        Text(draft.name)
+                            .font(ClipJournalType.system(16, weight: .semibold, relativeTo: .headline))
+                            .foregroundStyle(ClipEditsPalette.ink)
+                            .lineLimit(allowTitleWrap ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: allowTitleWrap)
+
+                        if draft.isOverlapping || draft.overlapCount >= 2 || draft.voteCount > 0 {
+                            clipCollaborativeSignalsRow(draft: draft)
+                                .padding(.top, 1)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Text(draft.name)
-                        .font(ClipJournalType.system(16, weight: .semibold, relativeTo: .headline))
-                        .foregroundStyle(ClipEditsPalette.ink)
-                        .lineLimit(1)
-
-                    if draft.isOverlapping || draft.overlapCount >= 2 || draft.voteCount > 0 {
-                        clipCollaborativeSignalsRow(draft: draft)
-                            .padding(.top, 1)
+                    // Trailing selection / chevron circle
+                    ZStack {
+                        Circle()
+                            .fill(isSelected ? ClipEditsPalette.ink : ClipEditsPalette.card)
+                        Image(systemName: isSelected ? "checkmark" : "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(isSelected ? ClipEditsPalette.canvas : ClipEditsPalette.muted)
                     }
-
-                    if isSelected, let text = draft.note, !text.isEmpty {
-                        ClipWashiNote(
-                            text: text,
-                            attribution: sender,
-                            compact: true,
-                            borderless: true,
-                            maxLines: 2
-                        )
-                        .padding(.top, 3)
-                    }
+                    .frame(width: 32, height: 32)
+                    .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                // Trailing selection / chevron circle
-                ZStack {
-                    Circle()
-                        .fill(isSelected ? ClipEditsPalette.ink : ClipEditsPalette.card)
-                    Image(systemName: isSelected ? "checkmark" : "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(isSelected ? ClipEditsPalette.canvas : ClipEditsPalette.muted)
-                }
-                .frame(width: 32, height: 32)
-                .accessibilityHidden(true)
+                .padding(.horizontal, ClipJournalLayout.screenMargin)
+                .padding(.top, 11)
+                .padding(.bottom, hasSelectedNote ? 4 : 11)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, ClipJournalLayout.screenMargin)
-            .padding(.vertical, 11)
-            .background(ClipEditsPalette.canvas)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if isSelected, let text = draft.note, !text.isEmpty {
+                let isLongNote = !allowTitleWrap && (text.count > 70 || text.contains("\n"))
+                ClipWashiNote(
+                    text: text,
+                    attribution: sender,
+                    compact: true,
+                    borderless: true,
+                    maxLines: isLongNote ? 2 : nil,
+                    onExpand: isLongNote ? {
+                        SavvyClipHaptics.tap()
+                        expandedNote = ClipExpandedNote(
+                            placeName: draft.name,
+                            bodyText: text,
+                            author: sender
+                        )
+                    } : nil
+                )
+                .padding(.leading, ClipJournalLayout.screenMargin + 46 + 12)
+                .padding(.trailing, ClipJournalLayout.screenMargin)
+                .padding(.bottom, 11)
+            }
         }
-        .buttonStyle(.plain)
+        .background(ClipEditsPalette.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("clip.list.item.\(index)")
     }
@@ -1043,7 +1061,8 @@ struct ClipContentView: View {
                             sender: sender,
                             photoURL: ClipOwnedPhotoPolicy.url(from: item.photoURLs),
                             debugAssetName: resolvedDebugPhotoAsset(pageIndex: index),
-                            isSelected: index == selectedIndex
+                            isSelected: index == selectedIndex,
+                            allowTitleWrap: true
                         )
                     }
 

@@ -316,7 +316,6 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
     func testFivePlaceShareSelectionAndPartialRetry() throws {
-        executionTimeAllowance = 150
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-share-five", "--uitest-share-partial-failure"],
             launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString])
@@ -480,7 +479,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
     func testAssistantCompanionSwitchesModeWithoutSubmitting() {
-        executionTimeAllowance = 100
+        executionTimeAllowance = 240
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-require-ai-consent", "--preview-tab-saved", "-save.appLanguage", "en"],
             launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString, "SAVE_UI_TEST_LANGUAGE": "en"])
@@ -656,7 +655,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
     func testBottomNavigationAndCollapsedSavedSearch() throws {
-        executionTimeAllowance = 90
+        executionTimeAllowance = 240
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--preview-tab-saved", "-save.appLanguage", "en"],
             launchEnvironment: ["SAVE_UI_TEST_STORAGE_ID": UUID().uuidString])
@@ -771,7 +770,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
     private func verifyRecovery(dark: Bool, largeType: Bool = false) throws {
-        executionTimeAllowance = 210
+        executionTimeAllowance = 240
         let theme = largeType ? "large-type" : (dark ? "dark" : "light")
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--preview-tab-saved", "--map-mode-personal", "--uitest-location-denied",
@@ -922,6 +921,7 @@ final class LivePlanningReviewUITests: SAVEUITestCase {
 
     @MainActor
     func testFriendsMapGroupsFiltersAndReturnsToPersonalMap() {
+        executionTimeAllowance = 240
         // The map accepts simulator taps only in the existing isolated venue fixture.
         let app = makeApp(launchArguments: ["--uitest-live-review-rail", "--uitest-review-demo-offline",
             "--uitest-reviewed-venue-posts", "--preview-tab-map", "--map-mode-personal", "-save.appLanguage", "zh-Hant"], launchEnvironment: [

@@ -165,6 +165,18 @@ struct StarterBundle: Equatable, Sendable {
 }
 
 struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
+    fileprivate struct PreparedSearchKey: Sendable {
+        let normalized: String
+        let compact: String
+        let tailWords: [String]
+    }
+
+    fileprivate final class PreparedSearchIndex: Equatable, Sendable {
+        let keys: [PreparedSearchKey]
+        init(keys: [PreparedSearchKey]) { self.keys = keys }
+        static func == (lhs: PreparedSearchIndex, rhs: PreparedSearchIndex) -> Bool { true }
+    }
+
     let id: String
     let englishName: String
     let chineseName: String
@@ -176,6 +188,7 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
     let longitude: Double
     let placeCount: Int
     let aliases: [String]
+    fileprivate let searchIndex: PreparedSearchIndex
 
     init(
         id: String,
@@ -201,6 +214,11 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         self.longitude = longitude
         self.placeCount = placeCount
         self.aliases = aliases
+        self.searchIndex = PreparedSearchIndex(keys: Self.buildPreparedSearchKeys(
+            id: id, englishName: englishName, chineseName: chineseName,
+            simplifiedChineseName: self.simplifiedChineseName, japaneseName: self.japaneseName,
+            koreanName: self.koreanName, queryCity: queryCity, aliases: aliases
+        ))
     }
 
     func label(language: AppLanguage) -> String {
@@ -340,10 +358,19 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         ),
     ]
 
+    private static var defaultsCache: (rev: UInt64, count: Int, presets: [StarterBundleCityPreset])?
+
     /// Data-driven covered cities derived from Savvy's bundled canonical places,
-    /// falling back cleanly to `fallbackDefaults` if the snapshot is not loaded yet.
+    /// cached in O(1) by `CanonicalSocialConsensusStore.shared.revision` and falling back
+    /// cleanly to `fallbackDefaults` if the snapshot is not loaded yet.
     static var defaults: [StarterBundleCityPreset] {
-        coveredCities(from: CanonicalSocialConsensusStore.shared.places)
+        let store = CanonicalSocialConsensusStore.shared
+        if let cache = defaultsCache, cache.rev == store.revision, cache.count == store.places.count, !cache.presets.isEmpty {
+            return cache.presets
+        }
+        let computed = coveredCities(from: store.places)
+        defaultsCache = (store.revision, store.places.count, computed)
+        return computed
     }
 
     private struct CityMetadata: Sendable {
@@ -397,17 +424,25 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         "kinmen": CityMetadata(englishName: "Kinmen", chineseName: "金門", simplifiedChineseName: "金门", japaneseName: "金門", koreanName: "진먼", queryCity: "Kinmen", aliases: ["金门", "金門縣"]),
         "lienchiang": CityMetadata(englishName: "Matsu", chineseName: "馬祖", simplifiedChineseName: "马祖", japaneseName: "馬祖", koreanName: "마쭈", queryCity: "Lienchiang", aliases: ["lienchiang", "連江", "连江", "马祖", "連江縣"]),
 
-        // Mainland China
+        // Mainland China (all 18 bundled cities)
         "shanghai": CityMetadata(englishName: "Shanghai", chineseName: "上海", simplifiedChineseName: "上海", japaneseName: "上海", koreanName: "상하이", queryCity: "Shanghai", aliases: ["sha", "pvg", "上海市"]),
-        "beijing": CityMetadata(englishName: "Beijing", chineseName: "北京", simplifiedChineseName: "北京", japaneseName: "北京", koreanName: "베이징", queryCity: "Beijing", aliases: ["pek", "peking", "北京市"]),
+        "beijing": CityMetadata(englishName: "Beijing", chineseName: "北京", simplifiedChineseName: "北京", japaneseName: "北京", koreanName: "베이징", queryCity: "Beijing", aliases: ["pek", "pkx", "peking", "北京市"]),
         "guangzhou": CityMetadata(englishName: "Guangzhou", chineseName: "廣州", simplifiedChineseName: "广州", japaneseName: "広州", koreanName: "광저우", queryCity: "Guangzhou", aliases: ["can", "canton", "广州", "廣州市"]),
         "shenzhen": CityMetadata(englishName: "Shenzhen", chineseName: "深圳", simplifiedChineseName: "深圳", japaneseName: "深圳", koreanName: "선전", queryCity: "Shenzhen", aliases: ["szx", "深圳市"]),
-        "chengdu": CityMetadata(englishName: "Chengdu", chineseName: "成都", simplifiedChineseName: "成都", japaneseName: "成都", koreanName: "청두", queryCity: "Chengdu", aliases: ["ctu", "成都市"]),
+        "chengdu": CityMetadata(englishName: "Chengdu", chineseName: "成都", simplifiedChineseName: "成都", japaneseName: "成都", koreanName: "청두", queryCity: "Chengdu", aliases: ["ctu", "tfu", "成都市"]),
         "hangzhou": CityMetadata(englishName: "Hangzhou", chineseName: "杭州", simplifiedChineseName: "杭州", japaneseName: "杭州", koreanName: "항저우", queryCity: "Hangzhou", aliases: ["hgh", "杭州市"]),
         "xiamen": CityMetadata(englishName: "Xiamen", chineseName: "廈門", simplifiedChineseName: "厦门", japaneseName: "厦門", koreanName: "샤먼", queryCity: "Xiamen", aliases: ["xmn", "厦门", "廈門市"]),
         "xian": CityMetadata(englishName: "Xi'an", chineseName: "西安", simplifiedChineseName: "西安", japaneseName: "西安", koreanName: "시안", queryCity: "Xi'an", aliases: ["xi'an", "xi an", "xi_an", "xiy", "西安市"]),
         "suzhou": CityMetadata(englishName: "Suzhou", chineseName: "蘇州", simplifiedChineseName: "苏州", japaneseName: "蘇州", koreanName: "쑤저우", queryCity: "Suzhou", aliases: ["苏州", "蘇州市"]),
         "chongqing": CityMetadata(englishName: "Chongqing", chineseName: "重慶", simplifiedChineseName: "重庆", japaneseName: "重慶", koreanName: "충칭", queryCity: "Chongqing", aliases: ["ckg", "重庆", "重慶市"]),
+        "nanjing": CityMetadata(englishName: "Nanjing", chineseName: "南京", simplifiedChineseName: "南京", japaneseName: "南京", koreanName: "난징", queryCity: "Nanjing", aliases: ["nkg", "nanking", "南京市"]),
+        "wuhan": CityMetadata(englishName: "Wuhan", chineseName: "武漢", simplifiedChineseName: "武汉", japaneseName: "武漢", koreanName: "우한", queryCity: "Wuhan", aliases: ["wuh", "武汉", "武漢市", "武汉市"]),
+        "changsha": CityMetadata(englishName: "Changsha", chineseName: "長沙", simplifiedChineseName: "长沙", japaneseName: "長沙", koreanName: "창사", queryCity: "Changsha", aliases: ["csx", "长沙", "長沙市", "长沙市"]),
+        "qingdao": CityMetadata(englishName: "Qingdao", chineseName: "青島", simplifiedChineseName: "青岛", japaneseName: "青島", koreanName: "칭다오", queryCity: "Qingdao", aliases: ["tao", "tsingtao", "青岛", "青島市", "青岛市"]),
+        "kunming": CityMetadata(englishName: "Kunming", chineseName: "昆明", simplifiedChineseName: "昆明", japaneseName: "昆明", koreanName: "쿤밍", queryCity: "Kunming", aliases: ["kmg", "昆明市"]),
+        "lijiang": CityMetadata(englishName: "Lijiang", chineseName: "麗江", simplifiedChineseName: "丽江", japaneseName: "麗江", koreanName: "리장", queryCity: "Lijiang", aliases: ["ljg", "丽江", "麗江市", "丽江市"]),
+        "sanya": CityMetadata(englishName: "Sanya", chineseName: "三亞", simplifiedChineseName: "三亚", japaneseName: "三亜", koreanName: "싼야", queryCity: "Sanya", aliases: ["syx", "三亚", "三亞市", "三亚市"]),
+        "harbin": CityMetadata(englishName: "Harbin", chineseName: "哈爾濱", simplifiedChineseName: "哈尔滨", japaneseName: "ハルビン", koreanName: "하얼빈", queryCity: "Harbin", aliases: ["hrb", "哈尔滨", "哈爾濱市", "哈尔滨市"]),
 
         // Hong Kong & Macau
         "hong_kong": CityMetadata(englishName: "Hong Kong", chineseName: "香港", simplifiedChineseName: "香港", japaneseName: "香港", koreanName: "홍콩", queryCity: "Hong Kong", aliases: ["hk", "hkg", "hongkong"]),
@@ -537,7 +572,7 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         "kinmen": taiwanCountryQualifiers,
         "lienchiang": taiwanCountryQualifiers,
 
-        // Mainland China
+        // Mainland China (all 18 bundled cities)
         "shanghai": chinaCountryQualifiers,
         "beijing": chinaCountryQualifiers,
         "guangzhou": chinaCountryQualifiers.union(["gd", "guangdong", "廣東", "广东"]),
@@ -548,6 +583,14 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         "xian": chinaCountryQualifiers.union(["sn", "shaanxi", "陝西", "陕西"]),
         "suzhou": chinaCountryQualifiers.union(["js", "jiangsu", "江蘇", "江苏"]),
         "chongqing": chinaCountryQualifiers,
+        "nanjing": chinaCountryQualifiers.union(["js", "jiangsu", "江蘇", "江苏"]),
+        "wuhan": chinaCountryQualifiers.union(["hb", "hubei", "湖北"]),
+        "changsha": chinaCountryQualifiers.union(["hn", "hunan", "湖南"]),
+        "qingdao": chinaCountryQualifiers.union(["sd", "shandong", "山東", "山东"]),
+        "kunming": chinaCountryQualifiers.union(["yn", "yunnan", "雲南", "云南"]),
+        "lijiang": chinaCountryQualifiers.union(["yn", "yunnan", "雲南", "云南"]),
+        "sanya": chinaCountryQualifiers.union(["hi", "hainan", "海南"]),
+        "harbin": chinaCountryQualifiers.union(["hl", "heilongjiang", "黑龍江", "黑龙江"]),
 
         // Hong Kong & Macau
         "hong_kong": chinaCountryQualifiers.union(["hk", "hong kong", "hong kong sar", "香港"]),
@@ -736,29 +779,24 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
 
         let allowSubstringMatch = !compactQuery.unicodeScalars.allSatisfy(\.isASCII) || compactQuery.count >= 3
 
-        var scored: [(tier: Int, preset: StarterBundleCityPreset)] = []
+        var scored: [(tier: Int, index: Int)] = []
         scored.reserveCapacity(cities.count)
-
-        for preset in cities {
+        for idx in cities.indices {
             if let tier = matchTier(
-                for: preset,
+                for: cities[idx],
                 normalizedQuery: normalizedQuery,
                 compactQuery: compactQuery,
-                allowSubstringMatch: allowSubstringMatch,
-                language: language
+                allowSubstringMatch: allowSubstringMatch
             ) {
-                scored.append((tier: tier, preset: preset))
+                scored.append((tier, idx))
             }
         }
-
         scored.sort { lhs, rhs in
             if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
-            if lhs.preset.placeCount != rhs.preset.placeCount {
-                return lhs.preset.placeCount > rhs.preset.placeCount
-            }
-            return lhs.preset.id < rhs.preset.id
+            let lp = cities[lhs.index], rp = cities[rhs.index]
+            return lp.placeCount != rp.placeCount ? lp.placeCount > rp.placeCount : lp.id < rp.id
         }
-        return scored.map(\.preset)
+        return scored.map { cities[$0.index] }
     }
 
     static func filterCoveredCities(
@@ -781,11 +819,9 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         guard !normalizedQuery.isEmpty || !compactQuery.isEmpty else { return nil }
 
         let exactMatches = cities.filter { preset in
-            searchableKeys(for: preset).contains { key in
-                let normalizedKey = normalizeSearchToken(key)
-                let compactKey = compactSearchToken(key)
-                return (!normalizedQuery.isEmpty && normalizedKey == normalizedQuery)
-                    || (!compactQuery.isEmpty && compactKey == compactQuery)
+            preset.searchIndex.keys.contains { entry in
+                (!normalizedQuery.isEmpty && entry.normalized == normalizedQuery)
+                    || (!compactQuery.isEmpty && entry.compact == compactQuery)
             }
         }
         return sortDeterministically(exactMatches).first
@@ -795,28 +831,21 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         for preset: StarterBundleCityPreset,
         normalizedQuery: String,
         compactQuery: String,
-        allowSubstringMatch: Bool,
-        language: AppLanguage
+        allowSubstringMatch: Bool
     ) -> Int? {
-        let keys = searchableKeys(for: preset, preferredLanguage: language)
         var bestTier: Int?
 
-        for key in keys {
-            let normalizedKey = normalizeSearchToken(key)
-            let compactKey = compactSearchToken(key)
-            guard !normalizedKey.isEmpty || !compactKey.isEmpty else { continue }
-
+        for entry in preset.searchIndex.keys {
             // Tier 0: exact match on name, slug, or alias (e.g. "LA" -> Los Angeles)
-            if (!normalizedQuery.isEmpty && normalizedKey == normalizedQuery)
-                || (!compactQuery.isEmpty && compactKey == compactQuery) {
+            if (!normalizedQuery.isEmpty && entry.normalized == normalizedQuery)
+                || (!compactQuery.isEmpty && entry.compact == compactQuery) {
                 return 0
             }
 
             // Tier 1: prefix match on full label or any word boundary (e.g. "tai" -> Taipei, "vegas" -> Las Vegas)
-            let words = normalizedKey.split(separator: " ")
-            let isPrefixMatch = (!normalizedQuery.isEmpty && normalizedKey.hasPrefix(normalizedQuery))
-                || (!compactQuery.isEmpty && compactKey.hasPrefix(compactQuery))
-                || (!normalizedQuery.isEmpty && words.contains { $0.hasPrefix(normalizedQuery) })
+            let isPrefixMatch = (!normalizedQuery.isEmpty && entry.normalized.hasPrefix(normalizedQuery))
+                || (!compactQuery.isEmpty && entry.compact.hasPrefix(compactQuery))
+                || (!normalizedQuery.isEmpty && entry.tailWords.contains { $0.hasPrefix(normalizedQuery) })
             if isPrefixMatch {
                 bestTier = min(bestTier ?? 1, 1)
                 continue
@@ -824,8 +853,8 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
 
             // Tier 2: substring match for CJK queries or 3+ character ASCII queries
             if allowSubstringMatch {
-                let isSubstringMatch = (!normalizedQuery.isEmpty && normalizedKey.contains(normalizedQuery))
-                    || (!compactQuery.isEmpty && compactKey.contains(compactQuery))
+                let isSubstringMatch = (!normalizedQuery.isEmpty && entry.normalized.contains(normalizedQuery))
+                    || (!compactQuery.isEmpty && entry.compact.contains(compactQuery))
                 if isSubstringMatch {
                     bestTier = min(bestTier ?? 2, 2)
                 }
@@ -834,29 +863,36 @@ struct StarterBundleCityPreset: Identifiable, Equatable, Sendable {
         return bestTier
     }
 
-    private static func searchableKeys(
-        for preset: StarterBundleCityPreset,
-        preferredLanguage: AppLanguage = .english
-    ) -> [String] {
+    private static func buildPreparedSearchKeys(
+        id: String,
+        englishName: String,
+        chineseName: String,
+        simplifiedChineseName: String,
+        japaneseName: String,
+        koreanName: String,
+        queryCity: String,
+        aliases: [String]
+    ) -> [PreparedSearchKey] {
         // Use the primary city segment of queryCity (before any ", ST" state suffix)
         // so state codes like "New Orleans, LA" never hijack "LA" queries.
-        let primaryQueryCity = preset.queryCity
-            .split(separator: ",", maxSplits: 1)
-            .first
-            .map(String.init) ?? preset.queryCity
-        let spacedID = preset.id.replacingOccurrences(of: "_", with: " ")
-        let primaryLabel = preset.label(language: preferredLanguage)
-        return [
-            primaryLabel,
-            preset.englishName,
-            preset.chineseName,
-            preset.simplifiedChineseName,
-            preset.japaneseName,
-            preset.koreanName,
-            primaryQueryCity,
-            preset.id,
-            spacedID,
-        ] + preset.aliases
+        let primaryQueryCity = queryCity.split(separator: ",", maxSplits: 1).first.map(String.init) ?? queryCity
+        let spacedID = id.replacingOccurrences(of: "_", with: " ")
+        let rawKeys = [englishName, chineseName, simplifiedChineseName, japaneseName, koreanName, primaryQueryCity, id, spacedID] + aliases
+        var seen = Set<String>()
+        var prepared: [PreparedSearchKey] = []
+        prepared.reserveCapacity(rawKeys.count)
+        for raw in rawKeys {
+            let norm = normalizeSearchToken(raw)
+            let comp = compactSearchToken(raw)
+            guard (!norm.isEmpty || !comp.isEmpty), seen.insert("\(norm)|\(comp)").inserted else { continue }
+            let parts = norm.split(separator: " ")
+            prepared.append(PreparedSearchKey(
+                normalized: norm,
+                compact: comp,
+                tailWords: parts.count > 1 ? parts.dropFirst().map(String.init) : []
+            ))
+        }
+        return prepared
     }
 
     private static func normalizeSearchToken(_ raw: String) -> String {

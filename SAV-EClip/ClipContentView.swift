@@ -308,38 +308,36 @@ struct ClipContentView: View {
                     size: size
                 )
             } else {
-                let sheetOverlap: CGFloat = 26
-                let mapHeight = max(240, size.height * 0.48)
-                let sheetHeight = max(320, size.height - mapHeight + sheetOverlap)
-
-                ZStack(alignment: .top) {
-                    // Layer 0: Top muted MapKit stage (or calm editorial fallback when coordinate-less)
-                    mapOrFallbackStage(
-                        stops: stops,
-                        selectedIndex: selectedIndex,
-                        fallbackCategory: selectedDraft.category,
-                        topInset: topChromePadding,
-                        onSelect: { index in
-                            selectListStop(index)
-                        }
-                    )
-                    .frame(width: size.width, height: mapHeight)
-
-                    // Top floating Savvy chrome over the map
-                    topFloatingChrome(sender: sender)
-                        .padding(.top, topChromePadding)
-                        .frame(width: size.width)
-
-                    // Layer 1: Pure #FFFFFF 30pt rounded floating Savvy bottom sheet
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        floatingSheetContainer {
-                            VStack(alignment: .leading, spacing: 0) {
+                adaptiveMapSheetLayout(
+                    size: size,
+                    mapRatio: 0.48,
+                    minPortraitMap: 240,
+                    minPortraitSheet: 320,
+                    hugSheetContent: false,
+                    map: {
+                        mapOrFallbackStage(
+                            stops: stops,
+                            selectedIndex: selectedIndex,
+                            fallbackCategory: selectedDraft.category,
+                            topInset: topChromePadding,
+                            onSelect: { index in
+                                selectListStop(index)
+                            }
+                        )
+                    },
+                    chrome: {
+                        topFloatingChrome(sender: sender)
+                            .padding(.top, topChromePadding)
+                    },
+                    sheet: { isCompactLandscape in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !isCompactLandscape {
                                 // Native grabber handle
                                 sheetGrabber
+                            }
 
-                                // Header: eyebrow + distance + bold list title
-                                VStack(alignment: .leading, spacing: 4) {
+                            // Header: eyebrow + distance + bold list title
+                            VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
                                         Text(ClipCopy.listSheetEyebrow(sender: sender, count: list.items.count))
                                             .font(ClipJournalType.system(13, weight: .medium, relativeTo: .footnote))
@@ -494,12 +492,9 @@ struct ClipContentView: View {
                                 .padding(.bottom, max(safeInsets.bottom, 10) + 2)
                             }
                         }
-                        .frame(width: size.width, height: sheetHeight)
-                    }
-                }
-                .frame(width: size.width, height: size.height)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("clip.list.preview")
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("clip.list.preview")
             }
         }
     }
@@ -648,31 +643,32 @@ struct ClipContentView: View {
                     size: size
                 )
             } else {
-                let sheetOverlap: CGFloat = 26
-                let mapHeight = max(280, size.height * 0.58)
-                let minSheetHeight = max(300, size.height * 0.44)
-
-                ZStack(alignment: .top) {
-                    mapOrFallbackStage(
-                        stops: stops,
-                        selectedIndex: 0,
-                        fallbackCategory: draft.category,
-                        topInset: topChromePadding,
-                        onSelect: { _ in }
-                    )
-                    .frame(width: size.width, height: mapHeight)
-
-                    topFloatingChrome(sender: sender)
-                        .padding(.top, topChromePadding)
-                        .frame(width: size.width)
-
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        floatingSheetContainer(hugContent: true, minHeight: minSheetHeight) {
-                            VStack(alignment: .leading, spacing: 0) {
+                adaptiveMapSheetLayout(
+                    size: size,
+                    mapRatio: 0.58,
+                    minPortraitMap: 280,
+                    minPortraitSheet: 300,
+                    hugSheetContent: true,
+                    map: {
+                        mapOrFallbackStage(
+                            stops: stops,
+                            selectedIndex: 0,
+                            fallbackCategory: draft.category,
+                            topInset: topChromePadding,
+                            onSelect: { _ in }
+                        )
+                    },
+                    chrome: {
+                        topFloatingChrome(sender: sender)
+                            .padding(.top, topChromePadding)
+                    },
+                    sheet: { isCompactLandscape in
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !isCompactLandscape {
                                 sheetGrabber
+                            }
 
-                                VStack(alignment: .leading, spacing: 14) {
+                            let detailContent = VStack(alignment: .leading, spacing: 14) {
                                     // Crisp category eyebrow (avoids repeating sharer name already shown in top pill + note)
                                     let trimmedCategory = draft.category.trimmingCharacters(in: .whitespacesAndNewlines)
                                     if !trimmedCategory.isEmpty {
@@ -747,10 +743,19 @@ struct ClipContentView: View {
                                     }
                                 }
                                 .padding(.horizontal, ClipJournalLayout.screenMargin)
-                                .padding(.top, 10)
+                                .padding(.top, isCompactLandscape ? max(safeInsets.top, 12) : 10)
                                 .padding(.bottom, 20)
 
-                                // Exact Image 2 single-row CTA dock: obsidian primary CTA + Directions pill
+                            if isCompactLandscape {
+                                ScrollView(.vertical, showsIndicators: false) {
+                                    detailContent
+                                }
+                                .frame(maxHeight: .infinity)
+                            } else {
+                                detailContent
+                            }
+
+                            // Exact Image 2 single-row CTA dock: obsidian primary CTA + Directions pill
                                 HStack(spacing: 10) {
                                     ClipJournalPrimaryButton(
                                         title: ClipCopy.string("clip.save"),
@@ -775,15 +780,87 @@ struct ClipContentView: View {
                                 }
                                 .padding(.horizontal, ClipJournalLayout.screenMargin)
                                 .padding(.bottom, bottomDockPadding)
-                            }
                         }
-                        .frame(width: size.width)
                     }
-                }
-                .frame(width: size.width, height: size.height)
+                )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("clip.place.preview")
             }
+        }
+    }
+
+    /// Portrait keeps the full-bleed top map + overlapping bottom sheet; compact-height
+    /// landscape iPhones (~390pt tall) switch to a side-by-side split so the map stage
+    /// and top chrome remain unobstructed.
+    @ViewBuilder
+    private func adaptiveMapSheetLayout<MapContent: View, ChromeContent: View, SheetContent: View>(
+        size: CGSize,
+        mapRatio: CGFloat,
+        minPortraitMap: CGFloat,
+        minPortraitSheet: CGFloat,
+        hugSheetContent: Bool,
+        @ViewBuilder map: () -> MapContent,
+        @ViewBuilder chrome: () -> ChromeContent,
+        @ViewBuilder sheet: (Bool) -> SheetContent
+    ) -> some View {
+        let isCompactLandscape = size.width > size.height && size.height < 520
+
+        if isCompactLandscape {
+            let mapWidth = floor(size.width * 0.46)
+            let sheetWidth = max(0, size.width - mapWidth)
+
+            HStack(spacing: 0) {
+                ZStack(alignment: .top) {
+                    map()
+                        .frame(width: mapWidth, height: size.height)
+                    chrome()
+                        .frame(width: mapWidth)
+                }
+                .frame(width: mapWidth, height: size.height)
+
+                sheet(true)
+                    .padding(.top, max(safeInsets.top, 8))
+                    .frame(width: sheetWidth, height: size.height, alignment: .top)
+                    .background(ClipEditsPalette.canvas)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(ClipEditsPalette.hairline)
+                            .frame(width: 1)
+                    }
+            }
+            .frame(width: size.width, height: size.height)
+        } else {
+            let sheetOverlap: CGFloat = 26
+            let minVisibleMap = min(minPortraitMap, size.height * 0.42)
+            let mapHeight = max(minVisibleMap, size.height * mapRatio)
+            let maxSheetHeight = max(0, size.height - minVisibleMap + sheetOverlap)
+            let targetSheetHeight = max(minPortraitSheet, size.height - mapHeight + sheetOverlap)
+            let clampedSheetHeight = min(maxSheetHeight, targetSheetHeight)
+
+            ZStack(alignment: .top) {
+                map()
+                    .frame(width: size.width, height: mapHeight)
+
+                chrome()
+                    .frame(width: size.width)
+
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    if hugSheetContent {
+                        floatingSheetContainer(hugContent: true, minHeight: min(maxSheetHeight, max(minPortraitSheet, size.height * 0.44))) {
+                            sheet(false)
+                        }
+                        .frame(width: size.width)
+                        .frame(maxHeight: maxSheetHeight)
+                    } else {
+                        floatingSheetContainer {
+                            sheet(false)
+                        }
+                        .frame(width: size.width, height: clampedSheetHeight)
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
         }
     }
 

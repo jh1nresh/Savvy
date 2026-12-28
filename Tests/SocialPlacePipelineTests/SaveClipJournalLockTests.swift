@@ -704,6 +704,10 @@ final class SaveClipJournalLockTests: XCTestCase {
             clip.contains("URLSession.shared.dataTask(with: url)"),
             "App Clip map pins must use bounded downsampling session rather than unrestricted URLSession.shared fetches"
         )
+        XCTAssertTrue(
+            clip.contains("let isCompactLandscape = size.width > size.height && size.height < 520"),
+            "App Clip map+sheet stage must adapt to compact-height landscape iPhones so the map remains visible"
+        )
     }
 
     private var repositoryRoot: URL {

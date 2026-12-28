@@ -33,7 +33,8 @@ enum ClipJournalLayout {
     static let heroWidth: CGFloat = 393
     static let heroHeight: CGFloat = 360
     static let heroHeightRatio: CGFloat = 0.44
-    static let heroMedallion: CGFloat = 112
+    static let heroMedallion: CGFloat = 104
+    static let sheetCornerRadius: CGFloat = 30
     static let wordmarkHeight: CGFloat = 20
     static let wordmarkPlateHeight: CGFloat = 34
     static let chipHeight: CGFloat = 34
@@ -50,9 +51,9 @@ enum ClipJournalLayout {
     static let stateBodyGap: CGFloat = 10
     static let stateBodyMaxWidth: CGFloat = 300
     static let stateTitleMaxWidth: CGFloat = 300
-    static let namePointLatin: CGFloat = 28
-    static let namePointCJK: CGFloat = 26
-    static let listTitlePoint: CGFloat = 20
+    static let namePointLatin: CGFloat = 25
+    static let namePointCJK: CGFloat = 24
+    static let listTitlePoint: CGFloat = 23
 }
 
 enum ClipJournalType {
@@ -75,7 +76,7 @@ enum ClipDisplayType {
     static var placeName: Font {
         title(
             ClipCopy.usesCJK ? ClipJournalLayout.namePointCJK : ClipJournalLayout.namePointLatin,
-            relativeTo: .title
+            relativeTo: .title2
         )
     }
 
@@ -114,6 +115,160 @@ enum ClipCopy {
     static func format(_ key: String, _ arguments: CVarArg...) -> String {
         String(format: String(localized: String.LocalizationValue(stringLiteral: key)), arguments: arguments)
     }
+
+    static func localized(
+        en: String,
+        zhHant: String,
+        zhHans: String,
+        ja: String,
+        ko: String
+    ) -> String {
+        switch resolvedLanguageCode {
+        case "zh-Hant": return zhHant
+        case "zh-Hans": return zhHans
+        case "ja": return ja
+        case "ko": return ko
+        default: return en
+        }
+    }
+
+    static var directionsLabel: String {
+        localized(en: "Directions", zhHant: "導航", zhHans: "导航", ja: "経路", ko: "길찾기")
+    }
+
+    static var saveOnePlaceLabel: String {
+        localized(
+            en: "Save this place",
+            zhHant: "存這家",
+            zhHans: "存这家",
+            ja: "この場所を保存",
+            ko: "이 장소 저장"
+        )
+    }
+
+    static func saveOnlyStopLabel(_ name: String) -> String {
+        localized(
+            en: "Save just \(name)",
+            zhHant: "只存「\(name)」",
+            zhHans: "只存「\(name)」",
+            ja: "「\(name)」だけ保存",
+            ko: "\(name)만 저장"
+        )
+    }
+
+    static func listSheetEyebrow(sender: String?, count: Int) -> String {
+        if let sender, !sender.isEmpty {
+            return localized(
+                en: "\(sender)'s list · \(count) spots",
+                zhHant: "\(sender) 的清單 · 共 \(count) 家",
+                zhHans: "\(sender) 的清单 · 共 \(count) 家",
+                ja: "\(sender) さんのリスト · 全\(count)件",
+                ko: "\(sender)님의 리스트 · 총 \(count)곳"
+            )
+        }
+        return localized(
+            en: "Shared list · \(count) spots",
+            zhHant: "分享清單 · 共 \(count) 家",
+            zhHans: "分享清单 · 共 \(count) 家",
+            ja: "共有リスト · 全\(count)件",
+            ko: "공유 리스트 · 총 \(count)곳"
+        )
+    }
+
+    static func listScrollHint(count: Int) -> String {
+        localized(
+            en: "Scroll to browse all \(count) spots",
+            zhHant: "滑動看全部 \(count) 家",
+            zhHans: "滑动查看全部 \(count) 家",
+            ja: "スクロールして全\(count)件を見る",
+            ko: "스크롤해 전체 \(count)곳 보기"
+        )
+    }
+
+    static func straightLineDistance(meters: Double) -> String {
+        if meters < 1000 {
+            let rounded = max(10, Int((meters / 10.0).rounded()) * 10)
+            return localized(
+                en: "~\(rounded) m",
+                zhHant: "直線約 \(rounded) 公尺",
+                zhHans: "直线约 \(rounded) 米",
+                ja: "直線 約\(rounded)m",
+                ko: "직선 약 \(rounded)m"
+            )
+        }
+        let km = String(format: "%.1f", meters / 1000.0)
+        return localized(
+            en: "~\(km) km",
+            zhHant: "直線約 \(km) 公里",
+            zhHans: "直线约 \(km) 公里",
+            ja: "直線 約\(km) km",
+            ko: "직선 약 \(km) km"
+        )
+    }
+
+    static var noteExpandLabel: String {
+        localized(en: "More", zhHant: "展開", zhHans: "展开", ja: "続きを読む", ko: "더보기")
+    }
+
+    static var noteDoneLabel: String {
+        localized(en: "Done", zhHant: "完成", zhHans: "完成", ja: "完了", ko: "완료")
+    }
+
+    static var pendingTagLabel: String {
+        localized(en: "Pending", zhHant: "待確認", zhHans: "待确认", ja: "確認待ち", ko: "확인 대기")
+    }
+
+    static func pendingCountLabel(_ count: Int) -> String {
+        localized(
+            en: count == 1 ? "1 place" : "\(count) places",
+            zhHant: "\(count) 個地點",
+            zhHans: "\(count) 个地点",
+            ja: "\(count) 件",
+            ko: "\(count)곳"
+        )
+    }
+
+    static func overlapLabel(count: Int) -> String {
+        if count > 2 {
+            return localized(
+                en: "\(count) saved",
+                zhHant: "\(count) 人都存",
+                zhHans: "\(count) 人都存",
+                ja: "\(count) 人が保存",
+                ko: "\(count)명이 저장"
+            )
+        }
+        return localized(
+            en: "Both saved",
+            zhHant: "雙方都存",
+            zhHans: "双方都存",
+            ja: "お互いに保存",
+            ko: "함께 저장"
+        )
+    }
+
+    static func saveAllTitle(count: Int) -> String {
+        switch resolvedLanguageCode {
+        case "zh-Hant":
+            return "收進我的地圖（\(count)）"
+        case "zh-Hans":
+            return "收进我的地图（\(count)）"
+        case "en":
+            return count == 1 ? "Save to my map" : "Save to my map (\(count))"
+        default:
+            return format("clip.saveAll", count)
+        }
+    }
+
+    static func freeCapNotice(limit: Int) -> String {
+        localized(
+            en: "Free plan saves up to \(limit) spots; extras park safely in Review.",
+            zhHant: "免費方案最多直接收進 \(limit) 個地點，其餘將保留於待確認。",
+            zhHans: "免费方案最多直接收进 \(limit) 个地点，其余将保留于待确认。",
+            ja: "無料プランは最大 \(limit) 件まで保存可能。残りは確認待ちに保留されます。",
+            ko: "무료 플랜은 최대 \(limit)곳까지 저장되며, 나머지는 확인 대기에 보관됩니다."
+        )
+    }
 }
 
 struct ClipWordmark: View {
@@ -144,7 +299,7 @@ struct ClipWordmarkPlate: View {
                 Capsule()
                     .stroke(ClipEditsPalette.hairline, lineWidth: ClipJournalPalette.strokeWidth)
             }
-            .shadow(color: ClipEditsPalette.ink.opacity(0.06), radius: 8, y: 2)
+            .shadow(color: ClipEditsPalette.ink.opacity(0.08), radius: 10, y: 2)
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("clip.wordmark")
     }
@@ -205,15 +360,26 @@ struct ClipDottedBackground: View {
 }
 
 enum ClipStickerKind: String {
-    case noodle, coffee, lantern, place, seal
+    case noodle, coffee, bar, stay, shop, landmark, lantern, place, seal
 
     static func forHero(_ raw: String?) -> ClipStickerKind {
         let value = (raw ?? "").lowercased()
-        if value.contains("cafe") || value.contains("coffee") || value.contains("咖啡") {
+        if value.contains("cafe") || value.contains("coffee") || value.contains("tea") || value.contains("咖啡") || value.contains("茶") {
             return .coffee
         }
-        if value.contains("food") || value.contains("restaurant") || value.contains("noodle")
-            || value.contains("餐") || value.contains("麵") || value.contains("面") {
+        if value.contains("bar") || value.contains("pub") || value.contains("wine") || value.contains("酒") {
+            return .bar
+        }
+        if value.contains("stay") || value.contains("hotel") || value.contains("宿") || value.contains("旅") {
+            return .stay
+        }
+        if value.contains("shop") || value.contains("store") || value.contains("market") || value.contains("購") || value.contains("市") {
+            return .shop
+        }
+        if value.contains("attraction") || value.contains("museum") || value.contains("shrine") || value.contains("park") || value.contains("景") || value.contains("館") {
+            return .landmark
+        }
+        if value.contains("food") || value.contains("restaurant") || value.contains("noodle") || value.contains("dining") || value.contains("pizza") || value.contains("餐") || value.contains("麵") || value.contains("面") || value.contains("食") {
             return .noodle
         }
         return .place
@@ -223,6 +389,10 @@ enum ClipStickerKind: String {
         switch self {
         case .noodle: return "fork.knife"
         case .coffee: return "cup.and.saucer.fill"
+        case .bar: return "wineglass.fill"
+        case .stay: return "bed.double.fill"
+        case .shop: return "bag.fill"
+        case .landmark: return "building.columns.fill"
         case .lantern: return "sparkles"
         case .place: return "mappin.and.ellipse"
         case .seal: return "bookmark.fill"
@@ -232,19 +402,21 @@ enum ClipStickerKind: String {
 
 struct ClipHeroSticker: View {
     let kind: ClipStickerKind
+    var size: CGFloat = ClipJournalLayout.heroMedallion
 
     var body: some View {
+        let cornerRadius = max(12, size * 0.27)
+        let iconSize = max(16, size * 0.38)
         ZStack {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(ClipEditsPalette.canvas)
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(ClipEditsPalette.card)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(ClipEditsPalette.hairline, lineWidth: ClipJournalPalette.strokeWidth)
             Image(systemName: kind.systemImage)
-                .font(.system(size: 40, weight: .semibold))
+                .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(ClipEditsPalette.ink)
         }
-        .frame(width: ClipJournalLayout.heroMedallion, height: ClipJournalLayout.heroMedallion)
-        .shadow(color: ClipEditsPalette.ink.opacity(0.06), radius: 16, y: 6)
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }
@@ -274,42 +446,88 @@ struct ClipSharerChip: View {
             Capsule()
                 .stroke(ClipEditsPalette.hairline, lineWidth: ClipJournalPalette.strokeWidth)
         }
-        .shadow(color: ClipEditsPalette.ink.opacity(0.06), radius: 8, y: 2)
+        .shadow(color: ClipEditsPalette.ink.opacity(0.08), radius: 10, y: 2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ClipCopy.format("clip.from", name))
         .accessibilityIdentifier("clip.sharer")
     }
 }
 
-/// Crisp Edits monochrome friend-note surface card (replaces tilted yellow washi tape).
+/// Pure Edits Monochrome Light friend note with a delicate rose-coral left accent bar.
 struct ClipWashiNote: View {
     let text: String
     var attribution: String? = nil
+    var compact: Bool = false
+    var borderless: Bool = false
+    var maxLines: Int? = nil
+    var onExpand: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(text)
-                .font(ClipJournalType.system(15, weight: .regular, relativeTo: .body))
-                .foregroundStyle(ClipEditsPalette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            if let attribution, !attribution.isEmpty {
-                Text(ClipCopy.format("clip.noteBy", attribution))
-                    .font(ClipJournalType.system(12, weight: .medium, relativeTo: .caption))
-                    .foregroundStyle(ClipEditsPalette.muted)
-                    .accessibilityIdentifier("clip.friendNote.by")
+        HStack(alignment: .top, spacing: compact ? 8 : 10) {
+            Capsule()
+                .fill(ClipEditsPalette.roseAccent)
+                .frame(width: compact ? 2 : 2.5)
+                .padding(.vertical, 2)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: compact ? 2 : 4) {
+                Text(text)
+                    .font(
+                        compact
+                            ? ClipJournalType.system(13, weight: .regular, relativeTo: .footnote)
+                            : ClipJournalType.system(15, weight: .regular, relativeTo: .body)
+                    )
+                    .foregroundStyle(ClipEditsPalette.ink)
+                    .lineSpacing(compact ? 1.5 : 2)
+                    .lineLimit(maxLines)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if (attribution?.isEmpty == false) || onExpand != nil {
+                    HStack(alignment: .center, spacing: 8) {
+                        if let attribution, !attribution.isEmpty {
+                            Text("— \(ClipCopy.format("clip.noteBy", attribution))")
+                                .font(
+                                    ClipJournalType.system(
+                                        compact ? 11 : 12,
+                                        weight: .medium,
+                                        relativeTo: .caption
+                                    )
+                                )
+                                .foregroundStyle(ClipEditsPalette.muted)
+                                .lineLimit(1)
+                                .accessibilityIdentifier("clip.friendNote.by")
+                        }
+                        if let onExpand {
+                            Button(action: onExpand) {
+                                Text(ClipCopy.noteExpandLabel)
+                                    .font(ClipJournalType.system(12, weight: .semibold, relativeTo: .caption))
+                                    .foregroundStyle(ClipEditsPalette.ink)
+                                    .underline()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("clip.friendNote.expand")
+                        }
+                    }
+                }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, borderless ? 0 : (compact ? 10 : 14))
+        .padding(.vertical, borderless ? 2 : (compact ? 8 : 12))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            ClipEditsPalette.card,
-            in: RoundedRectangle(cornerRadius: ClipJournalPalette.cardRadius, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: ClipJournalPalette.cardRadius, style: .continuous)
-                .stroke(ClipEditsPalette.hairline, lineWidth: ClipJournalPalette.strokeWidth)
+        .background {
+            if !borderless {
+                RoundedRectangle(cornerRadius: compact ? 12 : ClipJournalPalette.cardRadius, style: .continuous)
+                    .fill(ClipEditsPalette.card)
+            }
         }
+        .overlay {
+            if !borderless {
+                RoundedRectangle(cornerRadius: compact ? 12 : ClipJournalPalette.cardRadius, style: .continuous)
+                    .stroke(ClipEditsPalette.hairline, lineWidth: ClipJournalPalette.strokeWidth)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("clip.friendNote")
     }
@@ -320,9 +538,43 @@ private struct ClipEditsPressButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
-            .opacity(configuration.isPressed ? 0.92 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.78), value: configuration.isPressed)
+    }
+}
+
+/// Compact `#F2F2F5` capsule secondary CTA matching Savvy's Image 2 `導航` / `Directions` button.
+struct ClipDirectionsPillButton: View {
+    let title: String
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "location.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .font(ClipJournalType.system(15, weight: .semibold, relativeTo: .subheadline))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(ClipEditsPalette.ink)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .frame(minHeight: ClipJournalLayout.buttonHeight)
+            .background(ClipEditsPalette.card, in: Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(ClipEditsPalette.hairline, lineWidth: ClipJournalPalette.strokeWidth)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(ClipEditsPressButtonStyle())
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(minHeight: ClipJournalLayout.minTap)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
 
@@ -335,10 +587,16 @@ struct ClipJournalPrimaryButton: View {
         Button(action: action) {
             Text(title)
                 .font(ClipJournalType.system(16, weight: .semibold, relativeTo: .headline))
+                .monospacedDigit()
                 .foregroundStyle(ClipEditsPalette.canvas)
                 .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: ClipJournalLayout.buttonHeight)
                 .background(ClipEditsPalette.ink, in: Capsule())
+                .shadow(color: ClipEditsPalette.ink.opacity(0.08), radius: 8, y: 2)
                 .contentShape(Capsule())
         }
         .buttonStyle(ClipEditsPressButtonStyle())
@@ -357,8 +615,13 @@ struct ClipJournalSecondaryButton: View {
         Button(action: action) {
             Text(title)
                 .font(ClipJournalType.system(16, weight: .semibold, relativeTo: .headline))
+                .monospacedDigit()
                 .foregroundStyle(ClipEditsPalette.ink)
                 .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: ClipJournalLayout.secondaryButtonHeight)
                 .background(ClipEditsPalette.card, in: Capsule())
                 .overlay {
@@ -489,12 +752,15 @@ struct ClipMapsTextLink: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: "map")
+                Image(systemName: "location.fill")
                     .font(.system(size: 14, weight: .semibold))
                 Text(title)
                     .font(ClipJournalType.system(15, weight: .semibold, relativeTo: .subheadline))
+                    .multilineTextAlignment(.center)
             }
             .foregroundStyle(ClipEditsPalette.ink)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: ClipJournalLayout.secondaryButtonHeight)
             .background(ClipEditsPalette.card, in: Capsule())
             .overlay {
@@ -510,6 +776,8 @@ struct ClipMapsTextLink: View {
 
 struct ClipOwnedPhoto: View {
     let url: URL
+    var category: String? = nil
+    var isThumbnail: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -524,33 +792,13 @@ struct ClipOwnedPhoto: View {
                     .scaledToFill()
                     .transition(.opacity)
             default:
-                ClipEditsPalette.card
+                ZStack {
+                    ClipEditsPalette.card
+                    Image(systemName: ClipStickerKind.forHero(category).systemImage)
+                        .font(.system(size: isThumbnail ? 18 : 34, weight: .medium))
+                        .foregroundStyle(ClipEditsPalette.muted.opacity(0.65))
+                }
             }
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-struct ClipPageIndicator: View {
-    let count: Int
-    let current: Int
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 6) {
-            ForEach(0..<count, id: \.self) { index in
-                Capsule()
-                    .fill(index == current ? ClipEditsPalette.ink : ClipEditsPalette.ink.opacity(0.22))
-                    .frame(width: 5, height: index == current ? 16 : 5)
-            }
-        }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: current)
-        .padding(.vertical, 8)
-        .padding(.horizontal, 5)
-        .background(ClipEditsPalette.canvas.opacity(0.9), in: Capsule())
-        .overlay {
-            Capsule()
-                .stroke(ClipEditsPalette.hairline, lineWidth: ClipJournalPalette.strokeWidth)
         }
         .accessibilityHidden(true)
     }

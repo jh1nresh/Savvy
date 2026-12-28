@@ -65,7 +65,7 @@ final class SaveClipJournalLockTests: XCTestCase {
         XCTAssertFalse(theme.contains(".stroke(ClipJournalPalette.line, lineWidth: 1)"))
         XCTAssertTrue(clip.contains(".preferredColorScheme(.light)"))
         XCTAssertTrue(clip.contains("ClipEditsPalette"))
-        XCTAssertTrue(clip.contains("scrollTargetBehavior(.paging)"))
+        XCTAssertTrue(clip.contains("emphasisStyle: .muted"))
         XCTAssertTrue(clip.contains("SKOverlay.AppClipConfiguration(position: .bottom)"))
         XCTAssertTrue(save.contains("PendingShareStore.write"))
         XCTAssertFalse(clip.contains("PendingShareStore.write"))

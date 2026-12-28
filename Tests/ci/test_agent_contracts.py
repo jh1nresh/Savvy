@@ -619,6 +619,38 @@ class AgentContractLintTests(unittest.TestCase):
             "SAVEUITests does not define SAVVY_DATE_PLAN_PHONE_PREVIEW; guarding LivePlanningReviewUITests behind it compiles zero tests",
         )
 
+    def test_ui_test_execution_time_allowances_have_ci_headroom(self):
+        ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        default_match = re.search(r"-default-test-execution-time-allowance\s+(\d+)", ci_text)
+        max_match = re.search(r"-maximum-test-execution-time-allowance\s+(\d+)", ci_text)
+        self.assertIsNotNone(default_match, "ci.yml must configure -default-test-execution-time-allowance")
+        self.assertIsNotNone(max_match, "ci.yml must configure -maximum-test-execution-time-allowance")
+        default_allowance = int(default_match.group(1))
+        max_allowance = int(max_match.group(1))
+        self.assertGreaterEqual(
+            default_allowance,
+            180,
+            "UI test default executionTimeAllowance must exceed SAVEUITestCase.launchTimeout (120s) for throttled macOS CI runners",
+        )
+        self.assertGreaterEqual(max_allowance, 300)
+        self.assertLessEqual(default_allowance, max_allowance)
+        self.assertIn("-retry-tests-on-failure", ci_text, "UI test step must retry single-test simulator quiescence flakes once")
+        self.assertIn("-test-iterations 2", ci_text, "UI test retry must stay bounded to 2 total iterations")
+        self.assertIn("-test-repetition-relaunch-enabled YES", ci_text)
+
+        violations = []
+        for swift_file in sorted((ROOT / "Tests/SAVEUITests").rglob("*.swift")):
+            code = strip_swift_comments(swift_file.read_text(encoding="utf-8"))
+            for match in re.finditer(r"\bexecutionTimeAllowance\s*=\s*(\d+(?:\.\d+)?)", code):
+                value = float(match.group(1))
+                if value < default_allowance or value > max_allowance:
+                    violations.append(f"{swift_file.relative_to(ROOT)}: executionTimeAllowance = {match.group(1)}")
+        self.assertEqual(
+            violations,
+            [],
+            f"SAVEUITests executionTimeAllowance overrides must stay within CI [{default_allowance}s, {max_allowance}s]: {violations}",
+        )
+
     def test_look_around_scene_request_uses_sendable_cancel_wrapper(self):
         photo = (ROOT / "Prototypes/DatePlanDemo/Main/LiveBusinessPhoto.swift").read_text(encoding="utf-8")
         self.assertIn("CancellableSceneRequest", photo)

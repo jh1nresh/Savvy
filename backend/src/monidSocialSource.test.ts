@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   classifyMonidSourceURL,
+  createMonidClientFromEnv,
   detectAntiShillFlags,
   extractCostMicros,
   isAllowedTikTokRedirectURL,
@@ -893,4 +894,229 @@ test("resolveTikTokPost tolerates transport errors in primary sft and optional t
       }),
     AnalysisControlError,
   );
+});
+
+test("MonidClient supports standalone TREG_TOKEN with :free routes, exact X-Treg-Cost-Micro accounting, and payload normalization", async () => {
+  const seenRequests: Array<{ method: string; url: string; token: string | null; body?: unknown }> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+    seenRequests.push({
+      method: init?.method ?? "GET",
+      url,
+      token: headers.get("x-treg-token"),
+      body: parsedBody,
+    });
+
+    if (url.includes("/call/treg.tiktok.search.videos:free")) {
+      return new Response(
+        JSON.stringify({
+          output: {
+            videos: [
+              {
+                post_id: "7704617120688131336",
+                description: "Cheesy ramen in Taipei Zhongshan District",
+                created_at: "2026-11-05T09:29:29Z",
+                url: "https://www.tiktok.com/@theroycelee/video/7704617120688131336",
+                author: { username: "theroycelee", name: "Royce Lee" },
+                stats: { likes: 26, comments: 0, plays: 1729, saves: 9, shares: 10 },
+              },
+            ],
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "x-treg-cost-micro": "0",
+            "x-treg-call-id": "sf1_tiktok_free_1",
+          },
+        },
+      );
+    }
+
+    if (url.includes("/call/treg.reddit.post.detail:free")) {
+      return new Response(
+        JSON.stringify({
+          output: {
+            post: {
+              id: "1abcde",
+              title: "Best Taipei beef noodle soup?",
+              selftext: "Try Liu Shandong near Taipei Main Station.",
+              permalink: "/r/taiwan/comments/1abcde/best_taipei_beef_noodle_soup/",
+              score: 120,
+              num_comments: 42,
+            },
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "x-treg-cost-micro": "0",
+            "x-treg-call-id": "sf1_reddit_free_1",
+          },
+        },
+      );
+    }
+
+    if (url.includes("/call/crawl4ai.reddit.post.comments:free")) {
+      return new Response(
+        JSON.stringify({ comments: [{ text: "Go before 11:30am to avoid the queue." }] }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json", "x-treg-cost-micro": "0" },
+        },
+      );
+    }
+
+    if (url.includes("/call/tikhub.xiaohongshu-app-v2-search-notes")) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              note_card: {
+                note_id: "66a0eacb000000000f03ac01",
+                display_title: "上海老弄堂蟹黄面",
+                desc: "静安寺附近本地人常去",
+              },
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "x-treg-cost-micro": "10000",
+            "x-treg-call-id": "sf1_xhs_paid_1",
+          },
+        },
+      );
+    }
+
+    return jsonResponse({ message: `unexpected URL ${url}` }, 404);
+  };
+
+  assert.equal(createMonidClientFromEnv({}), undefined);
+
+  const client = createMonidClientFromEnv(
+    { TREG_TOKEN: "treg_agent_secret_123" },
+    { fetchImpl: mockFetch, maxBudgetMicros: 15_000 },
+  );
+  assert.ok(client, "createMonidClientFromEnv must instantiate from TREG_TOKEN alone");
+
+  // Free TikTok search should hit :free and charge $0
+  const ttPosts = await searchMonidCitySocialPosts({
+    cityName: "Taipei",
+    cityQueryTerms: ["Taipei ramen"],
+    jurisdiction: "TW",
+    platforms: ["tiktok"],
+    limitPerPlatform: 5,
+    client,
+  });
+  assert.equal(ttPosts.length, 1);
+  assert.equal(ttPosts[0]?.canonicalContentID, "7704617120688131336");
+  assert.equal(ttPosts[0]?.authorHandle, "@theroycelee");
+  assert.equal(ttPosts[0]?.authorDisplayName, "Royce Lee");
+  assert.equal(ttPosts[0]?.engagement.views, 1729);
+  assert.equal(ttPosts[0]?.costMicros, 0);
+  assert.equal(client.totalSpentMicros, 0);
+
+  // Free Reddit post detail maps URL -> t3_<id>
+  const redditPost = await resolveMonidSocialPost(
+    "https://www.reddit.com/r/taiwan/comments/1abcde/best_taipei_beef_noodle_soup/",
+    { client },
+  );
+  assert.ok(redditPost);
+  assert.match(redditPost.caption, /Liu Shandong/);
+  assert.match(redditPost.caption, /11:30am/);
+  assert.equal(redditPost.costMicros, 0);
+  const redditDetailReq = seenRequests.find((r) => r.url.includes("treg.reddit.post.detail:free"));
+  assert.deepEqual(redditDetailReq?.body, { post_id: "t3_1abcde" });
+
+  // Paid Xiaohongshu search must NOT append :free and must charge exact X-Treg-Cost-Micro
+  const xhsRun = await client.run(MONID_ENDPOINTS.xiaohongshuSearch, { keyword: "上海美食", page: 1 });
+  assert.equal(xhsRun.ok, true);
+  assert.equal(xhsRun.costMicros, 10_000);
+  assert.equal(client.totalSpentMicros, 10_000);
+  const xhsReq = seenRequests.find((r) => r.url.includes("tikhub.xiaohongshu-app-v2-search-notes"));
+  assert.ok(xhsReq && !xhsReq.url.includes(":free"), "non-free endpoint must not append :free");
+  assert.equal(xhsReq?.method, "GET");
+  assert.equal(xhsReq?.token, "treg_agent_secret_123");
+});
+
+test("MonidClient prefers Treg :free, falls back to Monid on 429/5xx while enforcing budget caps and HTTPS invariants", async () => {
+  // Reject insecure Treg base URLs
+  assert.throws(
+    () => new MonidClient({ tregToken: "tok", tregBaseURL: "http://treg.to" }),
+    /TREG_BASE_URL must use https/,
+  );
+  assert.throws(
+    () => new MonidClient({ tregToken: "tok", tregBaseURL: "https://user:pass@treg.to" }),
+    /TREG_BASE_URL must use https/,
+  );
+  assert.throws(() => new MonidClient({}), /MONID_API_KEY or TREG_TOKEN is required/);
+
+  // Hybrid client: Treg :free exhausted (429) -> falls back to Monid and respects budget cap
+  const hitUrls: string[] = [];
+  const hybridClient = createMonidClientFromEnv(
+    { TREG_TOKEN: "treg_tok", MONID_API_KEY: "monid_tok", TREG_USE_FREE: "true" },
+    {
+      maxBudgetMicros: 2_000,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        hitUrls.push(url);
+        if (url.startsWith("https://treg.to/call/")) {
+          return new Response(JSON.stringify({ detail: "daily_free_exhausted" }), {
+            status: 429,
+            headers: { "content-type": "application/json", "x-treg-cost-micro": "0" },
+          });
+        }
+        return jsonResponse({
+          runId: "monid_fb_1",
+          status: "COMPLETED",
+          providerResponse: { httpStatus: 200 },
+          cost: { value: 0.001, currency: "USD" },
+          output: { aweme_detail: { aweme_id: "7412345678901234567", desc: "Fallback OK" } },
+        });
+      },
+    },
+  );
+  assert.ok(hybridClient);
+
+  const fallbackRes = await hybridClient.run(MONID_ENDPOINTS.douyinVideoById, {
+    aweme_id: "7412345678901234567",
+  });
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.costMicros, 1_000);
+  assert.equal(hitUrls.length, 2);
+  assert.match(hitUrls[0] ?? "", /^https:\/\/treg\.to\/call\/tikhub\.douyin-app-v3-fetch-one-video:free\?aweme_id=7412345678901234567$/);
+  assert.equal(hitUrls[1], "https://api.monid.ai/v1/run");
+
+  // Budget cap must STILL block Monid fallback when Treg :free fails and Monid call exceeds remaining budget
+  await assert.rejects(
+    () => hybridClient.run(MONID_ENDPOINTS.douyinSearch, { keyword: "上海美食", count: 5 }),
+    MonidBudgetExceededError,
+  );
+
+  // TREG_USE_FREE=false omits :free suffix
+  let paidUrl = "";
+  const paidTregClient = createMonidClientFromEnv(
+    { TREG_TOKEN: "treg_tok", TREG_USE_FREE: "false" },
+    {
+      fetchImpl: async (input) => {
+        paidUrl = String(input);
+        return new Response(JSON.stringify({ aweme_detail: { aweme_id: "1", desc: "Paid OK" } }), {
+          status: 200,
+          headers: { "content-type": "application/json", "x-treg-cost-micro": "1000" },
+        });
+      },
+    },
+  );
+  assert.ok(paidTregClient);
+  const paidRes = await paidTregClient.run(MONID_ENDPOINTS.douyinVideoById, { aweme_id: "1" });
+  assert.equal(paidRes.ok, true);
+  assert.equal(paidRes.costMicros, 1_000);
+  assert.equal(paidUrl.includes(":free"), false);
 });

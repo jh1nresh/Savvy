@@ -102,6 +102,34 @@ class StarterPackContractTests(unittest.TestCase):
         probe = 'const summary = (chinese && consensus.summary?.trim()) || consensus.summary_en?.trim() || consensus.summary?.trim() || null;'
         self.assertTrue(find_english_summary_fallback_leak(probe))
 
+    def test_all_snapshot_city_slugs_have_starter_bundle_metadata_and_geo_qualifiers(self) -> None:
+        import json
+
+        pack = json.loads((ROOT / "SAV-E" / "Resources" / "CanonicalSocialPackSnapshot.json").read_text(encoding="utf-8"))
+        swift = STARTER_SWIFT.read_text(encoding="utf-8")
+        alias_block = swift.split("private static let slugAliasNormalization: [String: String] = [")[1].split("]")[0]
+        slug_aliases = dict(re.findall(r'"([^"]+)"\s*:\s*"([^"]+)"', alias_block))
+        meta_block = swift.split("private static let metadataBySlug: [String: CityMetadata] = [")[1].split("private static let slugAliasNormalization")[0]
+        meta_entries = dict(re.findall(r'"([a-z0-9_]+)"\s*:\s*CityMetadata\(([^\n]+)\)', meta_block))
+        qual_block = swift.split("private static let citySpecificQualifiersBySlug: [String: Set<String>] = [")[1].split("static func matchesGeographicQualifiers")[0]
+        explicit_qual_slugs = set(re.findall(r'"([a-z0-9_]+)"\s*:', qual_block))
+
+        def normalize_slug(raw_city: str) -> str:
+            primary = raw_city.strip().lower().split(",", 1)[0]
+            slug = "_".join(tok for tok in re.split(r"[^a-z0-9]+", primary) if tok)
+            return slug_aliases.get(slug, slug)
+
+        snapshot_slugs = sorted({normalize_slug(p["city"]) for p in pack.get("places", []) if p.get("city")})
+        self.assertGreaterEqual(len(snapshot_slugs), 73)
+        missing_metadata = [s for s in snapshot_slugs if s not in meta_entries]
+        self.assertEqual(missing_metadata, [], f"Snapshot city slug(s) missing from StarterBundleCityPreset.metadataBySlug: {missing_metadata}")
+
+        missing_qualifiers = [
+            slug for slug in snapshot_slugs
+            if slug not in explicit_qual_slugs and "," not in (re.search(r'queryCity:\s*"([^"]+)"', meta_entries[slug]).group(1) if re.search(r'queryCity:\s*"([^"]+)"', meta_entries[slug]) else "")
+        ]
+        self.assertEqual(missing_qualifiers, [], f"Non-US city slug(s) missing from citySpecificQualifiersBySlug: {missing_qualifiers}")
+
 
 if __name__ == "__main__":
     unittest.main()

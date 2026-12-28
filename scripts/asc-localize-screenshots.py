@@ -546,6 +546,16 @@ def _measure_text_width(
         return float(draw.textlength(text, font=font))
 
 
+def _draw_text_safe(
+    draw: ImageDraw.ImageDraw, xy: tuple[float, float], text: str, *,
+    fill: tuple[int, ...], font: ImageFont.FreeTypeFont | ImageFont.ImageFont, direction: str = "ltr",
+) -> None:
+    try:
+        draw.text(xy, text, fill=fill, font=font, direction=direction)
+    except (TypeError, KeyError, ValueError):
+        draw.text(xy, text, fill=fill, font=font)
+
+
 def _thai_grapheme_clusters(text: str) -> list[str]:
     """Split Thai text into grapheme clusters without detaching combining vowels/tone marks."""
     clusters: list[str] = []
@@ -1010,7 +1020,7 @@ def render_single_screenshot(
         badge_tx = dot_x0 + badge_dot_d + badge_gap
 
     draw.ellipse((dot_x0, dot_y0, dot_x0 + badge_dot_d, dot_y0 + badge_dot_d), fill=accent + (255,))
-    draw.text((badge_tx, badge_ty), badge_text, fill=ink + (255,), font=badge_font, direction=text_dir)
+    _draw_text_safe(draw, (badge_tx, badge_ty), badge_text, fill=ink + (255,), font=badge_font, direction=text_dir)
 
     # 2. Headline (strict 2-line budget, bold/semibold, centered)
     headline_y = badge_y0 + badge_h + int(height * 0.022)
@@ -1030,7 +1040,7 @@ def render_single_screenshot(
     cur_y = headline_y
     for line in headline_lines:
         lw = _measure_text_width(draw, line, headline_font, text_dir)
-        draw.text(((width - lw) / 2, cur_y), line, fill=ink + (255,), font=headline_font, direction=text_dir)
+        _draw_text_safe(draw, ((width - lw) / 2, cur_y), line, fill=ink + (255,), font=headline_font, direction=text_dir)
         cur_y += hl_line_h
 
     # 3. Subheadline (strict 2-line budget, muted ink, centered)
@@ -1051,7 +1061,7 @@ def render_single_screenshot(
     cur_y = sub_y
     for line in sub_lines:
         lw = _measure_text_width(draw, line, sub_font, text_dir)
-        draw.text(((width - lw) / 2, cur_y), line, fill=muted + (255,), font=sub_font, direction=text_dir)
+        _draw_text_safe(draw, ((width - lw) / 2, cur_y), line, fill=muted + (255,), font=sub_font, direction=text_dir)
         cur_y += sub_line_h
 
     # 4. Sleek iPhone Device Frame anchored below header copy.

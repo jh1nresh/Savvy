@@ -67,6 +67,8 @@ final class CanonicalSocialConsensusTests: XCTestCase {
         jurisdiction: CanonicalJurisdiction = .tw,
         lat: Double = 25.033,
         lng: Double = 121.565,
+        address: String = "台北市大安區測試路1號",
+        district: String = "大安區",
         sourceCount: Int = 2,
         creatorCount: Int = 2,
         summary: String = "中文摘要",
@@ -88,8 +90,8 @@ final class CanonicalSocialConsensusTests: XCTestCase {
             category: "restaurant",
             amapTypeCode: nil,
             city: city,
-            district: "大安區",
-            address: "台北市大安區測試路1號",
+            district: district,
+            address: address,
             nearestTransit: "忠孝復興站",
             regionJurisdiction: jurisdiction,
             canonicalWgs84: CanonicalCoordinate(lat: lat, lng: lng),
@@ -1387,6 +1389,64 @@ final class CanonicalSocialConsensusTests: XCTestCase {
         let nanshanBookstore = try XCTUnwrap(byID["svp_hangzhou_poi_f5f67503"]) // 南山書屋 (南山路214號)
         XCTAssertNotEqual(nanshanBookstore.externalRefs.amapId, "B0HR35BQ7Z", "Nanshan Road bookstore must not jump 12.5 km to Xiangshan campus")
         XCTAssertGreaterThan(nanshanBookstore.canonicalWgs84.lat, 30.23, "Nanshan Road bookstore must remain by West Lake")
+    }
+
+    func testProperty_MultiBranchDisambiguationAllParenNamesAndCN18StarterCityParity() throws {
+        let store = makeStore()
+        let branchA = makePlace(
+            id: "svp_shanghai_renhe_a", name: "人和館（肇嘉浜路店）", enName: "Renheguan (Zhaojiabang Rd)",
+            city: "shanghai", jurisdiction: .cnMainland, lat: 31.1995, lng: 121.4563, address: "上海市徐匯區肇嘉浜路407號"
+        )
+        let branchB = makePlace(
+            id: "svp_shanghai_renhe_b", name: "人和館（靜安寺店）", enName: "Renheguan (Jing'an Temple)",
+            city: "shanghai", jurisdiction: .cnMainland, lat: 31.2241, lng: 121.4458, address: "上海市靜安區愚園路142號"
+        )
+        let singleFlagship = makePlace(
+            id: "svp_taipei_kaffa_01", name: "Simple Kaffa 興波咖啡", enName: "Simple Kaffa",
+            city: "taipei", jurisdiction: .tw, lat: 25.0441, lng: 121.5294, address: "台北市中正區忠孝東路二段27號"
+        )
+        store.ingest(places: [branchA, branchB, singleFlagship], links: [], version: "branch-prop", overwrite: true)
+
+        for unmatchedAddress in [nil, "", "上海市浦東新區世紀大道100號", "北京市東城區前門大街"] {
+            XCTAssertNil(store.resolve(name: "人和館", address: unmatchedAddress, latitude: nil, longitude: nil))
+        }
+        let conflictingQueries: [(name: String, addr: String?, lat: Double?, lng: Double?)] = [
+            ("人和館（寶慶路店）", "上海市徐匯區寶慶路9號", 31.2110, 121.4480),
+            ("人和館（新天地分店）", nil, 31.2180, 121.4740),
+            ("Renheguan (Pudong Branch)", nil, 31.2100, 121.4620),
+            ("Simple Kaffa 興波咖啡（桃園機場店）", "桃園市大園區航站南路9號", nil, nil),
+            ("Simple Kaffa 興波咖啡（金華街店）", "台北市大安區金華街177號", 25.0310, 121.5308),
+        ]
+        for q in conflictingQueries {
+            XCTAssertNil(store.resolve(name: q.name, address: q.addr, latitude: q.lat, longitude: q.lng), "Conflicting branch '\(q.name)' hijacked")
+        }
+
+        XCTAssertEqual(store.resolve(name: "人和館（靜安寺分店）", address: nil, latitude: nil, longitude: nil)?.place.savvyPlaceId, branchB.savvyPlaceId)
+        XCTAssertEqual(store.resolve(name: "人和館", address: "上海市徐匯區肇嘉浜路407號", latitude: nil, longitude: nil)?.place.savvyPlaceId, branchA.savvyPlaceId)
+        XCTAssertEqual(store.resolve(name: "人和館（百年老店）", address: nil, latitude: 31.1996, longitude: 121.4564)?.place.savvyPlaceId, branchA.savvyPlaceId)
+        XCTAssertEqual(CanonicalSocialConsensusStore.normalizedMatchKey("(Secret Bar)"), "secretbar")
+        XCTAssertEqual(CanonicalSocialConsensusStore.normalizedMatchKey("（秘密酒吧）"), "秘密酒吧")
+        XCTAssertEqual(CanonicalSocialConsensusStore.normalizedMatchKey("喫茶・鳩谷"), "喫茶鳩谷")
+        XCTAssertNotEqual(CanonicalSocialConsensusStore.normalizedMatchKey("कि"), CanonicalSocialConsensusStore.normalizedMatchKey("की"))
+        XCTAssertNotEqual(CanonicalSocialConsensusStore.normalizedMatchKey("कि"), CanonicalSocialConsensusStore.normalizedMatchKey("क"))
+        XCTAssertNotEqual(CanonicalSocialConsensusStore.normalizedMatchKey("กุ้ง"), CanonicalSocialConsensusStore.normalizedMatchKey("กุง"))
+
+        let expansionCities: [(slug: String, zhHant: String, zhHans: String, province: String)] = [
+            ("nanjing", "南京", "南京", "Jiangsu"), ("wuhan", "武漢", "武汉", "Hubei"),
+            ("changsha", "長沙", "长沙", "Hunan"), ("qingdao", "青島", "青岛", "Shandong"),
+            ("kunming", "昆明", "昆明", "Yunnan"), ("lijiang", "麗江", "丽江", "Yunnan"),
+            ("sanya", "三亞", "三亚", "Hainan"), ("harbin", "哈爾濱", "哈尔滨", "Heilongjiang"),
+        ]
+        let syntheticRecords = expansionCities.enumerated().map { idx, c in
+            makePlace(id: "svp_\(c.slug)_01", name: "\(c.zhHant)老店", city: c.slug, jurisdiction: .cnMainland, lat: 25.0 + Double(idx), lng: 112.0 + Double(idx))
+        }
+        let derivedPresets = StarterBundleCityPreset.coveredCities(from: syntheticRecords)
+        for c in expansionCities {
+            XCTAssertEqual(StarterBundleCityPreset.filterCoveredCities(derivedPresets, query: c.zhHant, language: .traditionalChinese).first?.id, c.slug)
+            XCTAssertEqual(StarterBundleCityPreset.filterCoveredCities(derivedPresets, query: c.zhHans, language: .simplifiedChinese).first?.id, c.slug)
+            XCTAssertTrue(StarterBundleCityPreset.matchesGeographicQualifiers(query: "\(c.slug), China", forCitySlug: c.slug))
+            XCTAssertTrue(StarterBundleCityPreset.matchesGeographicQualifiers(query: "\(c.slug), \(c.province)", forCitySlug: c.slug))
+        }
     }
 }
 

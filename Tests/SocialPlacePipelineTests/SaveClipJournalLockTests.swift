@@ -65,7 +65,7 @@ final class SaveClipJournalLockTests: XCTestCase {
         XCTAssertFalse(theme.contains(".stroke(ClipJournalPalette.line, lineWidth: 1)"))
         XCTAssertTrue(clip.contains(".preferredColorScheme(.light)"))
         XCTAssertTrue(clip.contains("ClipEditsPalette"))
-        XCTAssertTrue(clip.contains("scrollTargetBehavior(.paging)"))
+        XCTAssertTrue(clip.contains("emphasisStyle: .muted"))
         XCTAssertTrue(clip.contains("SKOverlay.AppClipConfiguration(position: .bottom)"))
         XCTAssertTrue(save.contains("PendingShareStore.write"))
         XCTAssertFalse(clip.contains("PendingShareStore.write"))
@@ -688,6 +688,33 @@ final class SaveClipJournalLockTests: XCTestCase {
             ),
             15.0,
             "Edits #111111 ink on #FFFFFF canvas must far exceed WCAG AAA"
+        )
+    }
+
+    func testAppClipMapPinsBoundAndDownsampleRemotePhotos() throws {
+        let clip = try source(at: "SAV-EClip/ClipContentView.swift")
+        XCTAssertTrue(clip.contains("import ImageIO"))
+        XCTAssertTrue(clip.contains("CGImageSourceCreateThumbnailAtIndex"))
+        XCTAssertTrue(clip.contains("kCGImageSourceThumbnailMaxPixelSize"))
+        XCTAssertTrue(clip.contains("cache.totalCostLimit"))
+        XCTAssertTrue(clip.contains("cache.countLimit"))
+        XCTAssertTrue(clip.contains("httpMaximumConnectionsPerHost = 2"))
+        XCTAssertTrue(clip.contains("shouldLoadRemotePhoto(for:"))
+        XCTAssertFalse(
+            clip.contains("URLSession.shared.dataTask(with: url)"),
+            "App Clip map pins must use bounded downsampling session rather than unrestricted URLSession.shared fetches"
+        )
+        XCTAssertTrue(
+            clip.contains("let isCompactLandscape = size.width > size.height && size.height < 520"),
+            "App Clip map+sheet stage must adapt to compact-height landscape iPhones so the map remains visible"
+        )
+        XCTAssertTrue(
+            clip.contains("response.expectedContentLength > Int64(maxBytes)"),
+            "App Clip map pin loader must reject oversized responses before buffering"
+        )
+        XCTAssertTrue(
+            clip.contains("buffer.count + data.count > maxBytes"),
+            "App Clip map pin loader must enforce streaming byte limit while receiving chunks"
         )
     }
 

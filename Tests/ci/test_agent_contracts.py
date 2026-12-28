@@ -288,17 +288,41 @@ class AgentContractLintTests(unittest.TestCase):
             f"Forbidden App Group group.com.wanderly.app.shared found in: {violations}",
         )
 
-    def test_app_clip_has_no_mapkit_imports(self):
+    def test_app_clip_mapkit_uses_muted_emphasis_and_owned_photos(self):
         clip_dir = ROOT / "SAV-EClip"
-        violations = []
-        for path in clip_dir.rglob("*.swift"):
+        mapkit_files: dict[str, str] = {}
+        for path in sorted(clip_dir.rglob("*.swift")):
             text = path.read_text(encoding="utf-8", errors="ignore")
-            if re.search(r"^\s*import\s+MapKit\b", text, re.MULTILINE):
-                violations.append(path.relative_to(ROOT).as_posix())
+            code = _shipping_swift_code(text)
+            if re.search(r"^\s*import\s+MapKit\b", code, re.MULTILINE):
+                mapkit_files[path.relative_to(ROOT).as_posix()] = code
+
+        def check_clip_mapkit_contracts(files: dict[str, str]) -> list[str]:
+            errors: list[str] = []
+            for rel, code in sorted(files.items()):
+                if "emphasisStyle: .muted" not in code or "MKStandardMapConfiguration" not in code:
+                    errors.append(f"{rel}: MapKit surface must use MKStandardMapConfiguration(..., emphasisStyle: .muted)")
+                if "mapStyle(.standard)" in code:
+                    errors.append(f"{rel}: must not use unmuted mapStyle(.standard)")
+                if "ClipOwnedPhotoPolicy" not in code:
+                    errors.append(f"{rel}: MapKit surface must route remote photos strictly through ClipOwnedPhotoPolicy")
+                if re.search(r"(?:maps|places)\.googleapis\.com|GooglePlacesService", code):
+                    errors.append(f"{rel}: must never render Google Places photos on MapKit pins")
+            return errors
+
+        self.assertTrue(mapkit_files, "Expected SAV-EClip MapKit stage in SAV-EClip")
         self.assertEqual(
-            violations,
+            check_clip_mapkit_contracts(mapkit_files),
             [],
-            f"SAV-EClip must not import MapKit: {violations}",
+            "SAV-EClip MapKit stage violated muted emphasis or owned-photo boundaries",
+        )
+        # Negative proof: removing emphasisStyle: .muted or referencing GooglePlacesService fails.
+        sample_rel, sample_code = next(iter(mapkit_files.items()))
+        self.assertTrue(
+            check_clip_mapkit_contracts({sample_rel: sample_code.replace("emphasisStyle: .muted", "emphasisStyle: .default")})
+        )
+        self.assertTrue(
+            check_clip_mapkit_contracts({sample_rel: sample_code + "\n// Google\nlet g = GooglePlacesService.self"})
         )
 
     def test_app_clip_does_not_bundle_full_iansui_subset(self):

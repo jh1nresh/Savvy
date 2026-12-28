@@ -1,4 +1,5 @@
 import CoreLocation
+import ImageIO
 import MapKit
 import StoreKit
 import SwiftUI
@@ -2181,7 +2182,9 @@ private struct ClipMapStageView: UIViewRepresentable {
             view.configure(
                 stop: pinAnnotation.stop,
                 isSelected: isSelected,
-                imageCache: coordinator.imageCache
+                allowsRemotePhotoFetch: coordinator.shouldLoadRemotePhoto(for: pinAnnotation.stop),
+                imageCache: coordinator.imageCache,
+                photoSession: coordinator.pinPhotoSession
             )
         }
 
@@ -2207,10 +2210,32 @@ private struct ClipMapStageView: UIViewRepresentable {
         var topChromeInset: CGFloat = 56
         var lastFittedSize: CGSize = .zero
         var isUpdatingFromSwiftUI = false
-        let imageCache = NSCache<NSURL, UIImage>()
+        static let maxRemotePhotoRadius = 3
+        let imageCache: NSCache<NSURL, UIImage> = {
+            let cache = NSCache<NSURL, UIImage>()
+            cache.countLimit = 16
+            cache.totalCostLimit = 4 * 1024 * 1024
+            return cache
+        }()
+        let pinPhotoSession: URLSession = {
+            let config = URLSessionConfiguration.ephemeral
+            config.httpMaximumConnectionsPerHost = 2
+            config.timeoutIntervalForRequest = 12
+            config.timeoutIntervalForResource = 20
+            config.urlCache = nil
+            return URLSession(configuration: config)
+        }()
+
+        func shouldLoadRemotePhoto(for stop: ClipMapStop) -> Bool {
+            abs(stop.index - selectedIndex) <= Self.maxRemotePhotoRadius
+        }
 
         init(onSelectStop: @escaping (Int) -> Void) {
             self.onSelectStop = onSelectStop
+        }
+
+        deinit {
+            pinPhotoSession.invalidateAndCancel()
         }
 
         func refitIfNeeded(on mapView: MKMapView, boundsSize: CGSize) {
@@ -2281,7 +2306,9 @@ private struct ClipMapStageView: UIViewRepresentable {
             view.configure(
                 stop: pinAnnotation.stop,
                 isSelected: pinAnnotation.stop.index == selectedIndex,
-                imageCache: imageCache
+                allowsRemotePhotoFetch: shouldLoadRemotePhoto(for: pinAnnotation.stop),
+                imageCache: imageCache,
+                photoSession: pinPhotoSession
             )
             return view
         }
@@ -2386,7 +2413,33 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
         pillContainer.addSubview(pillLabel)
     }
 
-    func configure(stop: ClipMapStop, isSelected: Bool, imageCache: NSCache<NSURL, UIImage>) {
+    private static let maxRemotePhotoBytes = 8 * 1024 * 1024
+
+    nonisolated private static func downsampleThumbnail(data: Data, maxPixelSize: Int) -> (UIImage, Int)? {
+        guard data.count <= maxRemotePhotoBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let cost = max(1, cgImage.bytesPerRow * cgImage.height)
+        return (UIImage(cgImage: cgImage), cost)
+    }
+
+    func configure(
+        stop: ClipMapStop,
+        isSelected: Bool,
+        allowsRemotePhotoFetch: Bool,
+        imageCache: NSCache<NSURL, UIImage>,
+        photoSession: URLSession
+    ) {
         let ink = UIColor(red: 17.0 / 255.0, green: 17.0 / 255.0, blue: 17.0 / 255.0, alpha: 1.0)
         let card = UIColor(red: 242.0 / 255.0, green: 242.0 / 255.0, blue: 245.0 / 255.0, alpha: 1.0)
         let hairline = UIColor(red: 229.0 / 255.0, green: 229.0 / 255.0, blue: 234.0 / 255.0, alpha: 1.0)
@@ -2454,18 +2507,23 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
                 imageView.image = cached
                 imageView.isHidden = false
                 symbolView.isHidden = true
-            } else {
+            } else if allowsRemotePhotoFetch {
                 imageView.isHidden = true
                 symbolView.isHidden = false
                 if loadedURL != url {
                     loadTask?.cancel()
                     loadedURL = url
-                    let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-                        guard let data, let image = UIImage(data: data) else { return }
-                        imageCache.setObject(image, forKey: url as NSURL)
+                    let scale = max(traitCollection.displayScale, 2.0)
+                    let maxPixelSize = Int(ceil(50.0 * scale))
+                    let task = photoSession.dataTask(with: url) { [weak self] data, _, _ in
+                        guard let data,
+                              let (thumbnail, cost) = Self.downsampleThumbnail(data: data, maxPixelSize: maxPixelSize) else {
+                            return
+                        }
+                        imageCache.setObject(thumbnail, forKey: url as NSURL, cost: cost)
                         DispatchQueue.main.async {
                             guard let self, self.loadedURL == url else { return }
-                            self.imageView.image = image
+                            self.imageView.image = thumbnail
                             self.imageView.isHidden = false
                             self.symbolView.isHidden = true
                         }
@@ -2473,6 +2531,13 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
                     loadTask = task
                     task.resume()
                 }
+            } else {
+                loadTask?.cancel()
+                loadTask = nil
+                loadedURL = nil
+                imageView.image = nil
+                imageView.isHidden = true
+                symbolView.isHidden = false
             }
         } else {
             loadTask?.cancel()

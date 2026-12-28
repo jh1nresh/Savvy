@@ -691,6 +691,21 @@ final class SaveClipJournalLockTests: XCTestCase {
         )
     }
 
+    func testAppClipMapPinsBoundAndDownsampleRemotePhotos() throws {
+        let clip = try source(at: "SAV-EClip/ClipContentView.swift")
+        XCTAssertTrue(clip.contains("import ImageIO"))
+        XCTAssertTrue(clip.contains("CGImageSourceCreateThumbnailAtIndex"))
+        XCTAssertTrue(clip.contains("kCGImageSourceThumbnailMaxPixelSize"))
+        XCTAssertTrue(clip.contains("cache.totalCostLimit"))
+        XCTAssertTrue(clip.contains("cache.countLimit"))
+        XCTAssertTrue(clip.contains("httpMaximumConnectionsPerHost = 2"))
+        XCTAssertTrue(clip.contains("shouldLoadRemotePhoto(for:"))
+        XCTAssertFalse(
+            clip.contains("URLSession.shared.dataTask(with: url)"),
+            "App Clip map pins must use bounded downsampling session rather than unrestricted URLSession.shared fetches"
+        )
+    }
+
     private var repositoryRoot: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

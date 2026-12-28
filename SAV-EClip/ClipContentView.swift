@@ -992,7 +992,7 @@ struct ClipContentView: View {
         size: CGSize
     ) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
                 topFloatingChrome(sender: sender)
                     .padding(.top, topChromePadding)
 
@@ -1087,8 +1087,9 @@ struct ClipContentView: View {
         routeDistance: CLLocationDistance?,
         size: CGSize
     ) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
                 topFloatingChrome(sender: sender)
                     .padding(.top, topChromePadding)
 
@@ -1142,6 +1143,7 @@ struct ClipContentView: View {
                             isSelected: index == selectedIndex,
                             allowTitleWrap: true
                         )
+                        .id(index)
                     }
 
                     if ClipListSwipeHint.shouldShow(
@@ -1193,8 +1195,18 @@ struct ClipContentView: View {
                 .padding(.bottom, bottomDockPadding + 8)
             }
             .frame(width: size.width, alignment: .leading)
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: selectedIndex) { _, newIndex in
+                if reduceMotion {
+                    proxy.scrollTo(newIndex, anchor: .center)
+                } else {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(newIndex, anchor: .center)
+                    }
+                }
+            }
         }
-        .scrollIndicators(.hidden)
         .background(ClipEditsPalette.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("clip.list.preview")
@@ -2261,7 +2273,7 @@ private struct ClipMapStageView: UIViewRepresentable {
                 isSelected: isSelected,
                 allowsRemotePhotoFetch: coordinator.shouldLoadRemotePhoto(for: pinAnnotation.stop),
                 imageCache: coordinator.imageCache,
-                photoSession: coordinator.pinPhotoSession
+                photoLoader: coordinator.pinPhotoLoader
             )
         }
 
@@ -2294,14 +2306,7 @@ private struct ClipMapStageView: UIViewRepresentable {
             cache.totalCostLimit = 4 * 1024 * 1024
             return cache
         }()
-        let pinPhotoSession: URLSession = {
-            let config = URLSessionConfiguration.ephemeral
-            config.httpMaximumConnectionsPerHost = 2
-            config.timeoutIntervalForRequest = 12
-            config.timeoutIntervalForResource = 20
-            config.urlCache = nil
-            return URLSession(configuration: config)
-        }()
+        let pinPhotoLoader = ClipBoundedPhotoLoader(maxBytes: 8 * 1024 * 1024)
 
         func shouldLoadRemotePhoto(for stop: ClipMapStop) -> Bool {
             abs(stop.index - selectedIndex) <= Self.maxRemotePhotoRadius
@@ -2312,7 +2317,7 @@ private struct ClipMapStageView: UIViewRepresentable {
         }
 
         deinit {
-            pinPhotoSession.invalidateAndCancel()
+            pinPhotoLoader.invalidateAndCancel()
         }
 
         func refitIfNeeded(on mapView: MKMapView, boundsSize: CGSize) {
@@ -2385,7 +2390,7 @@ private struct ClipMapStageView: UIViewRepresentable {
                 isSelected: pinAnnotation.stop.index == selectedIndex,
                 allowsRemotePhotoFetch: shouldLoadRemotePhoto(for: pinAnnotation.stop),
                 imageCache: imageCache,
-                photoSession: pinPhotoSession
+                photoLoader: pinPhotoLoader
             )
             return view
         }
@@ -2416,6 +2421,107 @@ private struct ClipMapStageView: UIViewRepresentable {
     }
 }
 
+/// Streams map-pin images with a strict pre-buffering byte cap so oversized responses
+/// are cancelled in flight before exhausting the memory-constrained App Clip.
+private final class ClipBoundedPhotoLoader: @unchecked Sendable {
+    nonisolated private let session: URLSession
+    nonisolated private let delegate: StreamDelegate
+
+    nonisolated init(maxBytes: Int) {
+        let queue = OperationQueue()
+        queue.name = "com.wanderly.app.clip.pinPhotoLoader"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .utility
+        let streamDelegate = StreamDelegate(maxBytes: maxBytes, queue: queue)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 2
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        config.urlCache = nil
+        self.delegate = streamDelegate
+        self.session = URLSession(configuration: config, delegate: streamDelegate, delegateQueue: queue)
+    }
+
+    nonisolated func fetch(url: URL, completion: @escaping @Sendable (Data?) -> Void) -> URLSessionDataTask {
+        let task = session.dataTask(with: url)
+        delegate.register(task: task, completion: completion)
+        return task
+    }
+
+    nonisolated func invalidateAndCancel() {
+        session.invalidateAndCancel()
+    }
+
+    private final class StreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        nonisolated private let maxBytes: Int
+        nonisolated private let queue: OperationQueue
+        // Accessed exclusively on the single-threaded serial `queue`.
+        nonisolated(unsafe) private var buffers: [Int: Data] = [:]
+        nonisolated(unsafe) private var completions: [Int: @Sendable (Data?) -> Void] = [:]
+
+        nonisolated init(maxBytes: Int, queue: OperationQueue) {
+            self.maxBytes = maxBytes
+            self.queue = queue
+            super.init()
+        }
+
+        nonisolated func register(task: URLSessionDataTask, completion: @escaping @Sendable (Data?) -> Void) {
+            let taskID = task.taskIdentifier
+            queue.addOperation { [weak self] in
+                guard let self, task.state == .suspended else { return }
+                self.buffers[taskID] = Data()
+                self.completions[taskID] = completion
+                task.resume()
+            }
+        }
+
+        nonisolated func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                buffers.removeValue(forKey: dataTask.taskIdentifier)
+                completionHandler(.cancel)
+                return
+            }
+            if response.expectedContentLength > Int64(maxBytes) {
+                buffers.removeValue(forKey: dataTask.taskIdentifier)
+                completionHandler(.cancel)
+                return
+            }
+            completionHandler(.allow)
+        }
+
+        nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let taskID = dataTask.taskIdentifier
+            guard var buffer = buffers[taskID] else {
+                dataTask.cancel()
+                return
+            }
+            if buffer.count + data.count > maxBytes {
+                buffers.removeValue(forKey: taskID)
+                dataTask.cancel()
+                return
+            }
+            buffer.append(data)
+            buffers[taskID] = buffer
+        }
+
+        nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let taskID = task.taskIdentifier
+            let completion = completions.removeValue(forKey: taskID)
+            let data = buffers.removeValue(forKey: taskID)
+            guard error == nil, let data, !data.isEmpty else {
+                completion?(nil)
+                return
+            }
+            completion?(data)
+        }
+    }
+}
+
 /// Iconic Savvy rounded-square map pin with numbered badge + compact bottom pill label.
 private final class ClipMapPinAnnotationView: MKAnnotationView {
     static let reuseIdentifier = "ClipMapPinAnnotationView"
@@ -2429,6 +2535,7 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
     private let pillLabel = UILabel()
     private var loadTask: URLSessionDataTask?
     private var loadedURL: URL?
+    private weak var photoCache: NSCache<NSURL, UIImage>?
 
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
@@ -2490,7 +2597,7 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
         pillContainer.addSubview(pillLabel)
     }
 
-    private static let maxRemotePhotoBytes = 8 * 1024 * 1024
+    nonisolated private static let maxRemotePhotoBytes = 8 * 1024 * 1024
 
     nonisolated private static func downsampleThumbnail(data: Data, maxPixelSize: Int) -> (UIImage, Int)? {
         guard data.count <= maxRemotePhotoBytes,
@@ -2515,7 +2622,7 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
         isSelected: Bool,
         allowsRemotePhotoFetch: Bool,
         imageCache: NSCache<NSURL, UIImage>,
-        photoSession: URLSession
+        photoLoader: ClipBoundedPhotoLoader
     ) {
         let ink = UIColor(red: 17.0 / 255.0, green: 17.0 / 255.0, blue: 17.0 / 255.0, alpha: 1.0)
         let card = UIColor(red: 242.0 / 255.0, green: 242.0 / 255.0, blue: 245.0 / 255.0, alpha: 1.0)
@@ -2585,6 +2692,7 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
                 imageView.isHidden = false
                 symbolView.isHidden = true
             } else if allowsRemotePhotoFetch {
+                photoCache = imageCache
                 imageView.isHidden = true
                 symbolView.isHidden = false
                 if loadedURL != url {
@@ -2592,21 +2700,21 @@ private final class ClipMapPinAnnotationView: MKAnnotationView {
                     loadedURL = url
                     let scale = max(traitCollection.displayScale, 2.0)
                     let maxPixelSize = Int(ceil(50.0 * scale))
-                    let task = photoSession.dataTask(with: url) { [weak self] data, _, _ in
+                    let task = photoLoader.fetch(url: url) { [weak self] data in
                         guard let data,
                               let (thumbnail, cost) = Self.downsampleThumbnail(data: data, maxPixelSize: maxPixelSize) else {
                             return
                         }
-                        imageCache.setObject(thumbnail, forKey: url as NSURL, cost: cost)
                         DispatchQueue.main.async {
-                            guard let self, self.loadedURL == url else { return }
+                            guard let self else { return }
+                            self.photoCache?.setObject(thumbnail, forKey: url as NSURL, cost: cost)
+                            guard self.loadedURL == url else { return }
                             self.imageView.image = thumbnail
                             self.imageView.isHidden = false
                             self.symbolView.isHidden = true
                         }
                     }
                     loadTask = task
-                    task.resume()
                 }
             } else {
                 loadTask?.cancel()

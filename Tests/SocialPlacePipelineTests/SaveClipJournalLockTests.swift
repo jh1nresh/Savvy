@@ -708,6 +708,14 @@ final class SaveClipJournalLockTests: XCTestCase {
             clip.contains("let isCompactLandscape = size.width > size.height && size.height < 520"),
             "App Clip map+sheet stage must adapt to compact-height landscape iPhones so the map remains visible"
         )
+        XCTAssertTrue(
+            clip.contains("response.expectedContentLength > Int64(maxBytes)"),
+            "App Clip map pin loader must reject oversized responses before buffering"
+        )
+        XCTAssertTrue(
+            clip.contains("buffer.count + data.count > maxBytes"),
+            "App Clip map pin loader must enforce streaming byte limit while receiving chunks"
+        )
     }
 
     private var repositoryRoot: URL {

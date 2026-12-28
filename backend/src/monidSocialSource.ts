@@ -76,6 +76,7 @@ export type ClassifiedMonidURL = {
 const MAX_URL_LENGTH = 2048;
 const MAX_RESPONSE_BYTES = 1_500_000;
 const DEFAULT_BASE_URL = "https://api.monid.ai";
+const DEFAULT_TREG_BASE_URL = "https://treg.to";
 // Nested strictly inside client HTTP (50s/55s) and UI outer (65s) timeouts.
 export const MONID_DEFAULT_TIMEOUT_MS = 40_000;
 export const MONID_MAX_TIMEOUT_MS = 45_000;
@@ -194,94 +195,261 @@ export function classifyMonidSourceURL(rawUrl: string): ClassifiedMonidURL | und
   return undefined;
 }
 
+export type TregEndpointSpec = {
+  endpointId: string;
+  method: "GET" | "POST";
+  supportsFree?: boolean;
+  mapInput?: (input: Record<string, unknown>) => Record<string, unknown>;
+  unwrapOutput?: (body: unknown) => unknown;
+};
+
 export type MonidEndpointSpec = {
   provider: string;
   endpoint: string;
   estimatedMicros: number;
+  treg?: TregEndpointSpec;
 };
 
+function unwrapTregOutput(body: unknown, innerKey?: string): unknown {
+  const rec = asRecord(body);
+  if (!rec || !("output" in rec)) return body;
+  const output = rec.output;
+  if (innerKey) {
+    const outRec = asRecord(output);
+    if (outRec && innerKey in outRec) return outRec[innerKey];
+  }
+  return output;
+}
+
+function mapTikTokVideoInputForTreg(input: Record<string, unknown>): Record<string, unknown> {
+  const raw = nonEmptyString(input.video) ?? nonEmptyString(input.video_id) ?? nonEmptyString(input.url);
+  if (!raw) return input;
+  if (/^\d{10,25}$/.test(raw)) return { video_id: raw };
+  return { url: raw };
+}
+
+function mapTikTokUrlForTreg(input: Record<string, unknown>): Record<string, unknown> {
+  const raw = nonEmptyString(input.url) ?? nonEmptyString(input.video);
+  if (!raw) return {};
+  if (/^\d{10,25}$/.test(raw)) return { url: `https://www.tiktok.com/@/video/${raw}` };
+  return { url: raw };
+}
+
+function mapRedditPostIdForTreg(input: Record<string, unknown>): Record<string, unknown> {
+  const raw = nonEmptyString(input.post_id) ?? nonEmptyString(input.post) ?? nonEmptyString(input.url);
+  if (!raw) return {};
+  if (/^t3_[a-z0-9]{5,12}$/i.test(raw)) return { post_id: raw };
+  const classified = classifyMonidSourceURL(raw);
+  const id = classified?.platform === "reddit" && classified.contentId
+    ? classified.contentId
+    : /^[a-z0-9]{5,12}$/i.test(raw)
+      ? raw
+      : undefined;
+  return id ? { post_id: `t3_${id}` } : { post_id: raw };
+}
+
 export const MONID_ENDPOINTS = {
-  // Mainland China (TikHub + AnyAPI failover on Monid)
+  // Mainland China (TikHub + JustOneAPI/AnyAPI failover)
   douyinVideoByShareUrl: {
     provider: "tikhub",
     endpoint: "/api/v1/douyin/app/v3/fetch_one_video_by_share_url",
     estimatedMicros: 1_000,
+    treg: {
+      endpointId: "tikhub.douyin-app-v3-fetch-one-video-by-share-url",
+      method: "GET",
+      supportsFree: true,
+    },
   },
   douyinVideoById: {
     provider: "tikhub",
     endpoint: "/api/v1/douyin/app/v3/fetch_one_video",
     estimatedMicros: 1_000,
+    treg: {
+      endpointId: "tikhub.douyin-app-v3-fetch-one-video",
+      method: "GET",
+      supportsFree: true,
+    },
   },
   douyinVideoComments: {
     provider: "tikhub",
     endpoint: "/api/v1/douyin/app/v3/fetch_video_comments",
     estimatedMicros: 1_000,
+    treg: {
+      endpointId: "tikhub.douyin-app-v3-fetch-video-comments",
+      method: "GET",
+      supportsFree: true,
+    },
   },
   douyinSearch: {
     provider: "tikhub",
     endpoint: "/api/v1/douyin/search/fetch_general_search_v1",
     estimatedMicros: 10_000,
+    treg: {
+      endpointId: "treg.douyin.search.videos",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => ({
+        q: nonEmptyString(input.keyword) ?? nonEmptyString(input.q) ?? "",
+        ...(finiteNumber(input.count) !== undefined ? { limit: finiteNumber(input.count) } : {}),
+      }),
+      unwrapOutput: (body) => unwrapTregOutput(body),
+    },
   },
   xiaohongshuNoteDetail: {
     provider: "tikhub",
     endpoint: "/api/v1/xiaohongshu/web_v3/fetch_note_detail",
     estimatedMicros: 10_000,
+    treg: {
+      endpointId: "tikhub.xiaohongshu-app-v2-get-image-note-detail",
+      method: "GET",
+      supportsFree: false,
+      mapInput: (input) => ({
+        ...(nonEmptyString(input.note_id) ? { note_id: nonEmptyString(input.note_id) } : {}),
+        ...(nonEmptyString(input.url) ? { share_text: nonEmptyString(input.url) } : {}),
+      }),
+    },
   },
   xiaohongshuNoteFallback: {
     provider: "anyapi",
     endpoint: "/rednote.note",
     estimatedMicros: 12_000,
+    treg: {
+      endpointId: "justoneapi.xiaohongshu.note.detail",
+      method: "GET",
+      supportsFree: false,
+      mapInput: (input) => ({
+        noteId: nonEmptyString(input.noteId) ?? nonEmptyString(input.note_id) ?? nonEmptyString(input.url) ?? "",
+      }),
+    },
   },
   xiaohongshuNoteComments: {
     provider: "tikhub",
     endpoint: "/api/v1/xiaohongshu/app_v2/get_note_comments",
     estimatedMicros: 10_000,
+    treg: {
+      endpointId: "tikhub.xiaohongshu-app-v2-get-note-comments",
+      method: "GET",
+      supportsFree: false,
+    },
   },
   xiaohongshuSearch: {
     provider: "tikhub",
     endpoint: "/api/v1/xiaohongshu/app_v2/search_notes",
     estimatedMicros: 10_000,
+    treg: {
+      endpointId: "tikhub.xiaohongshu-app-v2-search-notes",
+      method: "GET",
+      supportsFree: false,
+    },
   },
   xiaohongshuSearchFallback: {
     provider: "anyapi",
     endpoint: "/rednote.search",
     estimatedMicros: 12_000,
+    treg: {
+      endpointId: "tikhub.xiaohongshu-app-v2-search-notes",
+      method: "GET",
+      supportsFree: false,
+      mapInput: (input) => ({
+        keyword: nonEmptyString(input.query) ?? nonEmptyString(input.keyword) ?? "",
+        page: finiteNumber(input.page) ?? 1,
+      }),
+    },
   },
-  // Non-mainland (Monid Free Social API via `sft`: 50/hr, 200/day free)
+  // Non-mainland (Treg 200/day :free pool or Monid Free Social API via `sft`)
   tiktokVideoFree: {
     provider: "sft",
     endpoint: "/free/tiktok/video",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "treg.tiktok.video.detail",
+      method: "POST",
+      supportsFree: true,
+      mapInput: mapTikTokVideoInputForTreg,
+      unwrapOutput: (body) => unwrapTregOutput(body, "video"),
+    },
   },
   tiktokVideoFallback: {
     provider: "litescrape",
     endpoint: "/tiktok/video",
     estimatedMicros: 150,
+    treg: {
+      endpointId: "treg.tiktok.video.detail",
+      method: "POST",
+      supportsFree: false,
+      mapInput: mapTikTokVideoInputForTreg,
+      unwrapOutput: (body) => unwrapTregOutput(body, "video"),
+    },
   },
   tiktokTranscriptFree: {
     provider: "sft",
     endpoint: "/free/tiktok/transcript",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "scrapecreators.v1-tiktok-video-transcript",
+      method: "GET",
+      supportsFree: true,
+      mapInput: mapTikTokUrlForTreg,
+    },
   },
   tiktokCommentsFree: {
     provider: "sft",
     endpoint: "/free/tiktok/comments",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "treg.tiktok.video.comments",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => ({
+        ...mapTikTokVideoInputForTreg(input),
+        ...(finiteNumber(input.limit) !== undefined ? { limit: finiteNumber(input.limit) } : {}),
+      }),
+      unwrapOutput: (body) => unwrapTregOutput(body),
+    },
   },
   tiktokSearchFree: {
     provider: "sft",
     endpoint: "/free/tiktok/search",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "treg.tiktok.search.videos",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => ({
+        q: nonEmptyString(input.query) ?? nonEmptyString(input.q) ?? "",
+        ...(finiteNumber(input.limit) !== undefined ? { limit: finiteNumber(input.limit) } : {}),
+      }),
+      unwrapOutput: (body) => unwrapTregOutput(body),
+    },
   },
   youtubeVideoFree: {
     provider: "sft",
     endpoint: "/free/youtube/video",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "treg.youtube.video.detail",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => {
+        const raw = nonEmptyString(input.video) ?? nonEmptyString(input.url) ?? nonEmptyString(input.video_id);
+        if (!raw) return {};
+        return /^https?:\/\//i.test(raw) ? { url: raw } : { video_id: raw };
+      },
+      unwrapOutput: (body) => unwrapTregOutput(body, "video"),
+    },
   },
   youtubeTranscriptFree: {
     provider: "sft",
     endpoint: "/free/youtube/transcript",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "crawl4ai.youtube.video.captions",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => ({
+        video: nonEmptyString(input.video) ?? nonEmptyString(input.url) ?? "",
+      }),
+    },
   },
   youtubeCommentsFree: {
     provider: "sft",
@@ -292,27 +460,66 @@ export const MONID_ENDPOINTS = {
     provider: "sft",
     endpoint: "/free/youtube/search",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "treg.youtube.search.videos",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => ({
+        q: nonEmptyString(input.query) ?? nonEmptyString(input.q) ?? "",
+      }),
+      unwrapOutput: (body) => unwrapTregOutput(body),
+    },
   },
   redditPostFree: {
     provider: "sft",
     endpoint: "/free/reddit/post",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "treg.reddit.post.detail",
+      method: "POST",
+      supportsFree: true,
+      mapInput: mapRedditPostIdForTreg,
+      unwrapOutput: (body) => unwrapTregOutput(body, "post"),
+    },
   },
   redditCommentsFree: {
     provider: "sft",
     endpoint: "/free/reddit/comments",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "crawl4ai.reddit.post.comments",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => ({
+        url: nonEmptyString(input.post) ?? nonEmptyString(input.url) ?? "",
+        ...(finiteNumber(input.limit) !== undefined ? { limit: finiteNumber(input.limit) } : {}),
+      }),
+    },
   },
   redditSearchFree: {
     provider: "sft",
     endpoint: "/free/reddit/search",
     estimatedMicros: 0,
+    treg: {
+      endpointId: "treg.reddit.search.posts",
+      method: "POST",
+      supportsFree: true,
+      mapInput: (input) => ({
+        q: nonEmptyString(input.query) ?? nonEmptyString(input.q) ?? "",
+        ...(nonEmptyString(input.sort) ? { sort: nonEmptyString(input.sort) } : {}),
+      }),
+      unwrapOutput: (body) => unwrapTregOutput(body),
+    },
   },
 } as const satisfies Record<string, MonidEndpointSpec>;
 
 export type MonidClientConfig = {
   apiKey?: string;
   baseURL?: string;
+  tregToken?: string;
+  tregBaseURL?: string;
+  tregOrg?: string;
+  tregUseFree?: boolean;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   pollIntervalMs?: number;
@@ -343,6 +550,10 @@ export class MonidBudgetExceededError extends Error {
 export class MonidClient {
   private readonly apiKey: string;
   private readonly baseURL: string;
+  private readonly tregToken: string;
+  private readonly tregBaseURL: string;
+  private readonly tregOrg?: string;
+  private readonly tregUseFree: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
@@ -354,8 +565,9 @@ export class MonidClient {
 
   constructor(config: MonidClientConfig = {}) {
     const key = config.apiKey?.trim() ?? "";
-    if (!key) {
-      throw new Error("MONID_API_KEY is required");
+    const tregTok = config.tregToken?.trim() ?? "";
+    if (!key && !tregTok) {
+      throw new Error("MONID_API_KEY or TREG_TOKEN is required");
     }
     const base = (config.baseURL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, "");
     let parsedBase: URL;
@@ -364,11 +576,25 @@ export class MonidClient {
     } catch {
       throw new Error("MONID_API_BASE_URL must be a valid https URL");
     }
-    if (parsedBase.protocol !== "https:") {
+    if (parsedBase.protocol !== "https:" || parsedBase.username || parsedBase.password) {
       throw new Error("MONID_API_BASE_URL must use https");
+    }
+    const tregBase = (config.tregBaseURL?.trim() || DEFAULT_TREG_BASE_URL).replace(/\/+$/, "");
+    let parsedTregBase: URL;
+    try {
+      parsedTregBase = new URL(tregBase);
+    } catch {
+      throw new Error("TREG_BASE_URL must be a valid https URL");
+    }
+    if (parsedTregBase.protocol !== "https:" || parsedTregBase.username || parsedTregBase.password) {
+      throw new Error("TREG_BASE_URL must use https");
     }
     this.apiKey = key;
     this.baseURL = parsedBase.toString().replace(/\/+$/, "");
+    this.tregToken = tregTok;
+    this.tregBaseURL = parsedTregBase.toString().replace(/\/+$/, "");
+    this.tregOrg = config.tregOrg?.trim() || undefined;
+    this.tregUseFree = config.tregUseFree ?? true;
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.timeoutMs = Math.max(1_000, Math.min(MONID_MAX_TIMEOUT_MS, config.timeoutMs ?? MONID_DEFAULT_TIMEOUT_MS));
     this.pollIntervalMs = Math.max(10, Math.min(10_000, config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
@@ -386,6 +612,164 @@ export class MonidClient {
   }
 
   async run<T = unknown>(
+    spec: MonidEndpointSpec,
+    input: Record<string, unknown>,
+  ): Promise<MonidRunResult<T>> {
+    if (this.tregToken && spec.treg) {
+      let tregResult: MonidRunResult<T> | undefined;
+      try {
+        tregResult = await this.runViaTreg<T>(spec, spec.treg, input);
+      } catch (error) {
+        if (error instanceof AnalysisControlError || error instanceof MonidBudgetExceededError) {
+          throw error;
+        }
+        if (!this.apiKey) {
+          throw error;
+        }
+        tregResult = undefined;
+      }
+      if (tregResult?.ok || !this.apiKey) {
+        return tregResult ?? {
+          ok: false,
+          status: 502,
+          costMicros: 0,
+          errorMessage: "Treg request failed",
+        };
+      }
+      // Fall back to Monid when configured and Treg did not succeed (e.g. :free exhausted or upstream failure).
+      const monidResult = await this.runViaMonid<T>(spec, input);
+      const priorCost = tregResult?.costMicros ?? 0;
+      return priorCost > 0
+        ? { ...monidResult, costMicros: monidResult.costMicros + priorCost }
+        : monidResult;
+    }
+
+    if (!this.apiKey) {
+      return {
+        ok: false,
+        status: 501,
+        costMicros: 0,
+        errorMessage: `No Treg route configured for ${spec.provider}:${spec.endpoint}`,
+      };
+    }
+
+    return this.runViaMonid<T>(spec, input);
+  }
+
+  private async runViaTreg<T>(
+    spec: MonidEndpointSpec,
+    tregSpec: TregEndpointSpec,
+    input: Record<string, unknown>,
+  ): Promise<MonidRunResult<T>> {
+    const useFree = this.tregUseFree && tregSpec.supportsFree === true;
+    const reserveMicros = useFree ? 0 : spec.estimatedMicros;
+    if (
+      this.maxBudgetMicros !== undefined &&
+      this.spentMicros + reserveMicros > this.maxBudgetMicros
+    ) {
+      throw new MonidBudgetExceededError(this.spentMicros, this.maxBudgetMicros);
+    }
+
+    return trackAnalysisOperation(
+      { operation: "monid_social", reserveMicros },
+      async () => {
+        this.callCount += 1;
+        const payload = tregSpec.mapInput ? tregSpec.mapInput(input) : input;
+        const endpointSegment = useFree ? `${tregSpec.endpointId}:free` : tregSpec.endpointId;
+        const url = new URL(`${this.tregBaseURL}/call/${endpointSegment}`);
+        const headers: Record<string, string> = {
+          "X-Treg-Token": this.tregToken,
+          Accept: "application/json",
+        };
+        if (this.tregOrg) {
+          headers["X-Treg-Org"] = this.tregOrg;
+        }
+
+        const init: RequestInit = { method: tregSpec.method, headers };
+        if (tregSpec.method === "GET") {
+          for (const [k, v] of Object.entries(payload)) {
+            if (v === undefined || v === null || v === "") continue;
+            url.searchParams.set(k, String(v));
+          }
+        } else {
+          headers["Content-Type"] = "application/json";
+          init.body = JSON.stringify(payload);
+        }
+
+        const response = await this.fetchJSON(url.toString(), init);
+        const callId = nonEmptyString(response.headers.get("x-treg-call-id"));
+        const rawCostHeader = response.headers.get("x-treg-cost-micro");
+        const parsedHeaderCost = rawCostHeader !== null && rawCostHeader.trim() !== ""
+          ? Number(rawCostHeader)
+          : undefined;
+        const headerCostMicros =
+          parsedHeaderCost !== undefined && Number.isFinite(parsedHeaderCost) && parsedHeaderCost >= 0
+            ? Math.round(parsedHeaderCost)
+            : undefined;
+        const resultState = response.headers.get("x-treg-result-state")?.trim().toLowerCase();
+
+        if (response.status === 402) {
+          const costMicros = headerCostMicros ?? 0;
+          this.spentMicros += costMicros;
+          return {
+            ok: false,
+            status: 402,
+            runId: callId,
+            costMicros,
+            insufficientBalance: true,
+            errorMessage: extractErrorMessage(response.body) ?? "Treg insufficient balance or cost cap exceeded",
+          };
+        }
+        if (response.status === 429) {
+          const costMicros = headerCostMicros ?? 0;
+          this.spentMicros += costMicros;
+          return {
+            ok: false,
+            status: 429,
+            runId: callId,
+            costMicros,
+            rateLimited: true,
+            errorMessage: extractErrorMessage(response.body) ?? "Treg rate limit or daily free quota reached",
+          };
+        }
+        if (!response.ok) {
+          const costMicros = headerCostMicros ?? 0;
+          this.spentMicros += costMicros;
+          return {
+            ok: false,
+            status: response.status,
+            runId: callId,
+            costMicros,
+            errorMessage: extractErrorMessage(response.body) ?? `Treg HTTP ${response.status}`,
+          };
+        }
+
+        const costMicros = headerCostMicros ?? (useFree ? 0 : spec.estimatedMicros);
+        this.spentMicros += costMicros;
+
+        if (resultState === "empty") {
+          return {
+            ok: false,
+            status: 404,
+            runId: callId,
+            costMicros,
+            errorMessage: "Treg returned empty result",
+          };
+        }
+
+        const output = (tregSpec.unwrapOutput ? tregSpec.unwrapOutput(response.body) : response.body) as T;
+        return {
+          ok: true,
+          status: response.status,
+          runId: callId,
+          output,
+          costMicros,
+        };
+      },
+    );
+  }
+
+  private async runViaMonid<T>(
     spec: MonidEndpointSpec,
     input: Record<string, unknown>,
   ): Promise<MonidRunResult<T>> {
@@ -565,7 +949,7 @@ export class MonidClient {
   private async fetchJSON(
     url: string,
     init: RequestInit,
-  ): Promise<{ ok: boolean; status: number; body: unknown }> {
+  ): Promise<{ ok: boolean; status: number; body: unknown; headers: Headers }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
@@ -584,11 +968,23 @@ export class MonidClient {
           body = { raw: text.slice(0, 500) };
         }
       }
-      return { ok: response.ok, status: response.status, body };
+      return { ok: response.ok, status: response.status, body, headers: response.headers };
     } finally {
       clearTimeout(timer);
     }
   }
+}
+
+function parseOptionalBoolEnv(raw: string | undefined, defaultValue: boolean): boolean {
+  if (raw === undefined) return defaultValue;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "0" || normalized === "false" || normalized === "off" || normalized === "no") {
+    return false;
+  }
+  if (normalized === "1" || normalized === "true" || normalized === "on" || normalized === "yes") {
+    return true;
+  }
+  return defaultValue;
 }
 
 export function createMonidClientFromEnv(
@@ -596,10 +992,15 @@ export function createMonidClientFromEnv(
   overrides: Partial<MonidClientConfig> = {},
 ): MonidClient | undefined {
   const apiKey = overrides.apiKey?.trim() ?? env.MONID_API_KEY?.trim();
-  if (!apiKey) return undefined;
+  const tregToken = overrides.tregToken?.trim() ?? env.TREG_TOKEN?.trim();
+  if (!apiKey && !tregToken) return undefined;
   return new MonidClient({
     apiKey,
     baseURL: overrides.baseURL ?? env.MONID_API_BASE_URL,
+    tregToken,
+    tregBaseURL: overrides.tregBaseURL ?? env.TREG_BASE_URL,
+    tregOrg: overrides.tregOrg ?? env.TREG_ORG,
+    tregUseFree: overrides.tregUseFree ?? parseOptionalBoolEnv(env.TREG_USE_FREE, true),
     fetchImpl: overrides.fetchImpl,
     timeoutMs: overrides.timeoutMs,
     pollIntervalMs: overrides.pollIntervalMs,
@@ -1106,7 +1507,8 @@ function hasTikTokPostFields(root: Record<string, unknown> | undefined): root is
     nonEmptyString(root.description) ??
     nonEmptyString(root.title) ??
     nonEmptyString(root.id) ??
-    nonEmptyString(root.aweme_id),
+    nonEmptyString(root.aweme_id) ??
+    nonEmptyString(root.post_id),
   );
 }
 
@@ -1165,7 +1567,7 @@ async function resolveTikTokPost(
   }
   if (!hasTikTokPostFields(root)) return undefined;
 
-  const videoId = nonEmptyString(root.id) ?? nonEmptyString(root.aweme_id) ?? effectiveContentId;
+  const videoId = nonEmptyString(root.id) ?? nonEmptyString(root.aweme_id) ?? nonEmptyString(root.post_id) ?? effectiveContentId;
   const desc = nonEmptyString(root.text) ?? nonEmptyString(root.desc) ?? nonEmptyString(root.description) ?? nonEmptyString(root.title) ?? "";
   let transcript: string | undefined;
   const secondarySftTarget = tiktokSftVideoTarget(videoId, effectiveURL);
@@ -1236,10 +1638,10 @@ async function resolveTikTokPost(
     transcript,
     comments,
     authorHandle: normalizeCreatorHandle(
-      nonEmptyString(author?.handle) ?? nonEmptyString(author?.uniqueId) ?? nonEmptyString(author?.unique_id) ?? nonEmptyString(root.authorHandle),
+      nonEmptyString(author?.handle) ?? nonEmptyString(author?.uniqueId) ?? nonEmptyString(author?.unique_id) ?? nonEmptyString(author?.username) ?? nonEmptyString(root.authorHandle),
     ),
-    authorDisplayName: nonEmptyString(author?.displayName) ?? nonEmptyString(author?.nickname) ?? nonEmptyString(root.authorName),
-    publishedAt: parseUnixOrIsoTimestamp(root.postedAt ?? root.createTime ?? root.create_time ?? root.publishedAt),
+    authorDisplayName: nonEmptyString(author?.displayName) ?? nonEmptyString(author?.nickname) ?? nonEmptyString(author?.name) ?? nonEmptyString(root.authorName),
+    publishedAt: parseUnixOrIsoTimestamp(root.postedAt ?? root.createTime ?? root.create_time ?? root.created_at ?? root.publishedAt),
     thumbnailURL: firstHttpUrl(
       root.thumbnailUrl,
       asRecord(root.video)?.cover,
@@ -1252,7 +1654,7 @@ async function resolveTikTokPost(
       likes: parseCountLike(stats?.diggCount ?? stats?.likes ?? root.likes),
       replies: parseCountLike(stats?.commentCount ?? stats?.comments ?? root.comments),
       reposts: parseCountLike(stats?.shareCount ?? stats?.shares ?? root.shares),
-      views: parseCountLike(stats?.playCount ?? stats?.views ?? root.views),
+      views: parseCountLike(stats?.playCount ?? stats?.plays ?? stats?.views ?? root.views),
       saves: parseCountLike(stats?.collectCount ?? stats?.saves ?? root.saves),
     },
     antiShillFlags: detectAntiShillFlags(`${desc}\n${transcript ?? ""}`),
@@ -1516,7 +1918,7 @@ function extractDouyinSearchPosts(
   limit: number,
   totalCost: number,
 ): MonidResolvedSocialPost[] {
-  const items = extractArrayField(output, ["data", "aweme_list", "items", "list"]);
+  const items = extractArrayField(output, ["videos", "data", "aweme_list", "items", "list"]);
   const posts: MonidResolvedSocialPost[] = [];
   for (const raw of items) {
     if (posts.length >= limit) break;
@@ -1715,10 +2117,10 @@ function extractTikTokSearchPosts(
     if (posts.length >= limit) break;
     const rec = asRecord(raw);
     if (!rec) continue;
-    const videoId = nonEmptyString(rec.id) ?? nonEmptyString(rec.aweme_id);
+    const videoId = nonEmptyString(rec.id) ?? nonEmptyString(rec.aweme_id) ?? nonEmptyString(rec.post_id);
     const desc = nonEmptyString(rec.text) ?? nonEmptyString(rec.desc) ?? nonEmptyString(rec.description) ?? nonEmptyString(rec.title) ?? "";
     const author = asRecord(rec.author);
-    const handle = nonEmptyString(author?.handle) ?? nonEmptyString(author?.uniqueId) ?? nonEmptyString(author?.unique_id);
+    const handle = nonEmptyString(author?.handle) ?? nonEmptyString(author?.uniqueId) ?? nonEmptyString(author?.unique_id) ?? nonEmptyString(author?.username);
     const url = firstHttpUrl(rec.url) ?? (videoId && handle ? `https://www.tiktok.com/@${handle}/video/${videoId}` : undefined);
     const caption = assembleNormalizedCaption({ body: desc });
     if (!url || !caption) continue;
@@ -1732,14 +2134,14 @@ function extractTikTokSearchPosts(
       caption,
       comments: [],
       authorHandle: normalizeCreatorHandle(handle),
-      authorDisplayName: nonEmptyString(author?.displayName) ?? nonEmptyString(author?.nickname),
-      publishedAt: parseUnixOrIsoTimestamp(rec.postedAt ?? rec.createTime ?? rec.create_time),
+      authorDisplayName: nonEmptyString(author?.displayName) ?? nonEmptyString(author?.nickname) ?? nonEmptyString(author?.name),
+      publishedAt: parseUnixOrIsoTimestamp(rec.postedAt ?? rec.createTime ?? rec.create_time ?? rec.created_at),
       thumbnailURL: firstHttpUrl(rec.thumbnailUrl, asRecord(rec.video)?.cover, rec.cover),
       engagement: {
         likes: parseCountLike(stats?.diggCount ?? stats?.likes ?? rec.likes),
         replies: parseCountLike(stats?.commentCount ?? stats?.comments ?? rec.comments),
         reposts: parseCountLike(stats?.shareCount ?? stats?.shares ?? rec.shares),
-        views: parseCountLike(stats?.playCount ?? stats?.views ?? rec.views),
+        views: parseCountLike(stats?.playCount ?? stats?.plays ?? stats?.views ?? rec.views),
         saves: parseCountLike(stats?.collectCount ?? stats?.saves ?? rec.saves),
       },
       antiShillFlags: detectAntiShillFlags(desc),

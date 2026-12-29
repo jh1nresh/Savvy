@@ -1202,6 +1202,14 @@ test("Overlord grief: concurrent MonidClient budget conservation, 451 opt-out no
     assert.equal(livePaidCalls, 2);
     assert.ok(client.totalSpentMicros <= cap, `seed ${seed}: spent ${client.totalSpentMicros} > cap ${cap}`);
     assert.equal(seenMaxCostHeaders.length, 2);
+    const totalAdvertisedMicros = seenMaxCostHeaders.reduce(
+      (sum, usd) => sum + Math.round(Number(usd) * 1_000_000),
+      0,
+    );
+    assert.ok(
+      totalAdvertisedMicros <= cap,
+      `seed ${seed}: concurrent X-Treg-Route-Max-Cost sum ${totalAdvertisedMicros} must not exceed cap ${cap}`,
+    );
   }
 
   // 3. HTTP 451 opted-out compliance refusal MUST NOT fall back to Monid

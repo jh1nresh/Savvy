@@ -723,10 +723,6 @@ export class MonidClient {
   ): Promise<MonidRunResult<T>> {
     const useFree = this.tregUseFree && tregSpec.supportsFree === true;
     const reserveMicros = useFree ? 0 : spec.estimatedMicros;
-    const remainingBeforeMicros =
-      this.maxBudgetMicros !== undefined
-        ? Math.max(0, this.maxBudgetMicros - (this.spentMicros + this.reservedMicros))
-        : undefined;
     const reserved = this.reserveBudget(reserveMicros);
 
     try {
@@ -744,8 +740,9 @@ export class MonidClient {
           if (this.tregOrg) {
             headers["X-Treg-Org"] = this.tregOrg;
           }
-          if (!useFree && remainingBeforeMicros !== undefined) {
-            headers["X-Treg-Route-Max-Cost"] = (remainingBeforeMicros / 1_000_000).toFixed(6);
+          // Cap each paid request strictly to its own exclusively reserved slice so concurrent calls never advertise overlapping budgets.
+          if (!useFree && this.maxBudgetMicros !== undefined && reserved > 0) {
+            headers["X-Treg-Route-Max-Cost"] = (reserved / 1_000_000).toFixed(6);
           }
 
           const init: RequestInit = { method: tregSpec.method, headers };

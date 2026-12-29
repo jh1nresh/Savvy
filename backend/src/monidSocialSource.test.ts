@@ -1151,6 +1151,23 @@ test("Overlord grief: concurrent MonidClient budget conservation, 451 opt-out no
     );
   }
 
+  // 1b. Custom HTTPS gateway hostnames resolving to private/loopback IPs MUST be blocked before sending credentials
+  let leakedFetchCalls = 0;
+  const dnsRebindClient = new MonidClient({
+    tregToken: "tok_secret_must_not_leak",
+    tregBaseURL: "https://evil-private.example.test",
+    resolveHostImpl: async () => ["127.0.0.1"],
+    fetchImpl: async () => {
+      leakedFetchCalls += 1;
+      return jsonResponse({});
+    },
+  });
+  await assert.rejects(
+    () => dnsRebindClient.run(MONID_ENDPOINTS.douyinVideoById, { aweme_id: "12345" }),
+    /Blocked non-public gateway host/,
+  );
+  assert.equal(leakedFetchCalls, 0, "fetchImpl must never be invoked for private-IP DNS resolution");
+
   // 2. Concurrent burst conservation fuzz: Promise.all must NEVER overrun maxBudgetMicros
   for (let seed = 0; seed < 25; seed += 1) {
     const cap = 25_000; // allows at most 2 calls of 10_000 each

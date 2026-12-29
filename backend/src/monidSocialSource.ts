@@ -521,6 +521,7 @@ export type MonidClientConfig = {
   tregOrg?: string;
   tregUseFree?: boolean;
   fetchImpl?: typeof fetch;
+  resolveHostImpl?: (host: string) => Promise<string[]>;
   timeoutMs?: number;
   pollIntervalMs?: number;
   maxPollAttempts?: number;
@@ -599,6 +600,13 @@ function parseSafeGatewayBaseURL(raw: string | undefined, defaultURL: string, en
   return parsed.toString().replace(/\/+$/, "");
 }
 
+const DEFAULT_GATEWAY_HOSTS = new Set(["api.monid.ai", "treg.to"]);
+
+async function defaultResolveHostAddresses(host: string): Promise<string[]> {
+  const addresses = await lookup(host, { all: true, verbatim: true });
+  return addresses.map((entry) => entry.address);
+}
+
 export class MonidClient {
   private readonly apiKey: string;
   private readonly baseURL: string;
@@ -607,6 +615,7 @@ export class MonidClient {
   private readonly tregOrg?: string;
   private readonly tregUseFree: boolean;
   private readonly fetchImpl: typeof fetch;
+  private readonly resolveHostImpl: (host: string) => Promise<string[]>;
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
   private readonly maxPollAttempts: number;
@@ -629,6 +638,7 @@ export class MonidClient {
     this.tregOrg = config.tregOrg?.trim() || undefined;
     this.tregUseFree = config.tregUseFree ?? true;
     this.fetchImpl = config.fetchImpl ?? fetch;
+    this.resolveHostImpl = config.resolveHostImpl ?? defaultResolveHostAddresses;
     this.timeoutMs = Math.max(1_000, Math.min(MONID_MAX_TIMEOUT_MS, config.timeoutMs ?? MONID_DEFAULT_TIMEOUT_MS));
     this.pollIntervalMs = Math.max(10, Math.min(10_000, config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
     this.maxPollAttempts = Math.max(1, Math.min(30, config.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS));
@@ -1013,10 +1023,21 @@ export class MonidClient {
     };
   }
 
+  private async assertPublicGatewayHost(url: string): Promise<void> {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+    if (DEFAULT_GATEWAY_HOSTS.has(host)) return;
+    const addresses = await this.resolveHostImpl(host);
+    if (addresses.length === 0 || addresses.some((address) => isPrivateIPForMonid(address))) {
+      throw new Error(`Blocked non-public gateway host: ${host}`);
+    }
+  }
+
   private async fetchJSON(
     url: string,
     init: RequestInit,
   ): Promise<{ ok: boolean; status: number; body: unknown; headers: Headers }> {
+    await this.assertPublicGatewayHost(url);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {

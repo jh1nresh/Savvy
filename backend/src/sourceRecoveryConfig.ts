@@ -2,6 +2,10 @@ import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import {
+  describeSocialSourceConfig,
+  type SocialSourceConfigSummary,
+} from "./monidSocialSource.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -25,6 +29,7 @@ export type SourceRecoveryConfigStatus = {
     tokenConfigured: boolean;
     ready: boolean;
   };
+  socialSource: SocialSourceConfigSummary;
   errors: string[];
   warnings: string[];
 };
@@ -94,6 +99,7 @@ export async function readSourceRecoveryConfigStatus(
       tokenConfigured: Boolean(env.SAVE_EVIDENCE_RUBRIC_TOKEN),
       ready: rubricReady,
     },
+    socialSource: describeSocialSourceConfig(env),
     errors,
     warnings,
   };

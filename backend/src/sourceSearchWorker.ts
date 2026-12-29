@@ -20,6 +20,7 @@ import { recoverInstagramVideoVenues, type VideoVenueEvidence } from "./videoVen
 import { AnalysisControlError, trackAnalysisOperation, type AnalysisOperation } from "./analysisUsage.js";
 import {
   classifyMonidSourceURL,
+  hasSocialSourceCredentials,
   resolveMonidSocialPost,
   type MonidResolvedSocialPost,
 } from "./monidSocialSource.js";
@@ -2302,7 +2303,7 @@ async function fetchSourceDocument(
   }
 
   const canUseMonid = Boolean(monidSocialResolver)
-    || (!resolver && fetchText === defaultFetchText && Boolean(process.env.MONID_API_KEY?.trim()));
+    || (!resolver && fetchText === defaultFetchText && hasSocialSourceCredentials(process.env));
   const initialClassified = classifyMonidSourceURL(url.toString());
   if (canUseMonid && initialClassified) {
     const monidResult = await tryMonidSourceDocument(

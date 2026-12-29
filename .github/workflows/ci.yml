@@ -266,6 +266,8 @@ jobs:
       - name: Refresh weekly cross-platform trending places (auto dry-run if secrets unset)
         working-directory: backend
         env:
+          TREG_TOKEN: ${{ secrets.TREG_TOKEN }}
+          TREG_USE_FREE: "true"
           MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
@@ -279,7 +281,7 @@ jobs:
           if [ -n "${CITIES_INPUT}" ]; then
             ARGS=(--mode manual --cities "${CITIES_INPUT}" --max-monthly-budget-usd "${MONTHLY_TRENDING_BUDGET_USD}" --max-total-budget-usd 2.5)
           fi
-          if [ "${DRY_RUN_INPUT}" = "true" ] || [ -z "${MONID_API_KEY}" ] || [ -z "${DATABASE_URL}" ]; then
+          if [ "${DRY_RUN_INPUT}" = "true" ] || ( [ -z "${TREG_TOKEN}" ] && [ -z "${MONID_API_KEY}" ] ) || [ -z "${DATABASE_URL}" ]; then
             echo "::notice::Running weekly trending refresh in --dry-run mode."
             npx tsx scripts/refreshWeeklyTrendingCities.ts "${ARGS[@]}" --dry-run
           else

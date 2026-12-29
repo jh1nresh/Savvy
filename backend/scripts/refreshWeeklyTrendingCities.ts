@@ -11,6 +11,8 @@ import {
 import { PgOrganicCrowdTrendingStore } from "../src/organicCrowdTrending.js";
 import {
   createMonidClientFromEnv,
+  describeSocialSourceConfig,
+  hasSocialSourceCredentials,
   regionalSocialRouting,
 } from "../src/monidSocialSource.js";
 import {
@@ -188,8 +190,8 @@ async function main(): Promise<void> {
     console.error("DATABASE_URL is required unless --dry-run is passed");
     process.exit(2);
   }
-  if (!dryRun && !process.env.MONID_API_KEY?.trim()) {
-    console.error("MONID_API_KEY is required unless --dry-run is passed");
+  if (!dryRun && !hasSocialSourceCredentials(process.env)) {
+    console.error("TREG_TOKEN or MONID_API_KEY is required unless --dry-run is passed");
     process.exit(2);
   }
 
@@ -310,7 +312,14 @@ async function main(): Promise<void> {
             max_total_budget_usd: plannedTotalCapUsd,
             monthly_budget_exhausted: effectiveRunBudgetUsd + 1e-6 < maxBudgetPerCityUsd,
             skipped_cities: autoPlan?.skipped ?? [],
-            monid_api_key_configured: Boolean(process.env.MONID_API_KEY?.trim()),
+            ...(() => {
+              const social = describeSocialSourceConfig(process.env);
+              return {
+                social_source_provider: social.provider,
+                treg_token_configured: social.tregConfigured,
+                monid_api_key_configured: social.monidConfigured,
+              };
+            })(),
             database_url_configured: Boolean(databaseUrl),
             google_places_api_key_configured: Boolean(process.env.GOOGLE_PLACES_API_KEY?.trim()),
             amap_api_key_configured: Boolean(
@@ -413,7 +422,7 @@ async function main(): Promise<void> {
         maxBudgetMicros: Math.round(cityCapUsd * 1_000_000),
       });
       if (!client) {
-        throw new Error("MONID_API_KEY disappeared during run");
+        throw new Error("TREG_TOKEN / MONID_API_KEY disappeared during run");
       }
 
       // Atomically reserve the city's monthly budget slot in PostgreSQL under an advisory

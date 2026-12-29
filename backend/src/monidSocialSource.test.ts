@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import {
   classifyMonidSourceURL,
   createMonidClientFromEnv,
+  describeSocialSourceConfig,
   detectAntiShillFlags,
   extractCostMicros,
+  hasSocialSourceCredentials,
   isAllowedTikTokRedirectURL,
   MONID_DEFAULT_TIMEOUT_MS,
   MONID_ENDPOINTS,
@@ -1050,11 +1054,11 @@ test("MonidClient prefers Treg :free, falls back to Monid on 429/5xx while enfor
   // Reject insecure Treg base URLs
   assert.throws(
     () => new MonidClient({ tregToken: "tok", tregBaseURL: "http://treg.to" }),
-    /TREG_BASE_URL must use https/,
+    /TREG_BASE_URL must use a public https URL/,
   );
   assert.throws(
     () => new MonidClient({ tregToken: "tok", tregBaseURL: "https://user:pass@treg.to" }),
-    /TREG_BASE_URL must use https/,
+    /TREG_BASE_URL must use a public https URL/,
   );
   assert.throws(() => new MonidClient({}), /MONID_API_KEY or TREG_TOKEN is required/);
 
@@ -1119,4 +1123,172 @@ test("MonidClient prefers Treg :free, falls back to Monid on 429/5xx while enfor
   assert.equal(paidRes.ok, true);
   assert.equal(paidRes.costMicros, 1_000);
   assert.equal(paidUrl.includes(":free"), false);
+});
+
+test("Overlord grief: concurrent MonidClient budget conservation, 451 opt-out non-fallback, SSRF hosts, and hostile headers", async () => {
+  // 1. SSRF / loopback / private-IP gateway base URLs must be rejected for both Treg and Monid
+  const hostileBaseURLs = [
+    "https://localhost",
+    "https://api.localhost",
+    "https://127.0.0.1",
+    "https://169.254.169.254",
+    "https://10.0.0.1",
+    "https://192.168.1.5",
+    "https://[::1]",
+    "http://treg.to",
+    "https://user:pass@treg.to",
+  ];
+  for (const badURL of hostileBaseURLs) {
+    assert.throws(
+      () => new MonidClient({ tregToken: "tok", tregBaseURL: badURL }),
+      /TREG_BASE_URL must use a public https URL/,
+      `expected TREG_BASE_URL=${badURL} to be rejected`,
+    );
+    assert.throws(
+      () => new MonidClient({ apiKey: "key", baseURL: badURL }),
+      /MONID_API_BASE_URL must use a public https URL/,
+      `expected MONID_API_BASE_URL=${badURL} to be rejected`,
+    );
+  }
+
+  // 1b. Custom HTTPS gateway hostnames resolving to private/loopback IPs MUST be blocked before sending credentials
+  let leakedFetchCalls = 0;
+  const dnsRebindClient = new MonidClient({
+    tregToken: "tok_secret_must_not_leak",
+    tregBaseURL: "https://evil-private.example.test",
+    resolveHostImpl: async () => ["127.0.0.1"],
+    fetchImpl: async () => {
+      leakedFetchCalls += 1;
+      return jsonResponse({});
+    },
+  });
+  await assert.rejects(
+    () => dnsRebindClient.run(MONID_ENDPOINTS.douyinVideoById, { aweme_id: "12345" }),
+    /Blocked non-public gateway host/,
+  );
+  assert.equal(leakedFetchCalls, 0, "fetchImpl must never be invoked for private-IP DNS resolution");
+
+  // 2. Concurrent burst conservation fuzz: Promise.all must NEVER overrun maxBudgetMicros
+  for (let seed = 0; seed < 25; seed += 1) {
+    const cap = 25_000; // allows at most 2 calls of 10_000 each
+    let livePaidCalls = 0;
+    const seenMaxCostHeaders: string[] = [];
+    const client = new MonidClient({
+      tregToken: "tok_concurrent",
+      maxBudgetMicros: cap,
+      fetchImpl: async (_url, init) => {
+        const hdrs = new Headers(init?.headers);
+        const maxCost = hdrs.get("x-treg-route-max-cost");
+        if (maxCost) seenMaxCostHeaders.push(maxCost);
+        livePaidCalls += 1;
+        await new Promise((r) => setTimeout(r, (seed % 3) + 1));
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json", "x-treg-cost-micro": "10000" },
+        });
+      },
+    });
+    const outcomes = await Promise.allSettled(
+      Array.from({ length: 6 }, (_, i) =>
+        client.run(MONID_ENDPOINTS.xiaohongshuSearch, { keyword: `q${seed}_${i}`, page: 1 }),
+      ),
+    );
+    const fulfilled = outcomes.filter((o) => o.status === "fulfilled").length;
+    const budgetRejected = outcomes.filter(
+      (o) => o.status === "rejected" && o.reason instanceof MonidBudgetExceededError,
+    ).length;
+    assert.equal(fulfilled, 2, `seed ${seed}: expected exactly 2 paid calls within 25_000 cap`);
+    assert.equal(budgetRejected, 4, `seed ${seed}: expected 4 concurrent calls rejected by reservation cap`);
+    assert.equal(livePaidCalls, 2);
+    assert.ok(client.totalSpentMicros <= cap, `seed ${seed}: spent ${client.totalSpentMicros} > cap ${cap}`);
+    assert.equal(seenMaxCostHeaders.length, 2);
+    const totalAdvertisedMicros = seenMaxCostHeaders.reduce(
+      (sum, usd) => sum + Math.round(Number(usd) * 1_000_000),
+      0,
+    );
+    assert.ok(
+      totalAdvertisedMicros <= cap,
+      `seed ${seed}: concurrent X-Treg-Route-Max-Cost sum ${totalAdvertisedMicros} must not exceed cap ${cap}`,
+    );
+  }
+
+  // 3. HTTP 451 opted-out compliance refusal MUST NOT fall back to Monid
+  const optOutHits: string[] = [];
+  const optOutClient = new MonidClient({
+    tregToken: "tok_optout",
+    apiKey: "monid_should_not_be_called",
+    fetchImpl: async (input) => {
+      optOutHits.push(String(input));
+      return new Response(JSON.stringify({ detail: "opted_out" }), {
+        status: 451,
+        headers: { "content-type": "application/json", "x-treg-cost-micro": "0" },
+      });
+    },
+  });
+  const optOutRes = await optOutClient.run(MONID_ENDPOINTS.douyinVideoById, { aweme_id: "12345" });
+  assert.equal(optOutRes.ok, false);
+  assert.equal(optOutRes.status, 451);
+  assert.equal(optOutHits.length, 1, "451 opted_out must never retry or fall back to Monid");
+
+  // 4. Hostile X-Treg-Cost-Micro headers + null output trigger safe accounting & Monid fallback
+  for (const badCost of ["NaN", "-500", "1e30", "abc", ""]) {
+    const hits: string[] = [];
+    const client = new MonidClient({
+      tregToken: "tok_badcost",
+      apiKey: "monid_fb",
+      fetchImpl: async (input) => {
+        const url = String(input);
+        hits.push(url);
+        if (url.startsWith("https://treg.to/call/")) {
+          return new Response(JSON.stringify({ output: { video: null } }), {
+            status: 200,
+            headers: { "content-type": "application/json", "x-treg-cost-micro": badCost },
+          });
+        }
+        return jsonResponse({
+          status: "COMPLETED",
+          cost: { value: 0 },
+          output: { id: "7400000000000000001", desc: "Recovered via fallback" },
+        });
+      },
+    });
+    const res = await client.run(MONID_ENDPOINTS.tiktokVideoFree, { video: "7400000000000000001" });
+    assert.equal(res.ok, true, `null Treg output with cost=${badCost} must fall back cleanly`);
+    assert.equal(hits.length, 2);
+    assert.equal(client.totalSpentMicros, 0);
+  }
+});
+
+test("Harness anti-drift gate: backend code outside monidSocialSource.ts never gates on MONID_API_KEY alone", async () => {
+  assert.equal(hasSocialSourceCredentials({}), false);
+  assert.equal(hasSocialSourceCredentials({ TREG_TOKEN: "treg_1" }), true);
+  assert.equal(hasSocialSourceCredentials({ MONID_API_KEY: "monid_1" }), true);
+  assert.equal(describeSocialSourceConfig({ TREG_TOKEN: "treg_1" }).provider, "treg");
+
+  const here = dirname(fileURLToPath(import.meta.url));
+  const backendRoot = dirname(here);
+  const scanDirs = [join(backendRoot, "src"), join(backendRoot, "scripts")];
+  const violations: string[] = [];
+
+  for (const dir of scanDirs) {
+    const entries = await readdir(dir);
+    for (const entry of entries) {
+      if (!entry.endsWith(".ts") || entry.endsWith(".test.ts")) continue;
+      if (entry === "monidSocialSource.ts") continue;
+      const fullPath = join(dir, entry);
+      const source = await readFile(fullPath, "utf8");
+      const lines = source.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        if (/process\.env\.MONID_API_KEY\b/.test(lines[i] ?? "")) {
+          violations.push(`${entry}:${i + 1}: ${lines[i]!.trim()}`);
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Use hasSocialSourceCredentials() / describeSocialSourceConfig() from monidSocialSource.ts instead of bare process.env.MONID_API_KEY checks:\n${violations.join("\n")}`,
+  );
 });

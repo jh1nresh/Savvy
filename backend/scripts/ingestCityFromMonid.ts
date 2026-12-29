@@ -8,6 +8,7 @@ import {
 } from "../src/canonicalSocialPlaces.js";
 import {
   createMonidClientFromEnv,
+  describeSocialSourceConfig,
   regionalSocialRouting,
 } from "../src/monidSocialSource.js";
 import {
@@ -122,7 +123,14 @@ async function main(): Promise<void> {
           queries,
           limit_per_platform: limit,
           max_budget_usd: maxBudgetUsd,
-          monid_api_key_configured: Boolean(process.env.MONID_API_KEY?.trim()),
+          ...(() => {
+            const social = describeSocialSourceConfig(process.env);
+            return {
+              social_source_provider: social.provider,
+              treg_token_configured: social.tregConfigured,
+              monid_api_key_configured: social.monidConfigured,
+            };
+          })(),
           amap_key_configured: Boolean(
             process.env.AMAP_INTERNATIONAL_WEB_SERVICE_KEY?.trim() ||
               process.env.AMAP_INTERNATIONAL_API_KEY?.trim() ||
@@ -141,7 +149,7 @@ async function main(): Promise<void> {
     maxBudgetMicros: Math.round(maxBudgetUsd * 1_000_000),
   });
   if (!client) {
-    console.error("MONID_API_KEY is required unless --dry-run is passed");
+    console.error("TREG_TOKEN or MONID_API_KEY is required unless --dry-run is passed");
     process.exit(2);
   }
 

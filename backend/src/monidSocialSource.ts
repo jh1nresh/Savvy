@@ -521,6 +521,7 @@ export type MonidClientConfig = {
   tregOrg?: string;
   tregUseFree?: boolean;
   fetchImpl?: typeof fetch;
+  resolveHostImpl?: (host: string) => Promise<string[]>;
   timeoutMs?: number;
   pollIntervalMs?: number;
   maxPollAttempts?: number;
@@ -547,6 +548,65 @@ export class MonidBudgetExceededError extends Error {
   }
 }
 
+export type SocialSourceConfigSummary = {
+  provider: "hybrid" | "treg" | "monid" | "none";
+  tregConfigured: boolean;
+  tregUseFree: boolean;
+  monidConfigured: boolean;
+};
+
+export function hasSocialSourceCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return Boolean(env.TREG_TOKEN?.trim() || env.MONID_API_KEY?.trim());
+}
+
+export function describeSocialSourceConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): SocialSourceConfigSummary {
+  const tregConfigured = Boolean(env.TREG_TOKEN?.trim());
+  const monidConfigured = Boolean(env.MONID_API_KEY?.trim());
+  const tregUseFree = parseOptionalBoolEnv(env.TREG_USE_FREE, true);
+  const provider = tregConfigured && monidConfigured
+    ? "hybrid"
+    : tregConfigured
+      ? "treg"
+      : monidConfigured
+        ? "monid"
+        : "none";
+  return { provider, tregConfigured, tregUseFree, monidConfigured };
+}
+
+function parseSafeGatewayBaseURL(raw: string | undefined, defaultURL: string, envName: string): string {
+  const candidate = (raw?.trim() || defaultURL).replace(/\/+$/, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error(`${envName} must be a valid https URL`);
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    (isIP(host) !== 0 && isPrivateIPForMonid(host))
+  ) {
+    throw new Error(`${envName} must use a public https URL`);
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+const DEFAULT_GATEWAY_HOSTS = new Set(["api.monid.ai", "treg.to"]);
+
+async function defaultResolveHostAddresses(host: string): Promise<string[]> {
+  const addresses = await lookup(host, { all: true, verbatim: true });
+  return addresses.map((entry) => entry.address);
+}
+
 export class MonidClient {
   private readonly apiKey: string;
   private readonly baseURL: string;
@@ -555,12 +615,14 @@ export class MonidClient {
   private readonly tregOrg?: string;
   private readonly tregUseFree: boolean;
   private readonly fetchImpl: typeof fetch;
+  private readonly resolveHostImpl: (host: string) => Promise<string[]>;
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
   private readonly maxPollAttempts: number;
   private readonly maxBudgetMicros?: number;
   private readonly sleepImpl: (ms: number) => Promise<void>;
   private spentMicros = 0;
+  private reservedMicros = 0;
   private callCount = 0;
 
   constructor(config: MonidClientConfig = {}) {
@@ -569,33 +631,14 @@ export class MonidClient {
     if (!key && !tregTok) {
       throw new Error("MONID_API_KEY or TREG_TOKEN is required");
     }
-    const base = (config.baseURL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, "");
-    let parsedBase: URL;
-    try {
-      parsedBase = new URL(base);
-    } catch {
-      throw new Error("MONID_API_BASE_URL must be a valid https URL");
-    }
-    if (parsedBase.protocol !== "https:" || parsedBase.username || parsedBase.password) {
-      throw new Error("MONID_API_BASE_URL must use https");
-    }
-    const tregBase = (config.tregBaseURL?.trim() || DEFAULT_TREG_BASE_URL).replace(/\/+$/, "");
-    let parsedTregBase: URL;
-    try {
-      parsedTregBase = new URL(tregBase);
-    } catch {
-      throw new Error("TREG_BASE_URL must be a valid https URL");
-    }
-    if (parsedTregBase.protocol !== "https:" || parsedTregBase.username || parsedTregBase.password) {
-      throw new Error("TREG_BASE_URL must use https");
-    }
     this.apiKey = key;
-    this.baseURL = parsedBase.toString().replace(/\/+$/, "");
+    this.baseURL = parseSafeGatewayBaseURL(config.baseURL, DEFAULT_BASE_URL, "MONID_API_BASE_URL");
     this.tregToken = tregTok;
-    this.tregBaseURL = parsedTregBase.toString().replace(/\/+$/, "");
+    this.tregBaseURL = parseSafeGatewayBaseURL(config.tregBaseURL, DEFAULT_TREG_BASE_URL, "TREG_BASE_URL");
     this.tregOrg = config.tregOrg?.trim() || undefined;
     this.tregUseFree = config.tregUseFree ?? true;
     this.fetchImpl = config.fetchImpl ?? fetch;
+    this.resolveHostImpl = config.resolveHostImpl ?? defaultResolveHostAddresses;
     this.timeoutMs = Math.max(1_000, Math.min(MONID_MAX_TIMEOUT_MS, config.timeoutMs ?? MONID_DEFAULT_TIMEOUT_MS));
     this.pollIntervalMs = Math.max(10, Math.min(10_000, config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
     this.maxPollAttempts = Math.max(1, Math.min(30, config.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS));
@@ -609,6 +652,22 @@ export class MonidClient {
 
   get totalCalls(): number {
     return this.callCount;
+  }
+
+  private reserveBudget(reserveMicros: number): number {
+    const amount = Math.max(0, Math.round(reserveMicros));
+    if (
+      this.maxBudgetMicros !== undefined &&
+      this.spentMicros + this.reservedMicros + amount > this.maxBudgetMicros
+    ) {
+      throw new MonidBudgetExceededError(this.spentMicros + this.reservedMicros, this.maxBudgetMicros);
+    }
+    this.reservedMicros += amount;
+    return amount;
+  }
+
+  private releaseBudget(reserved: number): void {
+    this.reservedMicros = Math.max(0, this.reservedMicros - reserved);
   }
 
   async run<T = unknown>(
@@ -628,7 +687,8 @@ export class MonidClient {
         }
         tregResult = undefined;
       }
-      if (tregResult?.ok || !this.apiKey) {
+      // Never ask another provider when Treg returned 451 (opted-out compliance refusal).
+      if (tregResult?.ok || tregResult?.status === 451 || !this.apiKey) {
         return tregResult ?? {
           ok: false,
           status: 502,
@@ -663,219 +723,233 @@ export class MonidClient {
   ): Promise<MonidRunResult<T>> {
     const useFree = this.tregUseFree && tregSpec.supportsFree === true;
     const reserveMicros = useFree ? 0 : spec.estimatedMicros;
-    if (
-      this.maxBudgetMicros !== undefined &&
-      this.spentMicros + reserveMicros > this.maxBudgetMicros
-    ) {
-      throw new MonidBudgetExceededError(this.spentMicros, this.maxBudgetMicros);
-    }
+    const reserved = this.reserveBudget(reserveMicros);
 
-    return trackAnalysisOperation(
-      { operation: "monid_social", reserveMicros },
-      async () => {
-        this.callCount += 1;
-        const payload = tregSpec.mapInput ? tregSpec.mapInput(input) : input;
-        const endpointSegment = useFree ? `${tregSpec.endpointId}:free` : tregSpec.endpointId;
-        const url = new URL(`${this.tregBaseURL}/call/${endpointSegment}`);
-        const headers: Record<string, string> = {
-          "X-Treg-Token": this.tregToken,
-          Accept: "application/json",
-        };
-        if (this.tregOrg) {
-          headers["X-Treg-Org"] = this.tregOrg;
-        }
-
-        const init: RequestInit = { method: tregSpec.method, headers };
-        if (tregSpec.method === "GET") {
-          for (const [k, v] of Object.entries(payload)) {
-            if (v === undefined || v === null || v === "") continue;
-            url.searchParams.set(k, String(v));
+    try {
+      return await trackAnalysisOperation(
+        { operation: "monid_social", reserveMicros },
+        async () => {
+          this.callCount += 1;
+          const payload = tregSpec.mapInput ? tregSpec.mapInput(input) : input;
+          const endpointSegment = useFree ? `${tregSpec.endpointId}:free` : tregSpec.endpointId;
+          const url = new URL(`${this.tregBaseURL}/call/${endpointSegment}`);
+          const headers: Record<string, string> = {
+            "X-Treg-Token": this.tregToken,
+            Accept: "application/json",
+          };
+          if (this.tregOrg) {
+            headers["X-Treg-Org"] = this.tregOrg;
           }
-        } else {
-          headers["Content-Type"] = "application/json";
-          init.body = JSON.stringify(payload);
-        }
+          // Cap each paid request strictly to its own exclusively reserved slice so concurrent calls never advertise overlapping budgets.
+          if (!useFree && this.maxBudgetMicros !== undefined && reserved > 0) {
+            headers["X-Treg-Route-Max-Cost"] = (reserved / 1_000_000).toFixed(6);
+          }
 
-        const response = await this.fetchJSON(url.toString(), init);
-        const callId = nonEmptyString(response.headers.get("x-treg-call-id"));
-        const rawCostHeader = response.headers.get("x-treg-cost-micro");
-        const parsedHeaderCost = rawCostHeader !== null && rawCostHeader.trim() !== ""
-          ? Number(rawCostHeader)
-          : undefined;
-        const headerCostMicros =
-          parsedHeaderCost !== undefined && Number.isFinite(parsedHeaderCost) && parsedHeaderCost >= 0
-            ? Math.round(parsedHeaderCost)
+          const init: RequestInit = { method: tregSpec.method, headers };
+          if (tregSpec.method === "GET") {
+            for (const [k, v] of Object.entries(payload)) {
+              if (v === undefined || v === null || v === "") continue;
+              url.searchParams.set(k, String(v));
+            }
+          } else {
+            headers["Content-Type"] = "application/json";
+            init.body = JSON.stringify(payload);
+          }
+
+          const response = await this.fetchJSON(url.toString(), init);
+          const callId = nonEmptyString(response.headers.get("x-treg-call-id"));
+          const rawCostHeader = response.headers.get("x-treg-cost-micro");
+          const parsedHeaderCost = rawCostHeader !== null && rawCostHeader.trim() !== ""
+            ? Number(rawCostHeader)
             : undefined;
-        const resultState = response.headers.get("x-treg-result-state")?.trim().toLowerCase();
+          const roundedHeaderCost = parsedHeaderCost !== undefined ? Math.round(parsedHeaderCost) : undefined;
+          const headerCostMicros =
+            roundedHeaderCost !== undefined &&
+            Number.isSafeInteger(roundedHeaderCost) &&
+            roundedHeaderCost >= 0
+              ? roundedHeaderCost
+              : undefined;
+          const resultState = response.headers.get("x-treg-result-state")?.trim().toLowerCase();
 
-        if (response.status === 402) {
-          const costMicros = headerCostMicros ?? 0;
+          if (response.status === 402) {
+            const costMicros = headerCostMicros ?? 0;
+            this.spentMicros += costMicros;
+            return {
+              ok: false,
+              status: 402,
+              runId: callId,
+              costMicros,
+              insufficientBalance: true,
+              errorMessage: extractErrorMessage(response.body) ?? "Treg insufficient balance or cost cap exceeded",
+            };
+          }
+          if (response.status === 429) {
+            const costMicros = headerCostMicros ?? 0;
+            this.spentMicros += costMicros;
+            return {
+              ok: false,
+              status: 429,
+              runId: callId,
+              costMicros,
+              rateLimited: true,
+              errorMessage: extractErrorMessage(response.body) ?? "Treg rate limit or daily free quota reached",
+            };
+          }
+          if (!response.ok) {
+            const costMicros = headerCostMicros ?? 0;
+            this.spentMicros += costMicros;
+            return {
+              ok: false,
+              status: response.status,
+              runId: callId,
+              costMicros,
+              errorMessage: extractErrorMessage(response.body) ?? `Treg HTTP ${response.status}`,
+            };
+          }
+
+          const costMicros = headerCostMicros ?? (useFree ? 0 : spec.estimatedMicros);
           this.spentMicros += costMicros;
+
+          if (resultState === "empty") {
+            return {
+              ok: false,
+              status: 404,
+              runId: callId,
+              costMicros,
+              errorMessage: "Treg returned empty result",
+            };
+          }
+
+          const output = (tregSpec.unwrapOutput ? tregSpec.unwrapOutput(response.body) : response.body) as T;
+          if (output === null || output === undefined) {
+            return {
+              ok: false,
+              status: 404,
+              runId: callId,
+              costMicros,
+              errorMessage: "Treg returned null output",
+            };
+          }
           return {
-            ok: false,
-            status: 402,
-            runId: callId,
-            costMicros,
-            insufficientBalance: true,
-            errorMessage: extractErrorMessage(response.body) ?? "Treg insufficient balance or cost cap exceeded",
-          };
-        }
-        if (response.status === 429) {
-          const costMicros = headerCostMicros ?? 0;
-          this.spentMicros += costMicros;
-          return {
-            ok: false,
-            status: 429,
-            runId: callId,
-            costMicros,
-            rateLimited: true,
-            errorMessage: extractErrorMessage(response.body) ?? "Treg rate limit or daily free quota reached",
-          };
-        }
-        if (!response.ok) {
-          const costMicros = headerCostMicros ?? 0;
-          this.spentMicros += costMicros;
-          return {
-            ok: false,
+            ok: true,
             status: response.status,
             runId: callId,
+            output,
             costMicros,
-            errorMessage: extractErrorMessage(response.body) ?? `Treg HTTP ${response.status}`,
           };
-        }
-
-        const costMicros = headerCostMicros ?? (useFree ? 0 : spec.estimatedMicros);
-        this.spentMicros += costMicros;
-
-        if (resultState === "empty") {
-          return {
-            ok: false,
-            status: 404,
-            runId: callId,
-            costMicros,
-            errorMessage: "Treg returned empty result",
-          };
-        }
-
-        const output = (tregSpec.unwrapOutput ? tregSpec.unwrapOutput(response.body) : response.body) as T;
-        return {
-          ok: true,
-          status: response.status,
-          runId: callId,
-          output,
-          costMicros,
-        };
-      },
-    );
+        },
+      );
+    } finally {
+      this.releaseBudget(reserved);
+    }
   }
 
   private async runViaMonid<T>(
     spec: MonidEndpointSpec,
     input: Record<string, unknown>,
   ): Promise<MonidRunResult<T>> {
-    if (
-      this.maxBudgetMicros !== undefined &&
-      this.spentMicros + spec.estimatedMicros > this.maxBudgetMicros
-    ) {
-      throw new MonidBudgetExceededError(this.spentMicros, this.maxBudgetMicros);
-    }
+    const reserved = this.reserveBudget(spec.estimatedMicros);
 
-    return trackAnalysisOperation(
-      { operation: "monid_social", reserveMicros: spec.estimatedMicros },
-      async () => {
-        this.callCount += 1;
-        const response = await this.fetchJSON(`${this.baseURL}/v1/run`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${this.apiKey}`,
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: JSON.stringify({
-            provider: spec.provider,
-            endpoint: spec.endpoint,
-            input,
-          }),
-        });
+    try {
+      return await trackAnalysisOperation(
+        { operation: "monid_social", reserveMicros: spec.estimatedMicros },
+        async () => {
+          this.callCount += 1;
+          const response = await this.fetchJSON(`${this.baseURL}/v1/run`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${this.apiKey}`,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              provider: spec.provider,
+              endpoint: spec.endpoint,
+              input,
+            }),
+          });
 
-        if (response.status === 402) {
-          return {
-            ok: false,
-            status: 402,
-            costMicros: 0,
-            insufficientBalance: true,
-            errorMessage: extractErrorMessage(response.body) ?? "Monid insufficient balance",
-          };
-        }
-        if (response.status === 429) {
-          return {
-            ok: false,
-            status: 429,
-            costMicros: 0,
-            rateLimited: true,
-            errorMessage: extractErrorMessage(response.body) ?? "Monid rate limit reached",
-          };
-        }
-
-        if (response.status === 202) {
-          const runId = nonEmptyString(asRecord(response.body)?.runId);
-          if (!runId) {
+          if (response.status === 402) {
             return {
               ok: false,
-              status: 502,
+              status: 402,
               costMicros: 0,
-              errorMessage: "Monid async response missing runId",
+              insufficientBalance: true,
+              errorMessage: extractErrorMessage(response.body) ?? "Monid insufficient balance",
             };
           }
-          return this.pollRun<T>(runId, spec.estimatedMicros);
-        }
+          if (response.status === 429) {
+            return {
+              ok: false,
+              status: 429,
+              costMicros: 0,
+              rateLimited: true,
+              errorMessage: extractErrorMessage(response.body) ?? "Monid rate limit reached",
+            };
+          }
 
-        if (!response.ok) {
+          if (response.status === 202) {
+            const runId = nonEmptyString(asRecord(response.body)?.runId);
+            if (!runId) {
+              return {
+                ok: false,
+                status: 502,
+                costMicros: 0,
+                errorMessage: "Monid async response missing runId",
+              };
+            }
+            return this.pollRun<T>(runId, spec.estimatedMicros);
+          }
+
+          if (!response.ok) {
+            return {
+              ok: false,
+              status: response.status,
+              costMicros: 0,
+              errorMessage: extractErrorMessage(response.body) ?? `Monid HTTP ${response.status}`,
+            };
+          }
+
+          const record = asRecord(response.body);
+          const providerHttpStatus = finiteNumber(asRecord(record?.providerResponse)?.httpStatus);
+          const runStatus = nonEmptyString(record?.status);
+          const costMicros = extractCostMicros(record) ?? spec.estimatedMicros;
+          this.spentMicros += costMicros;
+
+          if (runStatus && ["FAILED", "BLOCKED", "STOPPED", "TIMED_OUT"].includes(runStatus)) {
+            return {
+              ok: false,
+              status: providerHttpStatus ?? 502,
+              runId: nonEmptyString(record?.runId),
+              costMicros,
+              errorMessage: nonEmptyString(record?.reason) ?? `Monid run ${runStatus}`,
+            };
+          }
+
+          if (providerHttpStatus !== undefined && providerHttpStatus >= 400) {
+            return {
+              ok: false,
+              status: providerHttpStatus,
+              runId: nonEmptyString(record?.runId),
+              costMicros,
+              rateLimited: providerHttpStatus === 429,
+              errorMessage: `Monid upstream provider HTTP ${providerHttpStatus}`,
+            };
+          }
+
+          const output = (record && "output" in record ? record.output : response.body) as T;
           return {
-            ok: false,
-            status: response.status,
-            costMicros: 0,
-            errorMessage: extractErrorMessage(response.body) ?? `Monid HTTP ${response.status}`,
-          };
-        }
-
-        const record = asRecord(response.body);
-        const providerHttpStatus = finiteNumber(asRecord(record?.providerResponse)?.httpStatus);
-        const runStatus = nonEmptyString(record?.status);
-        const costMicros = extractCostMicros(record) ?? spec.estimatedMicros;
-        this.spentMicros += costMicros;
-
-        if (runStatus && ["FAILED", "BLOCKED", "STOPPED", "TIMED_OUT"].includes(runStatus)) {
-          return {
-            ok: false,
-            status: providerHttpStatus ?? 502,
+            ok: true,
+            status: providerHttpStatus ?? response.status,
             runId: nonEmptyString(record?.runId),
+            output,
             costMicros,
-            errorMessage: nonEmptyString(record?.reason) ?? `Monid run ${runStatus}`,
           };
-        }
-
-        if (providerHttpStatus !== undefined && providerHttpStatus >= 400) {
-          return {
-            ok: false,
-            status: providerHttpStatus,
-            runId: nonEmptyString(record?.runId),
-            costMicros,
-            rateLimited: providerHttpStatus === 429,
-            errorMessage: `Monid upstream provider HTTP ${providerHttpStatus}`,
-          };
-        }
-
-        const output = (record && "output" in record ? record.output : response.body) as T;
-        return {
-          ok: true,
-          status: providerHttpStatus ?? response.status,
-          runId: nonEmptyString(record?.runId),
-          output,
-          costMicros,
-        };
-      },
-    );
+        },
+      );
+    } finally {
+      this.releaseBudget(reserved);
+    }
   }
 
   private async pollRun<T>(runId: string, estimatedMicros: number): Promise<MonidRunResult<T>> {
@@ -946,10 +1020,21 @@ export class MonidClient {
     };
   }
 
+  private async assertPublicGatewayHost(url: string): Promise<void> {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+    if (DEFAULT_GATEWAY_HOSTS.has(host)) return;
+    const addresses = await this.resolveHostImpl(host);
+    if (addresses.length === 0 || addresses.some((address) => isPrivateIPForMonid(address))) {
+      throw new Error(`Blocked non-public gateway host: ${host}`);
+    }
+  }
+
   private async fetchJSON(
     url: string,
     init: RequestInit,
   ): Promise<{ ok: boolean; status: number; body: unknown; headers: Headers }> {
+    await this.assertPublicGatewayHost(url);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {

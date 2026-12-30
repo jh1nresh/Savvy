@@ -87,18 +87,18 @@
       "sourceLocale": "en-US",
       "appInfo": {
         "name": "Savvy: Save Food & Travel Map",
-        "subtitle": "Turn Links & Shots Into Pins",
+        "subtitle": "Pin Restaurants, Cafes & Trips",
         "privacyPolicyUrl": "https://savvy.jeezlabs.io/privacy"
       },
       "version": {
-        "promotionalText": "Stop losing food and travel finds in screenshots. Share any link or photo to Savvy, confirm with source proof, and turn it into a private Map Stamp.",
-        "keywords": "restaurant,cafe,wishlist,bucket,list,itinerary,trip,planner,bookmark,screenshot,foodie,dining,guide",
+        "promotionalText": "Stop losing restaurants & travel spots in screenshots. Share any link or photo to Savvy, verify the source, and save it to your private map—free to start.",
+        "keywords": "places,spots,bucket,list,wishlist,itinerary,planner,bookmark,screenshot,link,foodie,dining,guide,eat",
         "description": "Savvy is your private place memory. Turn restaurants, cafes, bars, and travel spots you discover across social posts, links, and screenshots into user-confirmed Map Stamps you actually visit.\n\nHOW SAVVY WORKS\n1. Capture from anywhere — Share a post, web link, map link, or screenshot from your browser or social apps via the iOS Share Sheet, or paste directly inside Savvy.\n2. Review with evidence — Savvy extracts the place clue and keeps the original source link or host badge so you verify before anything touches your map.\n3. Confirm as a Map Stamp — Pin your favorite spots onto a clean native map, browse your visual photo wall, and stamp places as visited in your Savvy Passport.\n\nBUILT FOR REAL TRIPS & EVERYDAY EATS\n• Visual Photo Wall & Pocket Map: Switch seamlessly between your saved gallery and a crisp native map sorted by distance so you always know what is nearby.\n• Show Driver Card: Open a large-type local address card with one-tap copy when hopping into a taxi or asking for directions abroad.\n• Unified Search & Savvy AI: Search your own saved places instantly or ask Savvy AI (powered by Google Gemini, opt-in only) what to eat or visit next—strictly grounded in the places you saved.\n• Shareable Previews via App Clip: Send a place to a friend so they can preview it right away without friction.\n• Offline Travel Vault: Keep your confirmed places accessible locally when roaming or underground.\n\nPRIVATE BY DESIGN\n• No public social feed, no ads, and no cross-app tracking.\n• Explicit consent before any AI query is sent, with a one-tap toggle in Profile.\n• Full in-app account deletion whenever you choose.\n\nFREE PLAN & SAVVY PRO\n• Free forever with up to 50 confirmed saved places and 10 Savvy AI requests per day.\n• Upgrade to Savvy Pro (Monthly or Annual with a 7-day free trial for eligible new subscribers) for unlimited saved places and unlimited Savvy AI.\n\nPayment is charged to your Apple Account at confirmation of purchase (or after any eligible free trial). Subscriptions auto-renew unless cancelled at least 24 hours before the end of the current period in your Apple Account Settings.\n\nPrivacy Policy: https://savvy.jeezlabs.io/privacy\nTerms of Use: https://savvy.jeezlabs.io/terms\nSupport: https://savvy.jeezlabs.io/support",
         "whatsNew": "What's new in Savvy 1.0.2:\n• Faster link and screenshot clue extraction with clearer source evidence before saving.\n• Refined native Map Stamps, visual Saved photo wall, and one-tap Show Driver address card.\n• Upgraded unified bottom search and multi-turn Savvy AI grounded in your saved places.\n• Improved Savvy Pro subscription sync and offline local vault reliability.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Primary source locale for all waves."
+      "notes": "Primary US storefront locale (high-intent title/subtitle + core keywords; paired with 6 US cross-indexed English keyword clusters in es-MX, fr-FR, pt-BR, vi, ru, ar-SA)."
     },
     "zh-Hant": {
       "wave": 1,
@@ -107,19 +107,19 @@
       "status": "ready",
       "sourceLocale": "en-US",
       "appInfo": {
-        "name": "Savvy：美食旅遊口袋地圖",
-        "subtitle": "截圖與連結一鍵存成私藏好店",
+        "name": "Savvy：美食探店・旅遊口袋地圖",
+        "subtitle": "截圖連結一鍵收藏餐廳與景點",
         "privacyPolicyUrl": "https://savvy.jeezlabs.io/privacy"
       },
       "version": {
-        "promotionalText": "別再讓刷到的好店沉在截圖裡。把貼文連結或截圖丟進 Savvy，確認來源證據再存成專屬地圖章，出門順路吃、隨時開啟給司機看。",
-        "keywords": "餐廳,咖啡廳,探店,必吃,景點,行程,規劃,書籤,打卡,護照,印章,給司機看,散步,自由行,清單,筆記,AI助手,附近,離線,出國,約會,踩點,收藏夾,推薦",
+        "promotionalText": "別再讓刷到的好店沉在截圖裡。把貼文連結或截圖丟進 Savvy，核對來源一鍵存成私藏地圖章，出門順路吃、免費開始收藏 50 間好店。",
+        "keywords": "咖啡廳,必吃,行程,規劃,書籤,打卡,護照,印章,給司機看,散步,自由行,清單,筆記,AI助手,附近,離線,出國,約會,踩點,好店,推薦,日本,東京,拉麵,早午餐,酒吧,甜點,宵夜,想去,標記,夜市",
         "description": "Savvy 是你的私人地點記憶本。把每天刷到的餐廳、咖啡廳與旅行景點，從貼文連結或截圖整理成你親自確認的「地圖章」，讓收藏不再只是躺著發霉，而是真的走進去吃。\n\n三步驟把靈感變成真的去過\n1. 隨手收進來 — 在任何 App 點一下 iOS 分享，就能把貼文連結、地圖網址或截圖送進 Savvy，或直接在 App 內貼上。\n2. 看證據再確認 — Savvy 會幫你擷取地點線索並保留原始來源，讓你先核對再開門上地圖，地圖永遠乾淨不雜亂。\n3. 存成地圖章與護照印章 — 在原生實景地圖上一眼看清附近收藏，抵達後標記「去過」，蒐集專屬於你的城市散步護照。\n\n為出國自由行與日常探店設計\n• 實拍照片牆與口袋地圖：在視覺照片牆與清爽地圖之間自由切換，依距離快速找到順路好店。\n• 給司機看大字卡：出國搭計程車時一鍵放大當地店名與地址，支援一鍵複製地址。\n• 統一搜尋與 Savvy AI 助手：快速搜尋個人收藏，或直接問 Savvy AI（採用 Google Gemini，經你同意才啟用）「附近有什麼我存過的咖啡廳？」，只根據你的私藏清單作答。\n• App Clip 輕量分享：把單一好店連結傳給旅伴，對方免繁瑣步驟即可預覽。\n• 本機離線收藏庫：出國沒網路或在地鐵裡，依然能查閱已確認的地點資訊。\n\n隱私優先、零廣告打擾\n• 完全私人的地點記憶，沒有公開社群動態、沒有廣告，也不跨 App 追蹤。\n• 首次使用 AI 前明確徵詢同意，隨時可在個人頁面開關或刪除帳號。\n\n免費版與 Savvy Pro\n• 免費版包含 50 個已確認收藏地點與每日 10 次 Savvy AI 提問。\n• 升級 Savvy Pro（提供月訂閱，或附帶 7 天免費試用的年訂閱，限符合資格之新訂戶）即可解鎖無限收藏地點與無限 Savvy AI。\n\n付款將於確認購買時（或免費試用期滿後）向你的 Apple 帳號收取。除非於目前訂閱週期結束前至少 24 小時取消，否則訂閱將自動續訂；你可隨時於 Apple 帳號設定中管理或取消。\n\n隱私權政策：https://savvy.jeezlabs.io/privacy\n使用條款：https://savvy.jeezlabs.io/terms\n支援中心：https://savvy.jeezlabs.io/support",
         "whatsNew": "Savvy 1.0.2 更新內容：\n• 連結與截圖線索辨識更快，儲存前的來源證據卡片更清晰。\n• 優化原生口袋地圖圖釘、收藏照片牆與「給司機看」大字地址卡。\n• 升級底部統一搜尋與多輪 Savvy AI 對話，聚焦在你親自收藏的地點。\n• 強化 Savvy Pro 訂閱同步與離線本機收藏庫穩定度。",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Primary Taiwan/HK launch locale. Natural Taiwanese Traditional Chinese matching AppLanguageSettings.swift."
+      "notes": "Primary Taiwan/HK launch locale (also US cross-indexed). Natural Taiwanese Traditional Chinese maximized to 99/100 keyword chars."
     },
     "zh-Hans": {
       "wave": 1,
@@ -128,19 +128,19 @@
       "status": "ready",
       "sourceLocale": "en-US",
       "appInfo": {
-        "name": "Savvy：美食旅行口袋地图",
-        "subtitle": "截图链接一键变成私藏探店清单",
+        "name": "Savvy：美食探店·旅行口袋地图",
+        "subtitle": "截图链接一键收藏餐厅与景点",
         "privacyPolicyUrl": "https://savvy.jeezlabs.io/privacy"
       },
       "version": {
-        "promotionalText": "别再让刷到的宝藏小店埋在相册截图里。把帖子链接或截图发给 Savvy，核对来源凭证再存成专属地图章，出门顺路打卡、随时展示给司机看。",
-        "keywords": "餐厅,咖啡馆,必吃,景点,攻略,行程,规划,书签,打卡,护照,印章,给司机看,散步,自由行,笔记,AI助手,附近,离线,出国,约会,收藏夹,好店,城市漫步",
+        "promotionalText": "别再让刷到的宝藏小店埋在相册截图里。把帖子链接或截图发给 Savvy，核对来源一键存成专属地图章，出门顺路打卡，免费收藏 50 家好店。",
+        "keywords": "咖啡馆,必吃,攻略,行程,规划,书签,打卡,护照,印章,给司机看,散步,自由行,笔记,AI助手,附近,离线,出国,约会,好店,漫步,种草,想去,拔草,日本,东京,早午餐,甜品,酒吧,夜市,宝藏,清单",
         "description": "Savvy 是你的私人地点记忆本。把每天刷到的餐厅、咖啡馆与旅行好去处，从帖子链接或截图整理成你亲自确认的“地图章”，让种草清单真正变成走进去吃过的足迹。\n\n三步把种草变成真的去过\n1. 随手收进来 — 在任意 App 点击 iOS 分享，即可把帖子链接、地图网址或截图发到 Savvy，或在 App 内直接粘贴。\n2. 核对来源再保存 — Savvy 自动提取地点线索并保留原始出处，先由你确认再落点，地图始终清爽有序。\n3. 存成地图章与城市护照 — 在原生地图上按距离查看附近收藏，到店后标记“去过”，点亮属于你的城市漫步印章。\n\n为出国自由行与日常探店打造\n• 实拍照片墙与口袋地图：在视觉照片墙与原生地图间自由切换，随时发现身边的顺路好店。\n• 给司机看大字卡：出国打车一键全屏展示当地店名和地址，并支持一键复制。\n• 统一搜索与 Savvy AI 助手：即时检索个人收藏，或直接向 Savvy AI（由 Google Gemini 提供支持，仅在授权后启用）提问，严格基于你收藏的地点给出建议。\n• App Clip 轻量预览：分享单个地点给同行伙伴，对方无需繁琐步骤即可打开预览。\n• 本地离线收藏库：漫游或无信号时依然能查看已确认的地点详情。\n\n隐私优先、零广告干扰\n• 纯粹的私人地点记忆，无公开社交信息流、无广告、不进行跨 App 追踪。\n• 首次使用 AI 前明确征求同意，随时可在个人页面关闭授权或注销账号。\n\n免费版与 Savvy Pro\n• 免费版包含 50 个已确认收藏地点及每日 10 次 Savvy AI 提问。\n• 升级 Savvy Pro（提供按月订阅，或附带 7 天免费试用的按年订阅，仅限符合条件的新订户）即可解锁无限收藏地点与无限 Savvy AI。\n\n付款将在确认购买时（或免费试用期结束后）从你的 Apple 账户扣除。除非在当前周期结束前至少 24 小时取消，否则订阅将自动续订，你可随时在 Apple 账户设置中管理。\n\n隐私政策：https://savvy.jeezlabs.io/privacy\n使用条款：https://savvy.jeezlabs.io/terms\n帮助与支持：https://savvy.jeezlabs.io/support",
         "whatsNew": "Savvy 1.0.2 更新内容：\n• 提升链接与截图地点线索提取速度，保存前的来源核对视图更直观。\n• 优化原生口袋地图图钉、收藏照片墙与“给司机看”大字地址卡。\n• 升级底部统一搜索与多轮 Savvy AI 对话体验，精准围绕你的收藏作答。\n• 提升 Savvy Pro 订阅同步与离线本地收藏库稳定性。",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Mainland & overseas Simplified Chinese matching AppLanguageSettings.swift."
+      "notes": "Mainland & overseas Simplified Chinese (also US cross-indexed). Maximized to 99/100 keyword chars."
     },
     "ja": {
       "wave": 1,
@@ -155,13 +155,13 @@
       },
       "version": {
         "promotionalText": "SNSで見つけたお店をスクショのまま忘れない。リンクや画像をSavvyに送るだけで根拠を確認してマップスタンプに保存。外出先ですぐ迷わず行けます。",
-        "keywords": "カフェ,レストラン,食べ歩き,観光,スポット,リスト,ブックマーク,スタンプ,パスポート,旅程,散歩,周辺検索,オフライン,AI,メモ,共有,保存,デート,お気に入り,記録",
+        "keywords": "カフェ,レストラン,食べ歩き,観光,スポット,リスト,ブックマーク,スタンプ,パスポート,旅程,散歩,周辺検索,オフライン,AI,メモ,共有,保存,デート,お気に入り,記録,ランチ,居酒屋,穴場,地図",
         "description": "Savvy は、あなただけの場所の記憶をつくるプライベートマップアプリです。SNSの投稿リンクやスクリーンショットに埋もれがちなレストラン・カフェ・観光スポットを、確認済みの「マップスタンプ」としてすっきり整理できます。\n\n3ステップで行きたい場所を確実に保存\n1. どこからでも取り込む — ブラウザやSNSの共有シートからリンクやスクリーンショットを Savvy に送るだけ。アプリ内への貼り付けにも対応。\n2. 根拠を見てから確認 — 元のリンクや出典を残したまま候補を抽出。あなたが確認してからマップに追加されるため、地図が散らかりません。\n3. マップスタンプ＆パスポート — 地図や写真ウォールで一覧し、訪れたお店にはスタンプを記録して都市ごとの足跡を残せます。\n\n旅行にも日々の食べ歩きにも便利\n• 写真ウォール＆ポケットマップ：現在地から近い保存スポットをひと目でチェック。外出先の「今近くで行けるお店」がすぐ見つかります。\n• ドライバーに見せるカード：海外旅行のタクシー移動に便利な大きな住所カードとワンタップコピー。\n• 統合検索＆Savvy AI：保存した場所からキーワード検索できるほか、Savvy AI（Google Gemini を使用・初回同意制）に自分の保存リストだけをもとに相談できます。\n• App Clip シェア：友達にお店のリンクを送れば、そのまま軽快にプレビューできます。\n• オフライン保管庫：通信が不安定な旅先でも、保存済みの場所データを手元で確認可能。\n\nプライバシー重視・広告なし\n• 公開フィードなし、広告なし、アプリ間トラッキングなし。\n• AI 機能は明示的な同意後にのみ動作し、プロフィール画面からいつでもオン／オフやアカウント削除が可能です。\n\n無料プランと Savvy Pro\n• 無料プランでは、確認済みの場所を最大 50 件、Savvy AI を 1 日 10 回までご利用いただけます。\n• Savvy Pro（月額プラン、または対象の新規登録者向け 7 日間無料トライアル付き年額プラン）にアップグレードすると、保存数も Savvy AI も無制限になります。\n\nお支払いは購入確定時（または無料トライアル終了後）に Apple Account へ請求されます。現在の期間終了の 24 時間前までにキャンセルしない限り自動更新され、Apple Account の設定からいつでも管理できます。\n\nプライバシーポリシー：https://savvy.jeezlabs.io/privacy\n利用規約：https://savvy.jeezlabs.io/terms\nサポート：https://savvy.jeezlabs.io/support",
         "whatsNew": "Savvy 1.0.2 の新機能・改善点：\n• リンクやスクリーンショットからの場所抽出を高速化し、保存前の出典確認をより見やすく改善。\n• マップスタンプ、写真ウォール、「ドライバーに見せる」住所カードをブラッシュアップ。\n• 画面下部の統合検索と複数ターンの Savvy AI 体験をアップデート。\n• Savvy Pro の購読同期とオフライン保管庫の安定性を向上。",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Natural polite Japanese matching AppLanguageSettings.swift terminology."
+      "notes": "Natural polite Japanese matching AppLanguageSettings.swift terminology. Maximized to 100/100 keyword chars."
     },
     "ko": {
       "wave": 1,
@@ -176,13 +176,13 @@
       },
       "version": {
         "promotionalText": "저장만 해두고 잊어버린 맛집과 카페, 이제 Savvy에 모아두세요. 링크나 스크린샷을 보내면 출처를 확인해 나만의 맵 스탬프로 정리해 드립니다.",
-        "keywords": "카페,식당,핫플,위시리스트,저장,북마크,스탬프,패스포트,일정,코스,산책,주변검색,오프라인,AI,메모,공유,방문기록,데이트,추천,가이드",
+        "keywords": "카페,식당,핫플,위시리스트,저장,북마크,스탬프,패스포트,일정,코스,산책,주변검색,오프라인,AI,메모,공유,방문기록,데이트,추천,가이드,브런치,디저트,도쿄,일본,해외여행,버킷리스트",
         "description": "Savvy는 나만의 프라이빗 장소 기억 앱입니다. SNS 게시물 링크와 스크린샷 속에 흩어져 있던 맛집, 카페, 여행지를 직접 확인한 ‘맵 스탬프’로 깔끔하게 정리하고 실제로 방문해 보세요.\n\n3단계로 완성하는 나만의 장소 지도\n1. 어디서나 간편 수집 — iOS 공유 시트로 게시물 링크, 지도 URL, 스크린샷을 Savvy로 보내거나 앱에 바로 붙여넣으세요.\n2. 출처를 보고 직접 확인 — Savvy가 장소 단서를 추출하고 원본 출처를 함께 남겨, 내가 확인한 장소만 지도에 저장됩니다.\n3. 맵 스탬프 & 패스포트 — 깔끔한 지도와 사진 월에서 한눈에 모아보고, 다녀온 곳은 방문 스탬프로 기록해 도시별 발자취를 채워보세요.\n\n여행과 일상 외출에 꼭 필요한 기능\n• 사진 월 & 포켓 지도: 저장한 장소를 거리순으로 확인해 지금 내 주변에서 바로 갈 수 있는 맛집과 카페를 빠르게 찾습니다.\n• 기사님께 보여주기 카드: 해외에서 택시를 탈 때 현지 주소와 매장명을 크게 띄우고 한 번에 복사할 수 있습니다.\n• 통합 검색 & Savvy AI: 저장된 장소를 빠르게 검색하거나 Savvy AI(Google Gemini 기반, 사전 동의 시에만 작동)에게 내가 저장한 장소만 바탕으로 다음 코스를 물어보세요.\n• App Clip 공유 미리보기: 친구에게 장소를 공유하면 간편하게 미리 확인할 수 있습니다.\n• 오프라인 보관함: 데이터가 약한 여행지에서도 저장해 둔 장소 정보를 로컬에서 확인할 수 있습니다.\n\n프라이버시 중심 · 광고 없음\n• 공개 피드 없음, 광고 없음, 앱 간 추적 없음.\n• AI 기능은 최초 사용 전 명시적 동의를 받으며, 프로필에서 언제든 켜고 끄거나 계정을 삭제할 수 있습니다.\n\n무료 플랜 및 Savvy Pro\n• 무료 플랜으로 확인된 장소 최대 50곳 저장 및 하루 10회 Savvy AI 이용이 가능합니다.\n• Savvy Pro(월간 구독 또는 신규 자격 대상 7일 무료 체험 포함 연간 구독)로 업그레이드하면 무제한 장소 저장과 무제한 Savvy AI를 이용할 수 있습니다.\n\n결제는 구매 확인 시(또는 무료 체험 종료 후) Apple 계정으로 청구됩니다. 현재 기간 종료 최소 24시간 전에 취소하지 않으면 자동 갱신되며, Apple 계정 설정에서 언제든 관리할 수 있습니다.\n\n개인정보 처리방침: https://savvy.jeezlabs.io/privacy\n이용약관: https://savvy.jeezlabs.io/terms\n고객지원: https://savvy.jeezlabs.io/support",
         "whatsNew": "Savvy 1.0.2 업데이트:\n• 링크 및 스크린샷 장소 추출 속도를 높이고 저장 전 출처 확인 화면을 개선했습니다.\n• 맵 스탬프, 사진 월, ‘기사님께 보여주기’ 주소 카드의 완성도를 높였습니다.\n• 저장한 장소에 기반해 답하는 하단 통합 검색 및 멀티턴 Savvy AI를 업그레이드했습니다.\n• Savvy Pro 구독 동기화 및 오프라인 로컬 보관함 안정성을 강화했습니다.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Natural polite Korean matching AppLanguageSettings.swift terminology."
+      "notes": "Natural polite Korean (also US cross-indexed) matching AppLanguageSettings.swift terminology. Maximized to 99/100 keyword chars."
     },
     "en-GB": {
       "wave": 1,
@@ -191,19 +191,19 @@
       "status": "ready",
       "sourceLocale": "en-US",
       "appInfo": {
-        "name": "Savvy: Food & Travel Map",
-        "subtitle": "Save Links & Shots as Pins",
+        "name": "Savvy: Save Food & Travel Map",
+        "subtitle": "Pin Cafes, Pubs, Links & Trips",
         "privacyPolicyUrl": "https://savvy.jeezlabs.io/privacy"
       },
       "version": {
-        "promotionalText": "Stop losing café and holiday finds in screenshots. Share any link or photo to Savvy, confirm with source proof, and organise your private Map Stamps.",
-        "keywords": "restaurant,cafe,pub,wishlist,bucket,list,itinerary,trip,holiday,planner,bookmark,screenshot,dining",
+        "promotionalText": "Stop losing cafés, pubs & holiday finds in screenshots. Share any link or photo to Savvy, verify the source, and save your private map—free to start.",
+        "keywords": "restaurant,bar,holiday,city,break,wishlist,bucket,list,itinerary,bookmark,screenshot,dining,eat,spot",
         "description": "Savvy is your private place memory. Turn restaurants, cafés, pubs, and holiday spots you discover across social posts, links, and screenshots into user-confirmed Map Stamps you actually visit.\n\nHOW SAVVY WORKS\n1. Capture from anywhere — Share a post, web link, map link, or screenshot via the iOS Share Sheet, or paste directly inside Savvy.\n2. Review with evidence — Savvy extracts the place clue and preserves the original source link or host badge so you verify every spot before it hits your map.\n3. Confirm as a Map Stamp — Pin your favourite spots onto a crisp native map, browse your visual photo wall, and stamp places as visited in your Savvy Passport.\n\nBUILT FOR CITY BREAKS & NEIGHBOURHOOD EATS\n• Visual Photo Wall & Pocket Map: Switch seamlessly between your saved gallery and a clean native map sorted by distance so you always know what is nearby.\n• Show Driver Card: Open a large-type local address card with one-tap copy when hopping into a cab or asking for directions abroad.\n• Unified Search & Savvy AI: Search your saved places instantly or ask Savvy AI (powered by Google Gemini, opt-in only) where to eat or visit next—strictly grounded in the places you saved.\n• Shareable Previews via App Clip: Send a place to a friend so they can preview it right away without friction.\n• Offline Travel Vault: Keep confirmed places accessible locally when roaming or on the Tube.\n\nPRIVATE BY DESIGN\n• No public social feed, no ads, and no cross-app tracking.\n• Explicit consent before any AI request is sent, with a one-tap toggle in Profile.\n• Full in-app account deletion whenever you choose.\n\nFREE PLAN & SAVVY PRO\n• Free forever with up to 50 confirmed saved places and 10 Savvy AI requests per day.\n• Upgrade to Savvy Pro (Monthly or Annual with a 7-day free trial for eligible new subscribers) for unlimited saved places and unlimited Savvy AI.\n\nPayment is charged to your Apple Account at confirmation of purchase (or after any eligible free trial). Subscriptions auto-renew unless cancelled at least 24 hours before the end of the current period in your Apple Account Settings.\n\nPrivacy Policy: https://savvy.jeezlabs.io/privacy\nTerms of Use: https://savvy.jeezlabs.io/terms\nSupport: https://savvy.jeezlabs.io/support",
         "whatsNew": "What's new in Savvy 1.0.2:\n• Faster link and screenshot clue extraction with clearer source evidence before saving.\n• Refined native Map Stamps, visual Saved photo wall, and one-tap Show Driver address card.\n• Upgraded unified bottom search and multi-turn Savvy AI grounded in your saved places.\n• Improved Savvy Pro subscription sync and offline local vault reliability.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "British English variant for UK storefront indexing."
+      "notes": "British English global cross-indexed storefront (deduplicated against en-AU & en-CA for ROW/UK/AU/CA/EU/Asia coverage)."
     },
     "en-AU": {
       "wave": 1,
@@ -212,19 +212,19 @@
       "status": "ready",
       "sourceLocale": "en-US",
       "appInfo": {
-        "name": "Savvy: Food & Travel Map",
-        "subtitle": "Save Links & Shots as Pins",
+        "name": "Savvy: Save Food & Travel Map",
+        "subtitle": "Pin Brunch, Cafes & Trip Spots",
         "privacyPolicyUrl": "https://savvy.jeezlabs.io/privacy"
       },
       "version": {
-        "promotionalText": "Stop losing brunch spots and travel finds in screenshots. Share any link or photo to Savvy, confirm with source proof, and build your private Map Stamps.",
-        "keywords": "restaurant,cafe,brunch,wishlist,bucket,list,itinerary,trip,holiday,planner,bookmark,screenshot,spot",
+        "promotionalText": "Stop losing brunch spots & holiday finds in screenshots. Share any link or photo to Savvy, verify the source, and build your private map—free to start.",
+        "keywords": "coffee,hidden,gems,local,eats,places,planner,guide,offline,japan,tokyo,passport,stamps,tracker,diary",
         "description": "Savvy is your private place memory. Turn brunch cafés, hidden laneway bars, restaurants, and holiday spots from social posts, links, and screenshots into user-confirmed Map Stamps you actually visit.\n\nHOW SAVVY WORKS\n1. Capture from anywhere — Share a post, web link, map link, or screenshot via the iOS Share Sheet, or paste directly inside Savvy.\n2. Review with evidence — Savvy extracts the place clue and keeps the original source link or host badge so you verify every spot before it hits your map.\n3. Confirm as a Map Stamp — Pin your favourite places onto a crisp native map, browse your visual photo wall, and stamp spots as visited in your Savvy Passport.\n\nBUILT FOR OVERSEAS TRIPS & LOCAL EATS\n• Visual Photo Wall & Pocket Map: Switch seamlessly between your saved gallery and a clean native map sorted by distance so you always know what is nearby.\n• Show Driver Card: Open a large-type local address card with one-tap copy when jumping in a taxi overseas.\n• Unified Search & Savvy AI: Search your saved places instantly or ask Savvy AI (powered by Google Gemini, opt-in only) where to eat or visit next—strictly grounded in the places you saved.\n• Shareable Previews via App Clip: Send a place to a mate so they can preview it straight away.\n• Offline Travel Vault: Keep confirmed places accessible locally when roaming or offline.\n\nPRIVATE BY DESIGN\n• No public social feed, no ads, and no cross-app tracking.\n• Explicit consent before any AI request is sent, with a one-tap toggle in Profile.\n• Full in-app account deletion whenever you choose.\n\nFREE PLAN & SAVVY PRO\n• Free forever with up to 50 confirmed saved places and 10 Savvy AI requests per day.\n• Upgrade to Savvy Pro (Monthly or Annual with a 7-day free trial for eligible new subscribers) for unlimited saved places and unlimited Savvy AI.\n\nPayment is charged to your Apple Account at confirmation of purchase (or after any eligible free trial). Subscriptions auto-renew unless cancelled at least 24 hours before the end of the current period in your Apple Account Settings.\n\nPrivacy Policy: https://savvy.jeezlabs.io/privacy\nTerms of Use: https://savvy.jeezlabs.io/terms\nSupport: https://savvy.jeezlabs.io/support",
         "whatsNew": "What's new in Savvy 1.0.2:\n• Faster link and screenshot clue extraction with clearer source evidence before saving.\n• Refined native Map Stamps, visual Saved photo wall, and one-tap Show Driver address card.\n• Upgraded unified bottom search and multi-turn Savvy AI grounded in your saved places.\n• Improved Savvy Pro subscription sync and offline local vault reliability.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Australian English variant for AU/NZ storefront indexing."
+      "notes": "Australian English storefront (complementary keywords deduplicated against en-GB for AU/NZ/UK cross-indexing)."
     },
     "en-CA": {
       "wave": 1,
@@ -233,19 +233,19 @@
       "status": "ready",
       "sourceLocale": "en-US",
       "appInfo": {
-        "name": "Savvy: Food & Travel Map",
-        "subtitle": "Save Links & Shots as Pins",
+        "name": "Savvy: Save Food & Travel Map",
+        "subtitle": "Pin Eats, Cafes & Local Spots",
         "privacyPolicyUrl": "https://savvy.jeezlabs.io/privacy"
       },
       "version": {
-        "promotionalText": "Stop losing favourite restaurants and travel finds in screenshots. Share any link or photo to Savvy, confirm with source proof, and build private Map Stamps.",
-        "keywords": "restaurant,cafe,eats,wishlist,bucket,list,itinerary,trip,planner,bookmark,screenshot,dining,guide",
+        "promotionalText": "Stop losing favourite restaurants & travel spots in screenshots. Share any link or photo to Savvy, verify the source, and build your map—free to start.",
+        "keywords": "foodie,places,custom,tracker,nearby,date,night,brunch,bakery,offline,planner,notes,visited,ai,guide",
         "description": "Savvy is your private place memory. Turn restaurants, cafés, bakeries, and travel spots you discover across social posts, links, and screenshots into user-confirmed Map Stamps you actually visit.\n\nHOW SAVVY WORKS\n1. Capture from anywhere — Share a post, web link, map link, or screenshot via the iOS Share Sheet, or paste directly inside Savvy.\n2. Review with evidence — Savvy extracts the place clue and keeps the original source link or host badge so you verify every spot before it reaches your map.\n3. Confirm as a Map Stamp — Pin your favourite places onto a crisp native map, browse your visual photo wall, and stamp places as visited in your Savvy Passport.\n\nBUILT FOR REAL TRIPS & NEIGHBOURHOOD EATS\n• Visual Photo Wall & Pocket Map: Switch seamlessly between your saved gallery and a clean native map sorted by distance so you always know what is nearby.\n• Show Driver Card: Open a large-type local address card with one-tap copy when hopping into a cab or asking for directions abroad.\n• Unified Search & Savvy AI: Search your saved places instantly or ask Savvy AI (powered by Google Gemini, opt-in only) where to eat or visit next—strictly grounded in the places you saved.\n• Shareable Previews via App Clip: Send a place to a friend so they can preview it right away without friction.\n• Offline Travel Vault: Keep confirmed places accessible locally when roaming or underground.\n\nPRIVATE BY DESIGN\n• No public social feed, no ads, and no cross-app tracking.\n• Explicit consent before any AI request is sent, with a one-tap toggle in Profile.\n• Full in-app account deletion whenever you choose.\n\nFREE PLAN & SAVVY PRO\n• Free forever with up to 50 confirmed saved places and 10 Savvy AI requests per day.\n• Upgrade to Savvy Pro (Monthly or Annual with a 7-day free trial for eligible new subscribers) for unlimited saved places and unlimited Savvy AI.\n\nPayment is charged to your Apple Account at confirmation of purchase (or after any eligible free trial). Subscriptions auto-renew unless cancelled at least 24 hours before the end of the current period in your Apple Account Settings.\n\nPrivacy Policy: https://savvy.jeezlabs.io/privacy\nTerms of Use: https://savvy.jeezlabs.io/terms\nSupport: https://savvy.jeezlabs.io/support",
         "whatsNew": "What's new in Savvy 1.0.2:\n• Faster link and screenshot clue extraction with clearer source evidence before saving.\n• Refined native Map Stamps, visual Saved photo wall, and one-tap Show Driver address card.\n• Upgraded unified bottom search and multi-turn Savvy AI grounded in your saved places.\n• Improved Savvy Pro subscription sync and offline local vault reliability.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Canadian English variant for CA storefront indexing."
+      "notes": "Canadian English storefront (complementary keywords deduplicated against en-GB for CA cross-indexing)."
     },
     "de-DE": {
       "wave": 2,
@@ -281,13 +281,13 @@
       },
       "version": {
         "promotionalText": "Ne perdez plus vos bonnes adresses dans vos captures d'écran. Partagez un lien vers Savvy, vérifiez la source et créez votre carte privée.",
-        "keywords": "restaurant,café,envies,itinéraire,carnet,favoris,capture,gastronomie,guide,sortie,tampon,ai,adresse",
+        "keywords": "coffee,shop,brunch,bar,bakery,date,night,hidden,gems,local,eats,food,diary,restaurant,tracker,finder",
         "description": "Savvy est votre mémoire privée de lieux. Transformez les restaurants, cafés, bars et spots de voyage repérés dans des publications, liens et captures d'écran en Map Stamps confirmés que vous visitez vraiment.\n\nCOMMENT SAVVY FONCTIONNE\n1. Capturez partout — Partagez un lien, une adresse web ou une capture d'écran via la feuille de partage iOS, ou collez-les directement dans Savvy.\n2. Vérifiez avec la source — Savvy extrait le lieu et conserve le lien d'origine pour vous laisser valider avant tout ajout sur votre carte.\n3. Confirmez en Map Stamp — Épinglez vos adresses sur une carte native épurée, parcourez votre mur photo et tamponnez vos visites dans votre Passeport Savvy.\n\nPENSÉ POUR VOS VOYAGES ET SORTIES\n• Mur photo & Carte de poche : Passez instantanément de votre galerie visuelle à une carte triée par distance pour savoir quoi tester autour de vous.\n• Carte Chauffeur : Affichez l'adresse locale en grand format avec copie en un geste pour le taxi à l'étranger.\n• Recherche unifiée & Savvy AI : Recherchez dans vos adresses ou demandez conseil à Savvy AI (propulsé par Google Gemini, sur accord explicite), uniquement à partir de vos lieux enregistrés.\n• Aperçu via App Clip : Envoyez une adresse à un proche pour un aperçu immédiat.\n• Coffre hors ligne : Gardez vos lieux confirmés accessibles sans réseau ni itinérance.\n\nCONFIDENTIALITÉ PAR CONCEPTION\n• Aucun fil social public, aucune publicité et aucun suivi inter-apps.\n• Consentement explicite avant toute requête IA, désactivable à tout moment dans le profil.\n• Suppression complète du compte directement dans l'app.\n\nOFFRE GRATUITE & SAVVY PRO\n• Gratuit jusqu'à 50 lieux confirmés et 10 requêtes Savvy AI par jour.\n• Passez à Savvy Pro (mensuel ou annuel avec essai gratuit de 7 jours pour les nouveaux abonnés éligibles) pour des lieux et une IA illimités.\n\nLe paiement est débité de votre compte Apple lors de la confirmation (ou à la fin de l'essai gratuit éligible). L'abonnement est renouvelé automatiquement sauf annulation au moins 24 heures avant la fin de la période en cours dans les réglages de votre compte Apple.\n\nPolitique de confidentialité : https://savvy.jeezlabs.io/privacy\nConditions d'utilisation : https://savvy.jeezlabs.io/terms\nAssistance : https://savvy.jeezlabs.io/support",
         "whatsNew": "Nouveautés de Savvy 1.0.2 :\n• Extraction plus rapide des liens et captures avec preuve de source plus claire avant enregistrement.\n• Map Stamps natifs, mur photo et carte d'adresse Chauffeur perfectionnés.\n• Recherche unifiée et Savvy AI multi-tours améliorés à partir de vos lieux sauvegardés.\n• Synchronisation Savvy Pro et coffre local hors ligne renforcés.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Wave 2 — Natural French (France) localization."
+      "notes": "Wave 2 — Native French visible copy; hidden keywords carry US cross-indexed English Cluster 2 (coffee/brunch/bars/date-night/hidden-gems dining)."
     },
     "es-ES": {
       "wave": 2,
@@ -323,13 +323,13 @@
       },
       "version": {
         "promotionalText": "Deja de perder restaurantes y cafecitos en tus capturas. Manda cualquier link a Savvy, revisa la fuente y guarda tus propios Map Stamps.",
-        "keywords": "restaurante,cafetería,antojos,lista,itinerario,plan,guía,favoritos,sello,pasaporte,cerca,ia,comida",
+        "keywords": "save,places,map,social,post,video,reel,clip,screenshot,url,organizer,tracker,spot,saver,import,media",
         "description": "Savvy es tu memoria privada de lugares. Convierte restaurantes, cafés, bares y destinos que encuentras en publicaciones, links y capturas en Map Stamps confirmados que sí terminas visitando.\n\nCÓMO FUNCIONA SAVVY\n1. Guarda desde donde sea — Comparte cualquier link, publicación o captura desde el menú compartir de iOS o pégalo directo en Savvy.\n2. Revisa con respaldo — Savvy identifica el lugar y conserva el enlace original para que tú confirmes antes de guardarlo.\n3. Convierte en Map Stamp — Ubica tus favoritos en un mapa nativo súper limpio, navega tu muro de fotos y marca tus visitas en tu Pasaporte Savvy.\n\nIDEAL PARA TUS VIAJES Y SALIDAS\n• Muro de fotos y mapa de bolsillo: Cambia rápido entre tu galería y un mapa ordenado por distancia para elegir lo que te queda de paso.\n• Tarjeta para el chofer: Muestra el nombre y la dirección local en letra grande con copia en un toque al subirte a un taxi en el extranjero.\n• Búsqueda y Savvy AI: Filtra tus sitios al instante o pregúntale a Savvy AI (impulsado por Google Gemini, solo si das permiso) qué cenar hoy, usando únicamente tus lugares guardados.\n• Vista rápida con App Clip: Envía un lugar a tus amigos para que lo abran sin fricción.\n• Bóveda sin internet: Consulta tus lugares confirmados aunque no tengas señal.\n\nPRIVACIDAD PRIMERO\n• Sin red social pública, sin anuncios y sin rastreo entre apps.\n• Permiso explícito antes de cada uso de IA, con botón para activarlo o apagarlo en tu perfil.\n• Borrado total de cuenta cuando quieras desde la app.\n\nPLAN GRATIS Y SAVVY PRO\n• Gratis hasta 50 lugares confirmados y 10 consultas de Savvy AI al día.\n• Sube a Savvy Pro (mensual o anual con prueba gratis de 7 días para nuevos suscriptores elegibles) para lugares y Savvy AI ilimitados.\n\nEl pago se carga a tu cuenta de Apple al confirmar la compra (o al terminar la prueba gratis elegible). Se renueva automáticamente salvo que canceles al menos 24 horas antes del cierre del periodo en la configuración de tu cuenta de Apple.\n\nAviso de privacidad: https://savvy.jeezlabs.io/privacy\nTérminos de uso: https://savvy.jeezlabs.io/terms\nSoporte: https://savvy.jeezlabs.io/support",
         "whatsNew": "Lo nuevo en Savvy 1.0.2:\n• Extracción más rápida de links y capturas con evidencia de fuente más clara.\n• Mejoras en Map Stamps nativos, muro visual y tarjeta de dirección para el chofer.\n• Búsqueda unificada y Savvy AI multiturno mejorados sobre tus lugares guardados.\n• Mayor estabilidad en Savvy Pro y tu bóveda local sin conexión.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Wave 2 — Natural Mexican Spanish localization."
+      "notes": "Wave 2 — Native Spanish (Mexico) visible copy; hidden keywords carry US cross-indexed English Cluster 1 (social/video/reel/screenshot/import place saving)."
     },
     "pt-BR": {
       "wave": 2,
@@ -344,13 +344,13 @@
       },
       "version": {
         "promotionalText": "Chega de perder restaurantes e dicas em prints esquecidos. Envie links para o Savvy, confirme a fonte e monte seu mapa privado de lugares.",
-        "keywords": "restaurante,café,bar,roteiro,lista,desejos,guia,favoritos,carimbo,passaporte,offline,ia,comida",
+        "keywords": "visited,places,passport,stamp,scratch,map,country,city,tracker,vacation,road,trip,journal,plan,spots",
         "description": "Savvy é sua memória privada de lugares. Transforme restaurantes, cafés, bares e passeios encontrados em posts, links e prints em Map Stamps confirmados por você.\n\nCOMO O SAVVY FUNCIONA\n1. Capture de qualquer lugar — Compartilhe links, posts ou capturas de tela pelo menu de compartilhamento do iOS ou cole direto no Savvy.\n2. Revise com a fonte — O Savvy extrai o local e mantém o link original para você confirmar antes que qualquer pin vá para o mapa.\n3. Salve como Map Stamp — Organize tudo em um mapa nativo limpo, explore seu mural de fotos e carimbe cada visita no seu Passaporte Savvy.\n\nFEITO PARA VIAGENS E ROLÊS DO DIA A DIA\n• Mural de fotos e mapa de bolso: Alterne entre sua galeria e o mapa ordenado por distância para descobrir o que está perto agora.\n• Cartão para o motorista: Exiba o endereço local em fonte grande com cópia em um toque para mostrar no táxi no exterior.\n• Busca unificada e Savvy AI: Pesquise seus lugares ou pergunte ao Savvy AI (com Google Gemini, apenas com seu consentimento) onde comer, sempre baseado só nos seus salvos.\n• Prévia rápida com App Clip: Envie um lugar para amigos visualizarem sem burocracia.\n• Cofre offline: Acesse seus lugares confirmados mesmo sem sinal ou no metrô.\n\nPRIVACIDADE DE VERDADE\n• Sem feed público, sem anúncios e sem rastreamento entre apps.\n• Consentimento claro antes de enviar qualquer pergunta à IA, com controle no Perfil.\n• Exclusão completa da conta direto no app.\n\nPLANO GRATUITO E SAVVY PRO\n• Grátis para sempre com até 50 lugares confirmados e 10 consultas de Savvy AI por dia.\n• Assine o Savvy Pro (mensal ou anual com teste grátis de 7 dias para novos assinantes elegíveis) para lugares e Savvy AI ilimitados.\n\nO pagamento é cobrado na sua Conta Apple na confirmação da compra (ou após o teste grátis elegível). A assinatura renova automaticamente, a menos que cancelada com pelo menos 24 horas de antecedência nos ajustes da Conta Apple.\n\nPolítica de Privacidade: https://savvy.jeezlabs.io/privacy\nTermos de Uso: https://savvy.jeezlabs.io/terms\nSuporte: https://savvy.jeezlabs.io/support",
         "whatsNew": "Novidades do Savvy 1.0.2:\n• Extração mais rápida de links e prints com comprovação de origem mais nítida.\n• Map Stamps nativos, mural de fotos e cartão para o motorista aprimorados.\n• Busca unificada e Savvy AI conversacional mais precisos nos seus lugares salvos.\n• Sincronização do Savvy Pro e cofre local offline mais confiáveis.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Wave 2 — Natural Brazilian Portuguese localization."
+      "notes": "Wave 2 — Native Portuguese (Brazil) visible copy; hidden keywords carry US cross-indexed English Cluster 3 (visited map/passport/scratch map/country tracker)."
     },
     "it": {
       "wave": 2,
@@ -428,13 +428,13 @@
       },
       "version": {
         "promotionalText": "Đừng để quán ngon chìm trong ảnh chụp màn hình. Chia sẻ link vào Savvy, đối chiếu nguồn gốc rồi lưu thành Dấu Bản Đồ riêng tư của bạn.",
-        "keywords": "nhà hàng,cà phê,quán ngon,danh sách,điểm đến,hộ chiếu,dấu,tài xế,ngoại tuyến,ai,ẩm thực,check-in",
+        "keywords": "offline,map,tokyo,japan,kyoto,seoul,paris,london,taxi,address,driver,card,abroad,travel,guide,walk",
         "description": "Savvy là sổ ký ức địa điểm riêng tư của bạn. Biến nhà hàng, quán cà phê và điểm du lịch bạn thấy qua bài đăng, liên kết hay ảnh chụp màn hình thành những Dấu Bản Đồ (Map Stamps) đã xác nhận để thực sự ghé thăm.\n\nCÁCH SAVVY HOẠT ĐỘNG\n1. Lưu từ mọi ứng dụng — Chia sẻ bài viết, liên kết web, đường dẫn bản đồ hoặc ảnh chụp qua menu Chia sẻ iOS, hoặc dán trực tiếp trong Savvy.\n2. Kiểm tra nguồn trước khi lưu — Savvy trích xuất gợi ý địa điểm và giữ nguyên liên kết nguồn để bạn duyệt trước khi đưa lên bản đồ.\n3. Xác nhận thành Dấu Bản Đồ — Ghim quán yêu thích lên bản đồ gọn gàng, duyệt tường ảnh và đóng dấu đã đi trong Hộ Chiếu Savvy.\n\nTHIẾT KẾ CHO DU LỊCH & ĂN UỐNG MỖI NGÀY\n• Tường ảnh & Bản đồ bỏ túi: Chuyển mượt giữa bộ sưu tập ảnh và bản đồ sắp xếp theo khoảng cách để biết ngay quán nào ở gần.\n• Thẻ đưa tài xế: Mở địa chỉ bản địa cỡ chữ lớn kèm sao chép một chạm khi bắt taxi ở nước ngoài.\n• Tìm kiếm & Savvy AI: Tìm nhanh trong danh sách đã lưu hoặc hỏi Savvy AI (dùng Google Gemini, chỉ bật khi bạn đồng ý) gợi ý quán tiếp theo dựa hoàn toàn trên địa điểm bạn đã lưu.\n• Xem trước qua App Clip: Gửi địa điểm cho bạn bè xem nhanh không rườm rà.\n• Kho ngoại tuyến: Xem lại địa điểm đã xác nhận ngay cả khi không có mạng.\n\nRIÊNG TƯ & KHÔNG QUẢNG CÁO\n• Không bảng tin công khai, không quảng cáo, không theo dõi chéo ứng dụng.\n• Hỏi sự đồng ý rõ ràng trước khi dùng AI, bật/tắt hoặc xóa tài khoản bất cứ lúc nào.\n\nGÓI MIỄN PHÍ & SAVVY PRO\n• Miễn phí tối đa 50 địa điểm đã xác nhận và 10 lượt hỏi Savvy AI mỗi ngày.\n• Nâng cấp Savvy Pro (theo tháng hoặc theo năm kèm 7 ngày dùng thử miễn phí cho người đăng ký mới đủ điều kiện) để lưu địa điểm và dùng Savvy AI không giới hạn.\n\nThanh toán được tính vào Tài khoản Apple khi xác nhận mua (hoặc sau thời gian dùng thử miễn phí đủ điều kiện). Gói tự động gia hạn trừ khi hủy ít nhất 24 giờ trước khi kết thúc chu kỳ hiện tại trong Cài đặt Tài khoản Apple.\n\nChính sách quyền riêng tư: https://savvy.jeezlabs.io/privacy\nĐiều khoản sử dụng: https://savvy.jeezlabs.io/terms\nHỗ trợ: https://savvy.jeezlabs.io/support",
         "whatsNew": "Điểm mới trên Savvy 1.0.2:\n• Trích xuất địa điểm từ liên kết và ảnh chụp nhanh hơn, hiển thị nguồn rõ ràng hơn.\n• Hoàn thiện Dấu Bản Đồ, tường ảnh đã lưu và thẻ địa chỉ đưa tài xế.\n• Nâng cấp thanh tìm kiếm hợp nhất và Savvy AI hội thoại nhiều lượt theo địa điểm đã lưu.\n• Cải thiện đồng bộ Savvy Pro và độ ổn định của kho ngoại tuyến.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Wave 2 — Natural Vietnamese localization."
+      "notes": "Wave 2 — Native Vietnamese visible copy; hidden keywords carry US cross-indexed English Cluster 4 (offline travel map/city guides/taxi driver card)."
     },
     "th": {
       "wave": 2,
@@ -512,13 +512,13 @@
       },
       "version": {
         "promotionalText": "لا تفقد المطاعم والأماكن المميزة بين لقطات الشاشة. شارك أي رابط إلى Savvy، تحقّق من المصدر، واحفظه كطابع خريطة خاص بك.",
-        "keywords": "مطعم,مقهى,قائمة,رحلة,تخطيط,مفضلة,دليل,طابع,جواز,سائق,أوفلاين,ذكاء,أماكن,كافيه",
+        "keywords": "ai,travel,planner,nearby,near,me,smart,search,what,eat,dinner,lunch,ideas,memory,notes,route,finder",
         "description": "Savvy هو ذاكرتك الخاصة للأماكن. حوّل المطاعم والمقاهي ومعالم السفر التي تكتشفها عبر المنشورات والروابط ولقطات الشاشة إلى طوابع خريطة (Map Stamps) مؤكدة تزورها فعليًا.\n\nكيف يعمل Savvy\n1. التقط من أي تطبيق — شارك رابطًا أو منشورًا أو لقطة شاشة عبر قائمة المشاركة في iOS، أو الصق مباشرة داخل Savvy.\n2. راجع مع المصدر — يستخرج Savvy تفاصيل المكان ويحفظ الرابط الأصلي لتتحقق منه قبل إضافته إلى خريطتك.\n3. احفظ كطابع خريطة — ثبّت أماكنك المفضلة على خريطة نظيفة، تصفح جدار الصور، واختم الأماكن التي زرتها في جواز Savvy.\n\nمصمّم للرحلات والمشاوير اليومية\n• جدار الصور وخريطة الجيب: بدّل بسلاسة بين معرض صورك والخريطة المرتّبة حسب المسافة لتعرف دائمًا ما هو قريب منك.\n• بطاقة إظهار للسائق: اعرض العنوان المحلي بخط كبير مع نسخ بلمسة واحدة عند ركوب التاكسي في الخارج.\n• بحث موحّد وSavvy AI: ابحث فورًا في أماكنك أو اسأل Savvy AI (بدعم من Google Gemini بموافقتك المسبقة فقط) لاقتراح وجهتك التالية اعتمادًا على أماكنك المحفوظة فقط.\n• معاينة فورية عبر App Clip: شارك مكانًا مع الأصدقاء لمعاينته فورًا.\n• خزنة دون إنترنت: تصفّح أماكنك المؤكدة محليًا حتى أثناء التجوال أو دون شبكة.\n\nخصوصية أولًا وبلا إعلانات\n• بلا خلاصة عامة، بلا إعلانات، وبلا تتبع عبر التطبيقات.\n• موافقة صريحة قبل أي طلب ذكاء اصطناعي مع إمكانية الإيقاف أو حذف الحساب في أي وقت.\n\nالخطة المجانية وSavvy Pro\n• مجاني حتى 50 مكانًا مؤكدًا و10 طلبات Savvy AI يوميًا.\n• قم بالترقية إلى Savvy Pro (شهريًا أو سنويًا مع تجربة مجانية لمدة 7 أيام للمشتركين الجدد المؤهلين) للحصول على أماكن وSavvy AI بلا حدود.\n\nيتم خصم الدفع من حساب Apple عند تأكيد الشراء (أو بعد انتهاء الفترة التجريبية المجانية المؤهلة). يتجدد الاشتراك تلقائيًا ما لم يتم إلغاؤه قبل 24 ساعة على الأقل من نهاية الفترة الحالية عبر إعدادات حساب Apple.\n\nسياسة الخصوصية: https://savvy.jeezlabs.io/privacy\nشروط الاستخدام: https://savvy.jeezlabs.io/terms\nالدعم: https://savvy.jeezlabs.io/support",
         "whatsNew": "الجديد في Savvy 1.0.2:\n• استخراج أسرع للأماكن من الروابط ولقطات الشاشة مع عرض أوضح للمصدر قبل الحفظ.\n• تحسين طوابع الخريطة، جدار الصور، وبطاقة العنوان للسائق.\n• ترقية البحث الموحد ومحادثة Savvy AI المبنية على أماكنك المحفوظة.\n• تحسين مزامنة Savvy Pro واستقرار الخزنة المحلية دون إنترنت.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Wave 3 — Natural Arabic (RTL) localization."
+      "notes": "Wave 3 — Native Arabic visible copy; hidden keywords carry US cross-indexed English Cluster 6 (AI travel planner/nearby/what to eat/dinner ideas/route finder)."
     },
     "ca": {
       "wave": 3,
@@ -827,13 +827,13 @@
       },
       "version": {
         "promotionalText": "Больше никаких потерянных кафе и мест в скриншотах. Отправьте ссылку в Savvy, проверьте источник и сохраните личный Map Stamp.",
-        "keywords": "ресторан,кафе,список,маршрут,путешествие,гид,закладки,штамп,паспорт,такси,офлайн,ии,места,бар",
+        "keywords": "custom,personal,private,map,maker,want,go,favorite,places,list,pin,drop,share,friends,group,spot,tag",
         "description": "Savvy — ваша личная память о местах. Превращайте рестораны, кофейни, бары и точки для путешествий из постов, ссылок и скриншотов в подтверждённые Map Stamps, до которых вы действительно доходите.\n\nКАК РАБОТАЕТ SAVVY\n1. Сохраняйте отовсюду — Отправляйте ссылки, посты и скриншоты через меню «Поделиться» в iOS или вставляйте напрямую в Savvy.\n2. Проверяйте с источником — Savvy извлекает место и сохраняет исходную ссылку, чтобы вы подтвердили карточку до попадания на карту.\n3. Закрепляйте как Map Stamp — Отмечайте любимые места на чистой карте, листайте фотостену и ставьте отметки о визитах в Паспорте Savvy.\n\nДЛЯ ПОЕЗДОК И ЕЖЕДНЕВНЫХ ВЫХОДОВ\n• Фотостена и карманная карта: Мгновенно переключайтесь между галереей и картой с сортировкой по расстоянию.\n• Карточка для водителя: Открывайте локальный адрес крупным шрифтом с копированием в одно касание для такси за границей.\n• Единый поиск и Savvy AI: Ищите среди своих мест или спрашивайте Savvy AI (на базе Google Gemini, только с вашего согласия) рекомендации строго по вашим сохранённым точкам.\n• Предпросмотр через App Clip: Делитесь местом с друзьями для мгновенного просмотра.\n• Офлайн-хранилище: Просматривайте подтверждённые места локально даже без сети.\n\nПРИВАТНОСТЬ БЕЗ РЕКЛАМЫ\n• Никакой публичной ленты, рекламы и межприложенческого отслеживания.\n• Явное согласие перед любым запросом к ИИ и полное удаление аккаунта прямо в приложении.\n\nБЕСПЛАТНЫЙ ТАРИФ И SAVVY PRO\n• Бесплатно до 50 подтверждённых мест и 10 запросов к Savvy AI в день.\n• Перейдите на Savvy Pro (помесячно или на год с 7-дневным бесплатным пробным периодом для подходящих новых подписчиков) ради безлимитных мест и Savvy AI.\n\nОплата списывается с вашего аккаунта Apple при подтверждении покупки (или после окончания пробного периода). Подписка продлевается автоматически, если не отменить её минимум за 24 часа до конца текущего периода в настройках аккаунта Apple.\n\nПолитика конфиденциальности: https://savvy.jeezlabs.io/privacy\nУсловия использования: https://savvy.jeezlabs.io/terms\nПоддержка: https://savvy.jeezlabs.io/support",
         "whatsNew": "Что нового в Savvy 1.0.2:\n• Более быстрое распознавание мест из ссылок и скриншотов с наглядным источником.\n• Улучшены Map Stamps, фотостена и карточка адреса для водителя.\n• Обновлены единый поиск и диалоговый Savvy AI по вашим сохранённым местам.\n• Повышена надёжность синхронизации Savvy Pro и локального офлайн-хранилища.",
         "marketingUrl": "https://app.savvy.jeezlabs.io",
         "supportUrl": "https://savvy.jeezlabs.io/support"
       },
-      "notes": "Wave 3 — Natural Russian localization."
+      "notes": "Wave 3 — Native Russian visible copy; hidden keywords carry US cross-indexed English Cluster 5 (custom/personal map/want-to-go/pin drop/share with friends)."
     },
     "sk": {
       "wave": 3,

@@ -90,9 +90,19 @@ export ASC_APP_ID="6769216556"
 
 ### Wave Breakdown (All 39 Official ASC Locales Complete)
 
-- **Wave 1 (8/8 `ready`):** `en-US`, `zh-Hant`, `zh-Hans`, `ja`, `ko`, `en-GB`, `en-AU`, `en-CA` (matches Savvy's 5 native in-app languages + English storefronts).
+- **Wave 1 (8/8 `ready`):** `en-US`, `zh-Hant`, `zh-Hans`, `ja`, `ko`, `en-GB`, `en-AU`, `en-CA` (matches Savvy's 5 native in-app languages + deduplicated English storefronts).
 - **Wave 2 (12/12 `ready`):** `de-DE`, `fr-FR`, `es-ES`, `es-MX`, `pt-BR`, `it`, `nl-NL`, `sv`, `vi`, `th`, `id`, `ms`.
 - **Wave 3 (19/19 `ready`):** `ar-SA`, `ca`, `cs`, `da`, `el`, `fi`, `fr-CA`, `he`, `hi`, `hr`, `hu`, `no`, `pl`, `pt-PT`, `ro`, `ru`, `sk`, `tr`, `uk`.
+
+### Cross-Localization Keyword Architecture (10-Locale US Stack + Global English Dedup)
+
+Apple's US App Store indexes **10 locales** (`en-US` + `es-MX`, `fr-FR`, `pt-BR`, `vi`, `ru`, `ar-SA`, `zh-Hant`, `zh-Hans`, `ko` = up to **1,600 indexed characters**), while `en-GB` cross-indexes across UK/AU/CA/EU/SG/Asia:
+
+- **US English 7-Cluster Stack (`en-US` + 6 non-in-app secondary locales):** Visible `name`, `subtitle`, `promotionalText`, and `description` remain **100% native** in `es-MX`, `fr-FR`, `pt-BR`, `vi`, `ru`, and `ar-SA` to protect local storefront CVR, while their hidden 100-char `keywords` fields each carry a self-contained US English intent cluster (social/reel saving, cafes/bars/date night, visited/passport/scratch map, offline Tokyo/Japan/Europe & taxi card, custom/want-to-go/friends map, AI planner/nearby/dinner ideas).
+- **US Native CJK + Korean (`zh-Hant`, `zh-Hans`, `ko`) & `ja`:** Kept 100% native and packed to `99–100/100` keyword chars.
+- **Global English Deduplication (`en-GB` vs. `en-AU` / `en-CA`):** Zero keyword overlap between `en-GB` and `en-AU`/`en-CA`, doubling unique English search indexing across UK, AU/NZ, CA, SG, EU, and Asia.
+- **Wave 1 First-2-Slide Conversion Hooks (`docs/aso/screenshot-copy.json`):** Slides 1–2 across all 8 Wave 1 locales lead with pain-first saving + clear map outcome (zero internal jargon) and free-to-start framing.
+- **Automated Regression Guard:** `test_us_and_global_english_cross_localization_invariants` in `scripts/tests/test_asc_localize_metadata.py` enforces these invariants.
 
 ### 1.1 Validate All 39 Locales
 

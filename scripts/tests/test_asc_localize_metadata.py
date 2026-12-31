@@ -155,6 +155,44 @@ class TestOfficialLocalesAndMasterFile(unittest.TestCase):
                 for leak in english_leaks:
                     self.assertNotIn(leak, entry["version"]["description"], f"English leak in {code}")
 
+    def test_us_and_global_english_cross_localization_invariants(self):
+        """Guard the 10-locale US cross-indexing stack and en-GB/en-AU/en-CA deduplication."""
+        data = MOD.load_metadata(METADATA_PATH)
+
+        us_english_cluster_locales = ("en-US", "es-MX", "fr-FR", "pt-BR", "vi", "ru", "ar-SA")
+        us_native_cjk_locales = ("zh-Hant", "zh-Hans", "ko")
+
+        # All 10 US-indexed locales must be densely packed (>= 95 chars in keywords).
+        for code in us_english_cluster_locales + us_native_cjk_locales:
+            kw = data["locales"][code]["version"]["keywords"]
+            self.assertGreaterEqual(len(kw), 95, f"{code} keywords under-utilized ({len(kw)}/100)")
+
+        # Secondary US-boosted locales must keep ASCII English clusters while preserving native visible copy.
+        cluster_sets = {}
+        for code in us_english_cluster_locales:
+            kw = data["locales"][code]["version"]["keywords"]
+            self.assertTrue(kw.isascii(), f"{code} US-indexed keywords must be ASCII English")
+            cluster_sets[code] = set(kw.split(","))
+
+        # Each cluster must be distinct and contribute broad total unique coverage (>= 90 unique terms).
+        all_us_en_terms = set().union(*cluster_sets.values())
+        self.assertGreaterEqual(len(all_us_en_terms), 90)
+        for i, loc_a in enumerate(us_english_cluster_locales):
+            for loc_b in us_english_cluster_locales[i + 1 :]:
+                overlap = cluster_sets[loc_a] & cluster_sets[loc_b]
+                self.assertLessEqual(
+                    len(overlap),
+                    4,
+                    f"Excessive keyword overlap between {loc_a} and {loc_b}: {sorted(overlap)}",
+                )
+
+        # Global non-US English storefronts: en-GB must not duplicate en-AU or en-CA keywords.
+        gb_kw = set(data["locales"]["en-GB"]["version"]["keywords"].split(","))
+        au_kw = set(data["locales"]["en-AU"]["version"]["keywords"].split(","))
+        ca_kw = set(data["locales"]["en-CA"]["version"]["keywords"].split(","))
+        self.assertEqual(gb_kw & au_kw, set(), f"en-GB and en-AU duplicate keywords: {gb_kw & au_kw}")
+        self.assertEqual(gb_kw & ca_kw, set(), f"en-GB and en-CA duplicate keywords: {gb_kw & ca_kw}")
+
     def test_invalid_and_missing_locale_codes_detected(self):
         data = MOD.load_metadata(METADATA_PATH)
         mutated = copy.deepcopy(data)

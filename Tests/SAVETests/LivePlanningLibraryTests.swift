@@ -2671,6 +2671,191 @@ final class LivePlanningLibraryTests: XCTestCase {
         XCTAssertLessThan(p95, 50.0, "Hot-path feed build at N=2,000 must stay under 50ms p95 (got \(p95)ms)")
     }
 
+    /// Property & invariant equivalence test proving the zero-copy key-sort LiveSavedLibraryFeed
+    /// matches a naive reference projection across tie-breaks, duplicate UUIDs, search queries
+    /// (including resolved locality), city coordinate fallbacks (including NaN/Inf/0,0), and pending eligibility.
+    func testSavedLibraryFeedKeySortAndFilterEquivalenceProperties() {
+        var rng = SeededRNG(state: 0x5A77_2026_0001)
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let addresses = [
+            "台北市大安區忠孝東路四段181巷",
+            "上海市靜安區南京西路1601號",
+            "北京市朝陽區三里屯路19號",
+            "4號 安和路一段102巷, 敦安里, 大安區, TPE, 106064, 台灣",
+            "Unknown Alley #42",
+            "",
+        ]
+        let coords: [(Double, Double)] = [
+            (25.033, 121.529),
+            (31.230, 121.473),
+            (39.935, 116.455),
+            (0, 0),
+            (.nan, 121.529),
+            (.infinity, -.infinity),
+            (999, -999),
+        ]
+
+        // 1. 120 random + boundary UUIDs (high-bit 0x80/0xFF, equal high 64 bits, duplicate UUIDs with differing timestamps).
+        var places: [Place] = []
+        let dupID = UUID(uuidString: "80000000-0000-4000-8000-000000000042")!
+        let olderDup = Place(
+            id: dupID, name: "Older Duplicate", address: addresses[0],
+            latitude: 25.033, longitude: 121.529, googlePlaceId: nil,
+            category: .cafe, status: .wantToGo, rating: nil, note: nil,
+            sourceUrl: nil, sourcePlatform: .other, sourceImageUrl: nil,
+            extractedDishes: nil, priceRange: nil, recommender: nil,
+            googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+            createdAt: baseDate.addingTimeInterval(-100)
+        )
+        let newerDup = Place(
+            id: dupID, name: "Newer Duplicate", address: addresses[0],
+            latitude: 25.033, longitude: 121.529, googlePlaceId: nil,
+            category: .cafe, status: .wantToGo, rating: nil, note: nil,
+            sourceUrl: nil, sourcePlatform: .other, sourceImageUrl: nil,
+            extractedDishes: nil, priceRange: nil, recommender: nil,
+            googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+            createdAt: baseDate.addingTimeInterval(50)
+        )
+        places.append(olderDup)
+        places.append(newerDup)
+
+        for idx in 0..<120 {
+            let pair = coords[idx % coords.count]
+            let tsOffset = Double((idx % 5) * 60) // Forces frequent createdAt ties -> UUID tie-break
+            var place = savedPlace(
+                name: idx.isMultiple(of: 7) ? "Matcha Spot \(idx)" : "Venue \(idx)",
+                address: addresses[idx % addresses.count],
+                lat: pair.0,
+                lon: pair.1,
+                category: PlaceCategory.allCases[idx % PlaceCategory.allCases.count],
+                status: idx.isMultiple(of: 2) ? .visited : .wantToGo
+            )
+            place.createdAt = baseDate.addingTimeInterval(tsOffset)
+            places.append(place)
+        }
+
+        // Duplicate pending candidate with differing timestamps + stale confirmed collision.
+        let dupPendingID = UUID(uuidString: "FF000000-0000-4000-8000-000000000099")!
+        var candidates: [PlaceReviewCandidate] = []
+        var olderPendingDup = candidate(id: dupPendingID, name: "Older Clue", address: addresses[0], status: "review", age: 120)
+        olderPendingDup.category = .cafe
+        var newerPendingDup = candidate(id: dupPendingID, name: "Newer Clue", address: addresses[0], status: "review", age: 5)
+        newerPendingDup.category = .cafe
+        candidates.append(olderPendingDup)
+        candidates.append(newerPendingDup)
+
+        var confirmedCollision = candidate(id: dupID, name: "Stale Collision", address: addresses[0], status: "review", age: 1)
+        confirmedCollision.category = .cafe
+        candidates.append(confirmedCollision)
+
+        let statuses = ["review", "needs_more_evidence", "source_only", "confirmed", "rejected", "saved"]
+        for idx in 0..<60 {
+            let pair = coords[idx % coords.count]
+            var c = candidate(
+                name: idx.isMultiple(of: 5) ? "Matcha Clue \(idx)" : "Clue \(idx)",
+                address: addresses[idx % addresses.count],
+                status: statuses[idx % statuses.count],
+                age: Double((idx % 4) * 30)
+            )
+            c.latitude = idx.isMultiple(of: 9) ? nil : pair.0
+            c.longitude = idx.isMultiple(of: 9) ? nil : pair.1
+            c.city = idx.isMultiple(of: 6) ? "Taipei" : (idx.isMultiple(of: 11) ? "   " : nil)
+            c.category = PlaceCategory.allCases[idx % PlaceCategory.allCases.count]
+            if idx == 10 { c.supersededByCandidateID = UUID() }
+            if idx == 13 { c.supersededByCandidateIDs = [UUID()] }
+            candidates.append(c)
+        }
+
+        // Verify duplicate UUID collapses to newest createdAt in both saved and pending feeds.
+        let dupSavedFeed = LiveSavedLibraryFeed(
+            places: [olderDup, newerDup], reviewCandidates: [], query: "", category: nil, city: .all, savedStatus: nil
+        )
+        XCTAssertEqual(dupSavedFeed.items.count, 1)
+        XCTAssertEqual(dupSavedFeed.savedMatches.map(\.place.name), ["Newer Duplicate"])
+
+        let dupPendingFeed = LiveSavedLibraryFeed(
+            places: [], reviewCandidates: [olderPendingDup, newerPendingDup], query: "", category: nil, city: .all, savedStatus: .pending
+        )
+        XCTAssertEqual(dupPendingFeed.items.count, 1)
+        XCTAssertEqual(dupPendingFeed.pendingMatches.map(\.name), ["Newer Clue"])
+
+        // Verify query matching resolved location label ("台北市 · 大安區") even when address uses "TPE".
+        let localityQueryFeed = LiveSavedLibraryFeed(
+            places: places, reviewCandidates: candidates, query: "台北市 · 大安區", category: nil, city: .all, savedStatus: nil
+        )
+        XCTAssertFalse(localityQueryFeed.items.isEmpty)
+        XCTAssertTrue(localityQueryFeed.savedMatches.allSatisfy {
+            $0.place.name.localizedStandardContains("台北市 · 大安區")
+                || $0.place.address.localizedStandardContains("台北市 · 大安區")
+                || $0.location.localizedStandardContains("台北市 · 大安區")
+        })
+
+        // Verify 100% equivalence with naive reference sort & filter across 40 randomized filter combinations.
+        let queries = ["", "   ", "Matcha", "大安區", "台北市", "nonexistent_token"]
+        let cityFilters = LiveCityFilter.allCases
+        let catFilters: [PlaceCategory?] = [nil, .food, .cafe, .bar]
+        let statusFilters: [LiveSavedStatusFilter?] = [nil, .pending, .wantToGo, .visited]
+        let confirmedIDs = Set(places.map(\.id))
+
+        for _ in 0..<40 {
+            let city = cityFilters[rng.int(in: 0..<cityFilters.count)]
+            let cat = catFilters[rng.int(in: 0..<catFilters.count)]
+            let status = statusFilters[rng.int(in: 0..<statusFilters.count)]
+            let query = queries[rng.int(in: 0..<queries.count)]
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let feed = LiveSavedLibraryFeed(
+                places: places, reviewCandidates: candidates,
+                query: query, category: cat, city: city, savedStatus: status
+            )
+
+            if status == .pending {
+                let refCandidates = candidates
+                    .filter { c in
+                        LiveLibraryReviewProjection.isPending(c) && !confirmedIDs.contains(c.id)
+                    }
+                    .filter { c in
+                        (cat == nil || c.category == cat)
+                            && city.matchesCached(reviewCandidate: c)
+                            && (trimmed.isEmpty || c.name.localizedStandardContains(trimmed) || c.address.localizedStandardContains(trimmed))
+                    }
+                    .sorted {
+                        if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+                        return $0.id.uuidString < $1.id.uuidString
+                    }
+                var seen = Set<UUID>()
+                let refIDs = refCandidates.compactMap { seen.insert($0.id).inserted ? $0.id : nil }
+                XCTAssertEqual(feed.items.map(\.id), refIDs, "Pending feed mismatch for city=\(city) cat=\(String(describing: cat)) q=\(query)")
+                XCTAssertEqual(feed.pendingMatches.map(\.id), refIDs)
+                XCTAssertTrue(feed.savedMatches.isEmpty)
+            } else {
+                let targetPlaceStatus = status?.placeStatus
+                let refEntries = places
+                    .filter { p in
+                        (targetPlaceStatus == nil || p.status == targetPlaceStatus)
+                            && (cat == nil || p.category == cat)
+                            && city.matches(place: p)
+                    }
+                    .sorted {
+                        if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+                        return $0.id.uuidString < $1.id.uuidString
+                    }
+                    .map(LiveLibraryCollection.Entry.init)
+                    .filter { entry in
+                        trimmed.isEmpty
+                            || entry.place.name.localizedStandardContains(trimmed)
+                            || entry.place.address.localizedStandardContains(trimmed)
+                            || entry.location.localizedStandardContains(trimmed)
+                    }
+                var seen = Set<UUID>()
+                let refIDs = refEntries.compactMap { seen.insert($0.id).inserted ? $0.id : nil }
+                XCTAssertEqual(feed.items.map(\.id), refIDs, "Saved feed mismatch for city=\(city) cat=\(String(describing: cat)) status=\(String(describing: status)) q=\(query)")
+                XCTAssertEqual(feed.savedMatches.map(\.id), refIDs)
+                XCTAssertTrue(feed.pendingMatches.isEmpty)
+            }
+        }
+    }
+
     /// Verifies all 3 Codex PR #756 review findings across BOTH Saved modes (Gallery + Wallet Cascade Cards):
     /// 1) Source-clue candidates with nonempty address/city/handle keep distinct visible & accessible
     ///    "Source clue · exact place needed" presentation instead of collapsing into located review candidates.

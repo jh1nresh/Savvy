@@ -172,9 +172,20 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
             }
         }
         if let coordinate {
-            for candidate in [LiveCityFilter.taipei, .shanghai, .beijing] where candidate.contains(coordinate) {
-                return candidate
-            }
+            return Self.detectCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        }
+        return nil
+    }
+
+    private static func detectCoordinate(latitude: Double, longitude: Double) -> LiveCityFilter? {
+        if latitude >= 24.82 && latitude <= 25.32 && longitude >= 121.30 && longitude <= 121.85 {
+            return .taipei
+        }
+        if latitude >= 30.68 && latitude <= 31.88 && longitude >= 120.85 && longitude <= 122.15 {
+            return .shanghai
+        }
+        if latitude >= 39.42 && latitude <= 41.08 && longitude >= 115.40 && longitude <= 117.52 {
+            return .beijing
         }
         return nil
     }
@@ -186,9 +197,31 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
             return detected == self
         }
         if let coordinate {
-            for candidate in [LiveCityFilter.taipei, .shanghai, .beijing] where candidate.contains(coordinate) {
-                return candidate == self
-            }
+            return Self.detectCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude) == self
+        }
+        return false
+    }
+
+    @MainActor
+    func matchesCached(address: String, latitude: Double, longitude: Double) -> Bool {
+        if self == .all { return true }
+        if let detected = Self.cachedAddressCity(for: address) {
+            return detected == self
+        }
+        return Self.detectCoordinate(latitude: latitude, longitude: longitude) == self
+    }
+
+    @MainActor
+    func matchesCached(city: String?, address: String, latitude: Double?, longitude: Double?) -> Bool {
+        if self == .all { return true }
+        if let city, !city.isEmpty, let detected = Self.cachedAddressCity(for: city) {
+            return detected == self
+        }
+        if let detected = Self.cachedAddressCity(for: address) {
+            return detected == self
+        }
+        if let latitude, let longitude {
+            return Self.detectCoordinate(latitude: latitude, longitude: longitude) == self
         }
         return false
     }
@@ -205,9 +238,7 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
 
     @MainActor
     func matchesCached(place: Place) -> Bool {
-        if self == .all { return true }
-        let coord: CLLocationCoordinate2D? = place.hasValidCoordinate ? place.coordinate : nil
-        return matchesCached(address: place.address, coordinate: coord)
+        matchesCached(address: place.address, latitude: place.latitude, longitude: place.longitude)
     }
 
     func matches(reviewCandidate candidate: PlaceReviewCandidate) -> Bool {
@@ -226,16 +257,12 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
 
     @MainActor
     func matchesCached(reviewCandidate candidate: PlaceReviewCandidate) -> Bool {
-        if self == .all { return true }
-        let coord: CLLocationCoordinate2D? = if let lat = candidate.latitude, let lon = candidate.longitude {
-            CLLocationCoordinate2D(latitude: lat, longitude: lon)
-        } else {
-            nil
-        }
-        if let city = candidate.city, !city.isEmpty, let detected = Self.cachedAddressCity(for: city) {
-            return detected == self
-        }
-        return matchesCached(address: candidate.address, coordinate: coord)
+        matchesCached(
+            city: candidate.city,
+            address: candidate.address,
+            latitude: candidate.latitude,
+            longitude: candidate.longitude
+        )
     }
 }
 
@@ -623,27 +650,60 @@ struct LiveSavedPendingCardPresentation: Equatable {
 struct LiveSavedLibraryFeed {
     private static var pendingAddressLabelCache: [String: String] = [:]
 
-    let pendingMatches: [PlaceReviewCandidate]
-    let savedMatches: [LiveLibraryCollection.Entry]
+    /// 128-bit big-endian UUID key: mathematically identical to `uuidString` lexicographical
+    /// order (uppercase hex is monotonic with byte order and hyphens sit at fixed offsets)
+    /// and zero-allocation for hashing/sorting.
+    private nonisolated struct UUIDKey: Hashable {
+        let hi: UInt64
+        let lo: UInt64
+
+        init(_ id: UUID) {
+            let bytes = id.uuid
+            (hi, lo) = withUnsafeBytes(of: bytes) { raw in
+                (
+                    UInt64(bigEndian: raw.loadUnaligned(fromByteOffset: 0, as: UInt64.self)),
+                    UInt64(bigEndian: raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+                )
+            }
+        }
+    }
+
+    /// 32-byte trivial sort key so sorting never copies/retains large `Place` or
+    /// `PlaceReviewCandidate` structs in-place.
+    private nonisolated struct SortKey: Comparable {
+        let index: Int
+        let timestamp: Double
+        let uuid: UUIDKey
+
+        static func < (lhs: SortKey, rhs: SortKey) -> Bool {
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
+            if lhs.uuid.hi != rhs.uuid.hi { return lhs.uuid.hi < rhs.uuid.hi }
+            return lhs.uuid.lo < rhs.uuid.lo
+        }
+    }
+
     let items: [LiveSavedLibraryItem]
     let eligiblePendingCount: Int
     let hasAnyUnfilteredContent: Bool
 
-    /// Mathematically identical to `lhs.uuidString < rhs.uuidString` (uppercase hex is
-    /// strictly monotonic with byte order and hyphens sit at fixed offsets) with zero allocations.
-    private static func uuidLessThan(_ lhs: UUID, _ rhs: UUID) -> Bool {
-        let a = lhs.uuid
-        let b = rhs.uuid
-        let aHi = (UInt64(a.0) << 56) | (UInt64(a.1) << 48) | (UInt64(a.2) << 40) | (UInt64(a.3) << 32)
-            | (UInt64(a.4) << 24) | (UInt64(a.5) << 16) | (UInt64(a.6) << 8) | UInt64(a.7)
-        let bHi = (UInt64(b.0) << 56) | (UInt64(b.1) << 48) | (UInt64(b.2) << 40) | (UInt64(b.3) << 32)
-            | (UInt64(b.4) << 24) | (UInt64(b.5) << 16) | (UInt64(b.6) << 8) | UInt64(b.7)
-        if aHi != bHi { return aHi < bHi }
-        let aLo = (UInt64(a.8) << 56) | (UInt64(a.9) << 48) | (UInt64(a.10) << 40) | (UInt64(a.11) << 32)
-            | (UInt64(a.12) << 24) | (UInt64(a.13) << 16) | (UInt64(a.14) << 8) | UInt64(a.15)
-        let bLo = (UInt64(b.8) << 56) | (UInt64(b.9) << 48) | (UInt64(b.10) << 40) | (UInt64(b.11) << 32)
-            | (UInt64(b.12) << 24) | (UInt64(b.13) << 16) | (UInt64(b.14) << 8) | UInt64(b.15)
-        return aLo < bLo
+    var pendingMatches: [PlaceReviewCandidate] {
+        var result: [PlaceReviewCandidate] = []
+        for item in items {
+            if case .pending(let candidate, _) = item {
+                result.append(candidate)
+            }
+        }
+        return result
+    }
+
+    var savedMatches: [LiveLibraryCollection.Entry] {
+        var result: [LiveLibraryCollection.Entry] = []
+        for item in items {
+            if case .saved(let entry) = item {
+                result.append(entry)
+            }
+        }
+        return result
     }
 
     init(
@@ -655,82 +715,176 @@ struct LiveSavedLibraryFeed {
         savedStatus: LiveSavedStatusFilter?
     ) {
         let text = query.isEmpty ? "" : query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasText = !text.isEmpty
+        let hasCityFilter = city != .all
         let includesPending = savedStatus == .pending
-        let includesSaved = savedStatus != .pending
 
         var pendingCount = 0
-        var filteredPending: [PlaceReviewCandidate] = []
-        if !reviewCandidates.isEmpty {
-            if includesPending {
-                let confirmedPlaceIDs = Set(places.map(\.id))
-                for candidate in reviewCandidates where LiveLibraryReviewProjection.isPending(candidate) && !confirmedPlaceIDs.contains(candidate.id) {
-                    pendingCount += 1
-                    if let category, candidate.category != category { continue }
-                    if city != .all && !city.matchesCached(reviewCandidate: candidate) { continue }
-                    if !text.isEmpty && !candidate.name.localizedStandardContains(text) && !candidate.address.localizedStandardContains(text) {
-                        continue
-                    }
-                    filteredPending.append(candidate)
-                }
-                if filteredPending.count > 1 {
-                    filteredPending.sort {
-                        if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
-                        return Self.uuidLessThan($0.id, $1.id)
-                    }
-                }
-            } else if places.isEmpty {
-                for candidate in reviewCandidates where LiveLibraryReviewProjection.isPending(candidate) {
-                    pendingCount += 1
-                }
-            }
-        }
-        pendingMatches = filteredPending
-        eligiblePendingCount = pendingCount
+        var combined: [LiveSavedLibraryItem] = []
 
-        if includesSaved {
-            let targetPlaceStatus = savedStatus?.placeStatus
-            var filteredPlaces: [Place] = []
-            filteredPlaces.reserveCapacity(places.count)
-            for place in places {
-                if let targetPlaceStatus, place.status != targetPlaceStatus { continue }
-                if let category, place.category != category { continue }
-                if city != .all && !city.matchesCached(place: place) { continue }
-                filteredPlaces.append(place)
-            }
-            filteredPlaces.sort {
-                if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
-                return Self.uuidLessThan($0.id, $1.id)
-            }
-            if text.isEmpty {
-                savedMatches = filteredPlaces.map(LiveLibraryCollection.Entry.init)
-            } else {
-                savedMatches = filteredPlaces.compactMap { place in
-                    let entry = LiveLibraryCollection.Entry(place: place)
-                    let matchesQuery = place.name.localizedStandardContains(text)
-                        || place.address.localizedStandardContains(text)
-                        || entry.location.localizedStandardContains(text)
-                    return matchesQuery ? entry : nil
+        if includesPending {
+            if !reviewCandidates.isEmpty {
+                var confirmedPlaceIDs = Set<UUIDKey>(minimumCapacity: places.count)
+                places.withUnsafeBufferPointer { placeBuffer in
+                    guard let base = placeBuffer.baseAddress else { return }
+                    for i in 0..<placeBuffer.count {
+                        confirmedPlaceIDs.insert(UUIDKey(base.advanced(by: i).pointee.id))
+                    }
+                }
+
+                var keys: [SortKey] = []
+                keys.reserveCapacity(reviewCandidates.count)
+                reviewCandidates.withUnsafeBufferPointer { candBuffer in
+                    guard let base = candBuffer.baseAddress else { return }
+                    for i in 0..<candBuffer.count {
+                        let ptr = base.advanced(by: i)
+                        guard LiveLibraryReviewProjection.isPending(
+                            status: ptr.pointee.status,
+                            supersededByCandidateID: ptr.pointee.supersededByCandidateID,
+                            supersededByCandidateIDs: ptr.pointee.supersededByCandidateIDs
+                        ) else { continue }
+                        let key = UUIDKey(ptr.pointee.id)
+                        guard !confirmedPlaceIDs.contains(key) else { continue }
+                        pendingCount += 1
+                        if let category, ptr.pointee.category != category { continue }
+                        if hasCityFilter && !city.matchesCached(
+                            city: ptr.pointee.city,
+                            address: ptr.pointee.address,
+                            latitude: ptr.pointee.latitude,
+                            longitude: ptr.pointee.longitude
+                        ) { continue }
+                        if hasText
+                            && !ptr.pointee.name.localizedStandardContains(text)
+                            && !ptr.pointee.address.localizedStandardContains(text) {
+                            continue
+                        }
+                        keys.append(SortKey(
+                            index: i,
+                            timestamp: ptr.pointee.createdAt.timeIntervalSinceReferenceDate,
+                            uuid: key
+                        ))
+                    }
+                }
+
+                if keys.count > 1 {
+                    keys.sort()
+                }
+
+                combined.reserveCapacity(keys.count)
+                if keys.count <= 1 {
+                    if let key = keys.first {
+                        let candidate = reviewCandidates[key.index]
+                        combined.append(.pending(candidate, location: Self.pendingLocation(for: candidate)))
+                    }
+                } else {
+                    var seen = Set<UUIDKey>(minimumCapacity: keys.count)
+                    reviewCandidates.withUnsafeBufferPointer { candBuffer in
+                        guard let base = candBuffer.baseAddress else { return }
+                        for key in keys where seen.insert(key.uuid).inserted {
+                            let ptr = base.advanced(by: key.index)
+                            let location = Self.pendingLocation(
+                                rawAddress: ptr.pointee.address,
+                                rawCity: ptr.pointee.city,
+                                sourceHandle: ptr.pointee.sourceHandle
+                            )
+                            combined.append(.pending(ptr.pointee, location: location))
+                        }
+                    }
                 }
             }
         } else {
-            savedMatches = []
+            if places.isEmpty && !reviewCandidates.isEmpty {
+                reviewCandidates.withUnsafeBufferPointer { candBuffer in
+                    guard let base = candBuffer.baseAddress else { return }
+                    for i in 0..<candBuffer.count {
+                        let ptr = base.advanced(by: i)
+                        if LiveLibraryReviewProjection.isPending(
+                            status: ptr.pointee.status,
+                            supersededByCandidateID: ptr.pointee.supersededByCandidateID,
+                            supersededByCandidateIDs: ptr.pointee.supersededByCandidateIDs
+                        ) {
+                            pendingCount += 1
+                        }
+                    }
+                }
+            }
+
+            if !places.isEmpty {
+                let targetPlaceStatus = savedStatus?.placeStatus
+                var keys: [SortKey] = []
+                keys.reserveCapacity(places.count)
+                places.withUnsafeBufferPointer { placeBuffer in
+                    guard let base = placeBuffer.baseAddress else { return }
+                    for i in 0..<placeBuffer.count {
+                        let ptr = base.advanced(by: i)
+                        if let targetPlaceStatus, ptr.pointee.status != targetPlaceStatus { continue }
+                        if let category, ptr.pointee.category != category { continue }
+                        if hasCityFilter && !city.matchesCached(
+                            address: ptr.pointee.address,
+                            latitude: ptr.pointee.latitude,
+                            longitude: ptr.pointee.longitude
+                        ) { continue }
+                        if hasText {
+                            let matchesDirect = ptr.pointee.name.localizedStandardContains(text)
+                                || ptr.pointee.address.localizedStandardContains(text)
+                            if !matchesDirect {
+                                let locality = LiveLibraryCollection.Entry.cachedLocality(for: ptr.pointee.address)
+                                guard locality.location.localizedStandardContains(text) else { continue }
+                            }
+                        }
+                        keys.append(SortKey(
+                            index: i,
+                            timestamp: ptr.pointee.createdAt.timeIntervalSinceReferenceDate,
+                            uuid: UUIDKey(ptr.pointee.id)
+                        ))
+                    }
+                }
+
+                if keys.count > 1 {
+                    keys.sort()
+                }
+
+                combined.reserveCapacity(keys.count)
+                if keys.count <= 1 {
+                    if let key = keys.first {
+                        combined.append(.saved(LiveLibraryCollection.Entry(place: places[key.index])))
+                    }
+                } else {
+                    var seen = Set<UUIDKey>(minimumCapacity: keys.count)
+                    places.withUnsafeBufferPointer { placeBuffer in
+                        guard let base = placeBuffer.baseAddress else { return }
+                        for key in keys where seen.insert(key.uuid).inserted {
+                            let ptr = base.advanced(by: key.index)
+                            let locality = LiveLibraryCollection.Entry.cachedLocality(for: ptr.pointee.address)
+                            combined.append(.saved(LiveLibraryCollection.Entry(
+                                place: ptr.pointee,
+                                region: locality.region,
+                                location: locality.location
+                            )))
+                        }
+                    }
+                }
+            }
         }
 
-        var seen = Set<UUID>(minimumCapacity: pendingMatches.count + savedMatches.count)
-        var combined: [LiveSavedLibraryItem] = []
-        combined.reserveCapacity(pendingMatches.count + savedMatches.count)
-        for candidate in pendingMatches where seen.insert(candidate.id).inserted {
-            combined.append(.pending(candidate, location: Self.pendingLocation(for: candidate)))
-        }
-        for entry in savedMatches where seen.insert(entry.id).inserted {
-            combined.append(.saved(entry))
-        }
         items = combined
+        eligiblePendingCount = pendingCount
         hasAnyUnfilteredContent = !places.isEmpty || pendingCount > 0
     }
 
     static func pendingLocation(for candidate: PlaceReviewCandidate) -> String {
-        let rawAddress = candidate.address
+        pendingLocation(
+            rawAddress: candidate.address,
+            rawCity: candidate.city,
+            sourceHandle: candidate.sourceHandle
+        )
+    }
+
+    private static func pendingLocation(
+        rawAddress: String,
+        rawCity: String?,
+        sourceHandle: String?
+    ) -> String {
         if !rawAddress.isEmpty {
             if let cached = pendingAddressLabelCache[rawAddress] {
                 if !cached.isEmpty { return cached }
@@ -742,11 +896,11 @@ struct LiveSavedLibraryFeed {
                 if !resolved.isEmpty { return resolved }
             }
         }
-        if let rawCity = candidate.city, !rawCity.isEmpty {
+        if let rawCity, !rawCity.isEmpty {
             let city = rawCity.trimmingCharacters(in: .whitespacesAndNewlines)
             if !city.isEmpty { return city }
         }
-        if let handle = SaveSourceHandle.resolved(candidate.sourceHandle) {
+        if let handle = SaveSourceHandle.resolved(sourceHandle) {
             return handle
         }
         return ""
@@ -3862,8 +4016,21 @@ struct LiveLibraryReviewProjection {
     }
 
     static func isPending(_ candidate: PlaceReviewCandidate) -> Bool {
-        ["review", "needs_more_evidence", "source_only"].contains(candidate.status)
-            && candidate.replacementCandidateIDs.isEmpty
+        isPending(
+            status: candidate.status,
+            supersededByCandidateID: candidate.supersededByCandidateID,
+            supersededByCandidateIDs: candidate.supersededByCandidateIDs
+        )
+    }
+
+    static func isPending(
+        status: String,
+        supersededByCandidateID: UUID?,
+        supersededByCandidateIDs: [UUID]
+    ) -> Bool {
+        (status == "review" || status == "needs_more_evidence" || status == "source_only")
+            && supersededByCandidateID == nil
+            && supersededByCandidateIDs.isEmpty
     }
 }
 
@@ -4468,22 +4635,32 @@ struct LiveLibraryCollection {
         private static var localityCache: [String: (region: Region?, location: String)] = [:]
 
         @MainActor
-        init(place: Place) {
+        init(place: Place, region: Region?, location: String) {
             id = place.id
             self.place = place
-            let rawAddress = place.address
+            self.region = region
+            self.location = location
+        }
+
+        @MainActor
+        init(place: Place) {
+            let cached = Self.cachedLocality(for: place.address)
+            id = place.id
+            self.place = place
+            region = cached.region
+            location = cached.location
+        }
+
+        @MainActor
+        static func cachedLocality(for rawAddress: String) -> (region: Region?, location: String) {
             if let cached = Self.localityCache[rawAddress] {
-                region = cached.region
-                location = cached.location
-                return
+                return cached
             }
             let address = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
             if address != rawAddress, let cached = Self.localityCache[address] {
                 if Self.localityCache.count >= 4_096 { Self.localityCache.removeAll(keepingCapacity: true) }
                 Self.localityCache[rawAddress] = cached
-                region = cached.region
-                location = cached.location
-                return
+                return cached
             }
             let resolvedRegion: Region?
             let resolvedLocation: String
@@ -4511,10 +4688,10 @@ struct LiveLibraryCollection {
                 resolvedRegion = nil
                 resolvedLocation = address
             }
+            let result = (resolvedRegion, resolvedLocation)
             if Self.localityCache.count >= 4_096 { Self.localityCache.removeAll(keepingCapacity: true) }
-            Self.localityCache[rawAddress] = (resolvedRegion, resolvedLocation)
-            region = resolvedRegion
-            location = resolvedLocation
+            Self.localityCache[rawAddress] = result
+            return result
         }
 
         private static let taiwanPrefixRegex = try! NSRegularExpression(pattern: #"^(?:\d{3,6}\s*)?(?:台灣|台湾)?\s*"#)

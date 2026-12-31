@@ -207,7 +207,7 @@
           "id": "01-capture-anywhere",
           "badge": "1 秒收好店",
           "headline": "刷到想吃的店，不再埋在相册里",
-          "subheadline": "丢入帖子链接或截图，自动识别店名并保留出处，免费存 50 家。"
+          "subheadline": "丢入帖子链接或截图，自动识别店名与出处供确认，免费存 50 家。"
         },
         {
           "id": "02-map-stamps",
@@ -252,7 +252,7 @@
           "id": "01-capture-anywhere",
           "badge": "1タップ保存",
           "headline": "見つけたお店、もう忘れない",
-          "subheadline": "SNSのリンクやスクショを送るだけ。出典つきで無料50件保存。"
+          "subheadline": "SNSのリンクやスクショから出典つきで確認候補を抽出。無料50件。"
         },
         {
           "id": "02-map-stamps",
@@ -297,7 +297,7 @@
           "id": "01-capture-anywhere",
           "badge": "1초 장소 저장",
           "headline": "저장한 맛집, 이제 잊지 마세요",
-          "subheadline": "링크나 스크린샷만 보내면 출처와 함께 자동 정리, 무료 50곳 저장."
+          "subheadline": "링크나 스크린샷을 보내면 출처와 함께 확인 후보로 준비, 무료 50곳."
         },
         {
           "id": "02-map-stamps",

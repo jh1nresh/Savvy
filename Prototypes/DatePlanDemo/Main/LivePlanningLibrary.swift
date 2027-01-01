@@ -202,13 +202,30 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
         return false
     }
 
+    /// Field-level Saved-place matcher that preserves `Place.coordinate` /
+    /// `ChinaCoordinateTransform.mapKitCoordinate` semantics. Address-cache hits
+    /// skip conversion so the feed hot path stays cheap when the city is named.
     @MainActor
-    func matchesCached(address: String, latitude: Double, longitude: Double) -> Bool {
+    func matchesCached(
+        address: String,
+        latitude: Double,
+        longitude: Double,
+        coordinateSystem: PlaceCoordinateSystem?
+    ) -> Bool {
         if self == .all { return true }
         if let detected = Self.cachedAddressCity(for: address) {
             return detected == self
         }
-        return Self.detectCoordinate(latitude: latitude, longitude: longitude) == self
+        let hasValidCoordinate = latitude.isFinite && longitude.isFinite
+            && (-90...90).contains(latitude) && (-180...180).contains(longitude)
+            && (latitude != 0 || longitude != 0)
+        guard hasValidCoordinate else { return false }
+        let projected = ChinaCoordinateTransform.mapKitCoordinate(
+            latitude: latitude,
+            longitude: longitude,
+            coordinateSystem: (coordinateSystem ?? .wgs84).rawValue
+        )
+        return Self.detectCoordinate(latitude: projected.latitude, longitude: projected.longitude) == self
     }
 
     @MainActor
@@ -238,7 +255,12 @@ enum LiveCityFilter: String, CaseIterable, Identifiable, Equatable {
 
     @MainActor
     func matchesCached(place: Place) -> Bool {
-        matchesCached(address: place.address, latitude: place.latitude, longitude: place.longitude)
+        matchesCached(
+            address: place.address,
+            latitude: place.latitude,
+            longitude: place.longitude,
+            coordinateSystem: place.coordinateSystem
+        )
     }
 
     func matches(reviewCandidate candidate: PlaceReviewCandidate) -> Bool {
@@ -822,7 +844,8 @@ struct LiveSavedLibraryFeed {
                         if hasCityFilter && !city.matchesCached(
                             address: ptr.pointee.address,
                             latitude: ptr.pointee.latitude,
-                            longitude: ptr.pointee.longitude
+                            longitude: ptr.pointee.longitude,
+                            coordinateSystem: ptr.pointee.coordinateSystem
                         ) { continue }
                         if hasText {
                             let matchesDirect = ptr.pointee.name.localizedStandardContains(text)

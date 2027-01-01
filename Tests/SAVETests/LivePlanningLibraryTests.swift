@@ -2689,6 +2689,8 @@ final class LivePlanningLibraryTests: XCTestCase {
             (25.033, 121.529),
             (31.230, 121.473),
             (39.935, 116.455),
+            (41.08, 116.4),
+            (31.23, 122.15),
             (0, 0),
             (.nan, 121.529),
             (.infinity, -.infinity),
@@ -2854,6 +2856,191 @@ final class LivePlanningLibraryTests: XCTestCase {
                 XCTAssertTrue(feed.pendingMatches.isEmpty)
             }
         }
+    }
+
+    /// City-filter coordinate fallback must use `Place.coordinate` / MapKit projection
+    /// (WGS-84 and BD-09 → GCJ-02 in mainland China), matching pre-#767 semantics.
+    /// Raw stored coordinates incorrectly include/exclude Beijing and Shanghai boundary pins
+    /// whose addresses do not name a city.
+    func testSavedLibraryFeedCityFilterUsesMapKitProjectedCoordinatesNearChinaBoundaries() {
+        let unknownAddress = "Unknown ridge camp"
+
+        func makePlace(
+            name: String,
+            lat: Double,
+            lon: Double,
+            system: PlaceCoordinateSystem,
+            address: String = unknownAddress
+        ) -> Place {
+            var place = savedPlace(
+                name: name,
+                address: address,
+                lat: lat,
+                lon: lon,
+                category: .food,
+                status: .wantToGo
+            )
+            place.coordinateSystem = system
+            return place
+        }
+
+        func rawCoordinate(lat: Double, lon: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        }
+
+        // WGS-84 Beijing north: raw (41.08, 116.4) sits on the box edge; MapKit projects north of 41.08.
+        let wgsBeijingNorth = makePlace(name: "WGS Beijing North", lat: 41.08, lon: 116.4, system: .wgs84)
+        XCTAssertTrue(LiveCityFilter.beijing.contains(rawCoordinate(lat: 41.08, lon: 116.4)))
+        XCTAssertFalse(LiveCityFilter.beijing.contains(wgsBeijingNorth.coordinate))
+        XCTAssertFalse(LiveCityFilter.beijing.matches(place: wgsBeijingNorth))
+        XCTAssertFalse(LiveCityFilter.beijing.matchesCached(place: wgsBeijingNorth))
+        XCTAssertTrue(
+            LiveSavedLibraryFeed(
+                places: [wgsBeijingNorth], reviewCandidates: [], query: "", category: nil, city: .beijing, savedStatus: nil
+            ).items.isEmpty
+        )
+
+        // Named-city addresses still short-circuit before coordinate conversion.
+        let namedBeijing = makePlace(
+            name: "Named Beijing North",
+            lat: 41.08,
+            lon: 116.4,
+            system: .wgs84,
+            address: "北京市延庆区某无名营地"
+        )
+        XCTAssertTrue(LiveCityFilter.beijing.matchesCached(place: namedBeijing))
+        XCTAssertEqual(
+            LiveSavedLibraryFeed(
+                places: [namedBeijing], reviewCandidates: [], query: "", category: nil, city: .beijing, savedStatus: nil
+            ).items.map(\.id),
+            [namedBeijing.id]
+        )
+
+        // WGS-84 Shanghai east: raw longitude 122.15 is inside; projection exits east of 122.15.
+        let wgsShanghaiEast = makePlace(name: "WGS Shanghai East", lat: 31.23, lon: 122.15, system: .wgs84)
+        XCTAssertTrue(LiveCityFilter.shanghai.contains(rawCoordinate(lat: 31.23, lon: 122.15)))
+        XCTAssertFalse(LiveCityFilter.shanghai.contains(wgsShanghaiEast.coordinate))
+        XCTAssertFalse(LiveCityFilter.shanghai.matchesCached(place: wgsShanghaiEast))
+        XCTAssertTrue(
+            LiveSavedLibraryFeed(
+                places: [wgsShanghaiEast], reviewCandidates: [], query: "", category: nil, city: .shanghai, savedStatus: nil
+            ).items.isEmpty
+        )
+
+        // WGS-84 Shanghai south: raw latitude 30.68 is inside; projection exits south of 30.68.
+        let wgsShanghaiSouth = makePlace(name: "WGS Shanghai South", lat: 30.68, lon: 121.47, system: .wgs84)
+        XCTAssertTrue(LiveCityFilter.shanghai.contains(rawCoordinate(lat: 30.68, lon: 121.47)))
+        XCTAssertFalse(LiveCityFilter.shanghai.contains(wgsShanghaiSouth.coordinate))
+        XCTAssertFalse(LiveCityFilter.shanghai.matchesCached(place: wgsShanghaiSouth))
+        XCTAssertTrue(
+            LiveSavedLibraryFeed(
+                places: [wgsShanghaiSouth], reviewCandidates: [], query: "", category: nil, city: .shanghai, savedStatus: nil
+            ).items.isEmpty
+        )
+
+        // BD-09 Beijing north: raw latitude 41.08 is outside; MapKit projects back inside the box.
+        let bdBeijingNorth = makePlace(name: "BD Beijing North", lat: 41.08, lon: 116.40, system: .bd09)
+        XCTAssertFalse(LiveCityFilter.beijing.contains(rawCoordinate(lat: 41.08, lon: 116.40)))
+        XCTAssertTrue(LiveCityFilter.beijing.contains(bdBeijingNorth.coordinate))
+        XCTAssertTrue(LiveCityFilter.beijing.matches(place: bdBeijingNorth))
+        XCTAssertTrue(LiveCityFilter.beijing.matchesCached(place: bdBeijingNorth))
+        XCTAssertEqual(
+            LiveSavedLibraryFeed(
+                places: [bdBeijingNorth], reviewCandidates: [], query: "", category: nil, city: .beijing, savedStatus: nil
+            ).items.map(\.id),
+            [bdBeijingNorth.id]
+        )
+
+        // BD-09 Shanghai north: raw latitude 31.885 is outside; projection lands inside Shanghai.
+        let bdShanghaiNorth = makePlace(name: "BD Shanghai North", lat: 31.885, lon: 121.40, system: .bd09)
+        XCTAssertFalse(LiveCityFilter.shanghai.contains(rawCoordinate(lat: 31.885, lon: 121.40)))
+        XCTAssertTrue(LiveCityFilter.shanghai.contains(bdShanghaiNorth.coordinate))
+        XCTAssertTrue(LiveCityFilter.shanghai.matchesCached(place: bdShanghaiNorth))
+        XCTAssertEqual(
+            LiveSavedLibraryFeed(
+                places: [bdShanghaiNorth], reviewCandidates: [], query: "", category: nil, city: .shanghai, savedStatus: nil
+            ).items.map(\.id),
+            [bdShanghaiNorth.id]
+        )
+
+        // GCJ-02 stored coordinates already match MapKit and must keep raw-box membership.
+        let gcjBeijing = makePlace(name: "GCJ Beijing", lat: 39.9042, lon: 116.4074, system: .gcj02)
+        XCTAssertEqual(gcjBeijing.coordinate.latitude, 39.9042, accuracy: 1e-9)
+        XCTAssertEqual(gcjBeijing.coordinate.longitude, 116.4074, accuracy: 1e-9)
+        XCTAssertTrue(LiveCityFilter.beijing.matchesCached(place: gcjBeijing))
+
+        // Taipei is outside mainland China, so WGS-84 must not be shifted.
+        let taipei = makePlace(name: "Taipei Unnamed", lat: 25.033, lon: 121.565, system: .wgs84)
+        XCTAssertEqual(taipei.coordinate.latitude, 25.033, accuracy: 1e-9)
+        XCTAssertEqual(taipei.coordinate.longitude, 121.565, accuracy: 1e-9)
+        XCTAssertTrue(LiveCityFilter.taipei.matchesCached(place: taipei))
+
+        // Invalid coordinates never fall back into a city box.
+        let invalid = makePlace(name: "Invalid Coord", lat: 0, lon: 0, system: .wgs84)
+        XCTAssertFalse(LiveCityFilter.beijing.matchesCached(place: invalid))
+        XCTAssertFalse(LiveCityFilter.shanghai.matchesCached(place: invalid))
+    }
+
+    /// Duplicate IDs previously survived in `pendingMatches` / `savedMatches` after sort.
+    /// `items` already collapsed to the newest row, and bulk review policy dedupes by ID
+    /// while keeping the first (newest) candidate, so deriving matches from `items` preserves
+    /// bulk-bar membership and visible Saved rows.
+    func testSavedLibraryFeedDeduplicatedMatchesPreserveBulkReviewSemantics() {
+        let sharedID = UUID(uuidString: "80000000-0000-4000-8000-000000000077")!
+        var olderReady = candidate(id: sharedID, name: "Older Ready", address: "台北市大安區", status: "review", age: 40)
+        olderReady.latitude = 25.033
+        olderReady.longitude = 121.543
+        var newerUnready = candidate(id: sharedID, name: "Newer Unready", address: "台北市大安區", status: "source_only", age: 2)
+        newerUnready.latitude = 25.033
+        newerUnready.longitude = 121.543
+
+        let pendingFeed = LiveSavedLibraryFeed(
+            places: [],
+            reviewCandidates: [olderReady, newerUnready],
+            query: "",
+            category: nil,
+            city: .all,
+            savedStatus: .pending
+        )
+        XCTAssertEqual(pendingFeed.items.map(\.id), [sharedID])
+        XCTAssertEqual(pendingFeed.pendingMatches.map(\.name), ["Newer Unready"])
+        XCTAssertEqual(LiveReviewBulkActionPolicy.readyToSave(in: pendingFeed.pendingMatches).map(\.id), [])
+        XCTAssertEqual(LiveReviewBulkActionPolicy.clearable(in: pendingFeed.pendingMatches).map(\.id), [sharedID])
+
+        // Prior pendingMatches kept both rows newest-first; bulk policy still keyed off the first ID.
+        let priorPendingMatches = [newerUnready, olderReady]
+        XCTAssertEqual(
+            LiveReviewBulkActionPolicy.readyToSave(in: priorPendingMatches).map(\.id),
+            LiveReviewBulkActionPolicy.readyToSave(in: pendingFeed.pendingMatches).map(\.id)
+        )
+        XCTAssertEqual(
+            LiveReviewBulkActionPolicy.clearable(in: priorPendingMatches).map(\.id),
+            LiveReviewBulkActionPolicy.clearable(in: pendingFeed.pendingMatches).map(\.id)
+        )
+
+        let olderPlace = Place(
+            id: sharedID, name: "Older Duplicate", address: "台北市大安區忠孝東路",
+            latitude: 25.033, longitude: 121.529, googlePlaceId: nil,
+            category: .cafe, status: .wantToGo, rating: nil, note: nil,
+            sourceUrl: nil, sourcePlatform: .other, sourceImageUrl: nil,
+            extractedDishes: nil, priceRange: nil, recommender: nil,
+            googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000 - 100)
+        )
+        let newerPlace = Place(
+            id: sharedID, name: "Newer Duplicate", address: "台北市大安區忠孝東路",
+            latitude: 25.033, longitude: 121.529, googlePlaceId: nil,
+            category: .cafe, status: .wantToGo, rating: nil, note: nil,
+            sourceUrl: nil, sourcePlatform: .other, sourceImageUrl: nil,
+            extractedDishes: nil, priceRange: nil, recommender: nil,
+            googleRating: nil, googlePriceLevel: nil, openingHours: nil,
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        let savedFeed = LiveSavedLibraryFeed(
+            places: [olderPlace, newerPlace], reviewCandidates: [], query: "", category: nil, city: .all, savedStatus: nil
+        )
+        XCTAssertEqual(savedFeed.items.map(\.id), [sharedID])
+        XCTAssertEqual(savedFeed.savedMatches.map(\.place.name), ["Newer Duplicate"])
     }
 
     /// Verifies all 3 Codex PR #756 review findings across BOTH Saved modes (Gallery + Wallet Cascade Cards):

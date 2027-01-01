@@ -94,6 +94,7 @@ final class LivePublicDiscoveryModel: ObservableObject {
     private let backend: any LivePublicDiscoveryBackend
     private let sessionIsCurrent: @MainActor () -> Bool
     private let now: @MainActor () -> Date
+    private let debounceNanoseconds: UInt64
     private var viewport: LivePublicDiscoveryViewport?
     private var venue: LivePublicDiscoveryVenueKey?
     private var automaticContinuations = 0
@@ -124,8 +125,10 @@ final class LivePublicDiscoveryModel: ObservableObject {
     }
 
     init(backend: any LivePublicDiscoveryBackend, sessionIsCurrent: @escaping @MainActor () -> Bool,
-         now: @escaping @MainActor () -> Date = Date.init) {
+         now: @escaping @MainActor () -> Date = Date.init,
+         debounceNanoseconds: UInt64 = 250_000_000) {
         self.backend = backend; self.sessionIsCurrent = sessionIsCurrent; self.now = now
+        self.debounceNanoseconds = debounceNanoseconds
     }
 
     func clear() {
@@ -159,7 +162,9 @@ final class LivePublicDiscoveryModel: ObservableObject {
         isLoading = true
         defer { if revision == ticket { isLoading = false } }
         do {
-            try await Task.sleep(nanoseconds: 250_000_000)
+            if debounceNanoseconds > 0 {
+                try await Task.sleep(nanoseconds: debounceNanoseconds)
+            }
             guard ticket == revision, sessionIsCurrent(), !Task.isCancelled else { return }
             let value = try await backend.fetchPublicDiscovery(viewport: viewport, cursor: nil, venue: venue)
             guard ticket == revision, sessionIsCurrent(), !Task.isCancelled else { return }

@@ -1,4 +1,5 @@
 #if DEBUG && SAVVY_MAIN_APP && SAVVY_DATE_PLAN_PHONE_PREVIEW
+import Combine
 import XCTest
 @testable import SAVE
 
@@ -6,15 +7,25 @@ import XCTest
 final class LivePublicDiscoveryModelTests: XCTestCase {
     func testLateViewportResponseCannotReplaceNewViewport() async throws {
         let backend = HeldDiscoveryBackend()
+        defer { backend.cancelAll() }
         let now = Date()
-        let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { true }, now: { now })
-        let firstRead = expectation(description: "first viewport requested")
-        let secondRead = expectation(description: "second viewport requested")
-        backend.onRead = { $0 == 1 ? firstRead.fulfill() : secondRead.fulfill() }
-        let first = Task { await model.refresh(try! Self.viewport()) }
-        await fulfillment(of: [firstRead], timeout: 3)
-        let second = Task { await model.refresh(try! Self.viewport(west: 121.4)) }
-        await fulfillment(of: [secondRead], timeout: 3)
+        let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { true }, now: { now },
+                                             debounceNanoseconds: 0)
+        let firstViewport = try Self.viewport()
+        let secondViewport = try Self.viewport(west: 121.4)
+        let first = backend.start { await model.refresh(firstViewport) }
+        let firstSuspended = await backend.waitForRead(1)
+        XCTAssertTrue(firstSuspended, "First viewport refresh must suspend at backend")
+        guard firstSuspended else { await first.value; return }
+        let second = backend.start { await model.refresh(secondViewport) }
+        let secondSuspended = await backend.waitForRead(2)
+        XCTAssertTrue(secondSuspended, "Second viewport refresh must suspend at backend")
+        guard secondSuspended else {
+            backend.cancelAll()
+            await first.value
+            await second.value
+            return
+        }
         backend.complete(1, page: try Self.page(now: now, title: "New viewport"))
         await second.value
         backend.complete(0, page: try Self.page(now: now, title: "Old viewport"))
@@ -26,14 +37,17 @@ final class LivePublicDiscoveryModelTests: XCTestCase {
     func testClearAndAccountChangeDiscardInFlightPayload() async throws {
         for clear in [false, true] {
             let backend = HeldDiscoveryBackend()
-            var current = true
+            defer { backend.cancelAll() }
+            let session = DiscoverySessionGate()
             let now = Date()
-            let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { current }, now: { now })
-            let called = expectation(description: "request suspended")
-            backend.onRead = { _ in called.fulfill() }
-            let task = Task { await model.refresh(try! Self.viewport()) }
-            await fulfillment(of: [called], timeout: 3)
-            if clear { model.clear() } else { current = false }
+            let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { session.isCurrent },
+                                                 now: { now }, debounceNanoseconds: 0)
+            let viewport = try Self.viewport()
+            let task = backend.start { await model.refresh(viewport) }
+            let suspended = await backend.waitForRead(1)
+            XCTAssertTrue(suspended, "Refresh must suspend at backend before clear/account change")
+            guard suspended else { await task.value; return }
+            if clear { model.clear() } else { session.isCurrent = false }
             backend.complete(0, page: try Self.page(now: now))
             await task.value
             XCTAssertNil(model.page)
@@ -44,16 +58,46 @@ final class LivePublicDiscoveryModelTests: XCTestCase {
 
     func testOutOfViewportDataFailsInsteadOfDisplayingWrongPins() async throws {
         let backend = HeldDiscoveryBackend()
+        defer { backend.cancelAll() }
         let now = Date()
-        let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { true }, now: { now })
-        let called = expectation(description: "request suspended")
-        backend.onRead = { _ in called.fulfill() }
-        let task = Task { await model.refresh(try! Self.viewport(west: 1, east: 2)) }
-        await fulfillment(of: [called], timeout: 3)
+        let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { true }, now: { now },
+                                             debounceNanoseconds: 0)
+        let viewport = try Self.viewport(west: 1, east: 2)
+        let task = backend.start { await model.refresh(viewport) }
+        let suspended = await backend.waitForRead(1)
+        XCTAssertTrue(suspended, "Out-of-viewport refresh must suspend at backend")
+        guard suspended else { await task.value; return }
         backend.complete(0, page: try Self.page(now: now))
         await task.value
         XCTAssertNil(model.page)
         XCTAssertTrue(model.unavailable)
+        model.clear()
+    }
+
+    func testCancellationDuringDebounceSkipsBackendReadAndClearsLoadingState() async throws {
+        let backend = HeldDiscoveryBackend()
+        defer { backend.cancelAll() }
+        let now = Date()
+        let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { true }, now: { now },
+                                             debounceNanoseconds: 5_000_000_000)
+        let viewport = try Self.viewport()
+        var refreshTask: Task<Void, Never>?
+        var observation: AnyCancellable?
+        await withCheckedContinuation { (enteredLoading: CheckedContinuation<Void, Never>) in
+            observation = model.$isLoading.filter { $0 }.first().sink { _ in
+                enteredLoading.resume()
+            }
+            refreshTask = Task { await model.refresh(viewport) }
+        }
+        withExtendedLifetime(observation) {}
+        XCTAssertTrue(model.isLoading)
+        XCTAssertEqual(backend.readCount, 0)
+        refreshTask?.cancel()
+        await refreshTask?.value
+        XCTAssertEqual(backend.readCount, 0)
+        XCTAssertNil(model.page)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertFalse(model.unavailable)
         model.clear()
     }
 
@@ -120,7 +164,8 @@ final class LivePublicDiscoveryModelTests: XCTestCase {
         let live = SnapshotFallbackBackend(page: try Self.page(now: now), fails: true)
         let backend = BundledTaipeiPublicDiscoveryBackend(snapshot: try snapshot(generated: now.addingTimeInterval(-172_800)),
                                                          fallback: live, now: { now })
-        let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { true }, now: { now })
+        let model = LivePublicDiscoveryModel(backend: backend, sessionIsCurrent: { true }, now: { now },
+                                             debounceNanoseconds: 0)
         await model.refresh(try Self.viewport())
         XCTAssertTrue(model.unavailable)
         XCTAssertNil(model.page)
@@ -200,18 +245,86 @@ final class LivePublicDiscoveryModelTests: XCTestCase {
 }
 
 @MainActor
+private final class DiscoverySessionGate {
+    var isCurrent = true
+}
+
+@MainActor
 private final class HeldDiscoveryBackend: LivePublicDiscoveryBackend {
-    var onRead: ((Int) -> Void)?
     private var continuations: [CheckedContinuation<LivePublicDiscoveryPage, Error>?] = []
+    private var waiters: [(targetCount: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+    private var pendingTasks = 0
+
+    var readCount: Int { continuations.count }
+
+    func start(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let expectedRead = continuations.count + 1
+        pendingTasks += 1
+        return Task { @MainActor [weak self] in
+            await operation()
+            guard let self else { return }
+            self.pendingTasks -= 1
+            if self.continuations.count < expectedRead {
+                self.failUnmetWaiters()
+            }
+        }
+    }
+
     func fetchPublicDiscovery(viewport: LivePublicDiscoveryViewport, cursor: String?) async throws -> LivePublicDiscoveryPage {
         try await withCheckedThrowingContinuation { continuation in
             continuations.append(continuation)
-            onRead?(continuations.count)
+            notifyWaiters()
         }
     }
+
+    func waitForRead(_ count: Int) async -> Bool {
+        if continuations.count >= count { return true }
+        let activeSuspended = continuations.compactMap { $0 }.count
+        if pendingTasks <= activeSuspended { return false }
+        return await withCheckedContinuation { continuation in
+            waiters.append((count, continuation))
+        }
+    }
+
     func complete(_ index: Int, page: LivePublicDiscoveryPage) {
-        let continuation = continuations[index]; continuations[index] = nil
-        continuation?.resume(returning: page)
+        guard continuations.indices.contains(index), let continuation = continuations[index] else {
+            XCTFail("Expected suspended discovery request at index \(index), have \(continuations.count)")
+            return
+        }
+        continuations[index] = nil
+        continuation.resume(returning: page)
+    }
+
+    func cancelAll() {
+        for index in continuations.indices {
+            if let continuation = continuations[index] {
+                continuations[index] = nil
+                continuation.resume(throwing: CancellationError())
+            }
+        }
+        failUnmetWaiters()
+    }
+
+    private func notifyWaiters() {
+        let count = continuations.count
+        var remaining: [(targetCount: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+        for waiter in waiters {
+            if count >= waiter.targetCount {
+                waiter.continuation.resume(returning: true)
+            } else {
+                remaining.append(waiter)
+            }
+        }
+        waiters = remaining
+    }
+
+    private func failUnmetWaiters() {
+        let count = continuations.count
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.continuation.resume(returning: count >= waiter.targetCount)
+        }
     }
 }
 @MainActor

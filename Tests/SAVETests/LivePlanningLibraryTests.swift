@@ -2938,9 +2938,9 @@ final class LivePlanningLibraryTests: XCTestCase {
             ).items.isEmpty
         )
 
-        // BD-09 Beijing north: raw latitude 41.08 is outside; MapKit projects back inside the box.
-        let bdBeijingNorth = makePlace(name: "BD Beijing North", lat: 41.08, lon: 116.40, system: .bd09)
-        XCTAssertFalse(LiveCityFilter.beijing.contains(rawCoordinate(lat: 41.08, lon: 116.40)))
+        // BD-09 Beijing north: raw latitude 41.085 is outside; MapKit projects back inside the box.
+        let bdBeijingNorth = makePlace(name: "BD Beijing North", lat: 41.085, lon: 116.40, system: .bd09)
+        XCTAssertFalse(LiveCityFilter.beijing.contains(rawCoordinate(lat: 41.085, lon: 116.40)))
         XCTAssertTrue(LiveCityFilter.beijing.contains(bdBeijingNorth.coordinate))
         XCTAssertTrue(LiveCityFilter.beijing.matches(place: bdBeijingNorth))
         XCTAssertTrue(LiveCityFilter.beijing.matchesCached(place: bdBeijingNorth))

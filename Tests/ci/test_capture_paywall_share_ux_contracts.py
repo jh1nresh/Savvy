@@ -228,8 +228,9 @@ class CapturePaywallShareUXContractTests(unittest.TestCase):
         feed = library.split("struct LiveSavedLibraryFeed {")[1].split("private struct LiveSavedPlaceCards")[0]
         self.assertIn("let includesPending = savedStatus == .pending", feed)
         self.assertNotIn("savedStatus == nil || savedStatus == .pending", feed)
-        self.assertIn("let confirmedPlaceIDs = Set(places.map(\\.id))", feed)
-        self.assertIn("!confirmedPlaceIDs.contains(candidate.id)", feed)
+        self.assertIn("var confirmedPlaceIDs = Set<UUIDKey>(minimumCapacity: places.count)", feed)
+        self.assertIn("confirmedPlaceIDs.insert(UUIDKey(base.advanced(by: i).pointee.id))", feed)
+        self.assertIn("!confirmedPlaceIDs.contains(key)", feed)
         tools = library.split("struct LiveSavedV2ToolsUpwardSheet: View {")[1].split("struct LiveJourneyV2ToolsUpwardSheet")[0]
         self.assertIn("var pendingReviewCount: Int = 0", tools)
         self.assertIn("if option == .pending && pendingReviewCount > 0", tools)

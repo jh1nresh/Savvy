@@ -65,43 +65,55 @@ Thanks for trying Savvy. Tell us what to build next.
 
 ## Traditional Chinese (zh-Hant)
 
-**App Name** (≤30, future localization)
+**App Name** (19/30)
 ```
-Savvy：把連結存成地點
-```
-
-**Subtitle** (≤30)
-```
-你的私人地點地圖
+Savvy - 美食地圖與IG餐廳收藏
 ```
 
-**Promotional Text**
+**Subtitle** (19/30)
 ```
-Reel、連結、截圖、朋友傳的訊息 —— Savvy 把你想記住的地點變成一張可以搜尋的私人地圖。沒有公開動態，沒有雜訊。
+社群貼文截圖存好店・無業配旅遊口袋名單
 ```
 
-**Keywords**
+**Promotional Text** (113/170)
 ```
-存地點,地點記憶,私人地圖,旅遊,美食地圖,收藏,餐廳清單,地圖筆記,行程,口袋名單
+把 IG Reels、Threads、小紅書與 Google Maps 收藏的餐廳自動整理成你的私人美食地圖！支援一篇貼文多家好店擷取、同名分店地址比對與無業配口碑篩選；先看來源證據再確認上圖，免費版可確認收藏 50 個地點。
+```
+
+**Keywords** (99/100, comma-separated, no wasted spaces)
+```
+珍藏,地點,短影音,台北捷運,自由行,行程規劃,咖啡廳,必吃,探店,紀錄,記錄,清單,記事本,書籤,日本,東京,宵夜,火鍋,早午餐,甜點,酒吧,拉麵,夜市,小吃,打卡,踩點,附近,離線,約會,app
 ```
 
 **Description**
 ```
-好地方總是會弄丟。朋友傳了家餐廳、你存了一支「之後再看」的 Reel、截了一張地圖連結 —— 一個月後全都不見了。
+把 IG Reels、Threads、TikTok、小紅書與 Google Maps 收藏的餐廳與景點，自動整理成你的私人美食地圖。不必再翻遍相簿截圖或淹沒在找不到的社群珍藏裡——貼上連結或分享截圖，Savvy 就能辨識背後真實店名與地址，經你親自核對確認後釘成乾淨好找的「地圖章」。
 
-Savvy 解決這件事。貼上連結、截圖或筆記，Savvy 會找出背後真正的地點，幫你釘在同一張私人地圖上。不用重打、不用複製貼上地址。
+為什麼台灣美食控與自由行旅人都用 Savvy？
+• 跨平台社群一鍵收錄：在 Instagram（Reels／貼文）、Threads、TikTok、小紅書、Google Maps、Apple 地圖或瀏覽器點一下 iOS「分享」，即可將連結或截圖送進 Savvy，也能在 App 內直接貼上。
+• 一篇懶人包多家店一次擷取：遇到「台北捷運必吃 10 家」或「東京咖啡廳清單」這類多店貼文與截圖，Savvy 能一次拆出多家候選地點線索，不必手動逐家複製搜尋。
+• 同名分店精準辨識、你確認才上圖：自動比對分店地址、商圈位置與原始貼文出處，先放進「待確認」讓你看過證據再確認，私人地圖永遠不會被釘錯分店或塞滿雜訊。
+• 過濾疑似業配、聚焦真實口碑：探索台北捷運與各大城市美食攻略時，結合跨平台創作者真實推薦共識並隔離疑似業配廣宣，幫你把胃留給真正值得去的好店。
 
-它能做什麼
-• 從任何地方存 —— Instagram、TikTok、Threads、小紅書、Google／Apple 地圖、朋友的訊息，或一段純文字筆記。
-• 找出真正的地點 —— Savvy 從凌亂的連結認出實際的店，並保留來源當作憑證。
-• 你確認過才算數 —— 不確定的線索會先進「確認」，地圖不會被錯誤的猜測塞滿。
-• 直接問你的地圖 —— 「今晚走路到得了的晚餐？」由你存過、信任的地點來回答，不是整個網路。
-• 累積你的護照 —— 每個確認過的地點變成一枚私人地圖章，依城市整理。
+為日常探店與出國自由行量身打造
+• 實拍照片牆與口袋地圖：在視覺照片牆與原生實景地圖之間流暢切換，依距離一眼看清「現在附近有哪些我存過的好店」，到店後還能蓋下專屬城市護照印章。
+• 統一搜尋與 Savvy AI 助手：秒搜個人口袋名單，或直接問 Savvy AI（採用 Google Gemini，經你明確同意後才啟用）「今晚中山站附近有什麼我存過的晚餐或酒吧？」，嚴格只根據你親自收藏的地點作答。
+• 給司機看大字地址卡：日本、韓國、泰國自由行搭計程車或問路時，一鍵全螢幕放大當地語言店名與地址，並支援一鍵複製。
+• App Clip 輕量分享與離線收藏庫：把單一好店連結傳給朋友免安裝即可預覽；出國漫遊沒訊號或搭地鐵時，依然能離線查閱已確認的地點資訊。
 
-預設私密
-Savvy 是地點的私人筆記本，不是社群網路。沒有動態、沒有追蹤、沒有公開評論。你的地圖只屬於你。
+預設私密、零廣告打擾
+• Savvy 是你的私人地點記憶本，沒有公開社群動態、沒有廣告，也不跨 App 追蹤。
+• 首次使用 AI 前明確徵詢同意，隨時可在個人頁面開關授權或完整刪除帳號。
 
-Savvy 為了那些你真的想記住、也真的想再找到的地方而生。
+免費版與 Savvy Pro 訂閱方案
+• 免費版可確認收藏 50 個地點，並享每日 10 次 Savvy AI 提問。
+• 升級 Savvy Pro（提供月訂方案，或年訂方案含 7 天免費試用，限符合資格之新訂戶）即可解鎖無限收藏地點與無限 Savvy AI。
+
+付款將於確認購買時（或免費試用期滿後）向你的 Apple 帳號收取。除非於目前訂閱週期結束前至少 24 小時取消，否則訂閱將自動續訂；你可隨時於 Apple 帳號設定中管理或取消訂閱。
+
+隱私權政策：https://savvy.jeezlabs.io/privacy
+使用條款：https://savvy.jeezlabs.io/terms
+支援中心：https://savvy.jeezlabs.io/support
 ```
 
 ---
@@ -116,7 +128,7 @@ Savvy 為了那些你真的想記住、也真的想再找到的地方而生。
 | Age rating | 4+ (no objectionable content) |
 | Privacy Policy URL | `https://savvy.jeezlabs.io/privacy` |
 | Support URL | `https://savvy.jeezlabs.io/support` |
-| Marketing URL | `https://savvy.jeezlabs.io/?lang=en` *(US)* / `https://savvy.jeezlabs.io/` *(TW)* |
+| Marketing URL | `https://savvy.jeezlabs.io` |
 | Localizations | English (US), Chinese (Traditional) |
 
 ### App Privacy (nutrition label) — data the app uses
